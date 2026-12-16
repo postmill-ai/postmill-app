@@ -128,6 +128,7 @@ export class TemplateStoreRepository {
     idempotencyKey: string;
     mode: string;
     renders: object[];
+    reservedBytes: number;
     expiresAt: Date;
   }) {
     return this._submission.model.templateStoreSubmission.create({
@@ -170,7 +171,7 @@ export class TemplateStoreRepository {
         storeTemplateId: null,
         status: { notIn: ['failed', 'cancelled', 'needs_reconciliation'] },
       },
-      select: { archiveBytes: true, renders: true },
+      select: { archiveBytes: true, renders: true, reservedBytes: true, sourceDoc: true, mode: true },
     });
   }
 

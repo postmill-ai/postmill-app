@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { Button } from '@postmill-ai/react/form/button';
@@ -30,6 +30,7 @@ const browserTimezoneAbbr = (date: dayjs.Dayjs) =>
     .find((part) => part.type === 'timeZoneName')?.value || '';
 
 const stateLabel = (post: PublicCalendarPost) => {
+  if (post.state === 'QUEUE' && post.paused) return 'paused';
   if (post.state === 'DRAFT') {
     return post.approvalStatus === 'rejected'
       ? 'changes_requested'
@@ -39,6 +40,8 @@ const stateLabel = (post: PublicCalendarPost) => {
   }
   return post.state.toLowerCase();
 };
+
+const occurrenceKey = (post: PublicCalendarPost) => `${post.reference}:${post.publishDate}`;
 
 const PublicPostCard: React.FC<{
   post: PublicCalendarPost;
@@ -50,6 +53,7 @@ const PublicPostCard: React.FC<{
     in_review: t('in_review', 'In review'),
     changes_requested: t('changes_requested', 'Changes requested'),
     approved: t('approved', 'Approved'),
+    paused: t('paused', 'Paused'),
     queue: t('scheduled', 'Scheduled'),
     published: t('published', 'Published'),
     error: t('failed', 'Failed'),
@@ -100,26 +104,29 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
     startDate.toISOString(),
     endDate.toISOString(),
   );
-  const [selectedReference, setSelectedReference] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'approve' | 'request-changes' | null>(null);
+  const reviewInFlight = useRef(false);
   const [actionError, setActionError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => startDate.add(index, 'day')), [startDate]);
-  const selectedPost = data?.posts.find((post) => post.reference === selectedReference) || null;
+  const selectedPost = data?.posts.find((post) => occurrenceKey(post) === selectedKey) || null;
 
   const selectPost = (post: PublicCalendarPost) => {
-    setSelectedReference(post.reference);
+    setSelectedKey(occurrenceKey(post));
     setActionError('');
     setActionMessage('');
   };
 
   const review = async (action: 'approve' | 'request-changes') => {
+    if (reviewInFlight.current) return;
     if (!selectedPost || !name.trim()) {
       setActionError(t('designer_approval_name_required', 'Enter your name before approving.'));
       return;
     }
+    reviewInFlight.current = true;
     setBusy(action);
     setActionError('');
     setActionMessage('');
@@ -140,6 +147,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
     } catch {
       setActionError(t('review_failed', 'Could not save your review. Please try again.'));
     } finally {
+      reviewInFlight.current = false;
       setBusy(null);
     }
   };
@@ -206,9 +214,9 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                       <div className="flex flex-col gap-[6px]">
                         {posts.map((post) => (
                           <PublicPostCard
-                            key={post.reference}
+                            key={occurrenceKey(post)}
                             post={post}
-                            selected={selectedReference === post.reference}
+                            selected={occurrenceKey(post) === selectedKey}
                             onSelect={() => selectPost(post)}
                           />
                         ))}
@@ -226,9 +234,9 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                       <h3 className="text-[13px] font-[600]">{day.format('dddd, MMM D')}</h3>
                       {posts.map((post) => (
                         <PublicPostCard
-                          key={post.reference}
+                          key={occurrenceKey(post)}
                           post={post}
-                          selected={selectedReference === post.reference}
+                          selected={occurrenceKey(post) === selectedKey}
                           onSelect={() => selectPost(post)}
                         />
                       ))}
@@ -271,7 +279,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
               )}
 
               {selectedPost.clientApprovedAt && (
-                <div className="rounded-[8px] bg-positive/10 p-[12px] text-[12px] text-positive" role="status">
+                <div className="rounded-[8px] bg-(--positive)/10 p-[12px] text-[12px] text-(--positive)" role="status">
                   {t('approved_by_on', 'Approved by {{name}} on {{date}}.', {
                     name: selectedPost.clientApprovedBy || t('client', 'Client'),
                     date: formatCalendarShareDate(selectedPost.clientApprovedAt),
@@ -322,14 +330,14 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                     onChange={(event) => setNote(event.target.value)}
                   />
                   <div className="flex flex-wrap gap-[8px]">
-                    <Button loading={busy === 'approve'} onClick={() => review('approve')}>{t('approve', 'Approve')}</Button>
-                    <Button secondary loading={busy === 'request-changes'} onClick={() => review('request-changes')}>
+                    <Button disabled={busy !== null} loading={busy === 'approve'} onClick={() => review('approve')}>{t('approve', 'Approve')}</Button>
+                    <Button secondary disabled={busy !== null} loading={busy === 'request-changes'} onClick={() => review('request-changes')}>
                       {t('request_changes', 'Request changes')}
                     </Button>
                   </div>
                 </div>
               )}
-              {actionMessage && <p className="text-[12px] text-positive" role="status">{actionMessage}</p>}
+              {actionMessage && <p className="text-[12px] text-(--positive)" role="status">{actionMessage}</p>}
               {actionError && <p className="text-[12px] text-dangerText" role="alert">{actionError}</p>}
             </div>
           )}

@@ -26,6 +26,7 @@ import {
   PostmillFontEntry,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
 /**
@@ -180,6 +181,31 @@ export class DesignExportService {
     private _designPreviewService: DesignPreviewService,
   ) {}
 
+  /**
+   * Persist a File row for an object the caller just wrote. The caller gates the
+   * hosted meter before writing, but `saveGeneratedMedia` re-checks it while
+   * persisting the row — a concurrent job can consume the headroom in between,
+   * and the row insert can fail on its own. Remove the just-written object so the
+   * bucket keeps no unreferenced paid artifact; a cleanup failure is warn-only
+   * and never masks the original refusal.
+   */
+  async #saveOrDiscard<T>(
+    adapter: IStorageAdapter,
+    path: string,
+    save: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await save();
+    } catch (err) {
+      await adapter.removeFile(path).catch((cleanupErr: Error) => {
+        this._logger.warn(
+          `Could not remove orphaned export object ${path}: ${cleanupErr.message}`,
+        );
+      });
+      throw err;
+    }
+  }
+
   /** Org-scoped status read (mirrors VideoRenderService.getJob). */
   async getJob(orgId: string, jobId: string) {
     const job = await this._aiSettings.getMediaJobById(orgId, jobId);
@@ -273,12 +299,55 @@ export class DesignExportService {
       sourceId: source.id,
       enqueuedAt: new Date().toISOString(),
     };
-    await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
-
-    await this.dispatch(job.id);
+    try {
+      await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
+      await this.dispatch(job.id);
+    } catch (error) {
+      await this._failUnstartedExport(orgId, job.id, error);
+      throw error;
+    }
 
     this._logger.log(`Enqueued design export job ${job.id} (${source.kind} ${source.id}) for org ${orgId}`);
     return { id: job.id, status: job.status };
+  }
+
+  /**
+   * An enqueue that throws never started a runner, so its pending row must not
+   * survive for the media-jobs sweep to re-dispatch: a failed payload write
+   * would later fail as "payload expired", and a rejected dispatch would run
+   * an export the member was told had failed. Drop the (possibly partial)
+   * payload, claim the row pending → failed, and record the real reason.
+   * Every cleanup step is best-effort so the caller still receives the
+   * original enqueue error.
+   */
+  private async _failUnstartedExport(orgId: string, jobId: string, error: unknown): Promise<void> {
+    const message =
+      ((error instanceof Error ? error.message : String(error)) || 'Design export could not be started')
+        .slice(0, 1000);
+    let claimed = 0;
+    try {
+      claimed = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'failed');
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: failing the enqueue row failed: ${(cleanupError as Error)?.message}`
+      );
+      // The row may still be pending; dropping the payload stops the sweep
+      // from silently completing an export the member was told had failed.
+      await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+      return;
+    }
+    if (!claimed) {
+      // A runner already owns the row — leave its payload intact.
+      return;
+    }
+    await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+    try {
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: recording the enqueue error failed: ${(cleanupError as Error)?.message}`
+      );
+    }
   }
 
   /** Send the media/design-export event; no-op when Inngest is off (the sweep drives it inline). */
@@ -325,20 +394,28 @@ export class DesignExportService {
       const { name, bytes, previewPath, previewBuffer, metadata } = await this._buildBundle(orgId, jobId, payload);
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+
+      // KAN-1701: refuse BEFORE the paid write. saveGeneratedMedia re-checks the
+      // quota while persisting the File row, so a near-cap org used to find its
+      // .pdesign bytes already in the tenant bucket when that check threw.
+      await this._storageService.assertWithinQuota(orgId, bytes.length);
+
       const path = await adapter.writeBuffer(bytes, 'application/zip');
-      const created = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${sanitizeDownloadName(name)}.pdesign`,
-        path,
-        type: 'document',
-        fileSize: bytes.length,
-        metadata: {
-          source: 'design-export',
-          mime: 'application/zip',
-          kind: payload.kind,
-          [`${payload.kind}Id`]: payload.sourceId,
-          ...metadata,
-        },
-      });
+      const created = await this.#saveOrDiscard(adapter, path, () =>
+        this._fileService.saveGeneratedMedia(orgId, {
+          name: `${sanitizeDownloadName(name)}.pdesign`,
+          path,
+          type: 'document',
+          fileSize: bytes.length,
+          metadata: {
+            source: 'design-export',
+            mime: 'application/zip',
+            kind: payload.kind,
+            [`${payload.kind}Id`]: payload.sourceId,
+            ...metadata,
+          },
+        })
+      );
 
       // COPY the source preview as the artifact thumbnail — never reference
       // the preview file itself: DesignService._cleanupReplacedFile
@@ -348,16 +425,22 @@ export class DesignExportService {
         try {
           const previewBytes = previewBuffer ?? await adapter.readFile(previewPath!);
           const ext = previewPath ? pathExtension(previewPath) : undefined;
+          // The thumbnail copy is paid bytes too: gate it before the write. A
+          // refusal just skips the best-effort thumbnail (the export completes),
+          // and a metadata-save failure below discards the copy.
+          await this._storageService.assertWithinQuota(orgId, previewBytes.length);
           const copiedPath = await adapter.writeBuffer(
             previewBytes,
             ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'
           );
-          await this._fileService.saveMediaInformation(orgId, {
-            id: created.id,
-            thumbnail: copiedPath,
-            alt: '',
-            thumbnailTimestamp: 0,
-          });
+          await this.#saveOrDiscard(adapter, copiedPath, () =>
+            this._fileService.saveMediaInformation(orgId, {
+              id: created.id,
+              thumbnail: copiedPath,
+              alt: '',
+              thumbnailTimestamp: 0,
+            })
+          );
         } catch (err) {
           this._logger.warn(
             `Design export ${jobId}: preview thumbnail copy failed: ${(err as Error)?.message}`

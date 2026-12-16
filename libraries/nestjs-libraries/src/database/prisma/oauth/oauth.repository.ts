@@ -170,6 +170,10 @@ export class OAuthRepository {
         codeChallengeMethod: data.codeChallengeMethod,
         scope: data.scope,
         accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
         revokedAt: null,
       },
     });
@@ -236,6 +240,11 @@ export class OAuthRepository {
                 subscriptionTier: true,
                 totalChannels: true,
                 isLifetime: true,
+                // PublicAuthMiddleware's liveness gate needs the teardown
+                // markers too; a narrow select would make a lapsed row look live.
+                deletedAt: true,
+                gracePeriodEnd: true,
+                cancelAt: true,
               },
             },
           },
@@ -266,6 +275,15 @@ export class OAuthRepository {
     });
   }
 
+  findByPreviousRefreshToken(encryptedRefreshToken: string) {
+    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+      where: {
+        previousRefreshToken: encryptedRefreshToken,
+        revokedAt: null,
+      },
+    });
+  }
+
   updateTokens(
     id: string,
     organizationId: string,
@@ -273,15 +291,23 @@ export class OAuthRepository {
     data: {
       accessToken: string;
       refreshToken: string;
+      previousRefreshToken: string;
       tokenExpiresAt: Date;
       refreshTokenExpiresAt: Date;
     },
   ) {
-    return this._oauthAuth.model.oAuthAuthorization.update({
-      where: { id, organizationId, userId },
+    return this._oauthAuth.model.oAuthAuthorization.updateMany({
+      where: {
+        id,
+        organizationId,
+        userId,
+        refreshToken: data.previousRefreshToken,
+        revokedAt: null,
+      },
       data: {
         accessToken: data.accessToken,
         refreshToken: data.refreshToken,
+        previousRefreshToken: data.previousRefreshToken,
         tokenExpiresAt: data.tokenExpiresAt,
         refreshTokenExpiresAt: data.refreshTokenExpiresAt,
       },

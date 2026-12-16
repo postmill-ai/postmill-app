@@ -13,6 +13,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
 import { UserIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
+import { createFetchError } from '../utils';
 
 interface WatchedAccount {
   id: string;
@@ -29,21 +30,32 @@ interface WatchedAccount {
 // One hook per resource (repo SWR convention) — the org's watched accounts.
 const useWatchlist = () => {
   const fetch = useFetch();
-  return useSWR<WatchedAccount[]>('/public/v1/analytics/watchlist', (url: string) =>
-    fetch(url).then((r: Response) => r.json()),
-  );
+  return useSWR<WatchedAccount[]>('/public/v1/analytics/watchlist', async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw createFetchError('watchlist_error', 'Failed to load watchlist');
+    return res.json();
+  });
 };
 
 // 6.3 — competitor overlay: your channels' metric vs a watched account's, own
 // solid + watched dashed (kit palette). Empty series → EmptyState.
 const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) => {
   const t = useT();
-  const { data, isLoading } = useWatchlistSeries(id, 'followers');
+  const { data, error, isLoading, mutate } = useWatchlistSeries(id, 'followers');
 
   const own = useMemo(() => data?.own || [], [data]);
   const watched = useMemo(() => data?.watched || [], [data]);
 
   if (isLoading) return <TabSkeleton variant="chart" />;
+
+  if (error) {
+    return (
+      <ErrorState
+        title={t('watchlist_series_fetch_failed', 'Failed to load watchlist series')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
 
   if (!own.length && !watched.length) {
     return (
@@ -78,6 +90,8 @@ const WatchlistGrowthChart: FC<{ id: string; name: string }> = ({ id, name }) =>
         <LineChart
           series={own}
           comparisonSeries={watched}
+          seriesLabel={t('watchlist_you', 'You')}
+          comparisonLabel={name}
           color={CHART_PALETTE[0]}
           comparisonColor={CHART_PALETTE[3]}
           height={280}
@@ -100,6 +114,11 @@ export const WatchlistTab: FC = () => {
   const [growthAccount, setGrowthAccount] = useState<{ id: string; name: string } | null>(null);
 
   const { data: accounts, error } = useWatchlist();
+  const accountList = accounts === undefined
+    ? undefined
+    : Array.isArray(accounts)
+      ? accounts
+      : [];
 
   const addAccount = useCallback(async () => {
     if (!canUpdate || !handle.trim()) return;
@@ -221,9 +240,9 @@ export const WatchlistTab: FC = () => {
         <ErrorState title={t('watchlist_error', 'Failed to load watchlist')} />
       )}
 
-      {!accounts && !error && <TabSkeleton variant="list" />}
+      {!accountList && !error && <TabSkeleton variant="list" />}
 
-      {accounts && accounts.length === 0 && (
+      {accountList && accountList.length === 0 && (
         <EmptyState
           icon={<UserIcon />}
           title={t('watchlist_empty_title', 'No watched accounts yet')}
@@ -239,9 +258,9 @@ export const WatchlistTab: FC = () => {
         />
       )}
 
-      {accounts && accounts.length > 0 && (
+      {accountList && accountList.length > 0 && (
         <div className="flex flex-col gap-[8px]">
-          {accounts.map((account) => (
+          {accountList.map((account) => (
             <div
               key={account.id}
               className="flex items-center justify-between gap-[8px] flex-wrap p-[12px] bg-newBgColor border border-newTableBorder rounded-[8px]"

@@ -3,11 +3,19 @@ import { User } from '@prisma/client';
 import { RolesRepository } from './roles.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
-type RolePermissionRow = { permission: { resource: string; action: string } };
+export const RESERVED_SYSTEM_ROLE_KEYS = ['owner', 'admin', 'editor', 'member', 'viewer'] as const;
+
+export function assertCustomRoleKey(key: string) {
+  if ((RESERVED_SYSTEM_ROLE_KEYS as readonly string[]).includes(key)) {
+    throw new BadRequestException('Role key is reserved for system roles');
+  }
+}
+
+type RolePermissionRow = {
+  permission: { id?: string; resource: string; action: string };
+};
 type AssignableRole = {
-  id: string;
   key: string;
-  name: string;
   isSystem: boolean;
   permissions: RolePermissionRow[];
 };
@@ -46,8 +54,10 @@ export class RolesService {
 
   async createRole(
     orgId: string,
+    actor: User,
     data: { key: string; name: string; description?: string; permissionIds: string[] },
   ) {
+    assertCustomRoleKey(data.key);
     if (!data.permissionIds || data.permissionIds.length === 0) {
       throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
     }
@@ -61,6 +71,14 @@ export class RolesService {
         HttpStatus.BAD_REQUEST,
       );
     }
+
+    await this.assertCanGrantPermissions(
+      orgId,
+      actor,
+      permissions
+        .filter((permission) => data.permissionIds.includes(permission.id))
+        .map((permission) => ({ permission })),
+    );
 
     const created = await this._repository.createRole(orgId, data);
     await this._audited({
@@ -76,9 +94,12 @@ export class RolesService {
 
   async updateRole(
     orgId: string,
+    actor: User,
     roleId: string,
     data: { name?: string; description?: string; permissionIds?: string[] },
   ) {
+    let role: Awaited<ReturnType<RolesRepository['getRole']>> | undefined;
+
     if (data.permissionIds !== undefined) {
       if (data.permissionIds.length === 0) {
         throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
@@ -93,9 +114,30 @@ export class RolesService {
           HttpStatus.BAD_REQUEST,
         );
       }
+
+      role = await this._repository.getRole(orgId, roleId);
+      if (!role) return null;
+      if (role.isSystem) {
+        throw new HttpException('Cannot modify system roles', HttpStatus.FORBIDDEN);
+      }
+
+      const currentPermissionIds = new Set(
+        role.permissions.map((rolePermission) => rolePermission.permission.id),
+      );
+      await this.assertCanGrantPermissions(
+        orgId,
+        actor,
+        permissions
+          .filter(
+            (permission) =>
+              data.permissionIds!.includes(permission.id) &&
+              !currentPermissionIds.has(permission.id),
+          )
+          .map((permission) => ({ permission })),
+      );
     }
 
-    const role = await this._repository.getRole(orgId, roleId);
+    role ??= await this._repository.getRole(orgId, roleId);
     if (!role) return null;
     if (role.isSystem) {
       throw new HttpException('Cannot modify system roles', HttpStatus.FORBIDDEN);
@@ -184,6 +226,32 @@ export class RolesService {
       return;
     }
     const targetRole = await this._repository.getRole(orgId, roleId);
+    await this._assertActorCanAssignRole(orgId, actor, targetRole);
+  }
+
+  /**
+   * F1 — the legacy USER/ADMIN role-string paths (direct creation and invites)
+   * resolve to the seeded system template and go through the same ceiling as
+   * an explicit roleId. Without this an actor with only `members:manage` could
+   * mint a system Admin by omitting roleId.
+   */
+  async assertCanAssignRoleKey(
+    orgId: string,
+    actor: User,
+    roleKey: 'admin' | 'member'
+  ) {
+    if (actor.isSuperAdmin) {
+      return;
+    }
+    const targetRole = await this._repository.getSystemRoleByKey(roleKey);
+    await this._assertActorCanAssignRole(orgId, actor, targetRole);
+  }
+
+  private async _assertActorCanAssignRole(
+    orgId: string,
+    actor: User,
+    targetRole: AssignableRole | null
+  ) {
     if (!targetRole) {
       throw new BadRequestException('Role not found in organization');
     }
@@ -219,9 +287,30 @@ export class RolesService {
     return expanded;
   }
 
+  async assertCanGrantPermissions(
+    orgId: string,
+    actor: User,
+    permissions: RolePermissionRow[],
+  ) {
+    if (actor.isSuperAdmin) {
+      return;
+    }
+    const actorEff = await this.getEffectivePermissions(orgId, actor.id);
+    if (!actorEff) {
+      throw new HttpException(
+        'Not a member of this organization',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+    this._assertAssignableRole(
+      { key: 'custom', isSystem: false, permissions },
+      actorEff,
+    );
+  }
+
   private _assertAssignableRole(
     targetRole: AssignableRole,
-    actorEff: { role: string; permissions: string[] }
+    actorEff: { role: string; isSystem: boolean; permissions: string[] }
   ) {
     const actorPerms = this._expandManage(actorEff.permissions);
     const targetPerms = this._expandManage(
@@ -241,7 +330,7 @@ export class RolesService {
     if (
       targetRole.isSystem &&
       targetRole.key === 'owner' &&
-      actorEff.role !== 'owner'
+      (actorEff.role !== 'owner' || !actorEff.isSystem)
     ) {
       throw new HttpException(
         'Only an owner can assign the owner role',
@@ -255,14 +344,19 @@ export class RolesService {
   private async _assertNotLastOwnerDemotion(
     orgId: string,
     targetUserId: string,
-    targetRole: { id: string }
+    targetRole: { id: string; key?: string; isSystem?: boolean }
   ) {
-    const ownerRoleId = await this._repository.getOwnerRoleId();
-    if (!ownerRoleId || targetRole.id === ownerRoleId) {
+    if (targetRole.isSystem && targetRole.key === 'owner') {
       return; // assigning the owner role can never strand the org
     }
     const membership = await this._repository.getMemberRoleId(orgId, targetUserId);
-    if (membership?.roleId !== ownerRoleId) {
+    if (!membership?.roleId) {
+      return;
+    }
+    // Compare against every system owner role id: a duplicated owner template
+    // role (pre-reconciliation) must not let a real Owner slip past the guard.
+    const ownerRoleIds = await this._repository.getOwnerRoleIds();
+    if (!ownerRoleIds.includes(membership.roleId)) {
       return;
     }
     const owners = await this._repository.countOwners(orgId);
@@ -286,7 +380,7 @@ export class RolesService {
   async getEffectivePermissions(
     orgId: string,
     userId: string,
-  ): Promise<{ role: string; permissions: string[] } | null> {
+  ): Promise<{ role: string; isSystem: boolean; permissions: string[] } | null> {
     const membership = await this._repository.getMemberEffectivePermissions(
       orgId,
       userId,
@@ -297,6 +391,7 @@ export class RolesService {
 
     return {
       role: membership.roleRef.key,
+      isSystem: membership.roleRef.isSystem,
       permissions: membership.roleRef.permissions.map(
         (rp) => `${rp.permission.resource}:${rp.permission.action}`,
       ),

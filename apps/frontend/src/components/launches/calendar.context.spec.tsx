@@ -1,12 +1,35 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { CalendarWeekProvider, useCalendar } from './calendar.context';
+import {
+  CalendarWeekProvider,
+  DEFAULT_METRIC_FILTERS,
+  useCalendar,
+} from './calendar.context';
 import { NO_CAMPAIGN_FILTER } from './calendar/model';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   mutateBrands: vi.fn(),
+  undatedPosts: [
+    {
+      id: 'undated-1',
+      campaignId: null,
+      tags: [],
+      state: 'DRAFT',
+      creationMethod: 'WEB',
+      approvalStatus: 'pending',
+      mediaType: 'image',
+      intervalInDays: null,
+      unreadComments: 0,
+      lastViews: 0,
+      lastLikes: 0,
+      lastComments: 0,
+      commentCount: 0,
+      content: 'Draft content',
+      integration: null,
+    },
+  ],
   brands: [
     {
       id: 'brand-1',
@@ -44,8 +67,8 @@ vi.mock('swr', () => ({
     data: key.startsWith('/posts-')
       ? { posts: [], comments: [] }
       : key === 'undated-drafts'
-      ? [{ id: 'undated-1', campaignId: null, tags: [] }]
-      : [],
+        ? mocks.undatedPosts
+        : [],
     isLoading: false,
     error: undefined,
     mutate: vi.fn(),
@@ -72,8 +95,44 @@ const Consumer = () => {
       <button onClick={() => calendar.setCampaignFilter([NO_CAMPAIGN_FILTER])}>
         No campaign
       </button>
-      <button onClick={() => calendar.setActiveBrandId('brand-2')}>Second brand</button>
-      <button onClick={() => void calendar.setTimezone('Asia/Manila')}>Save zone</button>
+      <button onClick={() => calendar.setEngagementFilter('has_comments')}>
+        Has comments
+      </button>
+      <button onClick={() => calendar.setEngagementFilter('errors')}>
+        Errors
+      </button>
+      <button onClick={() => calendar.setEngagementFilter('top_performers')}>
+        Top performers
+      </button>
+      <button
+        onClick={() =>
+          calendar.setMetricFilter({
+            ...DEFAULT_METRIC_FILTERS,
+            views: { op: 'gte', value: 1 },
+          })
+        }
+      >
+        Views at least 1
+      </button>
+      <button onClick={() => calendar.setCreationMethodFilter(['API'])}>
+        API creation method
+      </button>
+      <button onClick={() => calendar.setApprovalFilter(['approved'])}>
+        Approved
+      </button>
+      <button onClick={() => calendar.setMediaTypeFilter('video')}>
+        Video media
+      </button>
+      <button onClick={() => calendar.setRecurringOnly(true)}>
+        Recurring only
+      </button>
+      <button onClick={() => calendar.setUnreadOnly(true)}>Unread only</button>
+      <button onClick={() => calendar.setActiveBrandId('brand-2')}>
+        Second brand
+      </button>
+      <button onClick={() => void calendar.setTimezone('Asia/Manila')}>
+        Save zone
+      </button>
     </div>
   );
 };
@@ -88,14 +147,16 @@ describe('CalendarWeekProvider brand timezone', () => {
       ok: true,
       json: async () => ({ ...mocks.brands[0], timezone: 'Asia/Manila' }),
     });
-    mocks.mutateBrands.mockImplementation(async (updater) => updater(mocks.brands));
+    mocks.mutateBrands.mockImplementation(async (updater) =>
+      updater(mocks.brands),
+    );
   });
 
   it('uses the default brand zone and falls back to the user zone for another brand', async () => {
     render(
       <CalendarWeekProvider integrations={[]}>
         <Consumer />
-      </CalendarWeekProvider>
+      </CalendarWeekProvider>,
     );
 
     expect(screen.getByTestId('timezone').textContent).toBe('Australia/Sydney');
@@ -110,7 +171,7 @@ describe('CalendarWeekProvider brand timezone', () => {
     render(
       <CalendarWeekProvider integrations={[]}>
         <Consumer />
-      </CalendarWeekProvider>
+      </CalendarWeekProvider>,
     );
 
     fireEvent.click(screen.getByText('Save zone'));
@@ -119,7 +180,7 @@ describe('CalendarWeekProvider brand timezone', () => {
       expect(mocks.fetch).toHaveBeenCalledWith('/brands/brand-1', {
         method: 'PUT',
         body: JSON.stringify({ timezone: 'Asia/Manila' }),
-      })
+      }),
     );
     expect(mocks.mutateBrands).toHaveBeenCalled();
   });
@@ -134,11 +195,89 @@ describe('CalendarWeekProvider undated draft campaign filters', () => {
     render(
       <CalendarWeekProvider integrations={[]}>
         <Consumer />
-      </CalendarWeekProvider>
+      </CalendarWeekProvider>,
     );
 
     expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
     fireEvent.click(screen.getByText('No campaign'));
     expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
+  });
+});
+
+const makeUndatedPost = (overrides: Record<string, unknown> = {}) => ({
+  id: 'undated-1',
+  campaignId: null,
+  tags: [],
+  state: 'DRAFT',
+  creationMethod: 'WEB',
+  approvalStatus: 'pending',
+  mediaType: 'image',
+  intervalInDays: null,
+  unreadComments: 0,
+  lastViews: 0,
+  lastLikes: 0,
+  lastComments: 0,
+  commentCount: 0,
+  content: 'Draft content',
+  integration: null,
+  ...overrides,
+});
+
+const undatedFilterCases = [
+  { label: 'Has comments', matchingPost: { commentCount: 1 } },
+  { label: 'Errors', matchingPost: { state: 'ERROR' } },
+  { label: 'Views at least 1', matchingPost: { lastViews: 1 } },
+  { label: 'API creation method', matchingPost: { creationMethod: 'API' } },
+  { label: 'Approved', matchingPost: { approvalStatus: 'approved' } },
+  { label: 'Video media', matchingPost: { mediaType: 'video' } },
+  { label: 'Recurring only', matchingPost: { intervalInDays: 7 } },
+  { label: 'Unread only', matchingPost: { unreadComments: 1 } },
+];
+
+describe('CalendarWeekProvider undated draft shared filters', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.undatedPosts = [makeUndatedPost()];
+  });
+
+  it.each(undatedFilterCases)(
+    '$label excludes nonmatching drafts and keeps matches',
+    ({ label, matchingPost }) => {
+      const view = render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>,
+      );
+
+      fireEvent.click(screen.getByText(label));
+      expect(screen.getByTestId('undated-posts').textContent).toBe('');
+      view.unmount();
+
+      mocks.undatedPosts = [makeUndatedPost(matchingPost)];
+      render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>,
+      );
+      fireEvent.click(screen.getByText(label));
+      expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
+    },
+  );
+
+  it('sorts undated drafts by engagement for Top performers', () => {
+    mocks.undatedPosts = [
+      makeUndatedPost({ id: 'lower', lastViews: 1 }),
+      makeUndatedPost({ id: 'higher', lastViews: 10 }),
+    ];
+    render(
+      <CalendarWeekProvider integrations={[]}>
+        <Consumer />
+      </CalendarWeekProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Top performers'));
+    expect(screen.getByTestId('undated-posts').textContent).toBe(
+      'higher,lower',
+    );
   });
 });

@@ -46,6 +46,7 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
     <button
       {...props}
       type={props.type || 'button'}
+      disabled={props.disabled || loading}
       ref={buttonRef}
       className={clsx(
         (props.disabled || loading) && 'opacity-50 pointer-events-none',

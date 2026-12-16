@@ -45,6 +45,11 @@ const CommentStatus = {
 type CommentStatus = (typeof CommentStatus)[keyof typeof CommentStatus];
 export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentStatus);
 
+// Stable machine-readable code for "this channel can't reply to comments".
+// The approval cards in the agent UI map it to a translated message instead of
+// surfacing the server's English text (KAN-925).
+export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
+
 export interface InboxFilterOptions {
   status?: string;
   assigneeId?: string;
@@ -105,6 +110,41 @@ export class SocialCommentsService {
       }
       throw e;
     }
+  }
+
+  private _tryParseJson(value: string | null | undefined): any {
+    if (!value) return undefined;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Discord is addressed by guild (`internalId`) everywhere else, but its
+  // comment endpoints need a channel id. Prefer the channel the comment itself
+  // lives in (thread comments carry `channel_id`), then the post's target
+  // channel, and only then fall back to the integration id. Every other
+  // provider keeps using `integration.internalId`.
+  private _commentTargetId(
+    post: Post & { integration: Integration },
+    comment?: { raw?: string | null },
+  ): string {
+    if (post.integration.providerIdentifier !== 'discord') {
+      return post.integration.internalId;
+    }
+
+    const rawChannelId = this._tryParseJson(comment?.raw)?.channel_id;
+    if (typeof rawChannelId === 'string' && rawChannelId) {
+      return rawChannelId;
+    }
+
+    const settingsChannel = this._tryParseJson(post.settings)?.channel;
+    if (typeof settingsChannel === 'string' && settingsChannel) {
+      return settingsChannel;
+    }
+
+    return post.integration.internalId;
   }
 
   // Optional idempotency for the two outward-dispatching reply routes. A client
@@ -185,7 +225,10 @@ export class SocialCommentsService {
       );
     }
 
-    if (query.assigneeId && !isCuid(query.assigneeId)) {
+    // assigneeId is a User.id, and users use Prisma `@default(uuid())` — not a
+    // cuid. Validate it as a UUID so the inbox filter accepts real teammates
+    // while malformed identifiers still get a 400.
+    if (query.assigneeId && !isUUID(query.assigneeId)) {
       throw new BadRequestException('Invalid assigneeId');
     }
 
@@ -279,12 +322,21 @@ export class SocialCommentsService {
     );
   }
 
+  // `forceRefresh` is set by the one-shot retry after a provider rejects a
+  // token whose stored expiry is absent or still in the future: the expiry-only
+  // check would otherwise return the same revoked token and the retry would
+  // fail identically. Forcing the refresh makes the retry use a new access
+  // token, or surface the reconnect requirement when refresh fails.
   private async refreshTokenIfExpired(
     integration: { token: string; tokenExpiration?: Date | null; organizationId: string } & Integration,
-    provider: SocialProvider
+    provider: SocialProvider,
+    forceRefresh = false
   ): Promise<{ token: string; integration: typeof integration }> {
     let token = integration.token;
-    if (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs())) {
+    if (
+      forceRefresh ||
+      (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs()))
+    ) {
       const refreshed = await this._refreshIntegrationService.refresh(integration);
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
@@ -305,7 +357,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0 };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -319,7 +371,48 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
+  }
+
+  // Capability check shared by the agent tool (before it drafts) and the two
+  // dispatch paths (before they call the provider). A channel can expose a
+  // replyToComment method yet still advertise `commentsCapabilities.reply: false`
+  // (e.g. Dev.to, whose Forem API has no public write route) — both signals must
+  // agree before a reply is possible.
+  async getCommentReplyCapability(
+    orgId: string,
+    postId: string
+  ): Promise<{ canReply: boolean; channelName: string }> {
+    const post = await this._postsService.getPostById(postId, orgId);
+    if (!post) throw new BadRequestException('Post not found');
+
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      post.integration.providerIdentifier,
+      post.integration.providerVersion ?? undefined
+    );
+
+    return {
+      canReply: this._canReplyWithProvider(provider),
+      channelName: this._integrationManager.getSocialProviderName(
+        post.integration.providerIdentifier,
+        { provider, fallback: post.integration.name ?? undefined }
+      ),
+    };
+  }
+
+  private _canReplyWithProvider(provider?: SocialProvider): boolean {
+    return (
+      !!provider?.replyToComment &&
+      provider.commentsCapabilities?.reply !== false
+    );
+  }
+
+  private _assertReplySupported(provider?: SocialProvider): void {
+    if (this._canReplyWithProvider(provider)) return;
+    throw new BadRequestException({
+      message: 'Replying to comments is not supported for this channel',
+      code: COMMENT_REPLY_UNSUPPORTED_CODE,
+    });
   }
 
   async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
@@ -337,11 +430,9 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -351,7 +442,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -413,8 +504,11 @@ export class SocialCommentsService {
     if (!provider?.likeComment) {
       throw new BadRequestException('Comments not supported for this channel');
     }
+    if (provider.commentsCapabilities?.like === false) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
+    }
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -424,7 +518,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.likeComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -532,15 +626,72 @@ export class SocialCommentsService {
     return this._socialCommentsRepository.assignComment(commentId, orgId, assigneeId);
   }
 
-  async syncComments(orgId: string, post: Post & { integration: Integration }) {
-    if (!post.releaseId || post.releaseId === 'missing') return;
+  // A synced comment authored by the connected account itself must never show
+  // up as unread incoming work. Match the provider's platform author id against
+  // the integration's platform id; LinkedIn reports the author as an actor URN
+  // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
+  // bare id. When a provider can only expose the author's handle (Threads), the
+  // channel profile is the fallback. Providers whose own author id genuinely
+  // differs from internalId (Discord stores the guild id) assert ownership on
+  // the DTO instead — see `SocialCommentDTO.isOwn`.
+  private _isOwnComment(
+    comment: SocialCommentDTO,
+    integration: Integration,
+  ): boolean {
+    const authorId = (comment.author?.id || '').trim();
+    const internalId = (integration.internalId || '').trim();
+
+    if (authorId && internalId) {
+      if (authorId === internalId) return true;
+
+      // Reddit fullnames carry a `t2_` prefix; the integration stores the bare
+      // base-36 account id returned by `/api/v1/me`.
+      if (
+        integration.providerIdentifier === 'reddit' &&
+        authorId === `t2_${internalId}`
+      ) {
+        return true;
+      }
+
+      if (integration.providerIdentifier.startsWith('linkedin')) {
+        const actor = integration.providerIdentifier === 'linkedin-page'
+          ? `urn:li:organization:${internalId}`
+          : `urn:li:person:${internalId}`;
+        if (authorId.toLowerCase() === actor.toLowerCase()) return true;
+      }
+
+      // TikTok's authenticate strips dashes from the open_id it stores.
+      if (integration.providerIdentifier === 'tiktok') {
+        if (authorId.replace(/-/g, '') === internalId.replace(/-/g, '')) return true;
+      }
+    }
+
+    const normalizeHandle = (value?: string) =>
+      (value || '').trim().replace(/^@/, '').toLowerCase();
+    // Only Threads replies expose a handle but no usable author id. WordPress
+    // and Slack also put free text in `username`, so a guest commenter who
+    // types the channel's name must never be marked own (and `isOwn` is
+    // one-way, so a wrong match could not be corrected by a later sync).
+    if (integration.providerIdentifier !== 'threads') return false;
+    const profile = normalizeHandle(integration.profile || undefined);
+    const username = normalizeHandle(comment.author?.username);
+    return !!profile && profile === username;
+  }
+
+  async syncComments(orgId: string, post: Post & { integration: Integration }): Promise<string[]> {
+    if (!post.releaseId || post.releaseId === 'missing') return [];
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return;
+    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return [];
 
+    const knownCommentIds = new Set(
+      (await this._socialCommentsRepository.getKnownCommentIds(post.id, orgId))
+        .map((comment) => comment.platformCommentId)
+    );
+    const newCommentIds: string[] = [];
     let token = post.integration.token;
     if (
       post.integration.tokenExpiration &&
@@ -550,14 +701,14 @@ export class SocialCommentsService {
         const refreshed = await this._refreshIntegrationService.refresh(post.integration);
         if (!refreshed || !refreshed.accessToken) {
           await this._integrationService.disconnectChannel(orgId, post.integration);
-          return;
+          return newCommentIds;
         }
         token = refreshed.accessToken;
         if (provider.refreshWait) {
           await timer(10000);
         }
       } catch {
-        return;
+        return newCommentIds;
       }
     }
 
@@ -580,7 +731,7 @@ export class SocialCommentsService {
       attempts++;
       try {
         const result = await provider.fetchComments(
-          post.integration.internalId,
+          this._commentTargetId(post),
           token,
           post.releaseId,
           cursor,
@@ -589,13 +740,19 @@ export class SocialCommentsService {
         );
 
         const comments = result.comments ?? [];
+        cursor = result.nextCursor;
 
         if (!comments.length) {
-          hasMore = false;
+          // An empty page is only authoritative when the provider has no next
+          // page; otherwise keep paging instead of ending the listing early
+          // (which would let reconciliation soft-delete unfetched comments).
+          if (!cursor) hasMore = false;
           continue;
         }
 
         for (const comment of comments) {
+          const isOwn =
+            comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
@@ -611,24 +768,32 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
+            isOwn: isOwn || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
-          try {
-            await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-              postId: post.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId: post.integrationId,
-            });
-          } catch {
-            // best-effort webhook dispatch
+          // Our own replies are not incoming work: they must not fire the
+          // comment.new webhook (classification already excludes isOwn rows).
+          if (isOwn) continue;
+
+          if (!knownCommentIds.has(comment.platformCommentId)) {
+            newCommentIds.push(comment.platformCommentId);
+            knownCommentIds.add(comment.platformCommentId);
+            try {
+              await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
+                postId: post.id,
+                commentId: comment.platformCommentId,
+                content: comment.content,
+                authorName: comment.author.name,
+                integrationId: post.integrationId,
+              });
+            } catch {
+              // best-effort webhook dispatch
+            }
           }
         }
 
-        cursor = result.nextCursor;
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
@@ -665,6 +830,7 @@ export class SocialCommentsService {
 
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);
     await this._postsService.updateCommentCount(post.id, count, orgId);
+    return newCommentIds;
   }
 
   private readonly _classificationSchema = z.object({
@@ -874,6 +1040,8 @@ Return valid JSON matching the requested schema.`,
       aiSuggestionsEnabled,
       comments: inbox.comments.map((comment) => ({
         ...comment,
+        canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -918,14 +1086,6 @@ Return valid JSON matching the requested schema.`,
     );
   }
 
-  getPostsWithRecentComments(orgId: string, since: Date, take = 50) {
-    return this._socialCommentsRepository.getPostsWithRecentComments(
-      orgId,
-      since,
-      take,
-    );
-  }
-
   findCommentsToPrune(orgId: string, cutoff: Date, take = 1000) {
     return this._socialCommentsRepository.findCommentsToPrune(orgId, cutoff, take);
   }
@@ -934,12 +1094,8 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.softDeleteCommentsByIds(ids, orgId);
   }
 
-  getPostsForCommentDigest(orgId: string, cutoff: Date, take = 10) {
-    return this._socialCommentsRepository.getPostsForCommentDigest(
-      orgId,
-      cutoff,
-      take,
-    );
+  getPostsForCommentDigest(orgId: string, cutoff: Date) {
+    return this._socialCommentsRepository.getPostsForCommentDigest(orgId, cutoff);
   }
 
   // Count of synced comments across all posts in a campaign — backs the campaign
@@ -1004,6 +1160,30 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
   }
 
+  private canLikeComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.like !== false;
+  }
+
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
+  }
+
   private async _assertBrandInOrg(orgId: string, brandId: string) {
     const brand = await this._brands.getBrand(orgId, brandId);
     if (!brand) throw new BadRequestException('Brand not found');
@@ -1024,11 +1204,9 @@ Return valid JSON matching the requested schema.`,
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -1038,7 +1216,7 @@ Return valid JSON matching the requested schema.`,
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post),
         token,
         post.releaseId,
         post.releaseId,

@@ -3,7 +3,7 @@ import { SubscriptionPanel } from './subscription.panel';
 
 const {
   mockFetch, mockDecisionOpen, mockOpenFeedback, mockToast, mockSearchGet,
-  mockReplace, mockRefresh, mockState,
+  mockReplace, mockRefresh, mockState, mockTranslations,
 } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockDecisionOpen: vi.fn(),
@@ -12,12 +12,13 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null },
+  mockState: { cancelAt: null as Date | null, provider: 'stripe' as string, addons: false, isLifetime: false },
+  mockTranslations: {} as Record<string, string>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (key: string, fallback: string) => mockTranslations[key] ?? fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
@@ -35,7 +36,8 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
   useSubscription: () => ({
     data: {
       id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
-      totalChannels: 10, isLifetime: false, cancelAt: mockState.cancelAt,
+      totalChannels: 10, isLifetime: mockState.isLifetime, cancelAt: mockState.cancelAt,
+      provider: mockState.provider,
     },
     isLoading: false,
   }),
@@ -48,7 +50,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
     data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, planChange: false, addons: false,
+      periodEndCancel: true, planChange: false, addons: mockState.addons,
     } } },
   }),
 }));
@@ -61,9 +63,31 @@ const response = (cancelAt?: string) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mockState.cancelAt = null;
+  mockState.provider = 'stripe';
+  mockState.addons = false;
+  mockState.isLifetime = false;
+  for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+});
+
+describe('SubscriptionPanel add-ons', () => {
+  it('offers add-ons for an existing Stripe subscription', () => {
+    mockState.addons = true;
+    render(<SubscriptionPanel />);
+
+    expect(screen.getAllByRole('button', { name: 'Buy / Update' }).length).toBeGreaterThan(0);
+  });
+
+  it('hides add-ons for a manual grant', () => {
+    mockState.addons = true;
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Buy / Update' })).toBeNull();
+    expect(screen.queryByText('Add-ons')).toBeNull();
+  });
 });
 
 describe('SubscriptionPanel cancellation actions', () => {
@@ -102,6 +126,70 @@ describe('SubscriptionPanel cancellation actions', () => {
     await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/billing/resume', { method: 'POST' }));
     expect(mockDecisionOpen).not.toHaveBeenCalled();
     expect(mockOpenFeedback).not.toHaveBeenCalled();
+  });
+
+  it('hides cancel for a manual (admin-granted) subscription and explains who manages it', () => {
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('hides cancel and resume for a lifetime subscription', () => {
+    mockState.isLifetime = true;
+    mockState.cancelAt = new Date('2031-01-01');
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume subscription' })).toBeNull();
+  });
+
+  it('shows translated copy, not the English server message, when a mutation fails', async () => {
+    mockState.cancelAt = new Date('2031-01-01');
+    mockTranslations.cancel_failed = "Échec de la mise à jour de l'annulation";
+    const serverMessage = 'stripe does not support setCancelAtPeriodEnd';
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({ statusCode: 400, message: serverMessage }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume subscription' }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith("Échec de la mise à jour de l'annulation", 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(serverMessage, expect.anything());
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(serverMessage));
+    warn.mockRestore();
+  });
+
+  it('maps a stable server error code to translated copy', async () => {
+    mockState.cancelAt = new Date('2031-01-01');
+    mockTranslations.billing_error_unsupported =
+      "Cette action n'est pas disponible avec votre prestataire de paiement";
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: vi.fn().mockResolvedValue({
+        statusCode: 400,
+        code: 'PAYMENTS_UNSUPPORTED',
+        message: 'stripe does not support setCancelAtPeriodEnd',
+      }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume subscription' }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        "Cette action n'est pas disponible avec votre prestataire de paiement",
+        'warning'
+      )
+    );
+    warn.mockRestore();
   });
 
   it('opens feedback-only mode from the email link and never cancels again', async () => {

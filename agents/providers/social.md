@@ -68,7 +68,11 @@ export type PostResponse = {
 };
 ```
 
+A provider that publishes one logical post to several destinations (Reddit subreddits, Lemmy communities, Farcaster channels) may join both `postId` and `releaseURL` with commas, as Reddit/Lemmy/Warpcast do. Consumers must split `releaseURL` with `splitReleaseUrls()` from `@postmill-ai/helpers/utils/release.urls` rather than opening the whole string as one link; `splitReleaseIds()` in the kernel covers the matching `releaseId`/`postId` case.
+
 `postDetails` is an array: index 0 is the main post; extra entries appear only for threaded/commented posts. Media paths may be relative (`uploads/x.png`) or absolute URLs — download them with `safeFetch(m.path)` (never bare `fetch`).
+
+**Classify media by filename, not by the whole URL string.** Use `hasExtension(m.path, 'mp4')` from `@postmill-ai/helpers/utils/has.extension`; it ignores the query string, so a cached CDN URL like `https://host/clip.mp4?x=1` is a video. Never `endsWith('.mp4')`/`indexOf('mp4')` on the path, and strip the query string before MIME lookups (`stripUrlQuery(m.path)`), otherwise `mime-types` returns `false` for the same URL. Post-media validation (`ValidUrlExtension`) cuts the path at the first `?` the same way, and neither cuts at `#` (validation rejects `clip.mp4#t=2`), so a post that passes validation is classified the same at publish time.
 
 ## 3. Package layout and module export
 
@@ -120,6 +124,7 @@ Add an entry keyed by `identifier` to `PROVIDER_CAPABILITIES` in `kernel/src/dom
 |---|---|---|
 | `analytics` | `boolean` | Provider feeds the analytics surface (channel `analytics()` and/or post-level `postAnalytics()` — the flag cannot distinguish; see the `reddit` entry's comment). |
 | `comments` | `boolean` | Channel supports the comments surface (implies `ISocialMediaComments` implementation). |
+| `threadChildrenAreComments?` | `boolean` | Set when a scheduled child's stored id can't be polled as a post by comment sync or `postAnalytics`; its IDs are then excluded from both polling jobs. Leave unset for children that stay pollable (for example X and Threads, and Facebook — `GET /{comment-id}/comments` returns replies to the scheduled comment). |
 | `firstComment` | `boolean` | Composer offers "first comment" (`PostDetails.firstComment`). |
 | `poll` | `boolean` | Supports `PostDetails.poll`. |
 | `video` | `boolean` | Accepts `MediaContent.type === 'video'`. |
@@ -190,19 +195,41 @@ Implement `ISocialMediaComments` (`social-provider.ts:147`) on the same adapter 
 - `fetchComments(id, accessToken, postId, cursor, integration, clientInformation?)` → `{ comments: SocialCommentDTO[], nextCursor? }`.
 - `replyToComment(id, accessToken, postId, parentCommentId, message, integration, clientInformation?)` → `SocialCommentDTO`.
 - `likeComment(id, accessToken, postId, commentId, like, integration, clientInformation?)` → `{ liked, likeCount? }`.
+  Report `liked: false` only after the platform confirms the like is removed, or reports that the account has no like. Never infer it from a truncated search.
 
-The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES`.
+`parentPlatformCommentId` identifies the platform comment a reply answers. **Leave it unset for a direct reply to the post** — the post has no comment row, so setting the post id there hides the reply from the thread view. Set it only when the parent is another comment returned by `fetchComments` (a reply to a reply). The thread view also tolerates legacy rows whose parent equals the post's release id and renders them at top level.
+
+The bridge exposes these on the kernel capability only when present (presence-probing consumers do `!!provider.fetchComments`). Also set `comments: true` in `PROVIDER_CAPABILITIES` — the matrix flag advertises the comments inbox and is only valid when `commentsCapabilities.read` is `true`; a provider that posts replies but cannot read comments keeps `comments: false`.
+
+**Instagram comment likes are disabled.** Instagram's Comment object has no `likes` edge (Facebook Page comments do), so `commentsCapabilities.like` is `false` and no `likeComment` method is exposed. Re-enable only if Meta documents a supported comment-like endpoint.
+
+**Dev.to likes and replies are disabled.** Forem's `POST /api/reactions` and `/api/reactions/toggle` are admin-only (`ReactionPolicy#api?`), and its comment payloads expose only the alphanumeric `id_code`, not the numeric comment id those endpoints require. There is also no public API route for creating comments (`POST /api/comments` returns 404; the internal `/comments` route needs a browser session), so `DevToProvider.commentsCapabilities` keeps both `like` and `reply` at `false` and the UI does not offer actions that can never succeed. Re-enable either only when Forem exposes a supported write endpoint.
 
 `fetchComments` must return an empty list only for a successful, authoritative response with no comments. Authentication, network, parsing, malformed-response, and HTTP-200 error-payload failures must throw. Returning an empty list on failure makes the sync service treat the failure as proof that every stored comment was deleted; it will not soft-delete anything when the method throws. Providers with `commentsCapabilities.read === false` are skipped entirely. Comment sync never changes channel credential state: publishing and the token-refresh lifecycle own `refreshNeeded`, and already-flagged channels are excluded from comment collection.
 
+Every `SocialCommentDTO.author.id` must be the platform's stable author identity, not a comment/post id or a display name — sync compares it with `Integration.internalId` to mark the connected account's own comments as `isOwn`. LinkedIn actor URNs (`urn:li:person:<id>` / `urn:li:organization:<id>`), Reddit's `t2_` fullname prefix and TikTok's dashes are normalized before the comparison. Only Threads falls back to matching the profile handle, because its replies expose no author id; WordPress author ids are `<domain>_<user id>`, so guest comments never count as own. When the provider's own author id genuinely differs from `internalId` (Discord stores the guild id there while its messages carry the bot user id), the adapter must set `SocialCommentDTO.isOwn` after proving the author is the connected account (`author.bot` and the `/users/@me` id); sync treats it as authoritative and still stores `true` without ever clearing it. Own comments never fire the `comment.new` webhook. `isOwn` is one-way: an upsert marks a row own but never clears it.
+
+Pagination follows `nextCursor`: sync keeps fetching while a cursor is returned, so an empty page is authoritative only when it returns no cursor. An empty page with a cursor continues the listing rather than reconciling deletions.
+
 ## 8. Outbound HTTP and error semantics
 
-- **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts:189`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and 429/5xx retry (max 2 retries, 5s backoff). **Never bare `fetch()`.**
+- **All** platform HTTP goes through `this.fetch(url, options, identifier?)` (inherited from `SocialAbstract`, `social-base.ts`). It enforces the SSRF dispatcher, per-channel VPN egress, a 30s default timeout (`OUTBOUND_HTTP_TIMEOUT_MS`), and up to three retries with a 5s backoff on 429/5xx and platform throttling. **Never bare `fetch()`.**
+- **Meta Graph throttling is detected by body, not status.** Graph reports it as an HTTP 400 with a numeric `error.code`; `this.fetch()` treats codes `4`, `17`, `32`, `613`, `80001` (Pages BUC) and `80002` (Instagram BUC), subcodes `1996`/`2446079`, and any case-insensitive `rate limit`/`rate_limit` text as throttling, retrying exactly like a 429.
+- **Persistent throttling is retriable for Inngest.** After the in-transport retries, `this.fetch()` throws `SocialRateLimitError` (a retriable `Error` carrying `status`) instead of `BadBodyError`, so the job is retried with Inngest's backoff rather than failed permanently. Remote deletion maps it to its `rate_limited` code.
+- **Nothing after the first successful write in a `post()`/`comment()` call may throw a retriable error.** Once the platform has accepted a post/comment, a retry would publish it again. These count as retriable:
+  - a plain `Error` (a timeout or network failure);
+  - `SocialRateLimitError` (a persistent 429 or Graph throttle);
+  - `RefreshTokenError` — the publish pipeline refreshes the token and re-runs `post()`.
+
+  Handle everything that follows the write in one of two ways:
+  - **Permalink/metadata reads are best-effort.** Catch the error, log a generic warning (never the raw transport error, whose message can carry the request URL and its token), and return the id you already have with a fallback URL (usually `''`). A timed-out read must not mark a live post as failed.
+  - **Everything that cannot be skipped runs through `this.fetchAfterWrite(...)`.** That is a media upload or publish-status poll for an already-created post, and every write after the first inside one `post()` call (multi-story posts, multi-subreddit posts, multi-community Lemmy posts, multi-channel Warpcast casts, Telegram media groups, chunked broadcasts, Listmonk's campaign start after creation). It also covers calls that bypass `this.fetch` (`safeFetch`, SDK clients). The first iteration stays bare, so a throttle before anything is live remains retriable. The helper converts any failure into the non-retriable `BadBodyError`, so Inngest cannot re-run the step and publish a duplicate.
+- **A 2xx does not always mean success.** Some platforms return HTTP 200 with an error payload (Reddit `json.errors`, Discourse holding a post for moderator approval without a `topic_id`). Map it to an explicit outcome instead of letting a `TypeError` escape: a rate-limit rejection stays `SocialRateLimitError` while nothing is live, and every other rejection is `BadBodyError` with the platform's message.
 - Downloading user/stored media URLs uses `safeFetch` from `@postmill-ai/provider-kernel` (port-bound to the real SSRF-safe implementation): `await safeFetch(m.path).then((r) => r.blob())`.
 - Override `handleErrors(body: string, status: number)` to map platform error payloads; return `undefined` to fall through to defaults:
-  - `{ type: 'refresh-token', value }` → throws `RefreshTokenError` → the publish pipeline refreshes the token and retries (401 with no handler also becomes `RefreshTokenError`).
+  - `{ type: 'refresh-token', value }` → throws `RefreshTokenError` → the publish pipeline refreshes the token and re-runs the post (401 with no handler also becomes `RefreshTokenError`). The error is non-retriable, so Inngest never wastes retries on the dead token; if the refresh fails, the channel is flagged for reconnect and the post fails instead of retrying.
   - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`).
-  - `{ type: 'retry', value }` → 5s sleep then retry (≤2).
+  - `{ type: 'retry', value }` → 5s sleep then retry (up to three retries); if it still fails, the response is raised as `BadBodyError` unless it was detected as throttling (then `SocialRateLimitError`).
 - Throw `RefreshTokenError`/`BadBodyError` via the deprecated kernel aliases `RefreshToken`/`BadBody` (Proxy constructors in `social-base.ts`) only in legacy-style code; new code should let `handleErrors` + `this.fetch()` raise them.
 - `runInConcurrent(fn)` wraps a call with the same `handleErrors` mapping for code paths that bypass `this.fetch()`.
 
@@ -253,7 +280,7 @@ Per `agents/providers/overview.md`, the full add-a-provider sequence is: create 
 1. [ ] Create `libraries/providers/<id>` workspace package (`@postmill-ai/provider-<id>`, depends only on `@postmill-ai/provider-kernel`) with `src/index.ts`, `src/v1/{index.ts,metadata.ts,social.adapter.ts}`.
 2. [ ] Implement the adapter: `extends SocialAbstract implements SocialProvider` (or a family base for Mastodon/Instagram/LinkedIn APIs) with all required members; `makeOauthState()` for OAuth state; `this.fetch()`/`safeFetch` only for HTTP; `handleErrors` override for platform error mapping.
 3. [ ] Export `<id>SocialModule` via `ProviderModule` + `SocialProviderKernelAdapter`, and default-export `[<id>SocialModule]` from `src/index.ts`.
-4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`.
+4. [ ] Add the `PROVIDER_CAPABILITIES['<id>']` entry in `kernel/src/domains/social-capabilities.ts`; if `comment` is implemented, also add the identifier to `SCHEDULED_COMMENT_PROVIDERS`. Set `threadChildrenAreComments` when a scheduled child's stored id can't be polled as a post.
 5. [ ] If the provider has per-post settings: add the DTO in `kernel/src/domains/social-dtos/<id>.dto.ts`, the re-export shim in `nestjs-libraries/src/dtos/posts/providers-settings/<id>.dto.ts`, set `dto` on the adapter, and register in **both** the `AllProvidersSettings` union and `allProviders()` array; otherwise use `None` + `setEmpty` entries.
 6. [ ] Optionally add the `CHANNEL_ENV_MAPPINGS` row in `channel-env-credentials.ts` for env-based click-connect.
 7. [ ] Optionally implement `ISocialMediaComments` + `commentsCapabilities` for the comments surface.

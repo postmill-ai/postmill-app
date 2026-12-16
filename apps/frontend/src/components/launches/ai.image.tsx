@@ -67,7 +67,19 @@ ${style}
         }),
       });
       if (!res.ok) {
-        toaster.show(t('failed_to_generate_image', 'Failed to generate image'), 'warning');
+        // 402 is the hosted-storage gate: the request is refused before the
+        // provider is billed (or, at the byte-level check, before anything is
+        // saved), so retrying the same prompt cannot help. Say why instead of
+        // offering the generic "failed" message.
+        toaster.show(
+          res.status === 402
+            ? t(
+                'image_generation_storage_full',
+                'Your storage is full, so the generated image cannot be saved. Free up space or add storage in Billing.'
+              )
+            : t('failed_to_generate_image', 'Failed to generate image'),
+          'warning'
+        );
         return;
       }
       const image = await res.json();

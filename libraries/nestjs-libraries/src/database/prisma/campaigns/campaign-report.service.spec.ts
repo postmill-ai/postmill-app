@@ -28,6 +28,7 @@ function makeService(options: {
   datedClickTotal?: number;
   startDate?: Date;
   endDate?: Date;
+  posts?: any[];
 } = {}) {
   const row = {
     ...campaignRow,
@@ -54,9 +55,10 @@ function makeService(options: {
   const resolver = { resolveBatch: vi.fn().mockResolvedValue(new Map()) };
   const postsService = {
     getCampaignPosts: vi.fn().mockResolvedValue(
-      options.integrationId
-        ? [{ integrationId: options.integrationId, integration: { name: 'X' } }]
-        : [],
+      options.posts ??
+        (options.integrationId
+          ? [{ integrationId: options.integrationId, integration: { name: 'X' } }]
+          : []),
     ),
   };
   const comments = { countCampaignComments: vi.fn().mockResolvedValue(1) };
@@ -78,6 +80,22 @@ function makeService(options: {
     analyticsService as any
   );
   return { service, campaigns, postsService, analyticsService };
+}
+
+function channelPost(
+  id: string,
+  integration: { id: string; name: string },
+  metrics: { views?: number; likes?: number; comments?: number } = {}
+) {
+  return {
+    id,
+    title: id,
+    state: 'PUBLISHED',
+    lastViews: metrics.views ?? 0,
+    lastLikes: metrics.likes ?? 0,
+    lastComments: metrics.comments ?? 0,
+    integration,
+  };
 }
 
 const analytics = {
@@ -247,6 +265,57 @@ describe('CampaignReportService analytics-backed goals', () => {
     expect(campaigns.getCampaignClickTotal).toHaveBeenCalledTimes(1);
     expect(campaigns.getCampaignClickTotal).toHaveBeenCalledWith('c1', 'org1');
     expect(campaigns.getPublishedPostCount).not.toHaveBeenCalled();
+  });
+});
+
+describe('CampaignReportService channel breakdown', () => {
+  it('treats reserved integration names as data without touching Object.prototype', async () => {
+    const reservedNames = ['__proto__', 'constructor', 'toString'];
+    const { service } = makeService({
+      posts: reservedNames.map((name, index) =>
+        channelPost(`p${index}`, { id: `i${index}`, name }, { views: index + 1 })
+      ),
+    });
+
+    const report: any = await service.buildReport('c1', 'org1');
+
+    for (const key of ['views', 'likes', 'comments', 'posts']) {
+      expect(Object.prototype.hasOwnProperty(key)).toBe(false);
+      expect(({} as any)[key]).toBeUndefined();
+    }
+    expect(report.channelBreakdown).toHaveLength(reservedNames.length);
+    expect(report.channelBreakdown.map((c: any) => c.name)).toEqual(reservedNames);
+    expect(report.channelBreakdown.map((c: any) => c.views)).toEqual([1, 2, 3]);
+  });
+
+  it('keeps integrations with the same display name in separate buckets', async () => {
+    const { service } = makeService({
+      posts: [
+        channelPost('p1', { id: 'i1', name: 'Marketing' }, { views: 10, likes: 2, comments: 1 }),
+        channelPost('p2', { id: 'i2', name: 'Marketing' }, { views: 5, likes: 1, comments: 0 }),
+        channelPost('p3', { id: 'i1', name: 'Marketing' }, { views: 3, likes: 1, comments: 1 }),
+      ],
+    });
+
+    const report: any = await service.buildReport('c1', 'org1');
+
+    expect(report.channelBreakdown).toEqual([
+      { integrationId: 'i1', name: 'Marketing', views: 13, likes: 3, comments: 2, posts: 2 },
+      { integrationId: 'i2', name: 'Marketing', views: 5, likes: 1, comments: 0, posts: 1 },
+    ]);
+  });
+
+  it('strips the internal integration identity from public reports', async () => {
+    const { service } = makeService({
+      posts: [channelPost('p1', { id: 'i1', name: 'Marketing' }, { views: 10 })],
+    });
+
+    const report: any = await service.toPublicJson('tok');
+
+    expect(report.channelBreakdown).toEqual([
+      { name: 'Marketing', views: 10, likes: 0, comments: 0, posts: 1 },
+    ]);
+    expect(JSON.stringify(report)).not.toContain('integrationId');
   });
 });
 

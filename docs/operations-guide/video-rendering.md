@@ -35,10 +35,12 @@ local compute; without bounds a backlog can starve the host.
 
 ## Setup (production / self-host)
 
-1. Build the worker image on the Podman host:
+1. Build the worker image on the Podman host, as the user that runs the backend:
    ```bash
    podman build -f docker/Containerfile.render -t localhost/postmill-render:latest .
    ```
+   Rootless Podman keeps a separate image store per user, so an image built as root (or as
+   any other user) is not visible to the backend.
 2. Enable it:
    ```bash
    VIDEO_RENDER_PODMAN_ENABLED=true
@@ -75,7 +77,7 @@ local compute; without bounds a backlog can starve the host.
 |---|---|---|
 | `VIDEO_RENDER_CONCURRENCY` | `3` | Max simultaneous renders (Inngest limit + host semaphore) |
 | `VIDEO_RENDER_PODMAN_ENABLED` | `false` | Run renders in Podman (else in-process) |
-| `VIDEO_RENDER_IMAGE` | `localhost/postmill-render:latest` | Worker image |
+| `VIDEO_RENDER_IMAGE` | `localhost/postmill-render:latest` | Worker image. It must already be in the backend user's local Podman store; Postmill never pulls it (`podman run --pull=never`), so a missing image fails as "not available". Earlier releases used Podman's default pull policy and could pull a registry image on first run. |
 | `VIDEO_RENDER_POD` | `postmill-render` | Shared pod (aggregate cgroup) |
 | `VIDEO_RENDER_CPUS` | `4` | Total CPU across all render containers |
 | `VIDEO_RENDER_MEMORY` | `8g` | Total RAM across all render containers |

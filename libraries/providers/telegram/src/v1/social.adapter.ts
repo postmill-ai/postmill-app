@@ -17,10 +17,20 @@ import TelegramBot from 'node-telegram-bot-api';
 import { Integration } from '@prisma/client';
 import striptags from 'striptags';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
-import { ClientInformation, runSocialDelete, SocialNotFoundError } from '@postmill-ai/provider-kernel';
+import { ClientInformation, runSocialDelete, splitReleaseIds, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Telegram answers 409 "Conflict: can't use getUpdates method while webhook is
+// active" when a webhook is registered on the bot. Shared with the backend
+// route so the connect dialog can surface the conflict instead of swallowing
+// it as an empty poll response.
+export function isTelegramWebhookConflict(error: unknown): boolean {
+  const message = String((error as Error)?.message || '').toLowerCase();
+  return message.includes('webhook') && message.includes('getupdates');
+}
+
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -129,6 +139,64 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return (orgId && getOrgCredential(orgId, this.identifier, 'clientId')) || '';
   }
 
+  // Telegram permits either a webhook or getUpdates for a bot, never both.
+  // Comms used to accept an org's own channel bot token and registered its
+  // webhook there, leaving channel connect (getBotId) and comment sync with a
+  // 409 "webhook is active" forever. Comms now rejects those tokens, but a bot
+  // that still carries that legacy webhook self-heals on the next poll: detach
+  // it once and retry. Only the webhook THIS org's comms config registered is
+  // ours to remove — a bot shared with another org/deployment, or one whose
+  // webhook belongs to the org's own app, keeps its webhook and the conflict is
+  // surfaced instead of silently breaking the other side.
+  private _isWebhookConflict(error: unknown): boolean {
+    return isTelegramWebhookConflict(error);
+  }
+
+  private async _hasOwnCommsWebhook(
+    bot: TelegramBot,
+    commsWebhookToken?: string
+  ): Promise<boolean> {
+    if (!commsWebhookToken) return false;
+    try {
+      const info = await bot.getWebHookInfo();
+      if (typeof info?.url !== 'string') return false;
+      const path = new URL(info.url).pathname.replace(/\/+$/, '');
+      return path.endsWith(`/webhooks/comms/telegram/${commsWebhookToken}`);
+    } catch {
+      return false;
+    }
+  }
+
+  private async _getUpdates(
+    bot: TelegramBot,
+    token: string,
+    params: Parameters<TelegramBot['getUpdates']>[0],
+    commsWebhookToken?: string
+  ) {
+    try {
+      return await bot.getUpdates(params);
+    } catch (error) {
+      if (
+        !this._isWebhookConflict(error) ||
+        !token ||
+        typeof bot.deleteWebHook !== 'function' ||
+        !(await this._hasOwnCommsWebhook(bot, commsWebhookToken))
+      ) {
+        throw error;
+      }
+      this.logger.warn(
+        "Telegram bot has this org's comms webhook set; detaching it so getUpdates can resume"
+      );
+      try {
+        await bot.deleteWebHook();
+      } catch {
+        // Keeping the original conflict is more useful than the cleanup error.
+        throw error;
+      }
+      return bot.getUpdates(params);
+    }
+  }
+
   // Bot identity (getMe) for the connect dialog — the frontend renders the
   // returned username so the user knows which bot to add to their channel.
   async getBotMe(
@@ -138,14 +206,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { username: me.username, first_name: me.first_name };
   }
 
-  async getBotId(query: { id?: number; word: string }, integration?: Integration) {
+  async getBotId(
+    query: { id?: number; word: string },
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const orgId = integration?.organizationId || '';
-    const bot = this.createBot(this.resolveBotToken(orgId));
+    const token = this.resolveBotToken(orgId);
+    const bot = this.createBot(token);
     // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await bot.getUpdates({
-      ...(query.id ? { offset: query.id } : {}),
-      allowed_updates: ['message', 'channel_post'],
-    });
+    const res = await this._getUpdates(
+      bot,
+      token,
+      {
+        ...(query.id ? { offset: query.id } : {}),
+        allowed_updates: ['message', 'channel_post'],
+      },
+      clientInformation?.commsWebhookToken
+    );
     //message.text is for groups, channel_post.text is for channels
     const match = res.find(
       (p) =>
@@ -265,13 +343,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     message: PostDetails,
     replyToMessageId?: number,
     botToken?: string
-  ): Promise<number | null> {
+  ): Promise<number[]> {
     const bot = this.createBot(botToken || '');
-    let messageId: number | null = null;
+    const messageIds: number[] = [];
     const mediaFiles = message.media || [];
-    const text = striptags(message.message || '', ['u', 'strong', 'p'])
+    const text = striptags(message.message || '', [
+      'u',
+      'strong',
+      'p',
+      'em',
+      's',
+      'code',
+    ])
       .replace(/<strong>/g, '<b>')
       .replace(/<\/strong>/g, '</b>')
+      // Telegram accepts <i>, <s> and <code>; the composer's html editor now
+      // emits <em>, <s> and <code> for Italic, Strikethrough and Monospace.
+      .replace(/<em>/g, '<i>')
+      .replace(/<\/em>/g, '</i>')
       .replace(/<p>(.*?)<\/p>/g, '$1\n');
 
     const processedMedia = this.processMedia(mediaFiles);
@@ -282,7 +371,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         parse_mode: 'HTML',
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
       });
-      messageId = response.message_id;
+      messageIds.push(response.message_id);
     }
     // if there's only one media, bot sends the media with the text message as caption
     else if (processedMedia.length === 1) {
@@ -313,7 +402,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
               options,
               media.fileOptions
             );
-      messageId = response.message_id;
+      messageIds.push(response.message_id);
     }
     // if there are multiple media, bot sends them as a media group - max 10 media per group - with the text as a caption (if there are more than 1 group, the caption will only be sent with the first group)
     else {
@@ -326,22 +415,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           parse_mode: 'HTML',
         }));
 
-        const response = await bot.sendMediaGroup(
-          accessToken,
-          mediaGroup as any[],
-          {
+        const sendGroup = () =>
+          bot.sendMediaGroup(accessToken, mediaGroup as any[], {
             ...(replyToMessageId && i === 0
               ? { reply_to_message_id: replyToMessageId }
               : {}),
-          }
-        );
-        if (i === 0) {
-          messageId = response[0].message_id;
-        }
+          });
+        // Only the first group may surface a retriable failure: once a group is
+        // live, retrying the step would send every earlier group again.
+        const response =
+          i === 0 ? await sendGroup() : await this.fetchAfterWrite(sendGroup);
+        // Telegram returns one Message per album item. Record every id — the
+        // publish row stores them as a comma-separated releaseId so "Delete
+        // everywhere" can remove the whole album, not just its first message.
+        messageIds.push(...response.map((sent) => sent.message_id));
       }
     }
 
-    return messageId;
+    return messageIds;
   }
 
   async deletePost(
@@ -352,16 +443,27 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const bot = this.createBot(this.botToken(clientInformation));
-    return runSocialDelete(async () => {
-      try {
-        await bot.deleteMessage(accessToken, Number(postDetails.releaseId));
-      } catch (error: any) {
-        if (String(error?.message).includes('message to delete not found')) {
-          throw new SocialNotFoundError('Telegram message not found');
+    let alreadyDeleted = true;
+
+    for (const releaseId of splitReleaseIds(postDetails.releaseId)) {
+      const result = await runSocialDelete(async () => {
+        try {
+          await bot.deleteMessage(accessToken, Number(releaseId));
+        } catch (error: any) {
+          if (String(error?.message).includes('message to delete not found')) {
+            throw new SocialNotFoundError('Telegram message not found');
+          }
+          throw error;
         }
-        throw error;
+      });
+      if (result.status === 'deleted') {
+        alreadyDeleted = false;
       }
-    });
+    }
+
+    return {
+      status: alreadyDeleted ? ('already_deleted' as const) : ('deleted' as const),
+    };
   }
 
   async post(
@@ -373,18 +475,22 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [firstPost] = postDetails;
 
-    const messageId = await this.sendMessage(accessToken, firstPost, undefined, this.botToken(clientInformation));
+    const messageIds = await this.sendMessage(accessToken, firstPost, undefined, this.botToken(clientInformation));
+    const [primaryMessageId] = messageIds;
 
     // for private groups/channels message.id is undefined so the link generated by Postmill will be unusable "https://t.me/c/undefined/16"
     // to avoid that, we use accessToken instead of message.id and we generate the link manually removing the -100 from the start.
-    if (messageId) {
+    if (primaryMessageId) {
       return [
         {
           id: firstPost.id,
-          postId: String(messageId),
+          // Compound release id: one id per message Telegram created for this
+          // post (an album has one message per media item, and >10 media spans
+          // multiple albums). deletePost splits and removes every message.
+          postId: messageIds.join(','),
           releaseURL: `https://t.me/${
             id !== 'undefined' ? id : `c/${accessToken.replace('-100', '')}`
-          }/${messageId}`,
+          }/${primaryMessageId}`,
           status: 'completed',
         },
       ];
@@ -403,18 +509,21 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ): Promise<PostResponse[]> {
     const [commentPost] = postDetails;
-    const replyToId = Number(lastCommentId || postId);
+    // A post or earlier comment with several media items is stored as a
+    // comma-separated release id; Telegram replies target a single message.
+    const replyToId = Number(splitReleaseIds(lastCommentId || postId)[0]);
 
-    const messageId = await this.sendMessage(accessToken, commentPost, replyToId, this.botToken(clientInformation));
+    const messageIds = await this.sendMessage(accessToken, commentPost, replyToId, this.botToken(clientInformation));
+    const [primaryMessageId] = messageIds;
 
-    if (messageId) {
+    if (primaryMessageId) {
       return [
         {
           id: commentPost.id,
-          postId: String(messageId),
+          postId: messageIds.join(','),
           releaseURL: `https://t.me/${
             id !== 'undefined' ? id : `c/${accessToken.replace('-100', '')}`
-          }/${messageId}`,
+          }/${primaryMessageId}`,
           status: 'completed',
         },
       ];
@@ -443,15 +552,21 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
-    const bot = this.createBot(this.botToken(clientInformation));
+    const botToken = this.botToken(clientInformation);
+    const bot = this.createBot(botToken);
     try {
       const chatId = accessToken;
       const offset = cursor ? parseInt(cursor, 10) : undefined;
-      const updates = await bot.getUpdates({
-        offset,
-        allowed_updates: ['message'],
-        limit: 100,
-      });
+      const updates = await this._getUpdates(
+        bot,
+        botToken,
+        {
+          offset,
+          allowed_updates: ['message'],
+          limit: 100,
+        },
+        clientInformation?.commsWebhookToken
+      );
 
       const comments: SocialCommentDTO[] = updates
         .filter((u) => {
@@ -462,7 +577,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           const msg = u.message || u.channel_post!;
           return {
             platformCommentId: String(msg.message_id),
-            parentPlatformCommentId: String(postId),
+            // Every accumulated message here replies directly to the post (the
+            // filter above requires reply_to_message.message_id === postId),
+            // so it is top-level and has no parent comment.
+            parentPlatformCommentId: undefined,
             author: {
               id: String(msg.from?.id || ''),
               name: msg.from?.first_name || '',
@@ -525,18 +643,6 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         createdAt: new Date().toISOString(),
       };
     }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
   }
 
   // Channel-level analytics: subscriber (member) count via the Bot API's

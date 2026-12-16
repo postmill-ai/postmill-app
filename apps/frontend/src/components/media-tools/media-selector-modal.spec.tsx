@@ -111,8 +111,15 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 }));
 
 const mockFetch = vi.fn();
+let mockMediaCreateAllowed = true;
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockMediaCreateAllowed,
+  }),
 }));
 
 // The stock tabs and the file browser each pull in large trees; this spec is
@@ -183,6 +190,7 @@ beforeEach(() => {
   mockUploaderProps.current = null;
   mockDashboardProps.current = null;
   mockLanguage.current = 'en';
+  mockMediaCreateAllowed = true;
   mockUppy.reset();
 });
 afterEach(() => {
@@ -451,6 +459,16 @@ describe('MediaSelectorModal uploads', () => {
     description: null,
     folderId: null,
     createdAt: '2026-12-05T00:00:00.000Z',
+  });
+
+  it('hides upload without media:create while preserving existing-file selection', async () => {
+    mockMediaCreateAllowed = false;
+    const onSelect = vi.fn();
+    render(<MediaSelectorModal open onClose={noop} onSelect={onSelect} />);
+
+    expect(screen.queryByLabelText('Choose files')).toBeNull();
+    fireEvent.click(screen.getByTestId('my-file'));
+    await waitFor(() => expect(onSelect).toHaveBeenCalled());
   });
 
   it('shows file name, size and moving progress, and cancels that file', () => {

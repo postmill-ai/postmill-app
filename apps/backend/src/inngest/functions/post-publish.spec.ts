@@ -24,6 +24,7 @@ vi.mock('@postmill-ai/backend/providers.generated', () => ({
 }));
 
 import { createPostPublishFunctions } from './post-publish';
+import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
@@ -124,6 +125,7 @@ const rootPost = (over: any = {}) => ({
   createdAt: new Date('2026-07-01T00:00:00.000Z'),
   settings: JSON.stringify({}),
   intervalInDays: null,
+  repeatGeneration: 0,
   integration: {
     id: 'int-1',
     organizationId: 'org-1',
@@ -141,6 +143,7 @@ const makeActivity = (over: any = {}) => {
     getPostsList: vi.fn(async () => [post]),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
+    claimForRepeat: vi.fn(async () => 1),
     isOrganizationPaused: vi.fn(async () => false),
     postSocial: vi.fn(async () => [
       { postId: 'PLATFORM123', releaseURL: 'http://x/1' },
@@ -148,6 +151,7 @@ const makeActivity = (over: any = {}) => {
     postComment: vi.fn(async () => [
       { postId: 'PLATFORMC', releaseURL: 'http://x/c' },
     ]),
+    postThreadFinisher: vi.fn(async () => []),
     updatePost: vi.fn(async () => {}),
     notifyPostPublished: vi.fn(async () => {}),
     notifyPostFailed: vi.fn(async () => {}),
@@ -222,8 +226,48 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
   });
 
-  it('0.7 — repeat events skip the claim entirely', async () => {
+  it('atomically claims a repeat occurrence before publishing', async () => {
     const activity = makeActivity();
+    const handler = getHandler(activity);
+    const occurrenceDate = '2026-07-08T00:00:00.000Z';
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate,
+        repeatGeneration: 4,
+      }),
+    });
+
+    expect(activity.claimForRepeat).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      4,
+      new Date(occurrenceDate)
+    );
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish when another run already claimed the repeat occurrence', async () => {
+    const activity = makeActivity({ claimForRepeat: vi.fn(async () => 0) });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postNow: true, repeat: true, repeatGeneration: 4 }),
+    });
+
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.getPostsList).not.toHaveBeenCalled();
+  });
+
+  it('uses the persisted generation for a legacy repeat event', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ repeatGeneration: 7 })),
+    });
     const handler = getHandler(activity);
 
     await handler({
@@ -231,8 +275,12 @@ describe('runPostPublish handler', () => {
       event: runEvent({ postNow: true, repeat: true }),
     });
 
-    expect(activity.claimForPublish).not.toHaveBeenCalled();
-    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.claimForRepeat).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      7,
+      expect.any(Date)
+    );
   });
 
   it('deleted-after-claim — an empty postSocial result ends the run quietly (no ERROR, no notify)', async () => {
@@ -269,6 +317,32 @@ describe('runPostPublish handler', () => {
 
     expect(activity.refreshTokenWithCause).toHaveBeenCalledTimes(1);
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
+  });
+
+  it('KAN-830 — a failed token refresh marks the post ERROR and never retries the dead token', async () => {
+    const refreshErr = Object.assign(new Error('revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      postSocial: vi.fn().mockRejectedValue(refreshErr),
+      refreshTokenWithCause: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.refreshTokenWithCause).toHaveBeenCalledTimes(1);
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      refreshErr,
+      expect.any(Array)
+    );
+    // The channel-level reconnect notification is RefreshIntegrationService's
+    // job; publishing only fails the post.
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
   });
 
   it('2.5 — the refresh-token step output carries no token values', async () => {
@@ -316,6 +390,225 @@ describe('runPostPublish handler', () => {
     expect(activity.postSocial).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['x', 'threads', 'bluesky'])('publishes the %s thread finisher after the final normal reply', async (providerIdentifier) => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+      }),
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier,
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 30,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postThreadFinisher: vi.fn(async () => [
+        { postId: 'FINISHER', releaseURL: 'http://x/finisher' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.postThreadFinisher).toHaveBeenCalledWith(
+      'PLATFORM123',
+      'PLATFORMC',
+      root.integration,
+      root
+    );
+    const stepIds = step.run.mock.calls.map(([id]) => id);
+    expect(stepIds.indexOf('post-thread-finisher')).toBeGreaterThan(
+      stepIds.indexOf('post-comment')
+    );
+    expect(stepIds.indexOf('post-thread-finisher')).toBeLessThan(
+      stepIds.indexOf('post-first-comment')
+    );
+  });
+
+  it('links a root-only thread finisher to the root post', async () => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postThreadFinisher).toHaveBeenCalledWith(
+      'PLATFORM123',
+      undefined,
+      root.integration,
+      root
+    );
+  });
+
+  it('continues side effects and recurrence when a root-only thread finisher fails', async () => {
+    const root = rootPost({
+      settings: JSON.stringify({
+        active_thread_finisher: true,
+        thread_finisher: 'Closing post',
+        firstComment: 'First comment',
+      }),
+      intervalInDays: 7,
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root]),
+      postThreadFinisher: vi.fn(async () => {
+        throw new Error('Duplicate finisher');
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostFailed).toHaveBeenCalledWith(
+      'org-1',
+      'X',
+      'post-1',
+      'comment',
+      'Duplicate finisher'
+    );
+    const stepIds = step.run.mock.calls.map(([id]) => id);
+    expect(stepIds).toContain('notify-thread-finisher-failed');
+    expect(stepIds).toContain('post-first-comment');
+    expect(stepIds).toContain('internal-plugs');
+    expect(stepIds).toContain('global-plugs');
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      'repeat-post-0',
+      expect.objectContaining({ name: 'post/publish' })
+    );
+    expect(
+      activity.changeState.mock.calls.some((call: any[]) => call[1] === 'ERROR')
+    ).toBe(false);
+  });
+
+  it('KAN-789 — a failed refresh for a delayed comment marks only the child ERROR', async () => {
+    const root = rootPost();
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      delay: 5,
+      integration: root.integration,
+    };
+    const refreshErr = Object.assign(new Error('token revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw refreshErr;
+      }),
+      refreshTokenWithCause: vi.fn(async () => false),
+      updatePost: vi.fn(async (id: string) => {
+        if (id === root.id) {
+          root.state = 'PUBLISHED';
+        }
+      }),
+      changeState: vi.fn(async (id: string, state: string) => {
+        const post = id === root.id ? root : child;
+        post.state = state;
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(root.state).toBe('PUBLISHED');
+    expect(child.state).toBe('ERROR');
+    expect(activity.changeState).toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      'org-1',
+      refreshErr,
+      [child]
+    );
+    expect(activity.refreshTokenWithCause).toHaveBeenCalledWith(
+      root.integration,
+      'token revoked'
+    );
+    expect(step.run).toHaveBeenCalledWith(
+      'mark-error-refresh-failed',
+      expect.any(Function)
+    );
+  });
+
+  it('KAN-789 — a failed refresh on a delayed comment still runs the post-loop for the live root', async () => {
+    const root = rootPost({ intervalInDays: 1 });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      delay: 0,
+      integration: root.integration,
+    };
+    const refreshErr = Object.assign(new Error('token revoked'), {
+      name: 'RefreshTokenError',
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw refreshErr;
+      }),
+      refreshTokenWithCause: vi.fn(async () => false),
+      updatePost: vi.fn(async (id: string) => {
+        if (id === root.id) {
+          root.state = 'PUBLISHED';
+        }
+      }),
+      changeState: vi.fn(async (id: string, state: string) => {
+        const post = id === root.id ? root : child;
+        post.state = state;
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-2']);
+    expect(root.state).toBe('PUBLISHED');
+    expect(child.state).toBe('ERROR');
+    // The live root still gets its webhooks and schedules the next recurrence.
+    expect(activity.sendWebhooks).toHaveBeenCalledWith(
+      'post-1',
+      'org-1',
+      'int-1'
+    );
+    expect(step.sendEvent).toHaveBeenCalledWith(
+      'repeat-post-0',
+      expect.objectContaining({ name: 'post/publish' })
+    );
+  });
+
   it('2.3 — a mid-thread failure keeps the root PUBLISHED, notifies, and still sends webhooks', async () => {
     const root = rootPost();
     const child = {
@@ -352,6 +645,27 @@ describe('runPostPublish handler', () => {
     expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
   });
 
+  it('KAN-938 — a genuine publish failure still marks the post ERROR and notifies', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error('provider rejected');
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      expect.any(Error),
+      expect.any(Array)
+    );
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
   it('2.4 — send-webhooks receives the internal post id, not the platform release id', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
@@ -363,6 +677,60 @@ describe('runPostPublish handler', () => {
       'org-1',
       'int-1'
     );
+  });
+
+  it('KAN-938 — a notify-published failure after publishing keeps the post PUBLISHED and sends no failure notification', async () => {
+    let state = 'QUEUE';
+    const activity = makeActivity({
+      updatePost: vi.fn(async () => {
+        state = 'PUBLISHED';
+      }),
+      notifyPostPublished: vi.fn(async () => {
+        throw new Error('event api unavailable');
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    // post-social + update-post completed; only the side-effect notification failed
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledTimes(1);
+    expect(state).toBe('PUBLISHED');
+    expect(
+      activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
+    ).toBe(false);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    // the live root still gets its post-loop side effects
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-938 — a terminal update-post failure retries the write in record-published and never marks the live post ERROR', async () => {
+    let state = 'PUBLISHING';
+    const activity = makeActivity({
+      updatePost: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('db unavailable'))
+        .mockImplementation(async () => {
+          state = 'PUBLISHED';
+        }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    // A rethrown StepError would be final and leave the row PUBLISHING for the
+    // stale-claim recovery to republish, so the write is retried in a new step.
+    await expect(handler({ step, event: runEvent() })).resolves.toBeUndefined();
+
+    expect(step.run).toHaveBeenCalledWith('record-published', expect.any(Function));
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledTimes(2);
+    expect(state).toBe('PUBLISHED');
+    expect(
+      activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
+    ).toBe(false);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).toHaveBeenCalledTimes(1);
   });
 
   it('4.4c — a duplicate event on a PUBLISHED post returns without marking ERROR', async () => {
@@ -394,8 +762,13 @@ describe('runPostPublish handler', () => {
   });
 
   it('4.4d — records the first-comment marker by merging against FRESH settings', async () => {
-    const snapshot = rootPost({ settings: JSON.stringify({ firstComment: 'hi' }) });
+    const publishDate = '2026-07-01T00:00:00.000Z';
+    const snapshot = rootPost({
+      publishDate,
+      settings: JSON.stringify({ firstComment: 'hi' }),
+    });
     const fresh = rootPost({
+      publishDate,
       settings: JSON.stringify({ firstComment: 'hi', laterEdit: 'yes' }),
     });
     const activity = makeActivity({
@@ -413,6 +786,8 @@ describe('runPostPublish handler', () => {
     expect(merged.laterEdit).toBe('yes'); // merged against fresh, not snapshot
     expect(merged.firstCommentId).toBe('FC');
     expect(merged.firstCommentPostedAt).toBeDefined();
+    // The occurrence marker scopes idempotency to this publishing occurrence.
+    expect(merged.firstCommentOccurrenceDate).toBe(publishDate);
     // The comment call must carry the post's settings — providers like Discord
     // need settings.channel to target the comment's parent channel.
     expect(activity.postFirstComment).toHaveBeenCalledWith(
@@ -421,6 +796,156 @@ describe('runPostPublish handler', () => {
       'hi',
       expect.objectContaining({ firstComment: 'hi' })
     );
+  });
+
+  it('KAN-1087 — a recurring occurrence posts its first comment after an earlier occurrence marked it', async () => {
+    const previousOccurrence = '2026-07-01T00:00:00.000Z';
+    const currentOccurrence = '2026-07-02T00:00:00.000Z';
+    const post = rootPost({
+      publishDate: previousOccurrence,
+      intervalInDays: 1,
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'PREVIOUS-COMMENT',
+        firstCommentReleaseURL: 'http://x/old-comment',
+        firstCommentPostedAt: '2026-07-01T12:00:00.000Z',
+        firstCommentOccurrenceDate: previousOccurrence,
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate: currentOccurrence,
+      }),
+    });
+
+    // The earlier occurrence's marker must not suppress this occurrence.
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePostSettings).toHaveBeenCalledTimes(1);
+    const merged = JSON.parse(activity.updatePostSettings.mock.calls[0][1]);
+    expect(merged.firstCommentId).toBe('FC');
+    expect(merged.firstCommentOccurrenceDate).toBe(currentOccurrence);
+  });
+
+  it('KAN-1087 — a legacy marker without an occurrence date does not suppress a recurrence', async () => {
+    const currentOccurrence = '2026-07-02T00:00:00.000Z';
+    const post = rootPost({
+      publishDate: '2026-07-01T00:00:00.000Z',
+      intervalInDays: 1,
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'PREVIOUS-COMMENT',
+        firstCommentPostedAt: '2026-07-01T12:00:00.000Z',
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate: currentOccurrence,
+      }),
+    });
+
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-1087 — replaying the same recurring occurrence stays idempotent', async () => {
+    const currentOccurrence = '2026-07-02T00:00:00.000Z';
+    const post = rootPost({
+      publishDate: '2026-07-01T00:00:00.000Z',
+      intervalInDays: 1,
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'CURRENT-COMMENT',
+        firstCommentPostedAt: '2026-07-02T12:00:00.000Z',
+        firstCommentOccurrenceDate: currentOccurrence,
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate: currentOccurrence,
+      }),
+    });
+
+    expect(activity.postFirstComment).not.toHaveBeenCalled();
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
+  });
+
+  it('KAN-1087 — a retried recurring occurrence posts its first comment after an earlier occurrence marked it', async () => {
+    const earlierOccurrence = '2026-07-01T00:00:00.000Z';
+    // Retry re-queues the occurrence as a plain publish with a fresh publishDate.
+    const retryPublishDate = '2026-07-02T00:00:00.000Z';
+    const post = rootPost({
+      publishDate: retryPublishDate,
+      intervalInDays: 1,
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'PREVIOUS-COMMENT',
+        firstCommentReleaseURL: 'http://x/old-comment',
+        firstCommentPostedAt: '2026-07-01T12:00:00.000Z',
+        firstCommentOccurrenceDate: earlierOccurrence,
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    // A retried occurrence is a new occurrence even though it is not a repeat
+    // event, so the previous occurrence's marker must not suppress the comment.
+    expect(activity.postFirstComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePostSettings).toHaveBeenCalledTimes(1);
+    const merged = JSON.parse(activity.updatePostSettings.mock.calls[0][1]);
+    expect(merged.firstCommentId).toBe('FC');
+    expect(merged.firstCommentOccurrenceDate).toBe(retryPublishDate);
+  });
+
+  it('KAN-1087 — non-recurring posts still suppress an already-recorded first comment', async () => {
+    const post = rootPost({
+      publishDate: '2026-07-01T00:00:00.000Z',
+      settings: JSON.stringify({
+        firstComment: 'Details',
+        firstCommentId: 'EXISTING-COMMENT',
+        firstCommentPostedAt: '2026-07-01T12:00:00.000Z',
+      }),
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.postFirstComment).not.toHaveBeenCalled();
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
   });
 
   it('4.4d — a failed marker write is surfaced (not swallowed) but the post stays published', async () => {
@@ -468,6 +993,51 @@ describe('runPostPublish handler', () => {
     expect(payload.data.repeat).toBe(true);
     expect(payload.data.postNow).toBe(true);
     expect(payload.data.occurrenceDate).toBe(nextOccurrence.toISOString());
+    expect(payload.data.repeatGeneration).toBe(0);
+  });
+
+  it('KAN-163 — repeat-post works on the slimmed getPostsList shape, not a raw row', async () => {
+    const full = rootPost({ intervalInDays: 1 });
+    // The worker never sees the Prisma row: getPostsList strips heavy and
+    // secret fields before the post enters Inngest step state. Build that real
+    // shape here instead of an unslimmed fixture so a dropped field fails.
+    const realActivity = new PostActivity(
+      { getPostsRecursively: vi.fn(async () => [full]) } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { getSubscription: vi.fn(async () => ({ id: 'sub-1' })) } as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const [slimmed] = await realActivity.getPostsList('org-1', 'post-1');
+    expect(slimmed.createdAt).toEqual(full.createdAt);
+
+    const handler = getHandler(
+      makeActivity({
+        getPost: vi.fn(async () => slimmed),
+        getPostsList: vi.fn(async () => [slimmed]),
+      })
+    );
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(step.sendEvent).toHaveBeenCalledTimes(1);
+    const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+      unknown,
+      any
+    ];
+    const nextOccurrence = new Date(full.publishDate);
+    nextOccurrence.setUTCDate(nextOccurrence.getUTCDate() + 1);
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${nextOccurrence.getTime()}`
+    );
+    expect(payload.data.repeat).toBe(true);
   });
 
   it('resumed repeat-post advances from the scheduled occurrence cursor', async () => {
@@ -600,5 +1170,63 @@ describe('runPostPublish handler', () => {
     const firstId = await run('2026-07-02T00:00:00.000Z');
     const secondId = await run('2026-07-03T00:00:00.000Z');
     expect(firstId).not.toBe(secondId);
+  });
+
+  it('4.4f — a repeat chains occurrenceDate so consecutive occurrences stay distinct', async () => {
+    const post = rootPost({ intervalInDays: 1 });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+
+    const run = async (event: any) => {
+      const step = makeStep();
+      await handler({ step, event });
+      const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+        unknown,
+        any
+      ];
+      return payload;
+    };
+
+    const first = await run(
+      runEvent({ occurrenceDate: '2026-07-02T00:00:00.000Z' })
+    );
+    // Feed the first event's data back in, the way Inngest queues the next run.
+    const second = await run({ data: first.data });
+
+    expect(second.data.occurrenceDate).toBe('2026-07-04T00:00:00.000Z');
+    expect(second.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-04T00:00:00.000Z')}`
+    );
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {
+    const publishDate = '2026-07-10T00:00:00.000Z';
+    const post = rootPost({ intervalInDays: 2, publishDate });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    // In-flight events emitted before occurrenceDate shipped carry no cursor;
+    // they must still schedule exactly one distinct next occurrence.
+    await handler({
+      step,
+      event: runEvent({ postNow: true, repeat: true }),
+    });
+
+    const [, payload] = step.sendEvent.mock.calls[0] as unknown as [
+      unknown,
+      any
+    ];
+    expect(payload.data.occurrenceDate).toBe('2026-07-12T00:00:00.000Z');
+    expect(payload.id).toBe(
+      `post_post-1_repeat_0_${Date.parse('2026-07-12T00:00:00.000Z')}`
+    );
   });
 });

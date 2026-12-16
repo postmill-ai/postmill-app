@@ -15,13 +15,16 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, SocialAbstract } from '@postmill-ai/provider-kernel';
 import { capitalize, chunk } from 'lodash';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  isMetaGraphTokenError,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
@@ -152,7 +155,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         value: string;
       }
     | undefined {
-    if (body.includes('Error validating access token')) {
+    if (isMetaGraphTokenError(body)) {
       return { type: 'refresh-token', value: 'Threads access token expired' };
     }
 
@@ -443,13 +446,25 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       )
     ).json();
 
-    const { permalink } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
-      )
-    ).json();
+    // The thread is already public. Never let a failed permalink read escape —
+    // Inngest would re-run threads_publish and duplicate it. Fall back to the
+    // id we already have (with no URL) instead.
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+        )
+      ).json());
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL,
+      // and the URL carries the access token.
+      this.logger.warn(
+        `Threads published ${threadId} but its permalink could not be read`
+      );
+    }
 
-    return { threadId, permalink };
+    return { threadId, permalink: permalink || '' };
   }
 
   private async createThreadContent(
@@ -692,11 +707,32 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     limit: number
   ): Promise<SocialPublishedPost[]> {
     const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
-    const response = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`
-      )
-    ).json() as any;
+    const childrenField = 'children{id,media_type,media_url,thumbnail_url}';
+    const url = (includeChildren: boolean) =>
+      `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+
+    let response: any;
+    try {
+      response = await (await this.fetch(url(true))).json();
+    } catch (error) {
+      // Keep the account import alive if the API rejects nested field
+      // expansion: retry without `children` so carousels import without
+      // media instead of the whole channel importing nothing. Only a Graph
+      // invalid-parameter error (code 100) is a field rejection; other 400s
+      // (throttling, permissions, malformed tokens) must still surface.
+      const { status, json } = error as { status?: number; json?: string };
+      let code: unknown;
+      try {
+        code = JSON.parse(json || '{}')?.error?.code;
+      } catch {
+        code = undefined;
+      }
+      if (status !== 400 || code !== 100) throw error;
+      this.logger.warn(
+        `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
+      );
+      response = await (await this.fetch(url(false))).json();
+    }
     const posts = (response?.data || [])
       .filter((post: any) => {
         const publishedAt = dayjs(post.timestamp);
@@ -704,15 +740,16 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       })
       .slice(0, limit);
 
-    return Promise.all(posts.map(async (post: any) => {
+    return posts.map((post: any) => {
       let mediaItems = [post];
-      if (post.media_type === 'CAROUSEL') {
-        const children = await (
-          await this.fetch(
-            `https://graph.threads.net/v1.0/${encodeURIComponent(post.id)}/children?fields=id,media_type,media_url,thumbnail_url&limit=50&access_token=${encodeURIComponent(accessToken)}`
-          )
-        ).json() as any;
-        mediaItems = children?.data || [];
+      if (post.media_type === 'CAROUSEL_ALBUM') {
+        const children = post.children?.data;
+        if (!Array.isArray(children) || children.length === 0) {
+          this.logger.warn(
+            `Threads carousel ${post.id} has no children data; importing post without media`
+          );
+        }
+        mediaItems = Array.isArray(children) ? children : [];
       }
 
       const media = mediaItems
@@ -730,7 +767,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         publishedAt: dayjs(post.timestamp).toISOString(),
         media,
       };
-    }));
+    });
   }
 
   async postAnalytics(
@@ -808,14 +845,38 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         url += `&after=${cursor}`;
       }
 
-      const { data, paging } = await (
+      const { data, paging, error } = await (
         await this.fetch(url)
       ).json() as any;
 
-      const comments: SocialCommentDTO[] = (data || []).map((reply: any) => ({
+      // See agents/providers/social.md §7: an empty list is authoritative for
+      // comment reconciliation, so a 2xx error envelope or a body without a
+      // `data` array must throw instead of looking like "no comments".
+      if (error) {
+        const detail = typeof error?.message === 'string' && error.message.trim();
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging, error }),
+          '{}',
+          detail || 'Threads comment fetch failed'
+        );
+      }
+
+      if (!Array.isArray(data)) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging }),
+          '{}',
+          'Threads comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = data.map((reply: any) => ({
         platformCommentId: reply.id,
         author: {
-          id: reply.id,
+          // Threads replies expose only the handle, never an author id; sync
+          // falls back to matching the channel profile for Threads.
+          id: '',
           name: reply.username || '',
           username: reply.username,
         },

@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadBodyError,
+  RefreshTokenError,
+} from '@postmill-ai/nestjs-libraries/inngest/errors';
 import 'reflect-metadata';
 
 // ---------------------------------------------------------------------------
@@ -441,6 +445,9 @@ describe('IntegrationManager', () => {
       mockOrgPcm as any,
       fakeKernel,
       fakeResolutionService(fakeKernel),
+      {} as any,
+      {} as any,
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any,
     );
 
     // Clear all Reflect metadata from every provider to prevent test leakage
@@ -467,6 +474,26 @@ describe('IntegrationManager', () => {
       expect(result.social.length).toBeGreaterThanOrEqual(36);
       expect(result.social.map((s: any) => s.identifier)).toContain('x');
       expect(result.social.map((s: any) => s.identifier)).toContain('telegram');
+    });
+
+    it('returns a normalized providerName for every catalog entry', async () => {
+      const result = await manager.getAllIntegrations();
+
+      // The New Channel dialog reads this catalog; the developer docs promise
+      // `providerName` on every entry (docs/developer-docs/integrations.md).
+      for (const entry of result.social as any[]) {
+        expect(entry.providerName).toBeTruthy();
+        expect(entry.providerName).toBe(entry.providerName.trim());
+        expect(entry.providerName).not.toMatch(/[\r\n]/);
+      }
+      expect(
+        result.social.find((s: any) => s.identifier === 'instagram-standalone')
+          ?.providerName
+      ).toBe('Instagram');
+      expect(
+        result.social.find((s: any) => s.identifier === 'linkedin-page')
+          ?.providerName
+      ).toBe('LinkedIn Page');
     });
 
     it('without orgId: lists env-enabled providers and marks them platformConfigured', async () => {
@@ -1180,6 +1207,20 @@ describe('IntegrationManager', () => {
       });
     });
 
+    it('rejects a disabled selected config when required for a new connection', async () => {
+      stubEnvApp('x');
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: false,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.getClientInformation('x', 'org-1', 'cfg-1', true)
+      ).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+      expect(mockOrgPcm.getClientInfoById).not.toHaveBeenCalled();
+    });
+
     it('resolves a token-only env app (telegram) without an orgId', async () => {
       stubEnvApp('telegram');
 
@@ -1207,6 +1248,114 @@ describe('IntegrationManager', () => {
         configId: 'fb-config-123',
         version: 'v1',
       });
+    });
+
+    it("attaches this org's telegram comms webhook token so channel polling can scope its self-heal", async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockResolvedValue({ webhookToken: 'org-a-token' }),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).toHaveBeenCalledWith('org-1', 'telegram');
+      expect(result?.commsWebhookToken).toBe('org-a-token');
+    });
+
+    it('does not look up a comms webhook for non-telegram providers', async () => {
+      stubEnvApp('x');
+      const commsConfigs = { getByIdentifier: vi.fn() };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('x', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).not.toHaveBeenCalled();
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
+
+    it('keeps the credentials when the comms lookup fails (no token, no detach)', async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockRejectedValue(new Error('db down')),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(result?.token).toBe('telegram-id');
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
+  });
+
+  describe('requireClientInformation', () => {
+    beforeEach(() => {
+      stubEnvApp('x');
+      mockOrgPcm.getClientInfoById.mockResolvedValue({
+        client_id: 'named-id',
+        client_secret: 'named-secret',
+        instanceUrl: '',
+      });
+    });
+
+    it.each([
+      ['unknown', undefined],
+      ['disabled', { enabled: false, identifier: 'x' }],
+      ['cross-provider', { enabled: true, identifier: 'instagram' }],
+    ])('rejects a %s selected config for a new connection', async (_name, config) => {
+      mockOrgPcm.getConfigById.mockResolvedValue(config);
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', true)
+      ).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+    });
+
+    it('accepts an enabled matching config for a new connection', async () => {
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: true,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', true)
+      ).resolves.toMatchObject({ client_id: 'named-id' });
+    });
+
+    it('retains disabled configs for existing-connection maintenance', async () => {
+      mockOrgPcm.getConfigById.mockResolvedValue({
+        enabled: false,
+        identifier: 'x',
+        version: 'v1',
+      });
+
+      await expect(
+        manager.requireClientInformation('x', 'org-1', 'cfg-1', false)
+      ).resolves.toMatchObject({ client_id: 'named-id' });
     });
   });
 
@@ -1578,6 +1727,149 @@ describe('IntegrationManager', () => {
       } finally {
         delete xProvider.generateAuthUrl;
       }
+    });
+  });
+
+  // ---- callTool ----
+
+  describe('callTool', () => {
+    const integrationRow = {
+      id: 'int-slack',
+      organizationId: 'org-1',
+      providerIdentifier: 'slack',
+      providerVersion: 'v1',
+      token: 'xoxb-token',
+      internalId: 'team-1',
+      name: 'Slack',
+      picture: null,
+    };
+
+    let provider: any;
+    let repository: { getIntegrationById: ReturnType<typeof vi.fn> };
+    let refresh: { refresh: ReturnType<typeof vi.fn> };
+
+    beforeEach(() => {
+      provider = providerById.get('slack')!;
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      setToolMetadata('slack', [
+        { description: 'List channels', dataSchema: {}, methodName: 'channels' },
+      ]);
+      repository = {
+        getIntegrationById: vi.fn().mockResolvedValue(integrationRow),
+      };
+      refresh = { refresh: vi.fn().mockResolvedValue(false) };
+      (manager as any)._integrationRepository = repository;
+      (manager as any)._refreshIntegrationService = refresh;
+    });
+
+    afterEach(() => {
+      delete provider.channels;
+      Reflect.deleteMetadata('custom:tool', provider.constructor.prototype);
+    });
+
+    it('returns the provider result on success', async () => {
+      const channels = [{ id: 'C1', name: 'general' }];
+      provider.channels = vi.fn().mockResolvedValue(channels);
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).resolves.toEqual(channels);
+
+      expect(provider.channels).toHaveBeenCalledWith(
+        'xoxb-token',
+        {},
+        'team-1',
+        integrationRow
+      );
+    });
+
+    it('throws a typed auth error when the credential cannot be refreshed', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new RefreshTokenError(
+            'slack',
+            JSON.stringify({ error: 'token_revoked' }),
+            {} as any
+          )
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'auth',
+        reconnect: true,
+        retryable: true,
+        provider: 'slack',
+        providerCode: 'token_revoked',
+      });
+      expect(refresh.refresh).toHaveBeenCalledWith(integrationRow);
+    });
+
+    it('classifies a provider rejection with its message and no retry', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new BadBodyError(
+            'slack',
+            JSON.stringify({ error: 'missing_scope' }),
+            {} as any,
+            'Slack channels failed: missing_scope'
+          )
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'provider',
+        retryable: false,
+        reconnect: false,
+        provider: 'slack',
+        providerCode: 'missing_scope',
+        message: 'Slack channels failed: missing_scope',
+      });
+    });
+
+    it('classifies a 429 provider rejection as retryable rate limiting', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(
+          new BadBodyError('slack', '{}', {} as any, 'Unknown Error', 429)
+        );
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'rate_limit',
+        retryable: true,
+        reconnect: false,
+        provider: 'slack',
+      });
+    });
+
+    it('classifies unexpected failures as retryable', async () => {
+      provider.channels = vi
+        .fn()
+        .mockRejectedValue(new TypeError('list.channels is undefined'));
+
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'channels', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'unknown',
+        retryable: true,
+        reconnect: false,
+        message: 'Could not reach Slack. Try again.',
+      });
+    });
+
+    it('rejects a method that is not on the tool allow-list', async () => {
+      await expect(
+        manager.callTool('org-1', 'int-slack', 'deleteEverything', {})
+      ).rejects.toThrow('Unknown provider function: deleteEverything');
     });
   });
 });

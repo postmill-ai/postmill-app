@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockCreateNotification = vi.fn().mockResolvedValue({ id: 'notif-1' });
 const mockCreateReadRecords = vi.fn().mockResolvedValue(undefined);
 const mockGetTeam = vi.fn().mockResolvedValue({ users: [] });
+const mockGetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(null);
+const mockSetCommentDigestLastNotifiedAt = vi.fn().mockResolvedValue(undefined);
 const defaultPreferenceData = {
   masters: { email: true, push: true, inApp: true },
   categories: {
@@ -41,6 +43,8 @@ vi.mock(
   () => ({
     OrganizationRepository: class {
       getTeam = mockGetTeam;
+      getCommentDigestLastNotifiedAt = mockGetCommentDigestLastNotifiedAt;
+      setCommentDigestLastNotifiedAt = mockSetCommentDigestLastNotifiedAt;
     },
   })
 );
@@ -133,6 +137,31 @@ describe('NotificationService', () => {
         content: 'Message',
       })
     );
+  });
+
+  it('addresses the Designer late-export notice to the initiator only', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'b@b.com' } },
+      ],
+    });
+
+    await service.notifyDesignerExportCompleted('org-1', 'user-1', 2);
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'user-1',
+        type: 'media',
+        title: 'Designer export finished',
+        content:
+          '2 exported files finished saving to Files after the export dialog closed.',
+        link: '/files',
+        metadata: { count: 2, source: 'designer-export' },
+      })
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
   });
 
   it('sends digest emails immediately when frequency is instant', async () => {
@@ -424,6 +453,63 @@ describe('NotificationService', () => {
     expect(payload.message).toContain('1 analytics alert flagged this week');
   });
 
+  describe('notifyPostPublished', () => {
+    it('includes the release URL and link when the platform URL is known', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished(
+        'org-1',
+        'Reddit',
+        'https://www.reddit.com/r/test/comments/abc123/post/',
+        'post-1'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_published',
+          title: 'Your post has been published on Reddit',
+          message:
+            'Your post has been published on Reddit at https://www.reddit.com/r/test/comments/abc123/post/',
+          link: 'https://www.reddit.com/r/test/comments/abc123/post/',
+          digest: true,
+        })
+      );
+    });
+
+    it('omits the "at …" text and link when releaseURL is empty', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_published',
+          title: 'Your post has been published on Reddit',
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+          digest: true,
+        })
+      );
+      const payload = notifySpy.mock.calls[0][0];
+      expect(payload.message).not.toMatch(/at\s*$/);
+    });
+
+    it('treats a whitespace-only releaseURL as empty', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '   ', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+        })
+      );
+    });
+  });
+
   it('NOTIF-01: escapes user strings in comment digest email HTML', async () => {
     const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
@@ -441,6 +527,34 @@ describe('NotificationService', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('&lt;b&gt;Evil Platform&lt;/b&gt;');
     expect(html).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('records the comment digest high-water mark only after dispatch', async () => {
+    const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+    await service.notifyCommentDigest('org-1', 6, [{
+      id: 'post-1',
+      socialComments: Array.from({ length: 5 }, (_, index) => ({ id: `comment-${index}` })),
+      _count: { socialComments: 6 },
+    }], notifiedAt);
+
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(notifySpy.mock.calls[0][0].html).toContain('6 new comments');
+    expect(mockSetCommentDigestLastNotifiedAt).toHaveBeenCalledWith('org-1', notifiedAt);
+
+    mockSetCommentDigestLastNotifiedAt.mockClear();
+    await service.notifyCommentDigest('org-1', 5, [], notifiedAt);
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+    expect(mockSetCommentDigestLastNotifiedAt).not.toHaveBeenCalled();
+  });
+
+  it('does not advance the high-water mark when notification delivery fails', async () => {
+    const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
+    vi.spyOn(service, 'notify').mockRejectedValue(new Error('delivery failed'));
+
+    await expect(service.notifyCommentDigest('org-1', 6, [], notifiedAt)).rejects.toThrow('delivery failed');
+    expect(mockSetCommentDigestLastNotifiedAt).not.toHaveBeenCalled();
   });
 
   it('NOTIF-06: skips inactive users and disabled org memberships', async () => {
@@ -513,15 +627,55 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublished', () => {
+    it('links the first of several destinations and lists every URL', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished(
+        'org-1',
+        'Reddit',
+        'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/',
+        'post-1'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'Your post has been published on Reddit at https://www.reddit.com/r/a/comments/1/post/, https://www.reddit.com/r/b/comments/2/post/',
+          link: 'https://www.reddit.com/r/a/comments/1/post/',
+          metadata: expect.objectContaining({
+            releaseURLs: [
+              'https://www.reddit.com/r/a/comments/1/post/',
+              'https://www.reddit.com/r/b/comments/2/post/',
+            ],
+          }),
+        })
+      );
+    });
+
+    it('omits the link and the "at …" text when no valid URL is stored', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+        })
+      );
+    });
+  });
+
   describe('notifySubscriptionCancellation', () => {
     it('targets each active owner separately with localized transactional email', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
       process.env.FRONTEND_URL = 'https://app.test';
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });
@@ -569,10 +723,10 @@ describe('NotificationService', () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });
@@ -699,6 +853,34 @@ describe('NotificationService', () => {
           targetUserIds: ['user-2'],
         })
       );
+    });
+
+    it('A-06: forwards the chosen broadcast type as notification metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
+      });
+
+      await service.broadcast('org-1', {
+        title: 'Subject',
+        message: 'Message',
+        type: 'warning',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: { broadcastType: 'warning' } })
+      );
+    });
+
+    it('A-06: leaves metadata unset when no broadcast type is supplied', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
+      });
+
+      await service.broadcast('org-1', { title: 'Subject', message: 'Message' });
+
+      expect(notifySpy.mock.calls[0][0].metadata).toBeUndefined();
     });
   });
 

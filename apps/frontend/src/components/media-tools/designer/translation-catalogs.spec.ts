@@ -276,6 +276,7 @@ const formatScopeKeys = [
   'designer_element_removed_linked_formats',
   'designer_frozen_formats_skipped',
   'designer_preflight_text_overflow',
+  'designer_preflight_text_overlap',
   'designer_preflight_missing_linked_elements',
 ];
 
@@ -355,6 +356,27 @@ describe('Designer format-scope plural catalogs', () => {
 describe('Background removal translation catalogs', () => {
   it('has designer_bg_result_sizing in every locale with a translation', () => {
     const key = 'designer_bg_result_sizing';
+
+    expect(locales).toHaveLength(16);
+    expect(english[key]).toBe('Result sizing');
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = readCatalog(locale);
+      expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+      expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+        .toEqual(placeholders(english[key]));
+      if (locale !== 'en') {
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+      }
+    }
+  });
+});
+
+describe('Apply-result dialog translation catalogs', () => {
+  it('translates designer_apply_result in every non-English locale', () => {
+    const key = 'designer_apply_result';
+
+    expect(english[key]).toBe('Apply result');
 
     for (const locale of fs.readdirSync(localeRoot)) {
       const catalog = readCatalog(locale);

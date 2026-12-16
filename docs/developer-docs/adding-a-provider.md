@@ -185,7 +185,7 @@ override handleErrors(body: string, status: number) {
 }
 ```
 
-The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. Non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
+The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. `RefreshTokenError` is non-retryable itself, so Inngest does not retry the dead token; the pipeline attempts the refresh, re-runs the post only when it gets a new token, and otherwise marks the channel for reconnect. Other non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
 
 ### Outbound HTTP
 
@@ -334,7 +334,9 @@ Also add the `@postmill-ai/provider-yourprovider` path mapping (and its `/*` twi
 If the provider supports comment reading/reply/liking, implement the optional `ISocialMediaComments` methods:
 
 ```typescript
-commentsCapabilities = { read: true, reply: true, like: false };
+override get commentsCapabilities() {
+  return { read: true, reply: true, like: true };
+}
 
 async fetchComments(
   id: string,
@@ -351,6 +353,8 @@ async replyToComment(/* ... */): Promise<SocialCommentDTO> { /* ... */ }
 
 async likeComment(/* ... */): Promise<{ liked: boolean; likeCount?: number }> { /* ... */ }
 ```
+
+The capability flags are a contract, not just documentation: `fetchComments`, `replyToComment` and `likeComment` must exist exactly when `read`, `reply` and `like` are `true` respectively — the comments API exposes `canLike` and returns `400` for a reply or like the channel cannot perform, while comment sync skips providers with `read: false`.
 
 Return an empty `comments` list only after a successful provider response. Fetch, authentication, parsing and malformed-response failures must **throw**: the comment sync reconciles stored `SocialComment` rows against the returned list, so returning `[]` on failure would be treated as "the platform has no comments" (contract comment on `ISocialMediaComments.fetchComments` in `libraries/providers/kernel/src/domains/social-provider.ts`).
 

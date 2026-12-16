@@ -94,7 +94,8 @@ still has unsaved changes you are asked before they are discarded.
   **Browse Templates…** filters templates by category and organises them into folders. Applying a
   video template switches the design to video mode (and vice versa).
 - **Design files** — **File ▸ Export .pdesign…** bundles the *saved* design and all its assets into
-  a portable `.pdesign` file (an async job; save the design first) and downloads it. **File ▸ Import
+  a portable `.pdesign` file (an async job). If the canvas has unsaved changes, export asks you to
+  save first rather than shipping an older revision. **File ▸ Import
   Design File…** — or **Import .pdesign** in the Start a design dialog — opens a `.pdesign` or raw
   `.json` design file as a **new** design. Reopening preserves editable layers and effects and waits
   for the document's fonts before laying out text. Preview thumbnails are generated for image and

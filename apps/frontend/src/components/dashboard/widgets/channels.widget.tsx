@@ -7,17 +7,21 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { ChannelAvatar } from '@postmill-ai/frontend/components/analytics/kit/channel-avatar';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { EmptyState, ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useAddProvider } from '@postmill-ai/frontend/components/launches/add.provider.component';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useProviderCatalog } from '@postmill-ai/frontend/components/settings/shared/use-provider-catalog';
+import { resolveReconnectAction } from '@postmill-ai/frontend/components/launches/helpers/reconnect-url';
 
 interface DashboardIntegration {
   id: string;
   name: string;
   identifier: string;
   providerName?: string;
+  providerConfigId?: string | null;
+  customFields?: unknown;
+  isCustomFields?: boolean;
   disabled?: boolean;
   inBetweenSteps?: boolean;
   refreshNeeded?: boolean;
@@ -28,12 +32,24 @@ const singleLine = (value: string | undefined) =>
 
 export const reconnectChannel = async (
   request: ReturnType<typeof useFetch>,
-  integration: Pick<DashboardIntegration, 'id' | 'identifier'>,
+  integration: Pick<
+    DashboardIntegration,
+    'id' | 'identifier' | 'providerConfigId' | 'customFields' | 'isCustomFields'
+  >,
   navigate: (url: string) => void = (url) => window.location.assign(url)
 ) => {
-  const response = await request(
-    `/integrations/social/${encodeURIComponent(integration.identifier)}?refresh=${encodeURIComponent(integration.id)}`
-  );
+  const action = resolveReconnectAction({
+    providerIdentifier: integration.identifier,
+    integrationId: integration.id,
+    providerConfigId: integration.providerConfigId,
+    customFields: integration.customFields,
+    isCustomFields: integration.isCustomFields,
+  });
+  if (action.kind === 'settings') {
+    navigate(action.path);
+    return;
+  }
+  const response = await request(action.url);
   const data = await response.json().catch(() => null);
   if (!response.ok || data?.err || typeof data?.url !== 'string' || !data.url) {
     throw new Error('reconnect_failed');
@@ -46,7 +62,7 @@ export const ChannelsWidget: FC = () => {
   const fetch = useFetch();
   const toaster = useToaster();
   const permissions = usePermissions();
-  const { data, isLoading, mutate } = useIntegrationList();
+  const { data, error, isLoading, mutate } = useIntegrationList();
   const { data: catalog } = useProviderCatalog('social');
   const addChannel = useAddProvider(() => mutate());
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -90,6 +106,14 @@ export const ChannelsWidget: FC = () => {
   );
 
   if (isLoading) return <TabSkeleton variant="list" />;
+  if (error && !integrations.length) {
+    return (
+      <ErrorState
+        title={t('failed_to_load_channels', 'Failed to load channels')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
 
   if (!integrations.length) {
     return (
@@ -160,7 +184,7 @@ export const ChannelsWidget: FC = () => {
                         ? 'text-dangerText'
                         : integration.disabled || integration.inBetweenSteps
                           ? 'text-newTableText'
-                          : 'text-positive'
+                          : 'text-(--positive)'
                     }`}
                   >
                     {status}

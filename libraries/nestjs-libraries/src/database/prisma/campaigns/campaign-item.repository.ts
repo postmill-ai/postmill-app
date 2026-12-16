@@ -94,23 +94,26 @@ export class CampaignItemRepository {
     return result.count;
   }
 
-  // Daily purge: drop tags whose campaign ended more than `days` ago. Ongoing
-  // campaigns (endDate null) are never purged.
+  // Daily purge: drop tags whose campaign's last UTC day ended more than `days`
+  // ago. Ongoing campaigns (endDate null) are never purged.
   deleteExpired(days: number, now: Date) {
-    const cutoff = new Date(now.getTime() - days * 86400000);
+    const cutoff = new Date(now.getTime() - (days + 1) * 86400000);
     return this._item.model.campaignItem.deleteMany({
       where: { campaign: { endDate: { not: null, lt: cutoff } } },
     });
   }
 
   // ── POST special-case (Post.campaignId) ──
+  // `deletedAt: null` keeps soft-deleted posts read-only: normal post and
+  // campaign reads exclude them, so tagging must not resurrect one. The
+  // returned `count` is the ownership/existence signal for the service.
   async setPostCampaign(
     organizationId: string,
     postId: string,
     campaignId: string | null
   ) {
     return this._post.model.post.updateMany({
-      where: { id: postId, organizationId },
+      where: { id: postId, organizationId, deletedAt: null },
       data: { campaignId },
     });
   }

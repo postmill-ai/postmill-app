@@ -7,7 +7,7 @@ How to add a new platform login provider (OAuth/OIDC sign-in) to Postmill: a ker
 Unlike every other provider domain (AI, media, social, …), auth providers are **not** configured per org. They control how users sign into the whole deployment.
 
 - Platform login providers are managed by a **separate administration app** (a distinct repo). This repo only **reads** `AuthProviderConfig` rows (DB-first) and falls back to deployment env vars. There is no `/admin` frontend or login-provider write API here.
-- `LOCAL` (email/password) auth is always available. Self-service registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister`, `apps/backend/src/services/auth/auth.service.ts:68`) — when `DISABLE_REGISTRATION=true`, registration is blocked **except** via `Provider.GENERIC` (OIDC SSO), which always bypasses the gate.
+- `LOCAL` (email/password) auth is always available. Self-service registration is gated by `DISABLE_REGISTRATION` (`AuthService.canRegister` in `apps/backend/src/services/auth/auth.service.ts`) — when `DISABLE_REGISTRATION=true`, registration is blocked **except** via `Provider.GENERIC` (OIDC SSO), which always bypasses the gate, and via a valid, unused invite cookie, which lets the invitee register with `LOCAL` or any enabled provider into the inviting org only. Both the service gate and the `/auth` page read the invite cookie; without one the refusal stands.
 - OIDC SSO for self-hosted deployments is already covered by the `GENERIC` provider (`libraries/providers/generic/src/v1/auth.adapter.ts`) via the `POSTMILL_OAUTH_*` env vars — do not add a new provider just to point at a different OIDC IdP.
 - Consequence: adding a new auth provider is **rare**. Confirm the work is not better done as a `GENERIC` OIDC configuration before writing code.
 
@@ -27,6 +27,7 @@ export interface AuthCapability {
   generateLink(query?: unknown): Promise<string> | string;
   getToken(code: string, redirectUri?: string): Promise<string>;
   getUser(providerToken: string): Promise<AuthUserInfo | false> | false;
+  consumeToken?(providerToken: string): Promise<void>; // one-time credentials only
   postRegistration?(providerToken: string, orgId: string): Promise<void>;
 }
 ```
@@ -34,7 +35,10 @@ export interface AuthCapability {
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
-- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration, `apps/backend/src/services/auth/auth.service.ts:244`).
+- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
+- `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration — `postRegistration` is called in `apps/backend/src/services/auth/auth.service.ts`).
+
+**Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.
 
 ### Missing-email providers (`emailRequired`)
 
@@ -50,20 +54,20 @@ address instead:
 
 Do **not** use this to weaken an adapter that can always fetch an email — it exists for platforms that structurally withhold it.
 
-Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts:359`, `:364`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
+Call flow: `AuthController` (`apps/backend/src/api/routes/auth.controller.ts`) → `AuthService.oauthLink` / `AuthService.checkExists` (`apps/backend/src/services/auth/auth.service.ts`) → `AuthProviderManager.getProvider(provider)` → kernel `create(ctx)`. Endpoints: `GET /auth/oauth/:provider` (link), `POST /auth/oauth/:provider/exists` (code exchange + login/register), `GET /auth/providers` (public provider list).
 
 ## Config resolution: DB-first, env fallback
 
 Adapters resolve credentials themselves inside `resolveConfig(ctx)` (see `libraries/providers/github/src/v1/auth.adapter.ts:30`):
 
-1. **DB first** — `AuthProviderManager.getProvider` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts:143`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
+1. **DB first** — `AuthProviderManager.getProvider` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) forwards the `AuthProviderRepository` and `ioRedis` through the runtime context: `ctx.extras = { authProviderRepo, redis }`. The adapter calls `repo.findByProvider('<PROVIDER>')`; if the row is `enabled` and has `clientId`/`clientSecret`, it wins.
 2. **Decrypt with `ctx.encryption`** — `clientId` and `clientSecret` are stored encrypted (AES-GCM via `EncryptionService`); always `await ctx.encryption.decrypt(...)`. Never read them as plaintext.
 3. **Env fallback** — e.g. `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`; throw `'<Provider> auth provider is not configured'` when neither source yields a full credential set.
 4. **Outbound HTTP via `ctx.fetch`** — never bare `fetch` (see `agents/security.md`).
 
-The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`libraries/providers/kernel/src/module.ts:11`) — cast it locally.
+The adapter must define a local `AuthProviderRepoLike` structural interface (as in the GitHub adapter) so the package never imports `apps/backend`. `ctx.extras` is typed `Record<string, unknown>` (`ProviderRuntimeContext` in `libraries/providers/kernel/src/module.ts`) — cast it locally.
 
-`AuthProviderManager.getProviders()` also **advertises** providers on the login page: DB-enabled rows take precedence; with no enabled DB rows it falls back to a hardcoded env-presence check per provider (`auth-provider.manager.ts:83-131`). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on `STRIPE_PUBLISHABLE_KEY` — a known misalignment flagged in a code comment; do not copy that pattern.
+`AuthProviderManager.getProviders()` (in `apps/backend/src/services/auth/providers/auth-provider.manager.ts`) also **advertises** providers on the login page: it lists every provider whose full env credential set passes a hardcoded env-presence check, then overlays enabled `AuthProviderConfig` rows (DB wins per provider key; env-only providers stay listed). A new provider needs a new env-gate block there, or the login page will never offer it. Note: the `WALLET` gate keys on billing config (`billingEnabled()`), not a wallet credential — a known misalignment flagged in a code comment; do not copy that pattern.
 
 ## Dual-use platform channel apps: FACEBOOK / X / LINKEDIN
 
@@ -75,11 +79,11 @@ Each is gated by an opt-in flag: `FACEBOOK_SSO_ENABLED`, `X_SSO_ENABLED`, `LINKE
 
 ## Prisma enum quirk (required)
 
-The `provider` column is the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/schema.prisma:1621`): `LOCAL`, `GITHUB`, `GOOGLE`, `FARCASTER`, `WALLET`, `GENERIC` (the FACEBOOK/X/LINKEDIN dual-use providers add their own uppercase values via migration). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (enum alteration — follow the migration workflow in `agents/database.md`). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup (`auth-provider.manager.ts:147`). `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts:17`).
+The `provider` column is the Prisma `Provider` enum (`enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (`ALTER TYPE "Provider" ADD VALUE '<VALUE>';`), following the migration workflow in `agents/database.md`. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` (FACEBOOK/X/LINKEDIN) and `migrations/20260915120000_add_apple_auth_provider/migration.sql` (APPLE). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup. `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts`).
 
 ## Database: `AuthProviderConfig`
 
-`schema.prisma:1387`. One row per `(provider, version)` (`@@unique([provider, version])`, `version` defaults to `"v1"`):
+`model AuthProviderConfig` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. One row per `(provider, version)` (`@@unique([provider, version])`, `version` defaults to `"v1"`):
 
 | Column | Type | Notes |
 |---|---|---|
@@ -94,10 +98,10 @@ Repository: `AuthProviderRepository` (`libraries/nestjs-libraries/src/database/p
 
 ## Frontend registration (required)
 
-The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints; without both, the provider never appears even when the backend advertises it:
+The login page consumes `GET /auth/providers` and renders only providers it has a button for — adding an auth provider **does** require `apps/frontend` work (unlike the earlier revision of this doc claimed). Two touchpoints. The first is always required: without it the provider never appears, even when the backend advertises it. The second applies only when the provider's OAuth callback lands outside `/auth`:
 
-- `providerComponents` (`apps/frontend/src/components/auth/login.tsx:42`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (`login.tsx:64-66`).
-- The OAuth-callback redirect map in `apps/frontend/src/proxy.ts:94` (`const providers = ['google', 'settings']`) rewrites an unauthenticated callback URL to `/auth?...&provider=<NAME>` by matching a substring of the URL (with the `settings` fragment resolving to `generic` or `github`). Add the new provider's callback-path fragment (e.g. `'facebook'`) so the OAuth callback lands on the login flow carrying the right `provider` param.
+- `providerComponents` (in `apps/frontend/src/components/auth/login.tsx`) maps each advertised `provider` enum value to its button component (`GithubProvider`, `GoogleProvider`, …). Add an entry for the new provider — advertised providers without an entry are filtered out of the "Continue With" row (see `visibleProviders` in `login.tsx`).
+- Only if the provider's OAuth callback lands outside `/auth` (for example `/integrations/social/<name>`): add its callback path to the `callbackProvider` map in `apps/frontend/src/proxy.ts`. Callbacks under `/auth/callback/<provider>` set the `provider` param in their route handler and need no entry.
 
 ## Universal steps (compressed)
 
@@ -105,7 +109,7 @@ The full universal provider-package procedure (workspace package scaffold, `meta
 
 - Domain is `auth`; manifest carries `authType: 'oauth2'` and typically `credentialFields: []` (credentials come from `AuthProviderConfig`/env, not org-scoped kernel credentials) — copy the manifest shape from `githubAuthModule` (`libraries/providers/github/src/v1/auth.adapter.ts:116`).
 - Export a default array of modules from `libraries/providers/<id>/src/index.ts` (`export default [xAuthModule]`).
-- Register by hand in `apps/backend/src/providers.generated.ts` (alphabetical import + spread). Despite the name the file is **hand-maintained**; `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) registers every module into the kernel at boot — the `auth` domain is never feature-flag-gated (`domainFlag` returns `true` for `auth`, `providers.bootstrap.ts:35`).
+- Register by hand in `apps/backend/src/providers.generated.ts` (alphabetical import + spread). Despite the name the file is **hand-maintained**; `ProvidersBootstrap` (`apps/backend/src/providers.bootstrap.ts`) registers every module into the kernel at boot — the `auth` domain is never feature-flag-gated (`domainFlag` returns `true` for `auth`, in `ProvidersBootstrap`).
 
 ## Tests
 
@@ -122,5 +126,5 @@ The full universal provider-package procedure (workspace package scaffold, `meta
 5. [ ] Implement `resolveConfig`: DB-first via `ctx.extras.authProviderRepo.findByProvider('<PROVIDER>')`, decrypt with `ctx.encryption.decrypt`, env fallback, throw when unconfigured; all HTTP via `ctx.fetch`.
 6. [ ] Export the module array from `src/index.ts` and register it (alphabetically) in `apps/backend/src/providers.generated.ts`, add the two path aliases (`"@postmill-ai/provider-<id>"` + `"@postmill-ai/provider-<id>/*"`) to `tsconfig.base.json`, and add the `workspace:*` dep to `apps/backend/package.json` (+ `pnpm install`). The aliases are what pull the sources into the tsc program so `dist/libraries/providers/<id>/src/*.js` exists for the `register-provider-paths` runtime shim — skip them and the built backend crashes on the raw-TS copy in node_modules (boot-guard's OpenAPI drift gate catches this).
 7. [ ] Add the env-presence gate for the new provider in `AuthProviderManager.getProviders()` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts`) so the login page can advertise it. For a dual-use channel-app provider (FACEBOOK/X/LINKEDIN pattern) the gate is the `<P>_SSO_ENABLED` flag AND the channel app env vars — not a separate login credential set.
-8. [ ] Frontend: add the provider's button component to `providerComponents` (`apps/frontend/src/components/auth/login.tsx`) and its callback-path fragment to the redirect map in `apps/frontend/src/proxy.ts`.
+8. [ ] Frontend: add the provider's button component to `providerComponents` (`apps/frontend/src/components/auth/login.tsx`); if its OAuth callback lands outside `/auth`, add the callback pathname to the `callbackProvider` map in `apps/frontend/src/proxy.ts` (see `agents/skills/add-auth-provider/SKILL.md` step 7).
 9. [ ] Add/extend tests (`auth.adapter.spec.ts`, `auth-provider.manager.spec.ts`) and run `vitest run --root libraries/providers/kernel` + `vitest run --root apps/backend` — the conformance spec must pass with the new module registered.

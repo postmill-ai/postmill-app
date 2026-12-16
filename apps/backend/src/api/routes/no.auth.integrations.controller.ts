@@ -101,10 +101,14 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`external:${body.state}`);
     }
 
-    const refresh = await ioRedis.get(`refresh:${body.state}`);
-    if (refresh) {
+    const refreshKey = await ioRedis.get(`refresh:${body.state}`);
+    if (refreshKey) {
       await ioRedis.del(`refresh:${body.state}`);
     }
+    const refreshRow = refreshKey
+      ? await this._integrationService.getIntegrationById(org.id, refreshKey)
+      : null;
+    const refresh = refreshRow?.internalId ?? refreshKey;
 
     // F11: the OAuth state is a single-use capability key — consume it so a
     // second POST with the same state is rejected for every provider
@@ -513,9 +517,11 @@ export class NoAuthIntegrationsController {
       false,
       undefined,
       undefined,
-      AuthService.signJWT(
-        JSON.parse(Buffer.from(body.cookies, 'base64').toString())
-      )
+      AuthService.fixedEncryption(
+        Buffer.from(body.cookies, 'base64').toString()
+      ),
+      undefined,
+      integration.providerVersion ?? undefined
     );
 
     return { success: true };

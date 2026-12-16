@@ -10,6 +10,9 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { isEmail } from 'class-validator';
+
+const SAAS_NAME_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/;
 
 @ApiTags('Enterprise')
 @Controller('/enterprise')
@@ -26,12 +29,21 @@ export class EnterpriseController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async createUser(@Body('params') params: string) {
     try {
-      const { id, name, saasName, email } = AuthService.verifyJWT(params) as {
-        id: string;
-        name: string;
-        email: string;
-        saasName: string;
-      };
+      const { id, name, saasName, email } =
+        AuthService.verifyEnterpriseProvisioningJWT(params);
+
+      if (
+        typeof id !== 'string' ||
+        !id.trim() ||
+        (name !== undefined && typeof name !== 'string') ||
+        typeof email !== 'string' ||
+        !isEmail(email) ||
+        typeof saasName !== 'string' ||
+        saasName.toLowerCase() === 'undefined' ||
+        !SAAS_NAME_PATTERN.test(saasName)
+      ) {
+        return { success: false };
+      }
 
       try {
         return await this._organizationService.createMaxUser(
@@ -52,7 +64,7 @@ export class EnterpriseController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async redirectParams(@Body('params') params: string) {
     try {
-      const load = AuthService.verifyJWT(params) as {
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
         redirectUrl: string;
         apiKey: string;
         refreshId?: string;
@@ -114,7 +126,7 @@ export class EnterpriseController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async deleteChannel(@Body('params') params: string) {
     try {
-      const load = AuthService.verifyJWT(params) as {
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
         apiKey: string;
         id: string;
       };

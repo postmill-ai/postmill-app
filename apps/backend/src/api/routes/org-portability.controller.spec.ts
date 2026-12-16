@@ -89,6 +89,13 @@ describe('OrgPortabilityController', () => {
     }
   });
 
+  it('gives the polled jobs endpoint a budget above its 2s polling rate', () => {
+    // @nestjs/throttler stores @Throttle overrides as `${THROTTLER_LIMIT}${name}`.
+    const handler = OrgPortabilityController.prototype.listJobs;
+    expect(Reflect.getMetadata('THROTTLER:LIMITdefault', handler)).toBe(3600);
+    expect(Reflect.getMetadata('THROTTLER:TTLdefault', handler)).toBe(3_600_000);
+  });
+
   it('keeps management authenticated and only the token download public', () => {
     const source = readFileSync(path.join(__dirname, '..', 'api.module.ts'), 'utf8');
     const authenticated = source.match(/authenticatedController = \[([\s\S]*?)\];/)?.[1] || '';

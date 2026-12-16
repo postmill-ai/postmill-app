@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 
 const adapterMock = {
@@ -22,6 +22,7 @@ vi.mock(
 );
 
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { StorageService } from './storage.service';
 import type { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
@@ -56,9 +57,23 @@ function makeStorageService(
   );
 }
 
+// Only the fields the reroute guard reads; a full ProviderManifest is not
+// needed for these specs.
+const medialockerManifest = {
+  providerId: 'medialocker',
+  credentialFields: [
+    { key: 'apiKey', type: 'password' },
+    { key: 'bucketId', type: 'text' },
+    { key: 'baseUrl', type: 'text' },
+    { key: 'publicUrl', type: 'text' },
+  ],
+};
+
 function makeResolution(overrides: Record<string, any> = {}) {
   return {
     resolveStorage: vi.fn(() => adapterMock),
+    // KAN-1432: updateConfig consults the manifest to find secret fields.
+    listManifests: vi.fn().mockReturnValue([]),
     latestActiveVersion: vi.fn().mockReturnValue('v1'),
     // 3.6: storage writes now route the version through resolveWriteVersion
     // (lifecycle-validated) instead of latestActiveVersion directly.
@@ -78,6 +93,7 @@ function makeRepo(overrides: Record<string, any> = {}) {
     update: vi.fn(),
     delete: vi.fn(),
     findMountedByOrg: vi.fn().mockResolvedValue([]),
+    updateHealthCheck: vi.fn(),
 
     getOrgQuota: vi.fn(),
     countSourceMedia: vi.fn(),
@@ -105,6 +121,8 @@ const localConfig = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Most specs assume a healthy adapter; failure cases override this.
+  adapterMock.testConnection.mockResolvedValue({ ok: true });
 });
 
 describe('StorageService — credential sanitization (#54)', () => {
@@ -140,6 +158,58 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     expect(error).toMatchObject({ status: 404 });
     expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageService — expected refusals answer 400 (KAN-1456)', () => {
+  const cases: Array<
+    [
+      string,
+      Record<string, any>,
+      (service: StorageService) => Promise<unknown>,
+      string,
+    ]
+  > = [
+    [
+      'deleting the LOCAL provider',
+      { findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }) },
+      (service) => service.deleteConfig('local-1', 'org-1', 'user-1'),
+      'Cannot delete the local storage provider.',
+    ],
+    [
+      'deleting a mounted provider',
+      {
+        findById: vi.fn().mockResolvedValue({
+          ...localConfig,
+          id: 's3-1',
+          type: StorageProviderType.S3,
+          mounted: true,
+        }),
+      },
+      (service) => service.deleteConfig('s3-1', 'org-1', 'user-1'),
+      'Cannot delete a mounted storage provider. Unmount first.',
+    ],
+    [
+      'unmounting LOCAL',
+      { findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }) },
+      (service) => service.unmount('local-1', 'org-1'),
+      'Cannot unmount the local storage provider.',
+    ],
+  ];
+
+  it.each(cases)('returns 400 when %s without mutating', async (_case, repoOverrides, run, message) => {
+    const repo = makeRepo(repoOverrides);
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const error = await run(service).catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(error).toMatchObject({ status: 400, message });
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
   });
 });
 
@@ -331,12 +401,257 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.nextCursor).toBe('m1');
   });
 
+  it('migrates every file across 25-file batch boundaries', async () => {
+    const files = Array.from({ length: 60 }, (_, index) => ({
+      id: `m-${String(index).padStart(3, '0')}`,
+      name: `file-${index}.png`,
+      path: `p-${index}`,
+      type: 'image',
+      fileSize: 10,
+    }));
+    let remaining = files;
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockImplementation(
+        (_orgId, _source, cursor: string | undefined, limit: number) =>
+          Promise.resolve(
+            remaining
+              .filter((file) => !cursor || file.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateMediaLocation: vi.fn().mockImplementation((_orgId, id: string) => {
+        remaining = remaining.filter((file) => file.id !== id);
+        return Promise.resolve({});
+      }),
+    });
+    adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const service = makeStorageService(repo);
+
+    let cursor: string | undefined;
+    let migrated = 0;
+    let done = false;
+    for (let calls = 0; calls < 10; calls++) {
+      const res = await service.migrate('src', 'tgt', 'org-1', cursor, 25);
+      migrated += res.migrated;
+      expect(res.failed).toBe(0);
+      if (res.done) {
+        done = true;
+        break;
+      }
+      cursor = res.nextCursor;
+      expect(cursor).toBeDefined();
+    }
+
+    expect(done).toBe(true);
+    expect(migrated).toBe(60);
+    expect(remaining).toHaveLength(0);
+    expect(repo.findSourceMediaPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not loop forever when a file cannot be migrated', async () => {
+    const files = Array.from({ length: 5 }, (_, index) => ({
+      id: `m-${String(index).padStart(3, '0')}`,
+      name: `file-${index}.png`,
+      path: `p-${index}`,
+      type: 'image',
+      fileSize: 10,
+    }));
+    let remaining = files;
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockImplementation(
+        (_orgId, _source, cursor: string | undefined, limit: number) =>
+          Promise.resolve(
+            remaining
+              .filter((file) => !cursor || file.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateMediaLocation: vi.fn().mockImplementation((_orgId, id: string) => {
+        remaining = remaining.filter((file) => file.id !== id);
+        return Promise.resolve({});
+      }),
+    });
+    adapterMock.readFile.mockImplementation((path: string) =>
+      path === 'p-2'
+        ? Promise.reject(new Error('source read failed'))
+        : Promise.resolve(Buffer.alloc(10))
+    );
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const service = makeStorageService(repo);
+
+    let cursor: string | undefined;
+    let migrated = 0;
+    let failed = 0;
+    let done = false;
+    for (let calls = 0; calls < 10; calls++) {
+      const res = await service.migrate('src', 'tgt', 'org-1', cursor, 2);
+      migrated += res.migrated;
+      failed += res.failed;
+      if (res.done) {
+        done = true;
+        break;
+      }
+      cursor = res.nextCursor;
+    }
+
+    expect(done).toBe(true);
+    expect(migrated).toBe(4);
+    expect(failed).toBe(1);
+    expect(remaining.map((file) => file.id)).toEqual(['m-002']);
+  });
+
   it('rejects migrating a provider onto itself', async () => {
     const auditService = { create: vi.fn() } as unknown as AuditService;
     const service = makeStorageService(makeRepo(), auditService);
     await expect(service.migrate('x', 'x', 'org-1')).rejects.toThrow(
       'must be different'
     );
+  });
+});
+
+describe('StorageService — migration destination quota (KAN-1176)', () => {
+  const source = {
+    id: 'src',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 source',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'src-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+  const byoTarget = {
+    id: 'tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3 target',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'tgt-bucket',
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: BigInt(10),
+  };
+  const localTarget = {
+    id: 'local-tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.LOCAL,
+    version: 'v1',
+    name: 'Local target',
+    credentials: null,
+    region: null,
+    bucket: null,
+    endpoint: null,
+    publicUrl: null,
+    quotaBytes: null,
+  };
+
+  const originalStripe = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  const page = [
+    { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+  ];
+
+  function repoFor(target: any = byoTarget) {
+    return makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : target)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-folder' }),
+    });
+  }
+
+  afterEach(() => {
+    delete (adapterMock as any).type;
+    if (originalStripe === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = originalStripe;
+  });
+
+  it('rejects a file that would exceed the destination BYO provider quota before writing', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor();
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Storage quota exceeded');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+    expect(adapterMock.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('migrates a file that fits within the destination BYO provider quota', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.getUsageBytes.mockResolvedValue(BigInt(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const repo = repoFor({ ...byoTarget, quotaBytes: BigInt(100) });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'mount-folder'
+    );
+  });
+
+  it('applies the hosted quota when the destination is Postmill Storage', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    (adapterMock as any).type = StorageProviderType.LOCAL;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      2 * 1024 * 1024 * 1024
+    );
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : localTarget)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'local-tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Hosted storage limit reached');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
   });
 });
 
@@ -536,20 +851,51 @@ describe('StorageService — version pin-on-write', () => {
   });
 });
 
-describe('StorageService — updateConfig fingerprint recompute (3.5) + audit await (6.5)', () => {
+describe('StorageService — updateConfig credential merge + fingerprint (3.5, KAN-1432) + audit await (6.5)', () => {
+  const storedCredentials = {
+    accessKeyId: 'AKIA-STORED',
+    secretAccessKey: 'old-secret',
+  };
   const s3Row = {
     id: 's3-1',
     organizationId: 'org-1',
     type: StorageProviderType.S3,
     version: 'v1',
     name: 'S3',
-    credentials: 'enc:{}',
+    credentials: `enc:${JSON.stringify(storedCredentials)}`,
     region: 'us-east-1',
     bucket: 'b',
     endpoint: null,
     publicUrl: null,
     mounted: false,
+    quotaBytes: null,
   };
+
+  // MediaLocker sends the stored `apiKey` to the `baseUrl` text credential, so
+  // a destination-only edit must not reuse it (KAN-1432 reroute guard).
+  const mlRow = {
+    id: 'ml-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.MEDIALOCKER,
+    version: 'v1',
+    name: 'MediaLocker',
+    credentials: `enc:${JSON.stringify({
+      apiKey: 'stored-api-key',
+      bucketId: 'b1',
+      baseUrl: 'https://api.medialocker.io',
+    })}`,
+    region: null,
+    bucket: 'ml-bucket',
+    endpoint: null,
+    publicUrl: 'https://cdn.example',
+    mounted: false,
+    quotaBytes: null,
+  };
+
+  const savedCredentials = (repo: any) =>
+    JSON.parse(
+      String((repo.update as any).mock.calls[0][2].credentials).replace(/^enc:/, '')
+    );
 
   it('recomputes accountFingerprint when credentials are rotated', async () => {
     const repo = makeRepo({
@@ -569,6 +915,213 @@ describe('StorageService — updateConfig fingerprint recompute (3.5) + audit aw
     expect(updateArg).toHaveProperty('accountFingerprint');
     expect(typeof updateArg.accountFingerprint).toBe('string');
     expect(updateArg.accountFingerprint.length).toBeGreaterThan(0);
+  });
+
+  it('merges a secret-only edit over the stored credential blob (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
+  it('treats an empty submitted credential value as "keep stored" (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { accessKeyId: '', secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
+  it('treats a whitespace-only submitted credential value as "keep stored" (KAN-1431)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { accessKeyId: '   ', secretAccessKey: 'new-secret' },
+    });
+
+    expect(savedCredentials(repo)).toEqual({
+      accessKeyId: 'AKIA-STORED',
+      secretAccessKey: 'new-secret',
+    });
+  });
+
+  it('computes the fingerprint from the merged credential set (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+    });
+
+    const updateArg = (repo.update as any).mock.calls[0][2];
+    expect(updateArg.accountFingerprint).toBe(
+      accountFingerprint(StorageProviderType.S3, 'AKIA-STORED')
+    );
+  });
+
+  it('tests the merged credentials with the submitted config before saving (KAN-1432)', async () => {
+    const resolveStorage = vi.fn(() => adapterMock);
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(
+      repo,
+      auditService,
+      makeResolution({ resolveStorage })
+    );
+
+    await service.updateConfig('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'new-secret' },
+      endpoint: 'https://new.example.com',
+    });
+
+    expect(resolveStorage).toHaveBeenCalledWith('s3', {
+      version: 'v1',
+      credentials: {
+        accessKeyId: 'AKIA-STORED',
+        secretAccessKey: 'new-secret',
+      },
+      orgId: 'org-1',
+      extras: {
+        bucket: 'b',
+        region: 'us-east-1',
+        endpoint: 'https://new.example.com',
+        publicUrl: null,
+      },
+    });
+    expect(resolveStorage).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 400 and leaves the stored row unchanged when the merged test fails (KAN-1432)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    adapterMock.testConnection.mockResolvedValue({
+      ok: false,
+      error: 'Access Denied',
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', {
+        credentials: { secretAccessKey: 'new-secret' },
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Connection test failed: Access Denied',
+    });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('rejects a destination-only edit that would reuse a stored secret (KAN-1432)', async () => {
+    const resolution = makeResolution({
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await expect(
+      service.updateConfig('ml-1', 'org-1', {
+        credentials: { baseUrl: 'https://attacker.example' },
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Re-enter the secret credentials when changing where they are sent.',
+    });
+    expect((resolution.resolveStorage as any).mock.calls).toHaveLength(0);
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('tests the retyped secret after a destination change (KAN-1432)', async () => {
+    const resolveStorage = vi.fn(() => adapterMock);
+    const resolution = makeResolution({
+      resolveStorage,
+      listManifests: vi.fn().mockReturnValue([medialockerManifest]),
+    });
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(mlRow),
+      update: vi.fn().mockResolvedValue({ ...mlRow }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await service.updateConfig('ml-1', 'org-1', {
+      credentials: {
+        baseUrl: 'https://attacker.example',
+        apiKey: 'retyped-key',
+      },
+    });
+
+    expect(resolveStorage).toHaveBeenCalledWith('medialocker', {
+      version: 'v1',
+      credentials: {
+        apiKey: 'retyped-key',
+        bucketId: 'b1',
+        baseUrl: 'https://attacker.example',
+      },
+      orgId: 'org-1',
+      extras: {
+        bucket: 'ml-bucket',
+        region: null,
+        endpoint: null,
+        publicUrl: 'https://cdn.example',
+      },
+    });
+  });
+
+  it('does not test the connection when credentials are not supplied', async () => {
+    const resolution = makeResolution();
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({ ...s3Row }),
+    });
+    const auditService = { create: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService, resolution);
+
+    await service.updateConfig('s3-1', 'org-1', { name: 'Renamed' });
+
+    expect((resolution.resolveStorage as any).mock.calls).toHaveLength(0);
   });
 
   it('does not set accountFingerprint when credentials are not supplied', async () => {
@@ -647,6 +1200,197 @@ describe('StorageService — health tracking (#62)', () => {
 
     expect(result.ok).toBe(false);
     expect(repo.updateHealthCheck).toHaveBeenCalledWith('org-1', 'p1', false, 'Access Denied');
+  });
+});
+
+describe('StorageService — edit-mode connection test merges unsaved form values (KAN-1431)', () => {
+  const storedRow = {
+    id: 's3-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'My S3',
+    credentials: 'enc:{"accessKeyId":"stored-key","secretAccessKey":"stored-secret"}',
+    region: 'us-east-1',
+    bucket: 'stored-bucket',
+    endpoint: null,
+    publicUrl: 'https://cdn.example.com',
+    mounted: false,
+  };
+
+  function makeServiceForTest() {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(storedRow),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+    adapterMock.testConnection.mockResolvedValue({ ok: true });
+    return { repo, resolution, service };
+  }
+
+  it('tests an edited secret merged over the stored credentials', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    const result = await service.testConnection('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'wrong-secret' },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'stored-key',
+          secretAccessKey: 'wrong-secret',
+        },
+      }),
+    );
+  });
+
+  it('falls back to stored credentials for blank credential fields and tests cleared config values as empty', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    await service.testConnection('s3-1', 'org-1', {
+      credentials: { accessKeyId: '   ', secretAccessKey: '' },
+      region: '',
+      bucket: undefined,
+      endpoint: '',
+      publicUrl: '',
+    });
+
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'stored-key',
+          secretAccessKey: 'stored-secret',
+        },
+        extras: {
+          bucket: 'stored-bucket',
+          region: '',
+          endpoint: '',
+          publicUrl: '',
+        },
+      }),
+    );
+  });
+
+  it('applies edited config values over the stored row', async () => {
+    const { resolution, service } = makeServiceForTest();
+
+    await service.testConnection('s3-1', 'org-1', {
+      credentials: { accessKeyId: 'new-key' },
+      region: 'eu-west-1',
+      bucket: 'new-bucket',
+      endpoint: 'https://s3.example.com',
+      publicUrl: 'https://new-cdn.example.com',
+    });
+
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3',
+      expect.objectContaining({
+        credentials: {
+          accessKeyId: 'new-key',
+          secretAccessKey: 'stored-secret',
+        },
+        extras: {
+          bucket: 'new-bucket',
+          region: 'eu-west-1',
+          endpoint: 'https://s3.example.com',
+          publicUrl: 'https://new-cdn.example.com',
+        },
+      }),
+    );
+  });
+
+  it('does not mark the saved config unhealthy when testing unsaved edits', async () => {
+    const { repo, service } = makeServiceForTest();
+    adapterMock.testConnection.mockResolvedValue({ ok: false, error: 'Access Denied' });
+
+    const result = await service.testConnection('s3-1', 'org-1', {
+      credentials: { secretAccessKey: 'wrong-secret' },
+    });
+
+    expect(result).toEqual({ ok: false, error: 'Access Denied' });
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('refuses to send a stored secret to an edited destination', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'ml-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.MEDIALOCKER,
+        version: 'v1',
+        name: 'My MediaLocker',
+        credentials: 'enc:{"apiKey":"stored-api-key","bucketId":"b1","baseUrl":"https://api.medialocker.io"}',
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+        mounted: false,
+      }),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution({
+      listManifests: vi.fn(() => [medialockerManifest]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.testConnection('ml-1', 'org-1', {
+      credentials: { baseUrl: 'https://attacker.example' },
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'Re-enter the secret credentials when changing where they are sent.',
+    });
+    expect(resolution.resolveStorage).not.toHaveBeenCalled();
+    expect(repo.updateHealthCheck).not.toHaveBeenCalled();
+  });
+
+  it('allows an edited destination when the stored secret is resubmitted', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({
+        id: 'ml-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.MEDIALOCKER,
+        version: 'v1',
+        name: 'My MediaLocker',
+        credentials: 'enc:{"apiKey":"stored-api-key","bucketId":"b1","baseUrl":"https://api.medialocker.io"}',
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+        mounted: false,
+      }),
+      updateHealthCheck: vi.fn(),
+    });
+    const resolution = makeResolution({
+      listManifests: vi.fn(() => [medialockerManifest]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+    adapterMock.testConnection.mockResolvedValue({ ok: true });
+
+    const result = await service.testConnection('ml-1', 'org-1', {
+      credentials: {
+        baseUrl: 'https://new.example',
+        apiKey: 'retyped-key',
+      },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'medialocker',
+      expect.objectContaining({
+        credentials: {
+          apiKey: 'retyped-key',
+          bucketId: 'b1',
+          baseUrl: 'https://new.example',
+        },
+      }),
+    );
   });
 });
 
@@ -1026,11 +1770,11 @@ describe('StorageService — operator-selected S3 base', () => {
     );
   });
 
-  it('accepts both legacy upload URLs and the platform public URL', async () => {
+  it('scopes platform upload URLs and the platform public URL to the org', async () => {
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
-      'https://app.postmill.ai/uploads/',
-      'https://postmill.fsn1.your-objectstorage.com/',
+      'https://app.postmill.ai/uploads/org-1/',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
   });
 
@@ -1038,9 +1782,20 @@ describe('StorageService — operator-selected S3 base', () => {
     process.env.STORAGE_PROVIDER = 'local';
     const service = makeStorageService(makeRepo());
     await expect(service.getOrgStoragePublicPrefixes('org-1')).resolves.toEqual([
-      'https://app.postmill.ai/uploads/',
-      'https://postmill.fsn1.your-objectstorage.com/',
+      'https://app.postmill.ai/uploads/org-1/',
+      'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
+  });
+
+  it('does not treat another org\'s directory as an org-owned prefix', async () => {
+    const service = makeStorageService(makeRepo());
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(
+      prefixes.some((prefix) =>
+        'https://app.postmill.ai/uploads/org-2/2026/01/15/secret.png'.startsWith(prefix),
+      ),
+    ).toBe(false);
   });
 
   it('reports only tenant-scoped platform usage for the base card', async () => {
@@ -1071,5 +1826,45 @@ describe('StorageService — operator-selected S3 base', () => {
     );
 
     expect(quota).toHaveBeenCalledWith('org-1', 100);
+  });
+});
+
+describe('StorageService — folder provider binding (KAN-1435)', () => {
+  const cloud = {
+    ...localConfig,
+    id: 'r2-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    mounted: true,
+  };
+
+  it('accepts an org-owned mounted config', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(cloud) });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).resolves.toMatchObject({ id: 'r2-1' });
+  });
+
+  it('rejects an unmounted config with 400', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...cloud, mounted: false }),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('treats another org’s config as not found (404)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...cloud, organizationId: 'org-2' }),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.assertFolderProviderBinding('r2-1', 'org-1')
+    ).rejects.toMatchObject({ status: 404 });
   });
 });

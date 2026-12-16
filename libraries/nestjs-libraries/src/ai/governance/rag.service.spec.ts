@@ -698,6 +698,24 @@ describe('RagService', () => {
       expect(result.indexed).toBeGreaterThanOrEqual(0);
     });
 
+    it('logs the number processed separately from the number indexed', async () => {
+      enableRag();
+      mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content: 'Indexed content.', title: '', description: '' },
+        { id: 'p2', content: '', title: '', description: '' },
+      ]);
+      const service = createService();
+      const log = vi
+        .spyOn((service as any)._logger, 'log')
+        .mockImplementation(() => undefined);
+
+      const result = await service.backfill('org-1');
+
+      expect(result.indexed).toBe(1);
+      expect(log).toHaveBeenCalledWith('Backfill: processed 2/2 posts (1 indexed)');
+    });
+
     it('skips posts with empty content', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
@@ -975,6 +993,44 @@ describe('RagService', () => {
       const results = await service.search({ organizationId: 'org-1', query: 'a query here' });
       expect(mockQdrantSearch).not.toHaveBeenCalled();
       expect(results[0].text).toBe('pg chunk');
+    });
+
+    it('re-probes a failed store after the retry window instead of caching the outage for the process', async () => {
+      enableQdrant();
+      mockQdrantHealth.mockReset();
+      mockQdrantHealth.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const service = createService();
+
+      const first = await (service as any)._resolveStore();
+      const cached = await (service as any)._resolveStore();
+      expect(first.kind).toBe('local');
+      expect(cached.kind).toBe('local');
+      expect(mockQdrantHealth).toHaveBeenCalledTimes(1);
+
+      // Once the bounded failure window elapses the store is probed again.
+      (service as any)._externalProbeRetryAt = Date.now() - 1;
+      const recovered = await (service as any)._resolveStore();
+      expect(recovered.kind).toBe('external');
+      expect(mockQdrantHealth).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-probes the store on a backfill rerun so indexing resumes after recovery', async () => {
+      enableQdrant();
+      mockQdrantHealth.mockReset();
+      mockQdrantHealth.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', title: 'Title', content: 'Body text for the post.' },
+      ]);
+      const service = createService();
+
+      await service.backfill('org-1');
+      expect(mockQdrantHealth).toHaveBeenCalledTimes(1);
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+
+      await service.backfill('org-1');
+      expect(mockQdrantHealth).toHaveBeenCalledTimes(2);
+      expect(mockQdrantUpsert).toHaveBeenCalled();
     });
 
     it('upserts to Qdrant with org-scoped payload on index', async () => {

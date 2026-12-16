@@ -32,15 +32,23 @@ import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.gra
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
 import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 describe('PostsController', () => {
   let controller: PostsController;
   let shortLinkService: ShortLinkService;
   let postsService: {
     changeGroupDate: ReturnType<typeof vi.fn>;
+    changePostStatus: ReturnType<typeof vi.fn>;
     findFreeDateTime: ReturnType<typeof vi.fn>;
     getComments: ReturnType<typeof vi.fn>;
     updatePostMetadata: ReturnType<typeof vi.fn>;
+    validatePosts: ReturnType<typeof vi.fn>;
+    validateAndCreatePost: ReturnType<typeof vi.fn>;
   };
   let postDeletionService: PostDeletionService;
   let postPauseService: any;
@@ -50,9 +58,12 @@ describe('PostsController', () => {
     shortLinkService = new (ShortLinkService as any)();
     postsService = {
       changeGroupDate: vi.fn(),
+      changePostStatus: vi.fn(),
       findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
       getComments: vi.fn(),
       updatePostMetadata: vi.fn(),
+      validatePosts: vi.fn(),
+      validateAndCreatePost: vi.fn(),
     };
     postDeletionService = new (PostDeletionService as any)();
     postPauseService = {
@@ -108,6 +119,69 @@ describe('PostsController', () => {
         integrationIds: ['int-1'],
         timezone: 'Asia/Manila',
       });
+    });
+  });
+
+  describe('validatePosts', () => {
+    it('passes the outer draft type to nested post validation', async () => {
+      const body = {
+        type: 'draft',
+        posts: [{ value: [{ content: 'Draft text', image: [] }] }],
+      };
+
+      await controller.validatePosts({ id: 'org-1' } as any, body as any);
+
+      expect(postsService.validatePosts).toHaveBeenCalledWith(
+        'org-1',
+        body.posts,
+        'draft'
+      );
+    });
+  });
+
+  describe('createPost idempotency', () => {
+    it('forwards the x-idempotency-key header to the service', async () => {
+      const body = { type: 'schedule', posts: [] } as any;
+      postsService.validateAndCreatePost.mockResolvedValue([
+        { postId: 'post-1', integration: 'int-1' },
+      ]);
+
+      const result = await controller.createPost(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body,
+        'key-1'
+      );
+
+      expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'WEB',
+        false,
+        'user-1',
+        'key-1'
+      );
+      expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    });
+
+    it('passes undefined when the header is absent (unchanged behaviour)', async () => {
+      const body = { type: 'schedule', posts: [] } as any;
+      postsService.validateAndCreatePost.mockResolvedValue([]);
+
+      await controller.createPost(
+        { id: 'org-1' } as any,
+        { id: 'user-1' } as any,
+        body
+      );
+
+      expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+        'org-1',
+        body,
+        'WEB',
+        false,
+        'user-1',
+        undefined
+      );
     });
   });
 
@@ -197,6 +271,73 @@ describe('PostsController', () => {
         action: 'delete',
       });
     });
+
+    it('rejects recurring series before deleting only their latest occurrence', async () => {
+      const { PostDeletionService: ActualPostDeletionService } = await vi.importActual<
+        typeof import('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service')
+      >('@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service');
+      const provider = { deletePost: vi.fn() };
+      const repository = {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          {
+            id: 'post-1',
+            organizationId: 'org-1',
+            integrationId: 'integration-1',
+            integration: {
+              id: 'integration-1',
+              organizationId: 'org-1',
+              providerIdentifier: 'x',
+              providerVersion: 'v1',
+              name: 'X account',
+            },
+            state: 'PUBLISHED',
+            creationMethod: 'UNKNOWN',
+            releaseId: 'latest-release',
+            intervalInDays: 7,
+            deletedAt: null,
+          },
+        ]),
+      };
+      const localPostsService = { deletePost: vi.fn() };
+      const auditService = { record: vi.fn() };
+      const actualDeletionService = new ActualPostDeletionService(
+        repository as any,
+        localPostsService as any,
+        {
+          getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        } as any,
+        {} as any,
+        {} as any,
+        { resolve: vi.fn() } as any,
+        auditService as any
+      );
+      const actualController = new PostsController(
+        postsService as unknown as PostsService,
+        postPauseService,
+        {} as AgentGraphService,
+        shortLinkService,
+        actualDeletionService
+      );
+
+      const capabilities = await actualController.getDeletionCapabilities(
+        { id: 'org-1' } as any,
+        'group-1'
+      );
+      expect(capabilities).toMatchObject({
+        canDelete: false,
+        channels: [{ supported: false, reasonCode: 'recurring_series' }],
+      });
+      await expect(
+        actualController.deletePostFromPlatforms(
+          { id: 'org-1' } as any,
+          { id: 'user-1' } as any,
+          'group-1'
+        )
+      ).rejects.toMatchObject({ response: { code: 'REMOTE_DELETE_UNSUPPORTED' } });
+      expect(provider.deletePost).not.toHaveBeenCalled();
+      expect(localPostsService.deletePost).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
+    });
   });
 
   describe('changeGroupDate', () => {
@@ -226,6 +367,43 @@ describe('PostsController', () => {
         '2030-01-01T10:00:00.000Z',
         'schedule'
       );
+    });
+  });
+
+  describe('changePostStatus', () => {
+    it('delegates status changes through the internal session route', async () => {
+      postsService.changePostStatus.mockResolvedValue({
+        id: 'post-1',
+        state: 'QUEUE',
+      });
+
+      const result = await controller.changePostStatus(
+        { id: 'org-1' } as any,
+        'post-1',
+        { status: 'schedule' }
+      );
+
+      expect(postsService.changePostStatus).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        'schedule'
+      );
+      expect(result).toEqual({ id: 'post-1', state: 'QUEUE' });
+    });
+
+    it('keeps the route on RBAC and the monthly post quota, not the API plan', () => {
+      expect(
+        Reflect.getMetadata(
+          REQUIRE_PERMISSION_KEY,
+          PostsController.prototype.changePostStatus
+        )
+      ).toEqual({ resource: 'posts', action: 'update' });
+      expect(
+        Reflect.getMetadata(
+          CHECK_POLICIES_KEY,
+          PostsController.prototype.changePostStatus
+        )
+      ).toEqual([[AuthorizationActions.Create, Sections.POSTS_PER_MONTH]]);
     });
   });
 

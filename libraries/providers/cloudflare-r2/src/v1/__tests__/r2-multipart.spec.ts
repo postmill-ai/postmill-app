@@ -161,6 +161,56 @@ describe('R2Storage.uploadFile — buffer vs disk path', () => {
   });
 });
 
+describe('R2Storage.uploadSimple remote URL cap', () => {
+  const creds = { accessKeyId: 'a', secretAccessKey: 's' };
+  const PNG = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+    Buffer.from('IHDR'),
+    Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+    Buffer.from([0x1f, 0x15, 0xc4, 0x89]),
+    Buffer.alloc(64),
+  ]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSend.mockResolvedValue({});
+  });
+
+  it('uploads a remote picture that is under the cap', async () => {
+    const adapter = new R2Storage(
+      logger,
+      async () => new Response(PNG),
+      creds,
+      'bucket',
+      'https://acc.r2.cloudflarestorage.com',
+    );
+
+    const result = await adapter.uploadSimple('https://social.example.com/pic.png');
+
+    expect(result).toMatch(/\.png$/);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an oversized remote picture before uploading it', async () => {
+    const adapter = new R2Storage(
+      logger,
+      async () =>
+        new Response('x', {
+          headers: { 'content-length': String(20 * 1024 * 1024 + 1) },
+        }),
+      creds,
+      'bucket',
+      'https://acc.r2.cloudflarestorage.com',
+    );
+
+    await expect(
+      adapter.uploadSimple('https://social.example.com/huge.png'),
+    ).rejects.toThrow(/maximum allowed size/);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
 describe('R2Storage.readFileStream', () => {
   it('returns the object body stream without buffering it', async () => {
     const body = Readable.from([Buffer.from('video-data')]);

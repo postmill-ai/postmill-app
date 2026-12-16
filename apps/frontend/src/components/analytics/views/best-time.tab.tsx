@@ -4,7 +4,7 @@ import { FC, useEffect, useMemo, useState } from 'react';
 import { useBestTime, BestTimeEntry } from '../hooks/useBestTime';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { heatmapColor } from '../kit/palette';
-import { TabSkeleton, EmptyState } from '../kit/states';
+import { TabSkeleton, EmptyState, ErrorState } from '../kit/states';
 import {
   formatBestTimeSample,
   formatBestTimeSlot,
@@ -40,9 +40,13 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
 }) => {
   const t = useT();
   const [channel, setChannel] = useState('');
-  const { data, error, isLoading, DAY_LABELS, HOUR_LABELS } = useBestTime(
+  const activeChannel =
+    channel && (!integrations?.length || integrations.includes(channel))
+      ? channel
+      : undefined;
+  const { data, error, isLoading, mutate, DAY_LABELS, HOUR_LABELS } = useBestTime(
     integrations,
-    channel || undefined
+    activeChannel
   );
 
   const { data: integrationsData } = useIntegrationList();
@@ -72,6 +76,15 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
 
   if (isLoading) {
     return <TabSkeleton variant="chart" />;
+  }
+
+  if (error) {
+    return (
+      <ErrorState
+        title={t('best_time_load_error', 'Failed to load best time data')}
+        onRetry={() => mutate()}
+      />
+    );
   }
 
   if (
@@ -113,7 +126,7 @@ export const BestTimeTab: FC<BestTimeTabProps> = ({
         </div>
         {channelOptions.length > 1 && (
           <select
-            value={channel}
+            value={activeChannel || ''}
             onChange={(e) => setChannel(e.target.value)}
             aria-label={t('best_time_channel', 'Channel')}
             className="px-[10px] py-[7px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[13px] outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60"

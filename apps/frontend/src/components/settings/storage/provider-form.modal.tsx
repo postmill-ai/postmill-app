@@ -55,6 +55,27 @@ const TYPE_FIELD_SPECS: Record<
   string,
   { credentials: ProviderExtraFieldSpec[]; config: ProviderExtraFieldSpec[] }
 > = {
+  BACKBLAZE_B2: {
+    // B2 calls the S3 credential pair keyId/applicationKey; the kernel adapter
+    // maps these declared names onto the S3 client's authentication fields.
+    credentials: [
+      {
+        type: 'password',
+        key: 'keyId',
+        label: 'Key ID',
+        placeholder: '005...',
+        required: true,
+      },
+      {
+        type: 'password',
+        key: 'applicationKey',
+        label: 'Application Key',
+        placeholder: '••••••••',
+        required: true,
+      },
+    ],
+    config: DEFAULT_CONFIG_SPECS,
+  },
   CLOUDFLARE_R2: {
     credentials: DEFAULT_CREDENTIAL_SPECS,
     // R2 has no default endpoint derivation — the backend adapter throws
@@ -67,6 +88,27 @@ const TYPE_FIELD_SPECS: Record<
         label: 'Endpoint (required)',
         placeholder: 'https://<accountId>.r2.cloudflarestorage.com',
         required: true,
+      },
+      {
+        type: 'text',
+        key: 'publicUrl',
+        label: 'Public URL (optional)',
+        placeholder: 'https://cdn.example.com',
+      },
+    ],
+  },
+  IDRIVE_E2: {
+    credentials: DEFAULT_CREDENTIAL_SPECS,
+    // The backend derives https://s3.<region>.idrivee2.com when the optional
+    // endpoint is blank, so the region must be present (and documented).
+    config: [
+      { type: 'text', key: 'region', label: 'Region', placeholder: 'us-east-1', required: true },
+      { type: 'text', key: 'bucket', label: 'Bucket', placeholder: 'my-bucket', required: true },
+      {
+        type: 'text',
+        key: 'endpoint',
+        label: 'Custom Endpoint (optional)',
+        placeholder: 'https://s3.us-east-1.idrivee2.com',
       },
       {
         type: 'text',
@@ -205,12 +247,10 @@ export const ProviderFormModal: React.FC<ProviderFormModalProps> = ({
       if (type !== 'LOCAL' && credentials) {
         testBody.credentials = credentials;
       }
-      // The connection test exercises the storage API, not the CDN, so the
-      // public URL never rides along (same as the S3 flow).
+      // Test exactly what Save would persist — including a field the user
+      // cleared — so Test and Save cannot disagree about the config.
       for (const spec of configSpecs) {
-        if (spec.key === 'publicUrl') continue;
-        const value = state.extra[spec.key];
-        if (value) testBody[spec.key] = value;
+        testBody[spec.key] = state.extra[spec.key];
       }
 
       const res = await fetch('/settings/storage/' + (editProvider?.id || 'temp') + '/test', {

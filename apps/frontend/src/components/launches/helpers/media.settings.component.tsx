@@ -299,6 +299,8 @@ export const CreateThumbnail: FC<{
   );
 };
 
+class MediaSaveError extends Error {}
+
 export const MediaComponentInner: FC<{
   onClose: () => void;
   onSelect: (media: {
@@ -328,6 +330,7 @@ export const MediaComponentInner: FC<{
   const [isEditingThumbnail, setIsEditingThumbnail] = useState(false);
   const [altText, setAltText] = useState<string>(media?.alt || '');
   const [loading, setLoading] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [altTextLoading, setAltTextLoading] = useState(false);
   const [altTextError, setAltTextError] = useState<string | null>(null);
   const [thumbnail, setThumbnail] = useState<string | null>(
@@ -353,23 +356,34 @@ export const MediaComponentInner: FC<{
 
   const save = useCallback(async () => {
     setLoading(true);
-    let path = thumbnail || '';
-    if (newThumbnail) {
-      const blob = await (await fetch(newThumbnail)).blob();
-      const formData = new FormData();
-      formData.append('file', blob, 'media.jpg');
-      formData.append('preventSave', 'true');
-      const data = await (
-        await newFetch('/files/upload-simple', {
+    setSaveError(null);
+    const fallbackError = t('save_failed', 'Failed to save');
+
+    try {
+      let path = thumbnail || '';
+      if (newThumbnail) {
+        const thumbnailResponse = await fetch(newThumbnail);
+        if (!thumbnailResponse.ok) {
+          throw new MediaSaveError(fallbackError);
+        }
+        const blob = await thumbnailResponse.blob();
+        const formData = new FormData();
+        formData.append('file', blob, 'media.jpg');
+        formData.append('preventSave', 'true');
+        const uploadResponse = await newFetch('/files/upload-simple', {
           method: 'POST',
           body: formData,
-        })
-      ).json();
-      path = data.path;
-    }
+        });
+        const data = await uploadResponse.json().catch(() => null);
+        if (!uploadResponse.ok || !data?.path) {
+          throw new MediaSaveError(
+            typeof data?.message === 'string' ? data.message : fallbackError
+          );
+        }
+        path = data.path;
+      }
 
-    const media = await (
-      await newFetch('/files/information', {
+      const informationResponse = await newFetch('/files/information', {
         method: 'POST',
         body: JSON.stringify({
           id: props.media.id,
@@ -377,12 +391,38 @@ export const MediaComponentInner: FC<{
           thumbnail: path,
           thumbnailTimestamp: thumbnailTimestamp,
         }),
-      })
-    ).json();
+      });
+      const savedMedia = await informationResponse.json().catch(() => null);
+      if (!informationResponse.ok || !savedMedia) {
+        throw new MediaSaveError(
+          typeof savedMedia?.message === 'string'
+            ? savedMedia.message
+            : fallbackError
+        );
+      }
 
-    onSelect(media);
-    onClose();
-  }, [altText, newThumbnail, thumbnail, thumbnailTimestamp]);
+      onSelect(savedMedia);
+      onClose();
+    } catch (error) {
+      setSaveError(
+        error instanceof MediaSaveError && error.message
+          ? error.message
+          : fallbackError
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    altText,
+    newFetch,
+    newThumbnail,
+    onClose,
+    onSelect,
+    props.media.id,
+    t,
+    thumbnail,
+    thumbnailTimestamp,
+  ]);
 
   const generateAltText = useCallback(async () => {
     if (!media?.path) {
@@ -578,21 +618,29 @@ export const MediaComponentInner: FC<{
       )}
 
       {!isEditingThumbnail && (
-        <div className="flex space-x-2 mt-[20px]!">
-          <button
-            disabled={loading}
-            onClick={onClose}
-            className="flex-1 bg-gray-600 text-white px-6 py-2 rounded-lg hover:bg-gray-600/80 transition-all"
-          >
-            {t('cancel', 'Cancel')}
-          </button>
-          <button
-            onClick={save}
-            className="flex-1 bg-btnPrimary text-white px-6 py-2 rounded-lg hover:bg-btnPrimary/80 transition-all"
-          >
-            {t('save_changes', 'Save Changes')}
-          </button>
-        </div>
+        <>
+          {saveError && (
+            <div role="alert" className="text-[13px] text-dangerText">
+              {saveError}
+            </div>
+          )}
+          <div className="flex space-x-2 mt-[20px]!">
+            <button
+              disabled={loading}
+              onClick={onClose}
+              className="flex-1 bg-gray-600 text-white px-6 py-2 rounded-lg hover:bg-gray-600/80 transition-all"
+            >
+              {t('cancel', 'Cancel')}
+            </button>
+            <button
+              disabled={loading}
+              onClick={save}
+              className="flex-1 bg-btnPrimary text-white px-6 py-2 rounded-lg hover:bg-btnPrimary/80 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t('save_changes', 'Save Changes')}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

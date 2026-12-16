@@ -1,4 +1,7 @@
 import React from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   render,
@@ -11,6 +14,9 @@ import { PicksSocialsComponent } from './picks.socials.component';
 import { useLaunchStore } from './store';
 
 const decisionOpen = vi.hoisted(() => vi.fn());
+const realTranslator = vi.hoisted(() => ({
+  t: null as null | ((key: string, params?: Record<string, unknown>) => string),
+}));
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: decisionOpen }),
@@ -19,11 +25,15 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
-    (key: string, fallback?: string, params: Record<string, string> = {}) =>
-      Object.entries(params).reduce(
-        (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+    (key: string, fallback?: string, params: Record<string, unknown> = {}) => {
+      if (realTranslator.t) {
+        return realTranslator.t(key, params);
+      }
+      return Object.entries(params).reduce(
+        (text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)),
         fallback || key,
-      ),
+      );
+    },
 }));
 
 vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
@@ -75,9 +85,19 @@ const selectChannel = (index: number) => {
   return integration;
 };
 
+const localeRoot = path.resolve(
+  __dirname,
+  '../../../../../libraries/react-shared-libraries/src/translation/locales',
+);
+const readCatalog = (locale: string) =>
+  JSON.parse(
+    fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8'),
+  ) as Record<string, string>;
+
 describe('PicksSocialsComponent', () => {
   beforeEach(() => {
     decisionOpen.mockReset().mockResolvedValue(false);
+    realTranslator.t = null;
     useLaunchStore.setState({
       integrations: makeIntegrations(8),
       selectedIntegrations: [],
@@ -86,6 +106,7 @@ describe('PicksSocialsComponent', () => {
   });
 
   afterEach(() => {
+    realTranslator.t = null;
     cleanup();
   });
 
@@ -251,6 +272,30 @@ describe('PicksSocialsComponent', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
+  it('keeps the draft open when a composer submit control is pressed', () => {
+    render(
+      <>
+        <PicksSocialsComponent />
+        <button type="button" data-composer-submit data-testid="composer-submit">
+          Schedule post
+        </button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /select channels/i }));
+    const option = screen.getAllByRole('option')[0];
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.mouseDown(screen.getByTestId('composer-submit'));
+
+    // getByRole throws when the picker closed, so deleting the submit
+    // exemption in the component makes this case fail.
+    const listbox = screen.getByRole('listbox');
+    expect(listbox).toBeDefined();
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
+  });
+
   it('closes on a click elsewhere inside the dialog that hosts it', () => {
     render(
       <div aria-modal="true">
@@ -316,6 +361,38 @@ describe('PicksSocialsComponent', () => {
     expect(screen.getAllByRole('option')).toHaveLength(6);
   });
 
+  it('exposes icon-row selection through aria-pressed and toggles on activation', () => {
+    const integrations = makeIntegrations(4);
+    useLaunchStore.setState({
+      integrations,
+      selectedIntegrations: [{ integration: integrations[1], settings: {} }],
+    });
+    render(<PicksSocialsComponent toolTip />);
+
+    expect(
+      screen.getByRole('button', { name: 'X · Channel 1' }).getAttribute('aria-pressed')
+    ).toBe('false');
+    expect(
+      screen.getByRole('button', { name: 'X · Channel 2' }).getAttribute('aria-pressed')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'LinkedIn Page · Channel 3' }));
+    expect(
+      useLaunchStore.getState().selectedIntegrations.map((s) => s.integration.id),
+    ).toEqual(['int-1', 'int-2']);
+  });
+
+  it('makes icon-row channels keyboard focusable with a visible focus ring', () => {
+    useLaunchStore.setState({ integrations: makeIntegrations(4) });
+    render(<PicksSocialsComponent toolTip />);
+
+    const button = screen.getByRole('button', { name: 'X · Channel 2' });
+    button.focus();
+
+    expect(document.activeElement).toBe(button);
+    expect(button.className).toContain('focus-visible:ring-2');
+  });
+
   it('hides selected channels that fall outside allowedIdentifiers', () => {
     const integrations = makeIntegrations(6);
     useLaunchStore.setState({
@@ -366,7 +443,11 @@ describe('PicksSocialsComponent', () => {
     ).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    const done = screen.getByRole('button', { name: 'Done' });
+    // The tour engine clicks this marked control when it leaves the channels
+    // step, so an open picker is committed instead of left over the editor.
+    expect(done.getAttribute('data-tour-commit')).toBe('channels');
+    fireEvent.click(done);
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(8);
   });
 
@@ -410,4 +491,49 @@ describe('PicksSocialsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(0);
   });
+
+  it.each([
+    {
+      locale: 'en',
+      expected: ['1 channel', '2 channels', '5 channels', '11 channels'],
+    },
+    {
+      locale: 'ru',
+      expected: ['1 канал', '2 канала', '5 каналов', '11 каналов'],
+    },
+    {
+      locale: 'pl',
+      expected: ['1 kanał', '2 kanały', '5 kanałów', '11 kanałów'],
+    },
+    {
+      locale: 'ar',
+      expected: ['قناة واحدة', 'قناتان', '5 قنوات', '11 قناة'],
+    },
+  ])(
+    'renders the $locale plural forms from the trigger count key',
+    async ({ locale, expected }) => {
+      const instance = i18next.createInstance();
+      await instance.init({
+        lng: locale,
+        fallbackLng: false,
+        defaultNS: 'translation',
+        resources: { [locale]: { translation: readCatalog(locale) } },
+      });
+      realTranslator.t = (key, params) => instance.t(key, params);
+
+      const counts = [1, 2, 5, 11];
+      const integrations = makeIntegrations(11);
+      useLaunchStore.setState({ integrations });
+      counts.forEach((count, index) => {
+        useLaunchStore.setState({
+          selectedIntegrations: integrations
+            .slice(0, count)
+            .map((integration) => ({ integration, settings: {} })),
+        });
+        const { unmount } = render(<PicksSocialsComponent />);
+        expect(screen.getByText(expected[index])).toBeDefined();
+        unmount();
+      });
+    },
+  );
 });

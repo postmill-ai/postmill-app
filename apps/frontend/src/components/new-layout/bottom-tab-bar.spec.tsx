@@ -112,6 +112,13 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-fullscreen', () => ({
 
 import { BottomTabBar } from './bottom-tab-bar';
 
+Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+  configurable: true,
+  get() {
+    return this.parentElement;
+  },
+});
+
 const renderBar = () =>
   render(
     <SWRConfig
@@ -225,13 +232,37 @@ describe('BottomTabBar', () => {
     expect(mockOpenChannel).toHaveBeenCalledTimes(1);
   });
 
-  it('hides the channel create action for non-admins', () => {
+  it('shows channel creation to a custom role with channels:create', () => {
     mockPermissions.isAdmin = false;
+    mockPermissions.role = 'custom';
+    mockPermissions.hasPermission = (resource, action) =>
+      resource === 'channels' && action === 'create';
+    renderBar();
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+    expect(screen.getByRole('menuitem', { name: 'Connect a channel' })).toBeDefined();
+    expect(screen.queryByRole('menuitem', { name: 'New post' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'New design' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'New campaign' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Bulk import posts' })).toBeNull();
+  });
+
+  it('hides channel creation without channels:create even for an admin role', () => {
+    mockPermissions.hasPermission = (resource, action) =>
+      resource !== 'channels' && action === 'create';
     renderBar();
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
 
     expect(screen.queryByRole('menuitem', { name: 'Connect a channel' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'New post' })).toBeDefined();
+  });
+
+  it('hides Create but preserves More when no create action is allowed', () => {
+    mockPermissions.hasPermission = () => false;
+    renderBar();
+
+    expect(screen.queryByRole('button', { name: 'Create' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'More' })).toBeDefined();
   });
 
   it.each([
@@ -329,6 +360,99 @@ describe('BottomTabBar', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each(['Create', 'More'])('traps focus and makes the background inert while %s is open', (label) => {
+    const { container } = render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <div className="blurMe">
+          <button type="button">Background action</button>
+        </div>
+        <BottomTabBar />
+      </SWRConfig>
+    );
+    const opener = screen.getByRole('button', { name: label });
+    const background = screen.getByRole('button', { name: 'Background action' })
+      .parentElement as HTMLElement & { inert: boolean };
+    const initialInert = background.inert;
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole('dialog', { name: label });
+    const nav = container.querySelector('nav') as HTMLElement & { inert: boolean };
+    expect(background.inert).toBe(true);
+    expect(nav.hasAttribute('inert')).toBe(true);
+
+    const focusable = Array.from(
+      dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')
+    );
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    expect(document.activeElement).toBe(first);
+
+    last.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(background.inert).toBe(initialInert);
+    expect(nav.hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('closes an open sheet and releases the background when the window widens past the mobile breakpoint', () => {
+    let matches = true;
+    const listeners = new Set<EventListener>();
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        get matches() {
+          return matches;
+        },
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.add(listener);
+        }),
+        removeEventListener: vi.fn((type: string, listener: EventListener) => {
+          if (type === 'change') listeners.delete(listener);
+        }),
+        dispatchEvent: vi.fn(),
+      }))
+    );
+    render(
+      <SWRConfig value={{ provider: () => new Map() }}>
+        <div className="blurMe">
+          <button type="button">Background action</button>
+        </div>
+        <BottomTabBar />
+      </SWRConfig>
+    );
+    const background = screen.getByRole('button', { name: 'Background action' })
+      .parentElement as HTMLElement & { inert: boolean };
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(background.inert).toBe(true);
+    expect(background.classList.contains('pointer-events-none')).toBe(true);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(true);
+
+    act(() => {
+      matches = false;
+      listeners.forEach((listener) =>
+        listener({ matches } as MediaQueryListEvent)
+      );
+    });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(background.inert).toBeFalsy();
+    expect(background.classList.contains('pointer-events-none')).toBe(false);
+    expect(document.body.classList.contains('overflow-hidden')).toBe(false);
+  });
+
   it('highlights Home as active on /dashboard', () => {
     mockPathname = '/dashboard';
     const { container } = renderBar();
@@ -376,6 +500,32 @@ describe('BottomTabBar', () => {
       const lifetime = screen.getByText('Lifetime').closest('a');
       expect(lifetime?.getAttribute('href')).toBe('/billing/lifetime');
       expect(screen.queryByText('Abrechnung')).toBeNull();
+    });
+
+    it('keeps the English Lifetime label and link for lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = true;
+      mockBillingLabel = 'Billing';
+      render(<BottomTabBar />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      const lifetime = screen.getByText('Lifetime').closest('a');
+      expect(lifetime?.getAttribute('href')).toBe('/billing/lifetime');
+      expect(screen.queryByText('Billing')).toBeNull();
+    });
+
+    it('keeps the localized Billing label and link for non-lifetime users', () => {
+      mockBillingEnabled = true;
+      mockIsLifetime = false;
+      mockBillingLabel = 'Abrechnung';
+      render(<BottomTabBar />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+
+      const billing = screen.getByText('Abrechnung').closest('a');
+      expect(billing?.getAttribute('href')).toBe('/billing');
+      expect(screen.queryByText('Lifetime')).toBeNull();
     });
   });
 });

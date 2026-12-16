@@ -2,14 +2,17 @@ import { describe, it, expect, vi } from 'vitest';
 import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
 
-const makeStore = (clip: { src?: string } | undefined) => {
+const makeStore = (
+  clip: { src?: string } | undefined,
+  track: Record<string, unknown> = {},
+) => {
   const updateClipSilent = vi.fn().mockReturnValue(true);
   const pushHistory = vi.fn();
   const store = {
     getState: () => ({
       doc: {
         outputs: [
-          { tracks: [{ id: 'track-1', clips: clip ? [{ id: 'clip-1', ...clip }] : [] }] },
+          { tracks: [{ id: 'track-1', ...track, clips: clip ? [{ id: 'clip-1', ...clip }] : [] }] },
         ],
       },
       updateClipSilent,
@@ -107,6 +110,22 @@ describe('runClipTransformRequest', () => {
 
     expect(toaster.show).toHaveBeenCalledWith('Transform failed', 'warning');
     expect(updateClipSilent).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a history entry when the clip write is rejected', async () => {
+    const { store, updateClipSilent, pushHistory } = makeStore({ src: 'https://x/clip.mp4' });
+    updateClipSilent.mockReturnValue(false);
+    const fetch = vi.fn().mockResolvedValue(okJson({ id: '/uploads/nobg.mp4' }));
+
+    await runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4' },
+    });
+
+    expect(updateClipSilent).toHaveBeenCalled();
+    expect(pushHistory).not.toHaveBeenCalled();
   });
 
   it('refuses to run when the clip has no source', async () => {

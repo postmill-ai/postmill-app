@@ -7,7 +7,7 @@ Tests: [`agents/testing.md`](./testing.md).
 
 ## Stack & layout
 
-- Next.js App Router + React, dev port **4200**, Tailwind 4, Sentry-instrumented.
+- Next.js App Router + React, dev port **4200**, Tailwind 4.3, Sentry-instrumented.
 - Path aliases (`tsconfig.base.json`): `@postmill-ai/frontend/*` → `apps/frontend/src/*`,
   `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*`,
   `@postmill-ai/helpers/*` → `libraries/helpers/src/*`,
@@ -62,7 +62,8 @@ What the fetch wrapper does automatically:
 - CSRF: on mutating verbs (`POST`/`PUT`/`PATCH`/`DELETE`) without an explicit `auth` header, reads the
   `csrf_token` cookie and sends `x-csrf-token`.
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
-  redirect `/auth/logout`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
+  redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
+  same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
   **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
@@ -81,6 +82,10 @@ export const useDashboardSummary = () => {
 
 Rules:
 
+- A loader that throws on a non-2xx response must attach the response `status` and pass
+  `shouldRetryOnError: shouldRetryReadError` from `components/shared/swr-read-retry.ts`. Final 4xx
+  refusals (notably a handled 402) must not be retried — every pass re-opens the payment dialog —
+  while 5xx and network errors keep the app-wide retry budget.
 - Never add `// eslint-disable-next-line` to a hook; restructure instead (see `react-hooks/rules-of-hooks`).
 - Paged feeds: `useSWRInfinite` from `swr/infinite` — reference implementation:
   `apps/frontend/src/components/media-tools/use-stock-search.ts`.
@@ -308,7 +313,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `DesignRenderService.renderPage(doc, outputIndex, opts, pageNumber)` renders one page and
   `renderPdf` flattens all pages of all outputs sequentially. Server-persisted snapshots of the
   whole doc live in the `DesignVersion` table (`/media/designs/:id/versions*`) — the versions panel,
-  not the in-memory History panel; restore takes an `auto` safety snapshot server-side first.
+  not the in-memory History panel; restore takes an `auto` safety snapshot server-side first and adopts the response's
+  `updatedAt` revision without clearing a pending local rename.
   Preview opens a current-versus-saved comparison without loading the saved doc into the store.
   `POST /media/designs/preview` renders the captured current doc and the org-scoped
   `GET /media/designs/:id/versions/:vid/preview` validates and renders a saved version. Both use
@@ -468,7 +474,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `DesignPreviewService`, and use the video time-zero poster. One `DesignShare` per design stores the
   client token, enabled/comments settings, expiry, approval, and bounded feedback. Client links live at
   `/share/design/<token>` and reflect the latest saved doc; opening Share does not implicitly save.
-  Re-enabling a disabled link rotates its token and clears the old approval. Any document update clears
+  Re-enabling a disabled link rotates its token exactly once through a conditional write and clears the
+  old approval; concurrent enables reuse the persisted token instead of rotating again. Any document update clears
   approval atomically through `DesignRepository.update`, so the latest saved revision can be approved
   again; comments remain as history and metadata-only updates do not reset approval. Can view is only a
   read-only route, not an ACL: the dialog states that teammates with existing edit access can still edit.
@@ -514,7 +521,10 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   synthetic-mouse duplicate commit after a touch gesture.
 - **Inspector formatting preserves the active rich-text selection.** While text is being edited, the
   Text panel remembers the last non-empty contenteditable range only while focus stays in the editor or
-  Inspector; collapsing the range or moving outside clears it. A partial edit on otherwise flat text
+  Inspector; collapsing the range or moving outside clears it, and so does a discarded edit session —
+  Escape, or the overlay unmounting because its target vanished, announces the discard so a later
+  Inspector change styles the whole layer instead of a range nobody has highlighted any more. A
+  partial edit on otherwise flat text
   creates rich runs instead of changing the element-wide style. When an Inspector edit changes the runs
   mid-edit, the editing overlay rewrites its contenteditable DOM from the new runs and restores the
   saved range, so typing after the Inspector edit still commits the styled runs. If uncommitted typing
@@ -638,7 +648,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Consecutive clips follow the renderer's
+  half. Split is a labeled transport action. Freeze Frame uses fixed-duration replacement: it holds
+  the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
+  bakes any keyframed or motion-path transform at the cut, and carries no fades, transitions,
+  keyframes, motion path or ramp. It then resumes at the source mapping for the cut plus the hold.
+  Near the clip end the hold consumes
+  the remaining tail without creating an empty resumed segment; output duration stays unchanged.
+  Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing
@@ -797,7 +813,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   from an earlier snapshot. Materialized-save adoption keeps the `history` ARRAY identity for paid async
   result guards, replacing its current snapshot only when that snapshot is exactly `sentDoc`; a silent
   edit therefore keeps its pre-edit Undo snapshot. Saved indices become `-1` when branching or eviction
-  discards the saved doc.
+  discards the saved doc. `pushHistory` refuses a snapshot that is value-identical to the entry at the
+  cursor — a stop dragged away and released at its original offset, or the already-active gradient type
+  clicked again — so a no-op write never leaves an Undo that changes nothing. The comparison rides
+  structural sharing (it compares references before descending) and never serializes the document.
+  A suppressed write adopts the live doc as the cursor snapshot in place, so the
+  `doc === history[historyIndex]` identity `markSaved` and the remove-format Undo depend on survives
+  without adding an entry or changing the history ARRAY identity.
 
 - **Autosave adopts materialized assets.** Create/update responses carry the validated document with
   large inline rasters replaced by stored URLs. `designer-autosave.ts` adopts that document only when
@@ -820,6 +842,23 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   autosave, and is promoted to immediate work by manual Save; stale uploaded File rows are trashed,
   and name-only saves reuse the persisted preview. Video saves still omit client snapshots. Create
   and update saves drive the Saving indicator, including the first create.
+  Loaded designs also retain the server `updatedAt` revision. Every Designer PUT sends the newest revision any local
+  path observed — the queued request, this session's last successful save, or the store (which also adopts version
+  restores and folder moves) — instead of preferring an older queued snapshot. The repository applies it as an atomic
+  conditional update scoped to live rows; a stale write returns 409 instead of overwriting a newer save, and a
+  soft-deleted design returns 404. Queued writes adopt each successful response's revision per design session, so
+  their own serialization does not cause a false conflict, and a queued write whose design session was replaced is
+  skipped without landing or asking again. On 409 the Designer opens a blocking, localized conflict dialog: Load
+  latest explicitly replaces the local canvas and trashes the rejected PUT's preview upload, while Keep my version
+  first snapshots the remote document as a named version (localized "Before conflict save") and then retries against
+  the remote revision. While collaboration is on, every 409 retries against the fetched revision silently — the Yjs
+  room already carries peers' shared edits, and a conflict caused by a writer outside the room (another tab, the
+  `designerDesign` agent tool) is deferred: that writer holds its own revision and gets the dialog on its own next
+  save, while agent overwrites stay recoverable through #940's automatic snapshot. Collaboration, the modal manager,
+  and the translator are read through stable references, so toggling collaboration, opening any modal, or an unrelated
+  re-render does not rebuild the autosave instance (which would drop a pending debounce and its queue). Ordinary
+  failures retain the retry behavior above. The `designerDesign` agent tool forwards
+  its loaded revision too, in addition to its pre-overwrite automatic snapshot.
 
 - **Elements shares the existing stock and insertion paths.** `panels/elements-panel.tsx` reuses all six stock browsers in a compact, opt-in draggable mode, lazy-mounting each visited category and keeping its search state alive. Click and drag selections both go through `use-designer-media-insertion.ts`, the same callback used by the Insert picker; direct stock vectors import once only while still stock-sourced. Canvas stock drops carry a validated metadata-only MIME payload and return before OS-file upload handling, after the frozen-output guard. Drop-point geometry preserves each asset's aspect/default sizing and late-probe corrections preserve the drop center. In image mode the shared inserter rejects video/audio with an explanation instead of calling the mode-switching timeline helper; animated stickers use their static thumbnail, probed for its own natural dimensions rather than inheriting the MP4's dimensions. Do not add a second provider search, import, or media-routing implementation.
 - **Animated stock stickers are video media in video designs.** `stock-stickers.tsx` marks an MP4 pick as `type: 'video'`;
@@ -888,7 +927,8 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   entrance/exit/manual composition is unchanged. Typewriter coexists with emphasis/exit.
   Untagged-only clips retain legacy interpolation. Tagged categories interpolate independently before
   adding x/y/rotation offsets, multiplying width/height/fontSize scale factors, and multiplying shared
-  opacity factors, so one category never resets another's properties. Untagged manual frames always use
+  opacity factors onto the clip's own opacity (a preset factor of 1 is the base), so one category never
+  resets another's properties. Untagged manual frames always use
   legacy whole-frame interpolation and override composed values for properties they animate. Every edit,
   retime, easing change and clipboard merge targets timestamp PLUS preset identity, never timestamp alone.
   Canvas geometry gestures translate the requested rendered delta into the target category's local values,
@@ -987,8 +1027,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   multiple TTF/OTF/WOFF2 files through `useUploadCustomFont(brandId).uploadMany`: validate and post each
   file through the existing single-file endpoint, continue after individual failures, expose
   per-file results, hold one uploading state, and run one final brand-specific custom-fonts SWR refresh. The
-  `upload(file)` wrapper remains for single-file callers. Sequential posts are required because
-  the endpoint read/modify/writes brand `customFonts` JSON; parallel posts lose entries. Batch
+  `upload(file)` wrapper remains for single-file callers. Posts stay sequential so each file waits for
+  the previous one; the backend serializes concurrent `customFonts` writes per organization, so an
+  upload from another tab or client no longer drops an entry. Batch
   toasts summarize full/partial success and retain the WOFF2 server-render warning. General Mode
   requests `brandId=null` and resolves one face per family/weight/style in deterministic default-first
   order; Brand Mode resolves only the selected kit. The browser and export use that same rule.
@@ -1046,10 +1087,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   failed, and pending-upload UI state so stale bytes cannot cross formats. External document edits
   do not reset an open dialog or revoke completed downloads on the done step. Preview/final render
   cancellation is AbortController-backed, but uploads are never aborted by dialog close. Once the
-  current upload settles, the remaining queue stops and a cancelled batch returns without a success
-  toast, partial completion state, or draft creation. Partial exports stay visible with per-output
-  retry and an explicit Use completed exports action; draft
-  creation still requires that explicit action when any output failed. Every user-facing reliability
+  current upload settles, the remaining queue stops. If files had already been uploaded, a cancelled
+  batch reports them with a global toast (linking to Files) plus a persistent in-app notification
+  from `POST /notifications/designer-export-complete`, addressed only to the initiator; it does not
+  update the closed dialog's partial
+  state or create drafts. Partial exports in an open dialog stay visible with per-output retry and an
+  explicit Use completed exports action; draft creation still requires that explicit action when any
+  output failed. Every user-facing reliability
   string, including oversize fallback, retry UI, and plural forms, must have an entry in all 16
   locale catalogs.
 - **Designer exports retain source provenance.** Static uploads and ordinary video renders stamp

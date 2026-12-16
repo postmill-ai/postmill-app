@@ -1,10 +1,14 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
-import { addBrandLogo } from './brand-actions';
+import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { createDesignerStore } from '../designer.store';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+
+// Unmount between tests explicitly so this file does not rely on Testing Library's
+// implicit `afterEach` global for cleanup.
+afterEach(cleanup);
 
 const fetchMock = vi.fn();
 const swrMock = vi.fn();
@@ -69,14 +73,24 @@ vi.mock('./use-brand-fonts', () => ({
   useUploadCustomFont: () => ({ uploadMany: vi.fn(), uploading: false }),
   fontServerRenderable: () => true,
 }));
+const pickerMocks = vi.hoisted(() => ({
+  options: [] as Array<Record<string, any>>,
+}));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: (options: Record<string, any>) => {
+    pickerMocks.options.push(options);
+    return { open: vi.fn(), element: null };
+  },
 }));
 vi.mock('./brand-actions', () => ({
   addBrandLogo: vi.fn(),
   applyBrandColor: vi.fn(),
   applyBrandFont: vi.fn(),
 }));
+
+beforeEach(() => {
+  pickerMocks.options.length = 0;
+});
 
 describe('BrandPanel mode descriptions', () => {
   it('explains General Mode and the default brand without changing selection', () => {
@@ -102,7 +116,7 @@ describe('BrandPanel visual role persistence', () => {
   it('keeps every color and logo role when saving Brand Enforcement', async () => {
     render(<BrandPanel store={createDesignerStore()} />);
 
-    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('switch', { name: 'Brand Enforcement' }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -117,12 +131,16 @@ describe('BrandPanel visual role persistence', () => {
   });
 });
 
-
 describe('BrandPanel referenced files', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     swrData.results = [{ id: 'f1', path: '/old-logo.png', name: 'Old logo' }];
     fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ results: swrData.results }) });
+  });
+
+  afterEach(() => {
+    delete activeBrand.introFileId;
+    delete activeBrand.outroFileId;
   });
 
   it('loads saved files by id and inserts a logo outside the first Files page', async () => {
@@ -137,6 +155,38 @@ describe('BrandPanel referenced files', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Old logo' }));
     expect(addBrandLogo).toHaveBeenCalledWith(store, expect.objectContaining({ id: 'f1', path: '/old-logo.png' }));
+  });
+
+  it('resolves saved intro and outro files by id and inserts them on the video timeline', async () => {
+    activeBrand.introFileId = 'intro-file';
+    activeBrand.outroFileId = 'outro-file';
+    swrData.results = [
+      { id: 'intro-file', path: '/intro.mp4', name: 'Intro clip' },
+      { id: 'outro-file', path: '/outro.mp4', name: 'Outro clip' },
+    ];
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    render(<BrandPanel store={store} />);
+
+    const call = swrMock.mock.calls.find(([key]) => String(key).startsWith('brand-files-'));
+    expect(call).toBeDefined();
+    expect(call![0]).toContain('intro-file,outro-file');
+    await call![1]();
+    expect(fetchMock).toHaveBeenCalledWith('/files/by-ids?ids=f1%2Cf2%2Cintro-file%2Coutro-file');
+
+    // Names resolve from the by-ids result, not from the first Files page.
+    expect(screen.getByRole('button', { name: 'Intro clip' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Outro clip' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply intro' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply outro' }));
+
+    const output = store.getState().doc.outputs[0] as any;
+    const clips = output.tracks.find((track: any) => track.type === 'video').clips;
+    expect(clips).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fileId: 'intro-file', src: '/intro.mp4' }),
+      expect.objectContaining({ fileId: 'outro-file', src: '/outro.mp4' }),
+    ]));
   });
 });
 
@@ -185,5 +235,60 @@ describe('BrandPanel stickers', () => {
     };
     rerender(<BrandPanel store={store} />);
     expect(screen.getByRole('button', { name: 'Sunny Bakery' })).toBeTruthy();
+  });
+});
+
+
+describe('BrandPanel active-page selection', () => {
+  it('enables palette and font actions for selected text on a later page', () => {
+    vi.clearAllMocks();
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({
+      id: 'page-2-text', type: 'text', text: 'Headline', x: 0, y: 0, width: 300, height: 80,
+      rotation: 0, opacity: 1, locked: false, hidden: false, fontFamily: 'Inter', fill: '#ffffff',
+    });
+    store.getState().setSelectedIds(['page-2-text']);
+    render(<BrandPanel store={store} />);
+
+    const color = screen.getByTitle('#112233');
+    const font = screen.getByRole('button', { name: 'Legacy Sans' });
+    expect(color).toHaveProperty('disabled', false);
+    expect(font).toHaveProperty('disabled', false);
+    fireEvent.click(color);
+    fireEvent.click(font);
+    expect(applyBrandColor).toHaveBeenCalledWith(store, '#112233');
+    expect(applyBrandFont).toHaveBeenCalledWith(store, 'Legacy Sans');
+  });
+});
+
+describe('BrandPanel intro/outro videos', () => {
+  beforeEach(() => {
+    brandKit.activeBrand = activeBrand;
+    fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
+  });
+
+  const pickerFor = (title: string) =>
+    pickerMocks.options.find((options) => options.title === title)!;
+
+  it.each([
+    ['Intro video', 'introFileId'],
+    ['Outro video', 'outroFileId'],
+  ] as const)('mints the %s before saving its file id', async (title, slot) => {
+    render(<BrandPanel store={createDesignerStore()} />);
+
+    expect(pickerFor(title)).toMatchObject({ kinds: ['video'], requireFile: true });
+
+    const onSelect = pickerFor(title).onSelect as (item: Record<string, unknown>) => Promise<void>;
+    await act(async () => {
+      await onSelect({
+        source: 'file', url: '/uploads/clip.mp4', fileId: 'imported-video',
+        width: 1920, height: 1080, type: 'video',
+      });
+    });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
+    const [, init] = fetchMock.mock.calls.at(-1)!;
+    expect(JSON.parse(init.body)).toMatchObject({ [slot]: 'imported-video' });
   });
 });

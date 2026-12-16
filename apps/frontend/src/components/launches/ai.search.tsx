@@ -138,7 +138,7 @@ export const AiSearch: FC = () => {
         onClick={openModal}
         aria-label={t('ai_search', 'AI Search')}
         className={clsx(
-          'm-0 p-0 border-0 bg-transparent cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]'
+          'm-0 p-0 border-0 cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px] tb-menu-surface'
         )}
       >
         <div className="flex gap-[5px] items-center">

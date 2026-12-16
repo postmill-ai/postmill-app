@@ -13,12 +13,14 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import {
   CalendarShareRepository,
+  PENDING_REVIEW_PAGE_SIZE,
   type CalendarShareTarget,
 } from './calendar-share.repository';
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
-const MAX_RANGE_MS = 92 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+const MAX_EXPIRY_MS = 365 * DAY_MS;
+const MAX_RANGE_MS = 92 * DAY_MS;
 
 export interface CalendarShareInput {
   scope: CalendarShareScope;
@@ -40,6 +42,7 @@ interface ShareRecord extends CalendarShareTarget {
   expiresAt: Date;
   campaign: { id: string; name: string; deletedAt: Date | null } | null;
   brand: { id: string; name: string | null } | null;
+  organization: { pausedAt: Date | null };
 }
 
 interface PostRecord {
@@ -48,8 +51,10 @@ interface PostRecord {
   content: string;
   image: string | null;
   publishDate: Date;
+  intervalInDays: number | null;
   state: State;
   approvalStatus: string | null;
+  pausedAt: Date | null;
   clientApprovedBy: string | null;
   clientApprovedAt: Date | null;
   clientChangesRequestedBy: string | null;
@@ -217,6 +222,13 @@ export class CalendarShareService {
   }
 
   private _publicPost(share: ShareRecord, post: PostRecord) {
+    const state =
+      post.state === 'PUBLISHED' &&
+      !!post.intervalInDays &&
+      post.intervalInDays > 0 &&
+      post.publishDate.getTime() > Date.now()
+        ? 'QUEUE'
+        : post.state;
     return {
       reference: this._reference(share.token, post.id),
       content: sanitizePostContent(post.content),
@@ -227,8 +239,9 @@ export class CalendarShareService {
         picture: this._assetPath(post.integration.picture),
       } : null,
       publishDate: post.publishDate,
-      state: post.state,
+      state,
       approvalStatus: post.approvalStatus,
+      paused: state === 'QUEUE' && !!(post.pausedAt || share.organization.pausedAt),
       reviewable: post.state === 'DRAFT' && post.approvalStatus === 'pending' && !!post.campaignId,
       clientApprovedBy: post.clientApprovedBy,
       clientApprovedAt: post.clientApprovedAt,
@@ -238,16 +251,45 @@ export class CalendarShareService {
     };
   }
 
+  private _occurrencesInRange(posts: PostRecord[], start: Date, end: Date) {
+    return posts.flatMap((post) => {
+      if (!post.intervalInDays || post.intervalInDays <= 0) {
+        return [post];
+      }
+
+      const intervalMs = post.intervalInDays * DAY_MS;
+      const baseTime = post.publishDate.getTime();
+      const firstIndex = Math.max(
+        0,
+        Math.ceil((start.getTime() - baseTime) / intervalMs),
+      );
+      const occurrences = [];
+      for (let index = firstIndex; ; index++) {
+        const occurrenceTime = baseTime + index * intervalMs;
+        if (occurrenceTime > end.getTime()) break;
+        occurrences.push({ ...post, publishDate: new Date(occurrenceTime) });
+      }
+      return occurrences;
+    }).sort((a, b) =>
+      a.publishDate.getTime() - b.publishDate.getTime() || a.id.localeCompare(b.id)
+    );
+  }
+
   async getPublicCalendar(token: string, startDate: string, endDate: string) {
     const share = await this._activeShare(token);
     const { start, end } = this._range(startDate, endDate);
     const posts = await this._repository.listPublicPosts(share, start, end);
+    const occurrences = this._occurrencesInRange(
+      posts as unknown as PostRecord[],
+      start,
+      end,
+    );
     return {
       title: share.campaign?.name || share.brand?.name || 'All posts',
       scope: share.scope,
       expiresAt: share.expiresAt,
       approvalsEnabled: share.approvalsEnabled,
-      posts: (posts as unknown as PostRecord[]).map((post) => this._publicPost(share, post)),
+      posts: occurrences.map((post) => this._publicPost(share, post)),
     };
   }
 
@@ -258,23 +300,31 @@ export class CalendarShareService {
     return name;
   }
 
-  private _resolveReviewPost(
+  private async _resolveReviewPost(
     share: ShareRecord,
     reference: string,
   ): Promise<{ id: string; campaignId: string; campaignName?: string }> {
-    return this._repository.listPendingReviewPosts(share).then((posts) => {
-      const expected = Buffer.from(reference);
+    const expected = Buffer.from(reference);
+    let cursor: string | undefined;
+
+    for (;;) {
+      const posts = await this._repository.listPendingReviewPosts(share, cursor);
       const match = posts.find((post) => {
         const actual = Buffer.from(this._reference(share.token, post.id));
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
-      if (!match?.campaignId) throw new NotFoundException('Post unavailable');
-      return {
-        id: match.id,
-        campaignId: match.campaignId,
-        campaignName: match.campaign?.name,
-      };
-    });
+      if (match?.campaignId) {
+        return {
+          id: match.id,
+          campaignId: match.campaignId,
+          campaignName: match.campaign?.name,
+        };
+      }
+      if (posts.length < PENDING_REVIEW_PAGE_SIZE) {
+        throw new NotFoundException('Post unavailable');
+      }
+      cursor = posts[posts.length - 1].id;
+    }
   }
 
   async reviewPost(

@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
+import {
+  PdesignDownloadError,
+  downloadPdesignArtifact,
+  replaceDesignerDesignId,
+} from './pdesign-file';
 
 const nativeCreateObjectURL = URL.createObjectURL;
 const nativeRevokeObjectURL = URL.revokeObjectURL;
@@ -73,6 +77,16 @@ describe('downloadPdesignArtifact', () => {
     expect(revokeObjectURL).not.toHaveBeenCalled();
     vi.advanceTimersByTime(60_000);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:first-export');
+  });
+
+  it('leaves the failure message to the caller so its copy stays localized', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+
+    const error = await downloadPdesignArtifact('/uploads/gone.zip', 'Gone').catch((err) => err);
+
+    expect(error).toBeInstanceOf(PdesignDownloadError);
+    // The Designer's `err.message || translate(...)` fallback supplies localized copy.
+    expect(error.message).toBe('');
   });
 
   it('reuses the connected anchor with a fallback filename', async () => {

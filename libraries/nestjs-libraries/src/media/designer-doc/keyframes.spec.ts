@@ -211,6 +211,67 @@ describe('interpolateClipKeyframes', () => {
     });
   });
 
+  it('composes preset opacity with the clip’s own opacity', () => {
+    const base = { x: 0, y: 0, width: 1, height: 1, rotation: 0, fontSize: 16 };
+    const pop = {
+      opacity: 0.6,
+      keyframes: [
+        {
+          tMs: 0,
+          props: { opacity: 0 },
+          ease: 'easeOut' as const,
+          animationPreset: { name: 'Pop', category: 'entrance' as const, base },
+        },
+        {
+          tMs: 400,
+          props: { opacity: 1 },
+          ease: 'easeOut' as const,
+          animationPreset: { name: 'Pop', category: 'entrance' as const, base },
+        },
+      ],
+    };
+
+    expect(interpolateClipKeyframes(pop, 0).opacity).toBeCloseTo(0);
+    // The entrance ends at the clip's own opacity, not at 100%.
+    expect(interpolateClipKeyframes(pop, 400).opacity).toBeCloseTo(0.6);
+    expect(interpolateClipKeyframes(pop, 1000).opacity).toBeCloseTo(0.6);
+
+    // Linear frames so the midpoint isolates the composition rule from the
+    // preset's easing.
+    const fadeOut = {
+      opacity: 0.6,
+      keyframes: [
+        {
+          tMs: -500,
+          props: { opacity: 1 },
+          animationPreset: { name: 'Fade Out', category: 'exit' as const, base },
+        },
+        {
+          tMs: 0,
+          props: { opacity: 0 },
+          animationPreset: { name: 'Fade Out', category: 'exit' as const, base },
+        },
+      ],
+    };
+
+    expect(interpolateClipKeyframes(fadeOut, -500).opacity).toBeCloseTo(0.6);
+    // Halfway through the exit the clip is at half its own opacity.
+    expect(interpolateClipKeyframes(fadeOut, -250).opacity).toBeCloseTo(0.3);
+    expect(interpolateClipKeyframes(fadeOut, 0).opacity).toBeCloseTo(0);
+  });
+
+  it('keeps manual (untagged) opacity absolute', () => {
+    const manual = {
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0.2 } },
+        { tMs: 1000, props: { opacity: 0.8 } },
+      ],
+    };
+    // A hand-authored opacity keyframe replaces the base rather than scaling it.
+    expect(interpolateClipKeyframes(manual, 500).opacity).toBeCloseTo(0.5);
+  });
+
   it('repeats loop-tagged emphasis cycles while legacy presets keep holding their last frame', () => {
     const identity = { name: 'Pulse', category: 'emphasis' as const };
     const looping = {
@@ -362,7 +423,7 @@ describe('keyframesSource', () => {
     const base = { x: 100, y: 200, width: 200, height: 100, rotation: 0, fontSize: 20 };
     const clip = {
       x: 100, y: 200, width: 200, height: 100, rotation: 0,
-      opacity: 1, fontSize: 20, volume: 0.4,
+      opacity: 0.6, fontSize: 20, volume: 0.4,
       keyframes: [
         { tMs: 0, props: { volume: 0.2 } },
         {

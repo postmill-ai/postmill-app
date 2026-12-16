@@ -48,6 +48,7 @@ import {
 } from '@postmill-ai/frontend/components/ui/icons';
 import { RemoveBadge } from '@postmill-ai/frontend/components/ui/remove-badge';
 import { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
+import { stockImportFields } from '@postmill-ai/frontend/components/media-tools/media-import';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { useComposerImportFolder } from '@postmill-ai/frontend/components/composer/use-composer-import-folder';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -250,38 +251,50 @@ export const MultiFileComponent: FC<{
   const [pendingMedia, setPendingMedia] = useState<
     { key: string; url: string; thumbnail?: string }[]
   >([]);
+  const canceledPendingMedia = useRef(new Set<string>());
 
   const mediaDirectory = useMediaDirectory();
   const photoOnly =
     !!value?.length &&
     value.every((media) => composerMediaType(media.path) === 'image');
+  const currentValue = useRef(value);
+  useEffect(() => {
+    currentValue.current = value;
+  }, [value]);
   const changeMedia = useCallback(
     (m: ComposerMedia | ComposerMedia[]) => {
       const mediaArray = Array.isArray(m) ? m : [m];
+      const nextValue = [...(currentValue.current || []), ...mediaArray];
+      currentValue.current = nextValue;
       onChange({
         target: {
           name,
-          value: [...(value || []), ...mediaArray],
+          value: nextValue,
         },
       });
     },
-    [name, onChange, value]
+    [name, onChange]
   );
 
   const importStock = useCallback(
     async (item: MediaSelectorItem, folderId: string) => {
+      // Content packs must be minted from their provider id (+ capability), not
+      // imported from the search preview URL. `stockImportFields` also picks the
+      // capability from the stock browser kind (photo/vector/icon/...), and
+      // throws rather than letting a preview through when the id is missing.
+      const { type, downloadLocation } = stockImportFields(item);
       const body: Record<string, any> = {
         url: item.url,
         name:
           item.name ||
           i18next.t('stock_import_fallback', 'stock-import', { lng: i18next.resolvedLanguage || 'en' }),
         folderId,
-        type: item.type,
+        type,
         source: item.stockSource,
         attribution: item.attribution,
       };
-      if (item.downloadLocation) {
-        body.downloadLocation = item.downloadLocation;
+      if (downloadLocation) {
+        body.downloadLocation = downloadLocation;
       }
       const res = await fetch('/files/import', {
         method: 'POST',
@@ -350,6 +363,7 @@ export const MultiFileComponent: FC<{
           try {
             const imported = await importStock(item, folderId);
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
+            if (canceledPendingMedia.current.delete(key)) return;
             changeMedia([
               {
                 id: imported.id,
@@ -361,6 +375,7 @@ export const MultiFileComponent: FC<{
             return imported.id;
           } catch (err) {
             setPendingMedia((prev) => prev.filter((p) => p.key !== key));
+            if (canceledPendingMedia.current.delete(key)) return;
             toaster.show(
               t(
                 'stock_import_failed_with_message',
@@ -395,10 +410,6 @@ export const MultiFileComponent: FC<{
     onConfirm: handleConfirm,
   });
 
-  const currentValue = useRef(value);
-  useEffect(() => {
-    currentValue.current = value;
-  }, [value]);
   const viewerOpener = useRef<{ element: HTMLElement; index: number } | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragging, setDragging] = useState<{ from: number; to: number } | null>(null);
@@ -568,6 +579,7 @@ export const MultiFileComponent: FC<{
 
   const clearPending = useCallback(
     (key: string) => () => {
+      canceledPendingMedia.current.add(key);
       setPendingMedia((prev) => prev.filter((p) => p.key !== key));
     },
     []

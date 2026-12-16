@@ -4,10 +4,14 @@ import { CreateOAuthAppDto } from '@postmill-ai/nestjs-libraries/dtos/oauth/crea
 import { UpdateOAuthAppDto } from '@postmill-ai/nestjs-libraries/dtos/oauth/update-oauth-app.dto';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import crypto from 'crypto';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 @Injectable()
 export class OAuthService {
-  constructor(private _oauthRepository: OAuthRepository) {}
+  constructor(
+    private _oauthRepository: OAuthRepository,
+    private _fileService: FileService,
+  ) {}
 
   private lookupHash(value: string) {
     return `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
@@ -35,6 +39,10 @@ export class OAuthService {
       );
     }
 
+    if (dto.pictureId) {
+      await this._fileService.assertFileAvailable(orgId, dto.pictureId);
+    }
+
     const clientId = 'pca_' + makeId(32);
     const clientSecret = 'pcs_' + makeId(48);
     const encryptedSecret = this.lookupHash(clientSecret);
@@ -52,6 +60,9 @@ export class OAuthService {
   }
 
   async updateApp(orgId: string, dto: UpdateOAuthAppDto) {
+    if (dto.pictureId) {
+      await this._fileService.assertFileAvailable(orgId, dto.pictureId);
+    }
     return this._oauthRepository.updateApp(orgId, {
       ...(dto.name && { name: dto.name }),
       ...(dto.description !== undefined && { description: dto.description }),
@@ -269,7 +280,18 @@ export class OAuthService {
 
     const encryptedRefresh = this.lookupHash(refreshToken);
     const auth = await this._oauthRepository.findByRefreshToken(encryptedRefresh);
-    if (!auth || auth.oauthAppId !== app.id) {
+    if (!auth) {
+      const previousAuth = await this._oauthRepository.findByPreviousRefreshToken(encryptedRefresh);
+      if (previousAuth?.oauthAppId === app.id) {
+        await this._oauthRepository.revokeAuthorization(previousAuth.userId, previousAuth.id);
+      }
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    if (auth.oauthAppId !== app.id) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
@@ -291,12 +313,20 @@ export class OAuthService {
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000);
     const refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000);
 
-    await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
+    const rotation = await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
       accessToken: encryptedNewToken,
       refreshToken: encryptedNewRefresh,
+      previousRefreshToken: encryptedRefresh,
       tokenExpiresAt,
       refreshTokenExpiresAt,
     });
+
+    if (!rotation.count) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     return {
       access_token: newToken,

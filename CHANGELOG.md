@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Upgrades apply migrations before serving traffic.** `docker/entrypoint.sh` now runs the committed
+  Prisma migrations (through `tools/db/migrate-deploy-safe.mjs`) before starting nginx, the backend or
+  the frontend, so a new image cannot answer requests against the previous schema. If a migration
+  fails, the container exits instead of serving. An unattended boot never auto-baselines an unknown
+  database with no migration history (`--no-baseline`); it exits for operator review instead.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added
@@ -53,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Overview shows current and previous ranges, comparison labels, metric definitions, a metric-driven trend chart, and labeled platform bars.
   - Insights sections are real, URL-backed tabs.
   - Alert rules are written as plain-language sentences, and alert notifications state the rule and the observed value.
-  - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**.
+  - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**. The list follows the selected time zone's day boundaries, and when Overview has activity but Posts has none, the empty state explains that Overview also counts posts made outside Postmill. The public Posts API accepts `tz` and flags earlier posts with `publishedEarlier`.
 - **Campaigns:** the campaign dashboard is reorganized into six tabs (Overview, Posts, Files, Team notes, Activity, Settings). It adds goal-first KPI cards with exact values, a single New post action, and **Share report** in the header. **New campaign** is a two-column form with plain wording and an optional brand, which pre-fills the client; campaign pages show and filter by brand. Campaigns offer eleven explained goal types (views, reach, likes, comments, shares, saves, link clicks, new followers, engagement rate, video views, and posts published), measured from post analytics, short-link clicks, follower growth, and published posts (#599).
 - **Home and navigation:** a customizable **Your channels** card shows connection states with Manage, Add channel, and Reconnect. In narrow windows, the bottom bar adds a central Create button and an Inbox tab with an unread count.
 - **Brand Studio:** brands are shown as visual cards with logo, color, and font fallbacks, setup cues, and asset counts. Card logos can be edited in place, and a **New brand** dialog creates brands.

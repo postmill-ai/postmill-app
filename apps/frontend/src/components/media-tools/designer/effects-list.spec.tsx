@@ -11,6 +11,12 @@ import { LAYER_STYLE_DESCRIPTORS } from '@postmill-ai/nestjs-libraries/media/des
  * that was missing, and the schema bounds it has to stay inside.
  */
 
+// jsdom has no PointerEvent constructor; React's pointer handlers only need
+// the MouseEvent fields (clientX) that the stop-drag maths reads.
+if (typeof window !== 'undefined' && !('PointerEvent' in window)) {
+  (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = window.MouseEvent;
+}
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
@@ -41,7 +47,22 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
+
+/** jsdom lays every element out at 0x0, so the strip needs a real width. */
+const stubStripWidth = () =>
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 100,
+    bottom: 40,
+    width: 100,
+    height: 40,
+    toJSON: () => ({}),
+  } as DOMRect);
 
 const withStyles = (styles: DesignerElement['styles']) => {
   const store = createDesignerStore();
@@ -239,6 +260,55 @@ describe('EffectsList gradient history', () => {
 
     store.getState().undo();
     expect(gradientStops(store)?.[0].color).toBe('#112233');
+  });
+
+  it('leaves history alone when the already-active gradient type is clicked again', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('Linear'));
+
+    expect(current(store).styles?.[0].gradient?.type).toBe('linear');
+    expect(store.getState().history.length).toBe(before);
+
+    // One Undo still reverts the last real change rather than a phantom entry.
+    fireEvent.click(screen.getByText('Add stop'));
+    expect(store.getState().history.length).toBe(before + 1);
+    store.getState().undo();
+    expect(gradientStops(store)).toHaveLength(2);
+  });
+
+  it('leaves history alone when a dragged stop returns to its original offset', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 0.5, color: '#445566' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+    // The strip spans 0..100px, so a clientX of 50 is the middle stop's 0.5.
+    stubStripWidth();
+
+    const before = store.getState().history.length;
+    fireEvent.pointerDown(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 10 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerUp(stopEl(1), { pointerId: 1 });
+
+    expect(gradientStops(store)?.[1].offset).toBe(0.5);
+    expect(store.getState().history.length).toBe(before);
+
+    // The phantom entry would have been the top of the stack; a real edit
+    // afterwards must still be the one Undo reverts.
+    fireEvent.pointerDown(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 80 });
+    fireEvent.pointerUp(stopEl(1), { pointerId: 1 });
+    expect(store.getState().history.length).toBe(before + 1);
+    store.getState().undo();
+    expect(gradientStops(store)?.[1].offset).toBe(0.5);
   });
 
   it('records one entry for a drag, not one per pointer move', () => {

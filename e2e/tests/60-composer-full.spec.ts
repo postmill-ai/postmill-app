@@ -508,6 +508,71 @@ test.describe('composer — full UI walkthrough', () => {
     );
   });
 
+  test('folds the Before you post checklist on a laptop viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.route(/\/posts\/preflight(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          passed: true,
+          blocking: [],
+          results: [
+            {
+              integrationId: 'laptop-preflight',
+              identifier: 'x',
+              name: 'X',
+              platform: 'X',
+              valid: true,
+              warnings: ['Check links'],
+              blocks: [],
+              findings: [
+                {
+                  code: 'links_present',
+                  severity: 'check',
+                  integrationId: 'laptop-preflight',
+                  providerIdentifier: 'x',
+                  params: { platform: 'X' },
+                },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+
+    await page.goto('/posts/post');
+    await selectFirstChannel(page);
+
+    const editor = page.locator('[data-composer-content] [contenteditable="true"]').first();
+    await editor.fill('A post with a link https://example.com');
+    const panel = page.getByRole('region', { name: 'Before you post' });
+    await expect(panel).toBeVisible({ timeout: 15000 });
+
+    // Short laptop height starts folded to the one-line summary so the editor
+    // keeps its caption room; the finding body only appears after Show.
+    const show = panel.getByRole('button', { name: 'Show', exact: true });
+    await expect(show).toBeVisible();
+    await expect(
+      panel.getByRole('button', { name: 'Hide', exact: true })
+    ).toHaveCount(0);
+    await expect(
+      panel.getByText('Check that the links in your post are safe and work')
+    ).toHaveCount(0);
+
+    await show.click();
+    await expect(
+      panel.getByRole('button', { name: 'Hide', exact: true })
+    ).toBeVisible();
+    await expect(
+      panel.getByText('Check that the links in your post are safe and work')
+    ).toBeVisible();
+
+    await panel.getByRole('button', { name: 'Hide', exact: true }).click();
+    await expect(show).toBeVisible();
+    await shot(page, 'laptop-1366-preflight-folded');
+  });
+
   test('keeps the modal composer usable at both laptop heights', async ({ page }) => {
     await page.goto('/campaigns');
     await page.waitForLoadState('networkidle');

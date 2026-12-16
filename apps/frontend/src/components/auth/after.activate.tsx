@@ -18,7 +18,7 @@ export const AfterActivate = () => {
     params.code ? ['activate', params.code, datafast_visitor_id] : null,
     async (key: [string, string, string]) => {
       const [, code, visitor] = key;
-      const { can } = await (
+      const { can, reason } = await (
         await fetch(`/auth/activate`, {
           method: 'POST',
           body: JSON.stringify({
@@ -30,7 +30,7 @@ export const AfterActivate = () => {
           },
         })
       ).json();
-      return { can };
+      return { can, reason };
     },
     {
       revalidateOnFocus: false,
@@ -40,6 +40,21 @@ export const AfterActivate = () => {
 
   if (isLoading || !data || data.can !== false) {
     return <LoadingComponent />;
+  }
+
+  if (data.reason === 'invalid') {
+    return (
+      <>
+        {t(
+          'invalid_activation_link',
+          'This activation link is invalid or has expired. Please request a new one.'
+        )}
+        <br />
+        <Link href="/auth/activate" className="underline">
+          {t('resend_activation_email', 'Resend Activation Email')}
+        </Link>
+      </>
+    );
   }
 
   return (

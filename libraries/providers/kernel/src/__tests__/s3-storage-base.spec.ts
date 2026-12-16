@@ -39,6 +39,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 import {
   PlatformS3StorageBase,
   S3StorageBase,
+  makeS3StorageModule,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
 
@@ -136,6 +137,49 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('text/plain');
       expect(cmd.config.Key).toMatch(/\.txt$/);
       expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows an uploaded M4A detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.concat([
+        Buffer.from([0, 0, 0, 0x20]),
+        Buffer.from('ftypM4A '),
+        Buffer.from([0, 0, 0, 0]),
+        Buffer.from('M4A mp42isom'),
+        Buffer.alloc(32),
+      ]);
+
+      await adapter.writeBuffer(body);
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/x-m4a');
+      expect(cmd.config.Key).toMatch(/\.m4a$/);
+    });
+
+    it('allows an uploaded ADTS AAC detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from([
+        0xff, 0xf1, 0x50, 0x80, 0x01, 0x7f, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00,
+      ]);
+
+      await adapter.writeBuffer(body);
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/aac');
+      expect(cmd.config.Key).toMatch(/\.aac$/);
+    });
+
+    it('keeps a .wav extension for a declared audio/x-wav without magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('not-a-real-wav'), 'audio/x-wav');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('audio/x-wav');
+      expect(cmd.config.Key).toMatch(/\.wav$/);
     });
   });
 
@@ -406,6 +450,56 @@ describe('S3StorageBase', () => {
     });
   });
 
+  describe('uploadSimple remote URL cap', () => {
+    // Minimal real PNG so file-type sniffs image/png after a successful read.
+    const PNG = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+      Buffer.from('IHDR'),
+      Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+      Buffer.from([0x1f, 0x15, 0xc4, 0x89]),
+      Buffer.alloc(64),
+    ]);
+
+    it('uploads a remote picture that is under the cap', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        async () => new Response(PNG),
+        'S3',
+        'us-east-1',
+        creds,
+        'bucket',
+        undefined,
+        'https://cdn.example.com',
+      );
+
+      const result = await adapter.uploadSimple('https://social.example.com/pic.png');
+
+      expect(result).toMatch(/^https:\/\/cdn\.example\.com\/[0-9a-f]+\.png$/);
+      expect(s3ClientMock.send.mock.calls[0][0].config.Body).toEqual(PNG);
+    });
+
+    it('rejects an oversized remote picture before uploading it', async () => {
+      const adapter = new S3StorageBase(
+        logger,
+        async () =>
+          new Response('x', {
+            headers: { 'content-length': String(20 * 1024 * 1024 + 1) },
+          }),
+        'S3',
+        'us-east-1',
+        creds,
+        'bucket',
+      );
+
+      await expect(
+        adapter.uploadSimple('https://social.example.com/huge.png'),
+      ).rejects.toThrow(/maximum allowed size/);
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+  });
+
   describe('removeFile', () => {
     it('extracts the key and deletes the file', async () => {
       s3ClientMock.send.mockResolvedValue({});
@@ -497,5 +591,82 @@ describe('S3StorageBase', () => {
       expect(s3ClientMock.send.mock.calls[0][0].config.Prefix).toBe('org-1/');
       expect(s3ClientMock.send.mock.calls[1][0].config.Prefix).toBe('org-1/');
     });
+  });
+});
+
+describe('makeS3StorageModule credential mapping', () => {
+  const runtime = (credentials: Record<string, string>) =>
+    ({
+      credentials,
+      extras: { bucket: 'bucket', region: 'us-west-004' },
+      fetch: fetchStub,
+      logger,
+    }) as any;
+
+  it('uses accessKeyId/secretAccessKey by default', async () => {
+    s3ClientConfigs.length = 0;
+    s3ClientMock.send.mockResolvedValue({});
+    const storageModule = makeS3StorageModule({
+      type: 'S3',
+      displayName: 'AWS S3',
+      credentialFields: [
+        { key: 'accessKeyId', label: 'Access Key ID', type: 'password', required: true },
+        { key: 'secretAccessKey', label: 'Secret Access Key', type: 'password', required: true },
+      ],
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ accessKeyId: 'key', secretAccessKey: 'secret' }),
+    );
+    await capability.testConnection();
+
+    expect(s3ClientConfigs[0].credentials).toEqual({
+      accessKeyId: 'key',
+      secretAccessKey: 'secret',
+    });
+  });
+
+  it('maps declared credential keys onto the S3 client authentication fields', async () => {
+    s3ClientConfigs.length = 0;
+    s3ClientMock.send.mockResolvedValue({});
+    const storageModule = makeS3StorageModule({
+      type: 'BACKBLAZE_B2',
+      displayName: 'Backblaze B2',
+      credentialFields: [
+        { key: 'keyId', label: 'Key ID', type: 'password', required: true },
+        { key: 'applicationKey', label: 'Application Key', type: 'password', required: true },
+      ],
+      credentialMap: { accessKeyId: 'keyId', secretAccessKey: 'applicationKey' },
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ keyId: 'b2-key-id', applicationKey: 'b2-application-key' }),
+    );
+    await capability.testConnection();
+
+    expect(s3ClientConfigs[0].credentials).toEqual({
+      accessKeyId: 'b2-key-id',
+      secretAccessKey: 'b2-application-key',
+    });
+  });
+
+  it('rejects a credential bag that omits a required declared field', () => {
+    const storageModule = makeS3StorageModule({
+      type: 'BACKBLAZE_B2',
+      displayName: 'Backblaze B2',
+      credentialFields: [
+        { key: 'keyId', label: 'Key ID', type: 'password', required: true },
+        { key: 'applicationKey', label: 'Application Key', type: 'password', required: true },
+      ],
+      credentialMap: { accessKeyId: 'keyId', secretAccessKey: 'applicationKey' },
+    });
+
+    const capability: any = storageModule.create(
+      runtime({ accessKeyId: 'wrong-key', secretAccessKey: 'wrong-secret' }),
+    );
+
+    expect(() => capability.testConnection()).toThrow(
+      'Missing or invalid credential "Key ID" (keyId)',
+    );
   });
 });

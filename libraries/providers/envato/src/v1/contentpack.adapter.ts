@@ -3,6 +3,7 @@ import {
   ContentPackCapability as ContentPackCapabilityContract,
   ContentPackCapabilityName as ContentPackCapability,
   ContentPackDailyCapError,
+  ContentPackDownload,
   ProviderModule,
   SafeFetchPort,
   StockAudioItem,
@@ -82,7 +83,10 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(
+    id: string,
+    capability: ContentPackCapability = 'photos'
+  ): Promise<ContentPackDownload> {
     // Resolve the item by id and return its best preview URL (full licensed
     // download is subscription/purchase gated — see file header).
     const params = new URLSearchParams({ id });
@@ -98,11 +102,15 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
       throw new Error(`Envato download failed: ${res.status} ${text}`);
     }
     const item = (await res.json()) as any;
-    const url = capability === 'audio' ? this._audioUrl(item) : this._previewUrl(item);
+    const url = capability === 'audio'
+      ? this._audioUrl(item)
+      : capability === 'videos'
+        ? this._videoUrl(item)
+        : this._previewUrl(item);
     if (!url) {
       throw new Error('Envato download response did not include a URL');
     }
-    return url;
+    return { url };
   }
 
   private _mapperFor(capability: ContentPackCapability): (item: any) => any {
@@ -122,6 +130,10 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
       item.preview_url ||
       ''
     );
+  }
+
+  private _videoUrl(item: any): string {
+    return item.previews?.icon_with_video_preview?.video_url || '';
   }
 
   private _audioUrl(item: any): string {
@@ -166,11 +178,12 @@ export class EnvatoContentPack implements ContentPackCapabilityContract {
   };
 
   private _mapVideo = (item: any): StockVideoItem => {
-    const preview = this._previewUrl(item);
+    const url = this._videoUrl(item);
+    if (!url) throw new Error('Envato video response did not include a video URL');
     return {
       id: String(item.id),
-      url: preview,
-      thumbUrl: preview,
+      url,
+      thumbUrl: item.previews?.icon_with_video_preview?.landscape_url || this._previewUrl(item),
       description: item.name || null,
       author: item.author_username || 'Envato',
       authorUrl: item.author_url || '',

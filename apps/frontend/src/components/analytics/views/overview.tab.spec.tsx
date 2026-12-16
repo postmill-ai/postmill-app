@@ -5,6 +5,16 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { OverviewTab } from './overview.tab';
 import { OverviewResponse } from '../utils';
 
+const { mockOpenModal } = vi.hoisted(() => ({ mockOpenModal: vi.fn() }));
+
+vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
+  useModals: () => ({ openModal: mockOpenModal }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
+  useAiActive: () => true,
+}));
+
 vi.mock('../hooks/useCountUp', () => ({
   useCountUp: (target: number) => target,
 }));
@@ -19,6 +29,7 @@ vi.mock('../hooks/useHealth', () => ({
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (value: string) => dayjs(value),
+  getTimezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
   getTimezoneAbbr: () => 'UTC',
 }));
 
@@ -181,6 +192,8 @@ const groupedData: OverviewResponse = {
 describe('OverviewTab', () => {
   beforeEach(() => {
     chartConfigs.length = 0;
+    mockUseMetricDrill.mockReturnValue({ data: undefined });
+    mockUseDayDrill.mockReturnValue({ data: undefined });
     mockUseHealth.mockReturnValue({
       data: [
         {
@@ -414,6 +427,42 @@ describe('OverviewTab', () => {
     expect(onSelectMetric).toHaveBeenCalledWith('');
   });
 
+  it('passes metric drill failures and retry through to the panel', () => {
+    const retry = vi.fn();
+    mockUseMetricDrill.mockReturnValue({ error: new Error('boom'), mutate: retry });
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        selectedMetric="impressions"
+      />
+    );
+
+    expect(screen.getByText('Failed to fetch metric drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes day drill failures and retry through to the panel', () => {
+    const retry = vi.fn();
+    mockUseDayDrill.mockReturnValue({ error: new Error('boom'), mutate: retry });
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        selectedMetric="impressions"
+        selectedDate="2024-01-02"
+        onSelectDate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Failed to fetch day drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
   it('suppresses the metric panel while the day drawer is open (F8)', () => {
     // A chart point click sets focusDate + a defaulted metric — only the day
     // drawer may open, not two stacked drawers.
@@ -571,5 +620,27 @@ describe('OverviewTab', () => {
     expect(platformBar?.data.labels).toEqual(['X']);
     platformBar?.options.onClick(null, [{ index: 0 }]);
     expect(onSelectChannel).toHaveBeenCalledWith('i1');
+  });
+
+  it('opens narration with the active channel and campaign scope', () => {
+    mockOpenModal.mockClear();
+    render(
+      <OverviewTab
+        {...baseProps}
+        loading={false}
+        data={sampleData}
+        campaigns={['c1']}
+        onSelectMetric={vi.fn()}
+      />
+    );
+    screen.getByText('Explain this period').click();
+    expect(mockOpenModal).toHaveBeenCalledTimes(1);
+    const children = mockOpenModal.mock.calls[0][0].children;
+    expect(children.props).toMatchObject({
+      from: '2024-01-01',
+      to: '2024-01-07',
+      integrations: ['i1', 'i2'],
+      campaigns: ['c1'],
+    });
   });
 });

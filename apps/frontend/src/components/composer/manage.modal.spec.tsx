@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
   getAllValues: [] as any[],
   toasterShow: vi.fn(),
   closeAll: vi.fn(),
+  closeCurrent: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
   copilotChatProps: vi.fn(),
@@ -130,6 +131,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({
     openModal: (...a: any[]) => h.openModal(...a),
     closeAll: (...a: any[]) => h.closeAll(...a),
+    closeCurrent: (...a: any[]) => h.closeCurrent(...a),
   }),
 }));
 
@@ -153,9 +155,11 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: vi.fn(async () => true),
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => ({
-  makeId: () => 'grp-generated',
-}));
+vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => {
+  // Unique per call so a test can tell a reused group id from a re-minted one.
+  let i = 0;
+  return { makeId: (n: number) => `gen-${n}-${++i}` };
+});
 
 // ShowAllProviders exposes getAllValues through its ref — the composer reads it.
 vi.mock(
@@ -175,11 +179,14 @@ vi.mock(
 
 // Lightweight stubs for the remaining heavy children.
 vi.mock('@postmill-ai/frontend/components/composer/picks.socials.component', () => ({
-  PicksSocialsComponent: ({ onOpenChange }: any) => (
-    <button
-      data-testid="close-channel-picker"
-      onClick={() => onOpenChange?.(false)}
-    />
+  PicksSocialsComponent: ({ onOpenChange, open }: any) => (
+    <>
+      <button
+        data-testid="close-channel-picker"
+        onClick={() => onOpenChange?.(false)}
+      />
+      {open && <div data-testid="channel-picker-open" />}
+    </>
   ),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
@@ -293,9 +300,44 @@ const VALID_OK = [
 const renderModal = (overrides: Partial<any> = {}) =>
   render(
     <ManageModal
-      {...({ mutate: vi.fn(), dummy: false, ...overrides } as any)}
+      {...({
+        mutate: vi.fn(),
+        dummy: false,
+        // The edit page filters its channel list to the stored integration, so
+        // a connected edit sees exactly that channel.
+        integrations: [{ id: 'int1', identifier: 'x-provider', name: 'X' }],
+        ...overrides,
+      } as any)}
     />
   );
+
+// jsdom's global shim always reports `matches: false` (tall viewport). Tests for
+// the folded laptop checklist install a short-desktop match instead.
+const SHORT_DESKTOP_QUERY = '(max-height: 800px) and (min-width: 1024px)';
+const mockShortDesktopViewport = () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === SHORT_DESKTOP_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  return () => {
+    if (original) {
+      Object.defineProperty(window, 'matchMedia', original);
+    } else {
+      delete (window as any).matchMedia;
+    }
+  };
+};
 
 const scheduleButton = () => screen.getByTestId('composer-primary-action');
 
@@ -303,6 +345,7 @@ describe('ManageModal', () => {
   beforeEach(() => {
     h.toasterShow = vi.fn();
     h.closeAll = vi.fn();
+    h.closeCurrent = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.copilotChatProps = vi.fn();
@@ -376,7 +419,7 @@ describe('ManageModal', () => {
     const options = [
       ['Tags', 'Tags'],
       ['Post color', 'Post color'],
-      ['Repeat: Never', 'Repeat: Never'],
+      ['Repeat', 'Repeat'],
     ];
 
     for (const [item, title] of options) {
@@ -681,6 +724,183 @@ describe('ManageModal', () => {
     });
   });
 
+  it('saves a mixed group edit from the healthy channel under a fresh group', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-detached',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+          integration: { id: 'channel-1' },
+        },
+        {
+          id: 'post-detached-reply',
+          parentPostId: 'post-detached',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+        },
+        {
+          id: 'post-connected',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+          integration: { id: 'int1' },
+        },
+        {
+          id: 'post-connected-reply',
+          parentPostId: 'post-connected',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // Moving the submitted connected channel to a fresh group leaves the
+    // detached channel's live rows in the old group untouched instead of
+    // reconciling (soft-deleting) them.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
+  it('saves a disconnected-post recovery as a fresh channel-less draft', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'channel-1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    h.state.selectedIntegrations = [];
+    h.state.global = [
+      { id: 'post-1', content: '<p>Recovered</p>', delay: 0, media: [] },
+      {
+        id: 'post-1-reply',
+        content: '<p>Recovered reply</p>',
+        delay: 10,
+        media: [],
+      },
+    ];
+    renderModal({ integrations: [] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0]).not.toHaveProperty('integration');
+    expect(postedBody.posts[0].value.map((value: any) => value.id)).toEqual([
+      'post-1',
+      'post-1-reply',
+    ]);
+    // A recovery must not carry the old group id: the server soft-deletes every
+    // post left in the supplied group, which would delete the healthy channels.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
+  it('keeps the stored group when the edited channel is still connected', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    expect(postedBody.posts[0].group).toBe('group-1');
+  });
+
+  it('saves a template applied on a disconnected-post recovery under a fresh group', async () => {
+    // A recovery page passes an empty channel list because the stored channel is
+    // gone. Applying a template selects a healthy channel, so the selection is
+    // non-empty — the recovery decision must still come from the missing stored
+    // channel, not from an empty selection.
+    h.existing = {
+      group: 'group-1',
+      integration: 'channel-1',
+      posts: [
+        {
+          id: 'post-1',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+        },
+      ],
+    };
+    h.state.selectedIntegrations = [
+      {
+        integration: { id: 'int1', providerName: 'X' },
+        settings: {},
+        ref: { current: {} },
+      },
+    ];
+    h.state.global = [
+      { id: 'template-1', content: '<p>Template body</p>', delay: 0, media: [] },
+    ];
+    h.getAllValues = [
+      {
+        id: 'int1',
+        identifier: 'x-provider',
+        settings: {},
+        values: [{ id: 'v1', content: 'Template body', delay: 0, media: [] }],
+      },
+    ];
+    renderModal({ integrations: [] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // The server soft-deletes every post in the supplied group, so a recovery
+    // save must never send the stored group even when a template selected a
+    // healthy channel.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
   it('accepts the stored date when re-saving an existing draft', async () => {
     h.existing = {
       group: 'group-1',
@@ -804,6 +1024,80 @@ describe('ManageModal', () => {
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
   });
 
+  // KAN-656 — a retry after an ambiguous failure must reuse the submit's key
+  // and the same payload (the server binds the key to the payload fingerprint).
+  it('KAN-656: retries a failed submit with the same x-idempotency-key and body', async () => {
+    // A future date keeps the payload stable across the two attempts (an
+    // untouched expired date is snapped forward on each submit).
+    h.state.date = dayjs().add(1, 'day');
+    let fail = true;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts') {
+        return fail
+          ? res(false, 502, { message: 'bad gateway' })
+          : res(true, 200, {});
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+
+    fail = false;
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(2));
+
+    const calls = (h.fetchImpl as any).mock.calls.filter(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const keys = calls.map((c: any[]) => c[1]?.headers?.['x-idempotency-key']);
+    const bodies = calls.map((c: any[]) => JSON.parse(c[1].body));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1].posts[0].group).toBe(bodies[0].posts[0].group);
+  });
+
+  // KAN-656 — a 409 means the key already belongs to a create; retrying it
+  // would loop, so ask for a refresh and leave the submit locked.
+  it('KAN-656: handles a 409 by asking for a refresh and keeping the submit locked', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts')
+        return res(false, 409, { message: 'This post is already being created' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'This post is already being created',
+      'warning'
+    );
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true)
+    );
+  });
+
   // 3.8 — double-submit window before setLoading(true).
   it('3.8: a second click during preflight does not create a second post', async () => {
     let resolvePreflight!: (v: any) => void;
@@ -893,6 +1187,60 @@ describe('ManageModal', () => {
     );
     expect(scheduleButton().textContent).toBe('Post now');
   });
+
+  const openPublishedChoice = async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: { id: 'int1' },
+      posts: [{ state: 'PUBLISHED' }],
+    };
+    renderModal();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Post now', pressed: false })
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(h.openModal).toHaveBeenCalledTimes(1));
+    return h.openModal.mock.calls[0][0];
+  };
+
+  it('releases the loading lock without saving when the published choice is dismissed', async () => {
+    const options = await openPublishedChoice();
+    expect(options.onClose).toBeTypeOf('function');
+
+    await act(async () => {
+      options.onClose();
+    });
+
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.closeAll).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { choice: 'Just update the post details', expectedType: 'update' },
+    { choice: 'Republish the post', expectedType: 'now' },
+  ])(
+    'closes the published choice after $choice',
+    async ({ choice, expectedType }) => {
+      const options = await openPublishedChoice();
+      expect(options.children).toBeTypeOf('function');
+      const close = vi.fn(() => options.onClose());
+      render(options.children(close));
+
+      fireEvent.click(screen.getByRole('button', { name: choice }));
+
+      await waitFor(() => expect(postCalls()).toBe(1));
+      expect(close).toHaveBeenCalledTimes(1);
+      const postCall = (h.fetchImpl as any).mock.calls.find(
+        (call: any[]) => call[0] === '/posts'
+      );
+      expect(JSON.parse(postCall[1].body).type).toBe(expectedType);
+    }
+  );
 
   it('applies a resolved default only when automatic dating is enabled', async () => {
     h.defaultPostDate = { date: '2026-06-01T01:20:00' };
@@ -1047,6 +1395,72 @@ describe('ManageModal', () => {
       expect.objectContaining({ type: 'schedule' }),
       { background: true, signal: expect.any(AbortSignal) }
     );
+  });
+
+  it('starts with the inline checklist folded on short laptop viewports', () => {
+    const restoreViewport = mockShortDesktopViewport();
+    h.preflightData = PASSING_PREFLIGHT;
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  it('expands a folded inline checklist when a Schedule attempt is blocked', async () => {
+    const restoreViewport = mockShortDesktopViewport();
+    const blocking = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [
+            {
+              code: 'invalid_settings',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'x-provider',
+              field: 'title',
+              params: { platform: 'X' },
+            },
+          ],
+        },
+      ],
+      blocking: [] as any[],
+    };
+    blocking.blocking = [blocking.results[0]];
+    h.preflightData = blocking;
+    h.runPreflightImpl = vi.fn(async () => blocking);
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+        ).toBe('true')
+      );
+      expect(postCalls()).toBe(0);
+    } finally {
+      restoreViewport();
+    }
   });
 
   it('keeps a blocking Schedule attempt in the expanded inline panel and routes its fix action', async () => {
@@ -1527,6 +1941,8 @@ describe('ManageModal', () => {
     expect(props.instructions).toContain('Attached media metadata for each post');
     expect(props.instructions).toContain('cannot watch or listen to it');
     expect(props.instructions).toContain('names the video file');
+    expect(props.instructions).toContain('applies even when the post text is empty');
+    expect(props.instructions).toContain('ground the caption you propose in that alt text');
     expect(props.instructions).not.toContain('addPostContentFor');
     expect(props.instructions).not.toContain('addPostFor');
   });
@@ -1593,6 +2009,36 @@ describe('ManageModal', () => {
     expect(h.state.setCurrent).toHaveBeenCalledWith('dribbble-1');
   });
 
+  it('anchors the Create Post tour on the channel picker for a new post', () => {
+    renderModal();
+
+    const anchors = document.querySelectorAll(
+      '[data-tour="create-post-channels"]'
+    );
+    expect(anchors).toHaveLength(1);
+    expect(
+      anchors[0].querySelector('[data-testid="open-channel-picker"]')
+    ).not.toBeNull();
+  });
+
+  it('anchors the Create Post tour on the channel strip for an existing post', () => {
+    h.existing = {
+      group: 'grp-1',
+      integration: 'int1',
+      posts: [{ state: 'DRAFT', settings: {} }],
+      settings: {},
+    };
+    renderModal();
+
+    const anchors = document.querySelectorAll(
+      '[data-tour="create-post-channels"]'
+    );
+    expect(anchors).toHaveLength(1);
+    expect(
+      anchors[0].querySelector('[data-testid="close-channel-picker"]')
+    ).not.toBeNull();
+  });
+
   it('restores the composer scroll position when the channel picker closes', () => {
     renderModal();
     const content = document.querySelector<HTMLDivElement>('#social-content')!;
@@ -1627,6 +2073,63 @@ describe('ManageModal', () => {
     );
   });
 
+  it('blocks a submit while the channel picker has an uncommitted draft', async () => {
+    renderModal();
+    fireEvent.click(screen.getByTestId('open-channel-picker'));
+    expect(screen.getByTestId('channel-picker-open')).toBeDefined();
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(h.toasterShow).toHaveBeenCalledWith(
+      'Select Done to apply your channel changes before saving',
+      'warning'
+    );
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter(
+        (call: any[]) => call[0] === '/posts/valid'
+      )
+    ).toHaveLength(0);
+    expect(screen.getByTestId('channel-picker-open')).toBeDefined();
+  });
+
+  it('opens the current channel details when submit-time validation fails', async () => {
+    h.state.current = 'int1';
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        return res(true, 200, [
+          {
+            ...VALID_OK[0],
+            valid: false,
+            settingsError: 'Title is required',
+          },
+        ]);
+      }
+      return res(true, 200, {});
+    });
+    const fix = vi.fn();
+    h.state.selectedIntegrations[0].ref.current.fix = fix;
+
+    renderModal();
+    const disclosure = screen.getByRole('button', { name: /X Settings/ });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        expect.stringContaining('Title is required'),
+        'warning'
+      )
+    );
+    expect(fix).toHaveBeenCalled();
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('renders Settings as a themed disclosure instead of a primary-blue bar', () => {
     h.state.current = 'int1';
     renderModal();
@@ -1646,4 +2149,62 @@ describe('ManageModal', () => {
     expect(settingsPanel.className).not.toContain('hidden');
   });
 
+  const saveComposerTemplate = async () => {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More save options', exact: true })
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Save as Template', exact: true })
+    );
+    await waitFor(() => expect(h.openModal).toHaveBeenCalled());
+
+    const modal = h.openModal.mock.calls.at(-1)![0];
+    render(
+      typeof modal.children === 'function'
+        ? modal.children(vi.fn())
+        : modal.children
+    );
+
+    fireEvent.change(
+      screen.getByPlaceholderText('e.g. Product launch boilerplate'),
+      { target: { value: 'Weekly template' } }
+    );
+    fireEvent.submit(
+      screen
+        .getByPlaceholderText('e.g. Product launch boilerplate')
+        .closest('form')!
+    );
+
+    await waitFor(() =>
+      expect(
+        (h.fetchImpl as any).mock.calls.some(
+          (call: any[]) => call[0] === '/sets'
+        )
+      ).toBe(true)
+    );
+    const setCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/sets'
+    );
+    return JSON.parse(JSON.parse(setCall[1].body).content);
+  };
+
+  // Regression (KAN-833): the composer's Save as Template omitted the repeat
+  // interval, so a template saved from a repeating post could never restore it
+  // when applied or opened (KAN-803).
+  it('saves the composer repeat interval in the template content', async () => {
+    h.state.repeater = 7;
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content.inter).toBe(7);
+  });
+
+  it('omits the repeat interval from the template when there is no repeat', async () => {
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content).not.toHaveProperty('inter');
+  });
 });

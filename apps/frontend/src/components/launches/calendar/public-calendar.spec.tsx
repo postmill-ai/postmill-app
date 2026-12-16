@@ -33,6 +33,7 @@ vi.mock('./calendar-sharing', async (importOriginal) => ({
 }));
 
 import { PublicCalendar } from './public-calendar';
+import { formatCalendarShareDate } from './calendar-sharing';
 
 const post = (overrides: Record<string, unknown> = {}) => ({
   reference: 'opaque-reference',
@@ -42,6 +43,7 @@ const post = (overrides: Record<string, unknown> = {}) => ({
   publishDate: dayjs().startOf('isoWeek').add(1, 'day').toISOString(),
   state: 'DRAFT',
   approvalStatus: 'pending',
+  paused: false,
   reviewable: true,
   clientApprovedBy: null,
   clientApprovedAt: null,
@@ -89,6 +91,37 @@ describe('PublicCalendar', () => {
     expect(screen.queryByRole('button', { name: 'Schedule' })).toBeNull();
   });
 
+  it('selects only the clicked occurrence of a recurring post', () => {
+    const monday = dayjs().startOf('isoWeek');
+    const thursday = monday.add(3, 'day');
+    calendarData = data([
+      post({ publishDate: monday.toISOString() }),
+      post({ publishDate: thursday.toISOString() }),
+    ]);
+    render(<PublicCalendar token="token" />);
+
+    const cards = screen.getAllByText('Hello client').map((content) => content.closest('button')!);
+    fireEvent.click(cards[1]);
+
+    expect(cards.map((card) => card.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+      'true',
+    ]);
+    expect(screen.getByLabelText('Post preview and review').textContent).toContain(
+      formatCalendarShareDate(thursday.toISOString()),
+    );
+  });
+
+  it('labels a paused scheduled occurrence as paused', () => {
+    calendarData = data([post({ state: 'QUEUE', approvalStatus: null, paused: true })]);
+    render(<PublicCalendar token="token" />);
+
+    expect(screen.getAllByText('Paused')).toHaveLength(2);
+    expect(screen.queryByText('Scheduled')).toBeNull();
+  });
+
   it('requires a typed name and submits an approval without scheduling', async () => {
     render(<PublicCalendar token="token" />);
     selectPost();
@@ -115,6 +148,36 @@ describe('PublicCalendar', () => {
       '/public/calendar-share/token/posts/opaque-reference/request-changes',
       { method: 'POST', body: JSON.stringify({ name: 'Client Name', note: 'Revise the caption' }) },
     ));
+  });
+
+  it('allows only one review while either action is in flight', async () => {
+    let resolveReview!: (response: { ok: boolean }) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => {
+      resolveReview = resolve;
+    }));
+    render(<PublicCalendar token="token" />);
+    selectPost();
+    fireEvent.change(screen.getByLabelText('Your name'), { target: { value: 'Client Name' } });
+
+    const approve = screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement;
+    const requestChanges = screen.getByRole('button', { name: 'Request changes' }) as HTMLButtonElement;
+    fireEvent.click(approve);
+    fireEvent.click(requestChanges);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/public/calendar-share/token/posts/opaque-reference/approve',
+      { method: 'POST', body: JSON.stringify({ name: 'Client Name' }) },
+    );
+    expect(approve.disabled).toBe(true);
+    expect(requestChanges.disabled).toBe(true);
+
+    resolveReview({ ok: true });
+    await waitFor(() => expect(mutateMock).toHaveBeenCalledOnce());
+    await waitFor(() => {
+      expect(approve.disabled).toBe(false);
+      expect(requestChanges.disabled).toBe(false);
+    });
   });
 
   it('shows saved client review details and removes completed approval actions', () => {

@@ -109,6 +109,38 @@ export interface MediaGenerateOptions extends MediaCredentialOptions {
   input?: Record<string, MediaInputValue>;
 }
 
+/**
+ * Resolve the request-scoped source media URL for a generation call.
+ *
+ * The media defaults path (`AiDefaultsService.imageToVideo` / `videoToVideo` and the
+ * public API) passes the current request's source as the top-level `sourceUrl`, while
+ * the org's saved default tunables travel separately as `input`. Saved defaults can
+ * never contain the current request's source — the defaults validator strips every
+ * media-input field — so `sourceUrl` MUST win over any `input` value. The studio path
+ * is the reverse: the media picker writes the source directly into a native `input`
+ * field and does not set `sourceUrl`, so `input` is the fallback.
+ *
+ * Adapters use the returned value in their provider-native source field (for example
+ * `img_url`, `image_uri`, `start_image_url`, or `frame_image`). Returning `undefined`
+ * means the request carried no source at all.
+ */
+export function resolveSourceUrl(
+  options: Pick<MediaGenerateOptions, 'sourceUrl' | 'input'> | undefined,
+  nativeFields: readonly string[],
+): string | undefined {
+  const requestSource = options?.sourceUrl;
+  if (typeof requestSource === 'string' && requestSource.trim()) {
+    return requestSource;
+  }
+  for (const field of nativeFields) {
+    const value = options?.input?.[field];
+    if (typeof value === 'string' && value.trim()) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export interface MediaJobSubmission {
   jobId: string;
   artifactUrl?: string;

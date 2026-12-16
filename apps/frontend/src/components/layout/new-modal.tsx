@@ -24,6 +24,7 @@ import { EventEmitter } from 'events';
 import i18next from '@postmill-ai/react/translation/i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
+import { useModalFocusTrap } from '@postmill-ai/frontend/components/layout/modal-focus';
 
 interface OpenModalInterface {
   title?: any;
@@ -116,71 +117,6 @@ export const useModals = () => {
   } satisfies ModalManagerInterface;
 };
 
-const FOCUSABLE_SELECTORS =
-  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-
-function useModalFocusTrap(enabled: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
-  const focusableRef = useRef<HTMLElement[]>([]);
-  const firstRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!enabled) return;
-    const container = ref.current;
-    if (!container) return;
-
-    const updateFocusable = () => {
-      const focusable = Array.from(
-        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTORS)
-      ).filter(
-        (el) =>
-          !(el as HTMLButtonElement | HTMLInputElement).disabled &&
-          el.offsetParent !== null
-      );
-      focusableRef.current = focusable;
-      firstRef.current = focusable[0] ?? container;
-    };
-
-    updateFocusable();
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-
-    // Focus the first focusable element (fall back to the dialog container).
-    firstRef.current?.focus();
-
-    const handler = (e: KeyboardEvent) => {
-      const focusable = focusableRef.current;
-      if (e.key !== 'Tab' || focusable.length === 0) return;
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    container.addEventListener('keydown', handler);
-
-    const observer = new MutationObserver(updateFocusable);
-    observer.observe(container, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-    });
-
-    return () => {
-      container.removeEventListener('keydown', handler);
-      observer.disconnect();
-      previouslyFocused?.focus();
-    };
-  }, [enabled]);
-
-  return ref;
-}
-
 export const Component: FC<{
   closeModal: (id: string) => void;
   zIndex: number;
@@ -224,44 +160,49 @@ export const Component: FC<{
   );
 
   if (modal.removeLayout) {
+    // Provide this modal's id even without the standard layout chrome, so
+    // `closeCurrent()` inside a full-screen/removeLayout modal (e.g. the modal
+    // composer) closes itself rather than a modal underneath it.
     return (
-      <div
-        ref={focusRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={modal.title ? titleId : undefined}
-        aria-label={modal.ariaLabel}
-        tabIndex={-1}
-        style={{ zIndex }}
-        className={clsx(
-          !modal.fullScreen
-            ? 'pb-[50px] min-w-full min-h-full'
-            : 'w-full h-full',
-          'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
-          !isLast && 'overflow-hidden!'
-        )}
-      >
-        <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
-          <div
-            className={clsx(
-              modal.fullScreen
-                ? 'flex flex-1'
-                : 'absolute top-0 left-0 min-w-full min-h-full'
-            )}
-          >
+      <CurrentModalContext.Provider value={{ id: modal.id }}>
+        <div
+          ref={focusRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={modal.title ? titleId : undefined}
+          aria-label={modal.ariaLabel}
+          tabIndex={-1}
+          style={{ zIndex }}
+          className={clsx(
+            !modal.fullScreen
+              ? 'pb-[50px] min-w-full min-h-full'
+              : 'w-full h-full',
+            'fixed flex left-0 top-0 bg-popup backdrop-blur-xs transition-all animate-fadeIn overflow-y-auto text-newTextColor outline-hidden',
+            !isLast && 'overflow-hidden!'
+          )}
+        >
+          <div className={clsx(modal.fullScreen && 'flex', 'relative flex-1')}>
             <div
               className={clsx(
-                modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                modal.fullScreen
+                  ? 'flex flex-1'
+                  : 'absolute top-0 left-0 min-w-full min-h-full'
               )}
-              {...(modal.size && { style: { width: modal.size } })}
             >
-              {typeof modal.children === 'function'
-                ? modal.children(closeModalFunction)
-                : modal.children}
+              <div
+                className={clsx(
+                  modal.fullScreen ? 'w-full h-full flex-1' : 'mx-auto py-[48px]'
+                )}
+                {...(modal.size && { style: { width: modal.size } })}
+              >
+                {typeof modal.children === 'function'
+                  ? modal.children(closeModalFunction)
+                  : modal.children}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </CurrentModalContext.Provider>
     );
   }
 
@@ -305,12 +246,13 @@ export const Component: FC<{
                 !modal.removeLayout &&
                   !modal.flush &&
                   'gap-[24px] p-[20px] md:gap-[40px] md:p-[32px]',
-                'bg-newBgColorInner border border-newTableBorder mx-auto flex flex-col w-fit rounded-[12px] relative',
+                'bg-newBgColorInner border border-newTableBorder mx-auto flex flex-col rounded-[12px] relative',
                 modal.flush && 'overflow-hidden',
                 modal.size
-                  ? 'max-w-[calc(100vw-24px)]'
-                  : 'max-w-[calc(100vw-24px)] md:min-w-[600px] md:max-w-none',
-                modal.fullScreen && 'h-full'
+                  ? 'modal-card-viewport-cap'
+                  : 'modal-card-viewport-cap modal-card-auto-width',
+                modal.fullScreen && 'h-full',
+                modal.classNames?.modal
               )}
               {...((!!modal.size || !!modal.height || !!modal.maxSize) && {
                 style: {
@@ -541,15 +483,29 @@ export const useDecisionModal = () => {
       newRes = undefined as any,
     } = {}) => {
       return new Promise<boolean>((res) => {
+        // `areYouSure` hands its own resolver in through the emitter, while the
+        // caller of `open` awaits the inner promise. Every close route must
+        // settle both: Escape, the header close button, and a backdrop click
+        // only run `onClose`, so resolving the inner promise alone left the
+        // awaited decision (the 402/406 dialog in the fetch wrapper) pending
+        // forever. Settle once, so an explicit choice that also closes the
+        // modal cannot overwrite it.
+        let settled = false;
+        const settle = (value: boolean) => {
+          if (settled) return;
+          settled = true;
+          res(value);
+          newRes?.(value);
+        };
         modals.openModal({
           title,
           askClose: false,
-          onClose: () => res(false),
+          onClose: () => settle(false),
           children: (
             <DecisionModal
               onlyApprove={onlyApprove}
               approveDanger={approveDanger}
-              resolution={(value) => (newRes ? newRes(value) : res(value))}
+              resolution={settle}
               description={description}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
@@ -568,6 +524,7 @@ export const PromptModal: FC<{
   label: string;
   placeholder?: string;
   initialValue: string;
+  maxLength?: number;
   approveLabel: string;
   cancelLabel: string;
   resolution: (value: string | null) => void;
@@ -575,6 +532,7 @@ export const PromptModal: FC<{
   label,
   placeholder,
   initialValue,
+  maxLength,
   approveLabel,
   cancelLabel,
   resolution,
@@ -595,6 +553,7 @@ export const PromptModal: FC<{
         removeError={true}
         autoFocus={true}
         placeholder={placeholder}
+        maxLength={maxLength}
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
@@ -635,6 +594,7 @@ export const usePromptModal = () => {
       label = '',
       placeholder = undefined as string | undefined,
       initialValue = '',
+      maxLength = undefined as number | undefined,
       approveLabel = t('ok', 'OK'),
       cancelLabel = t('cancel', 'Cancel'),
     } = {}) => {
@@ -648,6 +608,7 @@ export const usePromptModal = () => {
               label={label}
               placeholder={placeholder}
               initialValue={initialValue}
+              maxLength={maxLength}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
               resolution={res}

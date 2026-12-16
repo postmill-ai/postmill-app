@@ -25,12 +25,22 @@ STATE_FILE="$NEXT_DIR/.backend-url-state"
 PLACEHOLDER_URL='https://backend-url-not-set.postmill.invalid/api'
 PLACEHOLDER_ORIGIN='https://backend-url-not-set.postmill.invalid'
 
-# Escape sed replacement specials (& | \) in runtime values.
-esc() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
+# Escape sed search and replacement specials in runtime values.
+esc_search() { printf '%s' "$1" | sed -e 's/[][\.*^$|]/\\&/g'; }
+esc_replacement() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'; }
 
 # connect-src holds the bare ORIGIN (no /api path) — compute it the same way
-# apps/frontend/next.config.ts does. Empty when the URL is unparseable.
-BACKEND_ORIGIN="$(node -e 'try { console.log(new URL(process.env.NEXT_PUBLIC_BACKEND_URL).origin); } catch {}')"
+# apps/frontend/next.config.ts does. Only HTTP(S) URLs have a usable origin.
+if ! BACKEND_ORIGIN="$(node -e '
+  try {
+    const url = new URL(process.env.NEXT_PUBLIC_BACKEND_URL);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin === "null") process.exit(1);
+    console.log(url.origin);
+  } catch { process.exit(1); }
+')"; then
+  printf '%s\n' 'ERROR: NEXT_PUBLIC_BACKEND_URL must be a valid absolute HTTP(S) URL (for example, http://localhost:4007/api).' >&2
+  exit 1
+fi
 
 # What is currently baked into .next: the placeholder on first boot, else the
 # values from the previous run's state file.
@@ -39,16 +49,31 @@ PREV_ORIGIN="$PLACEHOLDER_ORIGIN"
 if [ -f "$STATE_FILE" ]; then
   PREV_URL="$(sed -n '1p' "$STATE_FILE")"
   PREV_ORIGIN="$(sed -n '2p' "$STATE_FILE")"
+  case "$PREV_ORIGIN" in
+    http://*|https://*) ;;
+    *)
+      printf '%s\n' 'ERROR: Invalid previous backend URL state; recreate the all-in-one container before restarting.' >&2
+      exit 1
+      ;;
+  esac
+  if [ -z "$PREV_URL" ]; then
+    printf '%s\n' 'ERROR: Invalid previous backend URL state; recreate the all-in-one container before restarting.' >&2
+    exit 1
+  fi
 fi
 
 if [ "$PREV_URL" != "$NEXT_PUBLIC_BACKEND_URL" ] && [ -n "$PREV_ORIGIN" ] && grep -rlqF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null; then
-  url_esc="$(esc "$NEXT_PUBLIC_BACKEND_URL")"
-  origin_esc="$(esc "$BACKEND_ORIGIN")"
-  # Full URL first (its occurrences also contain the origin string), then the
-  # bare origin that remains in the baked CSP.
-  grep -rlF -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc "$PREV_URL")|$url_esc|g"
+  url_esc="$(esc_replacement "$NEXT_PUBLIC_BACKEND_URL")"
+  origin_esc="$(esc_replacement "$BACKEND_ORIGIN")"
+  # The chunks hold only the full URL, so they take the URL rewrite. The
+  # manifest is the only place that holds the bare origin, for the baked CSP:
+  # a pathless previous URL equals that origin, so replacing the full URL
+  # there would leak the new API path into connect-src. Give the manifest the
+  # origin only, and do not sweep the chunks again — the new URL can start
+  # with the previous origin, which would append the new suffix twice.
+  grep -rlF --exclude=routes-manifest.json -- "$PREV_URL" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_URL")|$url_esc|g"
   if [ -n "$BACKEND_ORIGIN" ]; then
-    grep -rlF -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc "$PREV_ORIGIN")|$origin_esc|g"
+    grep -rlF --include=routes-manifest.json -- "$PREV_ORIGIN" "$NEXT_DIR" 2>/dev/null | xargs -r sed -i "s|$(esc_search "$PREV_ORIGIN")|$origin_esc|g"
   fi
 fi
 
@@ -56,6 +81,24 @@ fi
 # crash between sed and state-write can't wedge the container — worst case the
 # next boot re-runs the same substitution, which then no-ops).
 printf '%s\n%s\n' "$NEXT_PUBLIC_BACKEND_URL" "$BACKEND_ORIGIN" > "$STATE_FILE"
+
+# --- Apply committed migrations before ANY process serves traffic -----------
+# The Prisma client is generated at image build time from the schema baked into
+# this image. Starting the backend against an older database schema makes every
+# query that selects a newly added column fail (e.g. Post.pausedAt in v1.7.0),
+# so apply the committed migrations first — the same `migrate deploy` path CI and
+# production use. Prisma takes a Postgres advisory lock, so concurrent replicas
+# apply one at a time; a replica that times out waiting exits and is restarted by
+# its policy. `--no-baseline` is deliberate: a database with tables but no
+# migration history at boot is not the supported legacy db-push case (the upgrade
+# path always recorded history), so refuse rather than record a false baseline.
+# If a migration fails, exit non-zero and let the restart policy retry instead of
+# serving a schema-incompatible app.
+echo "[entrypoint] applying database migrations..."
+if ! node /app/tools/db/migrate-deploy-safe.mjs --no-baseline; then
+  echo "[entrypoint] database migrations failed; refusing to serve traffic." >&2
+  exit 1
+fi
 
 mkdir -p /tmp/nginx
 

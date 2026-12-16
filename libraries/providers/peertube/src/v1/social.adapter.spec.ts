@@ -116,3 +116,94 @@ describe('PeerTubeProvider.authenticate (S-13)', () => {
     expect(result).toBe('Invalid PeerTube credentials');
   });
 });
+
+describe('PeerTubeProvider.comment', () => {
+  const provider = new PeerTubeProvider();
+  const integration = {} as any;
+
+  beforeEach(() => {
+    (provider as any).creds = () => ({
+      base: 'https://peertube.example.com',
+      username: 'user',
+      password: 'secret',
+    });
+    (provider as any).login = vi.fn(async () => 'tok');
+  });
+
+  it('starts a comment thread for the first follow-up', async () => {
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({ comment: { id: 60 } }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const responses = await provider.comment(
+      '1',
+      'video-1',
+      undefined,
+      '',
+      [{ id: 'comment-1', message: 'first reply', settings: {}, media: [] }],
+      integration
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://peertube.example.com/api/v1/videos/video-1/comment-threads'
+    );
+    expect(JSON.parse((fetchMock.mock.calls[0][1] as any).body)).toEqual({
+      text: 'first reply',
+    });
+    expect(responses[0]).toMatchObject({ id: 'comment-1', postId: '60' });
+  });
+
+  it('replies into the previous comment thread', async () => {
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({ comment: { id: 61 } }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const responses = await provider.comment(
+      '1',
+      'video-1',
+      '60',
+      '',
+      [{ id: 'comment-2', message: 'nested reply', settings: {}, media: [] }],
+      integration
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://peertube.example.com/api/v1/videos/video-1/comments/60'
+    );
+    expect(responses[0]).toMatchObject({ id: 'comment-2', postId: '61' });
+  });
+});
+
+describe('PeerTubeProvider.deletePost', () => {
+  it('deletes a second-level comment against the root video id', async () => {
+    const provider = new PeerTubeProvider();
+    (provider as any).creds = vi.fn(() => ({
+      base: 'https://peertube.example.com',
+      username: 'user',
+      password: 'secret',
+    }));
+    (provider as any).login = vi.fn().mockResolvedValue('token');
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+
+    await provider.deletePost(
+      'account',
+      'unused-access-token',
+      {
+        id: 'comment-2',
+        releaseId: 'comment-2',
+        parentReleaseId: 'comment-1',
+        rootReleaseId: 'video-root',
+      },
+      {} as any
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://peertube.example.com/api/v1/videos/video-root/comments/comment-2',
+      expect.objectContaining({ method: 'DELETE' })
+    );
+  });
+});

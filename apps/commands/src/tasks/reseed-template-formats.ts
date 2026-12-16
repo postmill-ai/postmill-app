@@ -176,6 +176,14 @@ export class ReseedTemplateFormats {
     this._logger.log(
       `Template format reseed ${dryRun ? 'dry-run' : 'apply'}: matched=${templates.length} updated=${updated} failed=${failed}`
     );
+    if (failed > 0) {
+      // Every row has already been processed; surface the partial/total failure to
+      // upgrade scripts and operator automation through the CLI exit status.
+      this._logger.error(
+        `Template format reseed ${dryRun ? 'dry-run' : 'apply'} failed for ${failed} of ${templates.length} matching template(s)`
+      );
+      process.exitCode = 1;
+    }
     return { matched: templates.length, updated, failed, dryRun, templates: results };
   }
 }

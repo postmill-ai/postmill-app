@@ -24,6 +24,7 @@ import {
   serializedTextLength,
 } from './text-serialization';
 import { alignEditorTexts, storeToDomOffset } from './text-run-map';
+import { announceTextEditDiscarded } from './text-edit-session';
 
 interface TextEditingProps {
   element: DesignerElement;
@@ -77,6 +78,53 @@ const normalizeRunFontFamily = (value: string | undefined): string | undefined =
     ? family
     : undefined;
 };
+
+/**
+ * Values below are interpolated into a RAW `style` attribute, so they are
+ * validated against the forms the Designer itself writes before they get
+ * there. A stored document is not trusted: without this, a crafted run fill
+ * such as `red"><img src=x onerror=...>` closes the attribute and becomes live
+ * markup when the editor assigns its HTML. `runsToHtml` also escapes each
+ * surviving value as a second line of defence.
+ */
+const HEX_COLOR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNCTIONAL_COLOR =
+  /^(?:rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\)|hsla?\(\s*(?:-?\d{1,3}(?:\.\d+)?(?:deg|rad|turn)?|0?\.\d+(?:deg|rad|turn)?)\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%\s*(?:,\s*(?:0|1|0?\.\d+|\d{1,3}%)\s*)?\))$/i;
+const NAMED_COLOR = /^[a-z]+$/i;
+/**
+ * A stored family may be any user-supplied name (localized or custom fonts),
+ * so only the characters that can break out of the style attribute or add a
+ * declaration are rejected: quotes/angle brackets (attribute termination),
+ * semicolons/braces (declaration or block boundaries), backslashes and control
+ * characters. `runsToHtml` HTML-escapes the surviving value.
+ */
+const UNSAFE_FONT_FAMILY = /["'<>;{}\\\u0000-\u001f\u007f]/;
+/**
+ * A family that is not a plain identifier sequence is a CSS string, so it is
+ * quoted. That keeps names with parentheses or locale punctuation valid CSS
+ * instead of letting the browser drop the declaration.
+ */
+const SIMPLE_FONT_FAMILY = /^-?[a-z_][a-z0-9_-]*(?: -?[a-z_][a-z0-9_-]*)*$/i;
+
+const safeRunColor = (value: string | undefined): string | undefined => {
+  const color = value?.trim();
+  if (!color || color.length > MAX_COLOR_LEN) return undefined;
+  if (HEX_COLOR.test(color) || FUNCTIONAL_COLOR.test(color)) return color;
+  // Named colours and keywords such as `currentColor` cannot carry a quote,
+  // semicolon, or function call.
+  if (NAMED_COLOR.test(color)) return color;
+  return undefined;
+};
+
+const safeRunFontFamily = (value: string | undefined): string | undefined => {
+  const family = normalizeRunFontFamily(value);
+  if (!family || UNSAFE_FONT_FAMILY.test(family)) return undefined;
+  return family;
+};
+
+/** Quote a family when its name is not a plain CSS identifier sequence. */
+const cssFontFamily = (family: string): string =>
+  SIMPLE_FONT_FAMILY.test(family) ? family : `"${family}"`;
 
 const capTextRuns = (
   runs: TextRun[]
@@ -138,14 +186,30 @@ export const styleStringToRun = (
 
 const runStyleToCss = (run: TextRun, el: DesignerElement): React.CSSProperties => {
   const css: React.CSSProperties = {};
-  if (run.fill && run.fill !== el.fill) css.color = run.fill;
-  if (run.fontFamily && run.fontFamily !== el.fontFamily) css.fontFamily = run.fontFamily;
-  if (run.fontSize && run.fontSize !== el.fontSize) css.fontSize = `${run.fontSize}px`;
-  if (run.fontWeight && run.fontWeight !== el.fontWeight) css.fontWeight = run.fontWeight;
-  if (run.fontStyle && run.fontStyle !== el.fontStyle) css.fontStyle = run.fontStyle;
+  const fill = safeRunColor(run.fill);
+  const fontFamily = safeRunFontFamily(run.fontFamily);
+  if (fill && fill !== el.fill) css.color = fill;
+  if (fontFamily && fontFamily !== el.fontFamily) css.fontFamily = cssFontFamily(fontFamily);
+  if (
+    typeof run.fontSize === 'number' &&
+    Number.isFinite(run.fontSize) &&
+    run.fontSize !== el.fontSize
+  ) {
+    css.fontSize = `${run.fontSize}px`;
+  }
+  if (
+    typeof run.fontWeight === 'number' &&
+    Number.isFinite(run.fontWeight) &&
+    run.fontWeight !== el.fontWeight
+  ) {
+    css.fontWeight = run.fontWeight;
+  }
+  if ((run.fontStyle === 'italic' || run.fontStyle === 'normal') && run.fontStyle !== el.fontStyle) {
+    css.fontStyle = run.fontStyle;
+  }
   const decoration = [
-    run.underline ? 'underline' : '',
-    run.lineThrough ? 'line-through' : '',
+    run.underline === true ? 'underline' : '',
+    run.lineThrough === true ? 'line-through' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -171,7 +235,10 @@ export const runsToHtml = (runs: TextRun[], el: DesignerElement): string => {
       // React keys such as `fontWeight` are dropped by the CSS parser, which
       // both hid run styling inside the editor and lost it on serialize.
       const style = Object.entries(css)
-        .map(([k, v]) => `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${v}`)
+        .map(
+          ([k, v]) =>
+            `${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}:${escapeHtml(String(v))}`
+        )
         .join(';');
       return style ? `<span style="${style}">${text}</span>` : text;
     })
@@ -735,16 +802,31 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     commitRef.current = commit;
   });
 
+  /**
+   * End the session without a commit. The overlay is about to unmount with no
+   * blur, so the Text panel's remembered highlight no longer addresses any
+   * visible text — tell it to forget the range before the editor node goes.
+   */
+  const discard = useCallback(() => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    announceTextEditDiscarded(element.id);
+    onComplete();
+  }, [element.id, onComplete]);
+
   useEffect(
     () => () => {
       // Unmount without a blur means the edit target vanished mid-edit
       // (output switch, undo, a collab doc replace). Commit through the same
       // path rather than dropping the typed text; the canvas's onUpdate
       // re-resolves the target, so a genuinely gone element is a no-op and
-      // only the state cleanup matters.
+      // only the state cleanup matters. The panel must not keep styling a
+      // remembered range for a session that ended this way either.
+      if (settledRef.current) return;
       commitRef.current();
+      announceTextEditDiscarded(element.id);
     },
-    []
+    [element.id]
   );
 
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
@@ -779,8 +861,7 @@ export const TextEditingOverlay: FC<TextEditingProps> = ({
     if (e.key === 'Escape') {
       // Discard: settle WITHOUT committing, but always complete — a settled
       // overlay that stayed mounted would keep the Konva text hidden.
-      settledRef.current = true;
-      onComplete();
+      discard();
       return;
     }
     const fontSizeDelta = fontSizeShortcutDelta(e);
