@@ -15,6 +15,7 @@ describe('NotificationService — digest routing vs frequency change (KAN-1405)'
       new PrismaRepository<'notificationPreference'>(
         prisma as unknown as PrismaService
       ),
+      {} as any,
       new PrismaTransaction(prisma as unknown as PrismaService)
     );
     const digest = new NotificationDigestService(
