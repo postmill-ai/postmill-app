@@ -45,7 +45,7 @@ export function collectTransloaditSaves(
               : metaOrder !== undefined &&
                   metaOrder !== null &&
                   addOrderFolders?.has(order)
-                ? addOrderFolders.get(order)
+                ? addOrderFolders.get(order) || undefined
                 : currentFolderId,
         },
       ];
