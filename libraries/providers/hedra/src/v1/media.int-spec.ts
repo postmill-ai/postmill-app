@@ -54,3 +54,18 @@ describe('hedra media adapter (async character-video submit-and-poll)', () => {
     await expect(adapter.generateAudio('x', { apiKey: 'k' })).rejects.toThrow();
   });
 });
+
+describe('hedra video orientation', () => {
+  it('maps the requested orientation to aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'gen-1' }));
+    const adapter: any = hedraMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'hedra-key', model: 'hedra-character-2', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'hedra-key', model: 'hedra-character-2', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).aspect_ratio).toBe('16:9');
+  });
+});

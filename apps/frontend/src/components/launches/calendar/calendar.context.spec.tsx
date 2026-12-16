@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -49,14 +49,24 @@ const response = (ok: boolean, body: unknown) =>
   ({ ok, json: async () => body }) as Response;
 
 const ContextProbe = () => {
-  const { posts, undatedPosts, error } = useCalendar();
+  const {
+    posts,
+    undatedPosts,
+    error,
+    undatedError,
+    reloadUndatedDrafts,
+  } = useCalendar();
   return (
-    <div data-testid="calendar-context">
-      {JSON.stringify({
-        postIds: posts.map((post) => post.id),
-        undatedCount: undatedPosts.length,
-        hasError: !!error,
-      })}
+    <div>
+      <div data-testid="calendar-context">
+        {JSON.stringify({
+          postIds: posts.map((post) => post.id),
+          undatedCount: undatedPosts.length,
+          hasError: !!error,
+          hasUndatedError: !!undatedError,
+        })}
+      </div>
+      <button onClick={() => reloadUndatedDrafts()}>retry-undated</button>
     </div>
   );
 };
@@ -171,6 +181,20 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
   });
 });
 
+const ApprovalFilterProbe = () => {
+  const { posts, setApprovalFilter } = useCalendar();
+  return (
+    <>
+      <button type="button" onClick={() => setApprovalFilter(['pending'])}>
+        Pending approval
+      </button>
+      <div data-testid="approval-filter-posts">
+        {posts.map((post) => post.id).join(',')}
+      </div>
+    </>
+  );
+};
+
 describe('CalendarWeekProvider undated draft failures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -224,7 +248,179 @@ describe('CalendarWeekProvider undated draft failures', () => {
         postIds: ['draft-1'],
         undatedCount: 0,
         hasError: false,
+        hasUndatedError: true,
       })
+    );
+  });
+
+  it('refetches undated drafts when the tray retry is used', async () => {
+    let undatedRequests = 0;
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') {
+        undatedRequests += 1;
+        if (undatedRequests === 1) {
+          return response(false, { message: 'Unavailable' });
+        }
+        return response(true, {
+          p: [
+            {
+              i: 'undated-1',
+              c: 'Undated draft',
+              d: null,
+              s: 'DRAFT',
+              g: 'group-2',
+              n: null,
+              tg: [],
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'draft-1',
+              c: 'Calendar draft',
+              d: '2030-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-1',
+              n: null,
+              tg: [],
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ContextProbe />
+          <Calendar />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    expect(await screen.findByTestId('week-view')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId('calendar-context').textContent).toBe(
+        JSON.stringify({
+          postIds: ['draft-1'],
+          undatedCount: 0,
+          hasError: false,
+          hasUndatedError: true,
+        })
+      )
+    );
+
+    fireEvent.click(screen.getByText('retry-undated'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('calendar-context').textContent).toBe(
+        JSON.stringify({
+          postIds: ['draft-1'],
+          undatedCount: 1,
+          hasError: false,
+          hasUndatedError: false,
+        })
+      )
+    );
+    expect(undatedRequests).toBe(2);
+    expect(screen.getByTestId('week-view')).toBeTruthy();
+  });
+
+  it('keeps a null-status campaign draft in the pending approval filter', async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'legacy-campaign',
+              c: 'Campaign draft without a status',
+              d: '2030-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-1',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'standalone-draft',
+              c: 'Standalone draft without a status',
+              d: '2030-01-01T10:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-2',
+              n: null,
+              tg: [],
+              ci: null,
+            },
+            {
+              i: 'scheduled-campaign',
+              c: 'Scheduled campaign post without a status',
+              d: '2030-01-01T11:00:00.000Z',
+              s: 'QUEUE',
+              g: 'group-3',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'published-campaign',
+              c: 'Published campaign post without a status',
+              d: '2030-01-01T12:00:00.000Z',
+              s: 'PUBLISHED',
+              g: 'group-4',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ApprovalFilterProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign,standalone-draft,scheduled-campaign,published-campaign'
+      )
+    );
+    fireEvent.click(screen.getByText('Pending approval'));
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign'
+      )
     );
   });
 });
@@ -323,5 +519,142 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
     // Clearing with the matching date drops the override and restores the tray.
     fireEvent.click(screen.getByTestId('clear-tuesday'));
     expect(screen.getByTestId('undated-ids').textContent).toBe('["undated-1"]');
+  });
+});
+
+describe('CalendarWeekProvider campaign cache', () => {
+  const CampaignProbe = () => {
+    const { campaigns } = useCalendar();
+    return (
+      <div data-testid="campaign-options">
+        {campaigns.map((campaign) => campaign.id).join(',')}
+      </div>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, { p: [], comments: [] });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path.startsWith('/campaigns?')) {
+        return response(true, []);
+      }
+      if (path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  });
+
+  it('treats a cached non-array /campaigns envelope as an empty campaign list', async () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          fallback: {
+            '/campaigns': {
+              statusCode: 402,
+              error: 'Payment Required',
+              message: 'You have reached your monthly posts limit',
+            },
+          },
+          revalidateOnMount: false,
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <CampaignProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    expect(await screen.findByTestId('campaign-options')).toBeTruthy();
+    expect(screen.getByTestId('campaign-options').textContent).toBe('');
+  });
+});
+
+describe('CalendarWeekProvider approval filter', () => {
+  const ApprovalFilterProbe = () => {
+    const { posts, setApprovalFilter } = useCalendar();
+    return (
+      <div>
+        <button
+          type="button"
+          data-testid="filter-pending"
+          onClick={() => setApprovalFilter(['pending'])}
+        />
+        <div data-testid="filtered-post-ids">
+          {JSON.stringify(posts.map((post) => post.id))}
+        </div>
+      </div>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'campaign-draft',
+              c: 'Campaign draft',
+              d: '2031-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-campaign',
+              ci: 'campaign-1',
+              as: 'pending',
+              n: null,
+              tg: [],
+            },
+            {
+              i: 'detached-draft',
+              c: 'Detached draft',
+              d: '2031-01-02T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-detached',
+              ci: null,
+              as: 'pending',
+              n: null,
+              tg: [],
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  });
+
+  it('excludes detached drafts with a stale pending approval from the pending filter', async () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ApprovalFilterProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    expect(
+      await screen.findByText('["campaign-draft","detached-draft"]')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('filter-pending'));
+    expect(screen.getByTestId('filtered-post-ids').textContent).toBe(
+      '["campaign-draft"]'
+    );
   });
 });

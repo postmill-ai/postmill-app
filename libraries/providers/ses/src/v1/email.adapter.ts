@@ -217,6 +217,14 @@ export class SesAdapter implements EmailCapability {
       const status = statusMap[notificationType];
       if (!status) return [];
 
+      // SES labels temporary delivery failures as `Transient` (and
+      // indeterminate ones as `Undetermined`) under the same `Bounce`
+      // notification as permanent bounces. Only permanent bounces are
+      // terminal; ignore the rest so they do not suppress the address.
+      if (notificationType === 'Bounce' && message.bounce?.bounceType !== 'Permanent') {
+        return [];
+      }
+
       const mail = message.mail || {};
       return [{
         providerMessageId: mail.messageId,

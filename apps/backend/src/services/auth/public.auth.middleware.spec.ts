@@ -84,6 +84,25 @@ function makeApiKey(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeOAuthGrant(overrides: Record<string, unknown> = {}) {
+  return {
+    organizationId: 'org-1',
+    scope: 'mcp:read',
+    organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+    user: {
+      id: 'user-1',
+      organizations: [
+        {
+          organizationId: 'org-1',
+          roleId: 'role-member',
+          roleRef: { id: 'role-member', key: 'member' },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
 describe('PublicAuthMiddleware', () => {
   let oauthService: { getOrgByOAuthToken: ReturnType<typeof vi.fn> };
   let apiKeysService: {
@@ -275,49 +294,67 @@ describe('PublicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it('falls back to owner when the user has no UserOrganization but isSuperAdmin', async () => {
-    const apiKey = makeApiKey({
-      user: { id: 'user-1', isSuperAdmin: true, organizations: [] },
-    });
-    apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
-    const req = mockReq('pm_live_goodkey');
-    const res = mockRes();
+  it.each([
+    ['removed', []],
+    [
+      'disabled',
+      [
+        {
+          organizationId: 'org-1',
+          userId: 'user-1',
+          disabled: true,
+          roleId: 'role-admin',
+          roleRef: { id: 'role-admin', key: 'admin' },
+        },
+      ],
+    ],
+    [
+      'only in another org',
+      [
+        {
+          organizationId: 'org-2',
+          userId: 'user-1',
+          disabled: false,
+          roleId: 'role-owner',
+          roleRef: { id: 'role-owner', key: 'owner' },
+        },
+      ],
+    ],
+  ])(
+    'fails closed with 401 when the membership is %s, even for a super admin',
+    async (_name, organizations) => {
+      const apiKey = makeApiKey({
+        user: { id: 'user-1', isSuperAdmin: true, organizations },
+      });
+      apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
+      const req = mockReq('pm_live_goodkey');
+      const res = mockRes();
 
-    await middleware.use(req, res, next);
+      await middleware.use(req, res, next);
 
-    expect(req.org.users[0].users.role).toBe('owner');
-    expect(next).toHaveBeenCalled();
-  });
-
-  it('falls back to member when the user has no UserOrganization and is not a super admin', async () => {
-    const apiKey = makeApiKey({
-      user: { id: 'user-1', isSuperAdmin: false, organizations: [] },
-    });
-    apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
-    const req = mockReq('pm_live_goodkey');
-    const res = mockRes();
-
-    await middleware.use(req, res, next);
-
-    expect(req.org.users[0].users.role).toBe('member');
-    expect(next).toHaveBeenCalled();
-  });
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+      expect(apiKeysService.touchLastUsed).not.toHaveBeenCalled();
+    },
+  );
 
   it('routes a read (GET) pos_ token through OAuthService and maps to the granting user\'s real org role', async () => {
+    const grantingUser = {
+      id: 'user-1',
+      organizations: [
+        {
+          organizationId: 'org-1',
+          roleId: 'role-member',
+          roleRef: { id: 'role-member', key: 'member' },
+        },
+      ],
+    };
     oauthService.getOrgByOAuthToken.mockResolvedValue({
       organizationId: 'org-1',
       scope: 'mcp:read',
       organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
-      user: {
-        id: 'user-1',
-        organizations: [
-          {
-            organizationId: 'org-1',
-            roleId: 'role-member',
-            roleRef: { id: 'role-member', key: 'member' },
-          },
-        ],
-      },
+      user: grantingUser,
     });
     const req = mockReq('pos_oauthtoken', 'GET');
     const res = mockRes();
@@ -329,8 +366,55 @@ describe('PublicAuthMiddleware', () => {
     // No longer hard-coded SUPERADMIN — the real membership role is used.
     expect(req.org.users[0].users.role).toBe('member');
     expect((req as any).user).toMatchObject({ id: 'user-1' });
+    expect(req.user).toBe(grantingUser);
     expect((req as any).oauthScopes).toEqual(['mcp:read']);
     expect(next).toHaveBeenCalled();
+  });
+
+  it('returns 401 for a pos_ token whose granting membership was removed', async () => {
+    oauthService.getOrgByOAuthToken.mockResolvedValue({
+      organizationId: 'org-1',
+      scope: 'mcp:read',
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          // Still a member elsewhere — must not authenticate this org's token.
+          { organizationId: 'other-org', roleId: 'role-owner', roleRef: { id: 'role-owner', key: 'owner' } },
+        ],
+      },
+    });
+    const req = mockReq('pos_stale', 'GET');
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid OAuth token' });
+    expect(next).not.toHaveBeenCalled();
+    expect((req as any).org).toBeUndefined();
+  });
+
+  it('returns 401 for a pos_ token whose granting membership is disabled', async () => {
+    oauthService.getOrgByOAuthToken.mockResolvedValue({
+      organizationId: 'org-1',
+      scope: 'mcp:read',
+      organization: { id: 'org-1', subscription: { subscriptionTier: 'PRO' } },
+      user: {
+        id: 'user-1',
+        organizations: [
+          { organizationId: 'org-1', roleId: 'role-member', roleRef: { id: 'role-member', key: 'member' }, disabled: true },
+        ],
+      },
+    });
+    const req = mockReq('pos_disabled', 'GET');
+    const res = mockRes();
+
+    await middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+    expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid OAuth token' });
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('rejects a read-only pos_ token on a write route with 403', async () => {
@@ -530,6 +614,80 @@ describe('PublicAuthMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  // The published OpenAPI security scheme for the public API is HTTP bearer,
+  // so standards-compliant generated clients send `Authorization: Bearer …`.
+  // The middleware must accept that presentation for OAuth tokens (the ticket
+  // that introduced this block) and keep the raw header form working.
+  describe('Bearer-prefixed credentials', () => {
+    it('authenticates a Bearer pos_ OAuth token', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(makeOAuthGrant());
+      const req = mockReq('Bearer pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // The scheme is stripped before the token is resolved.
+      expect(oauthService.getOrgByOAuthToken).toHaveBeenCalledWith('pos_oauthtoken');
+      expect(apiKeysService.findActiveByHash).not.toHaveBeenCalled();
+      expect(req.org.users[0].users.role).toBe('member');
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('accepts a lowercase bearer scheme (RFC 7235 schemes are case-insensitive)', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(makeOAuthGrant());
+      const req = mockReq('bearer pos_oauthtoken', 'GET');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(oauthService.getOrgByOAuthToken).toHaveBeenCalledWith('pos_oauthtoken');
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('authenticates a Bearer-prefixed API key', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(makeApiKey());
+      const req = mockReq('Bearer pm_live_goodkey');
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // The key is hashed without the scheme, exactly like the raw form.
+      expect(apiKeysService.findActiveByHash).toHaveBeenCalledWith(
+        sha256('pm_live_goodkey'),
+      );
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('rejects a Bearer session JWT even with a valid auth cookie', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(null);
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJpZCI6InUxIn0.sig';
+      const req = mockReq(`Bearer ${jwt}`, 'GET', { auth: jwt });
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      // Stripping the scheme must never route a session token to the cookie path.
+      expect(authContextResolver.resolve).not.toHaveBeenCalled();
+      expect(oauthService.getOrgByOAuthToken).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('does not route a Bearer posf_ federation token to the OAuth resolver', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(null);
+      const req = mockReq('Bearer posf_' + 'a'.repeat(40));
+      const res = mockRes();
+
+      await middleware.use(req, res, next);
+
+      expect(oauthService.getOrgByOAuthToken).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+    });
+  });
+
   it('returns 401 "No subscription found" when STRIPE_PUBLISHABLE_KEY is set and the org has no subscription', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
     const apiKey = makeApiKey({
@@ -641,7 +799,16 @@ describe('PublicAuthMiddleware', () => {
           id: 'org-1',
           subscription: { subscriptionTier: 'PRO', cancelAt: at(-HOUR) },
         },
-        user: { id: 'user-1', organizations: [] },
+        user: {
+          id: 'user-1',
+          organizations: [
+            {
+              organizationId: 'org-1',
+              roleId: 'role-member',
+              roleRef: { id: 'role-member', key: 'member' },
+            },
+          ],
+        },
       });
       const req = mockReq('pos_oauthtoken', 'GET');
       const res = mockRes();

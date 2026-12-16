@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { readErrorMessage } from './read-error-message';
+import i18next from '@postmill-ai/react/translation/i18next';
+import { readErrorEnvelope, readErrorMessage } from './read-error-message';
 
 const res = (body: unknown, status?: number) =>
   ({ status, json: () => Promise.resolve(body) }) as unknown as Response;
 
 const badJsonRes = () =>
   ({ json: () => Promise.reject(new Error('not json')) }) as unknown as Response;
+
+const rateLimitedCopy = () =>
+  i18next.t(
+    'rate_limited',
+    'Too many requests. Please slow down and try again in a moment.'
+  );
 
 describe('readErrorMessage', () => {
   it('prefers the 409 { error } envelope', async () => {
@@ -52,7 +59,8 @@ describe('readErrorMessage', () => {
     ).resolves.toBe('Model "acme/slow-video" is not allowed');
   });
 
-  it('maps the framework throttler body to the user-facing rate-limit notice', async () => {
+  it('maps the framework throttler body to the localized rate-limit notice', async () => {
+    const expected = rateLimitedCopy();
     const throttled = await readErrorMessage(
       res(
         { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
@@ -61,13 +69,40 @@ describe('readErrorMessage', () => {
       'fallback'
     );
     expect(throttled).not.toContain('ThrottlerException');
-    expect(throttled).toMatch(/too many requests/i);
+    expect(throttled).toBe(expected);
 
-    const generic = await readErrorMessage(
+    const plain = await readErrorMessage(
       res({ statusCode: 429, message: 'Too Many Requests' }, 429),
       'fallback'
     );
-    expect(generic).toBe(throttled);
+    expect(plain).toBe(expected);
+  });
+
+  it('reads the throttled status from the body when the Response status is absent', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
+  });
+
+  it('matches a framework throttler reason with surrounding whitespace', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, message: '  ThrottlerException: Too Many Requests  ' }, 429),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
+  });
+
+  it('maps an error-only throttler envelope to the localized notice', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, error: 'ThrottlerException: Too Many Requests' }, 429),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
   });
 
   it('keeps a specific 429 reason instead of the generic notice', async () => {
@@ -87,5 +122,36 @@ describe('readErrorMessage', () => {
 
   it('falls back when the body is not JSON', async () => {
     await expect(readErrorMessage(badJsonRes(), 'fallback')).resolves.toBe('fallback');
+  });
+});
+
+describe('readErrorEnvelope', () => {
+  it('keeps the machine-readable code next to the human message', async () => {
+    await expect(
+      readErrorEnvelope(
+        res({
+          statusCode: 403,
+          error: 'NO_WORKSPACE',
+          message: 'Your account is not a member of an active workspace',
+        }),
+        'fallback'
+      )
+    ).resolves.toEqual({
+      code: 'NO_WORKSPACE',
+      message: 'Your account is not a member of an active workspace',
+    });
+  });
+
+  it('has no code when the body carries only a message', async () => {
+    await expect(
+      readErrorEnvelope(res({ message: 'Budget exceeded', statusCode: 402 }), 'fallback')
+    ).resolves.toEqual({ code: '', message: 'Budget exceeded' });
+  });
+
+  it('falls back without a code when the body is unreadable', async () => {
+    await expect(readErrorEnvelope(badJsonRes(), 'fallback')).resolves.toEqual({
+      code: '',
+      message: 'fallback',
+    });
   });
 });

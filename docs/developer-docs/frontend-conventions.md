@@ -15,7 +15,6 @@ Source: `apps/frontend/src/app/`
 | `(app)/(site)/agents/[id]/` | `/agents/[id]` | Individual agent detail |
 | `(app)/auth/` | `/auth/login`, `/auth/forgot`, `/auth/activate` | Authentication flows |
 | `(app)/integrations/social/` | `/integrations/social/[provider]` | OAuth redirect handler for social providers |
-| `(app)/(preview)/p/[id]/` | `/p/[id]` | Public post preview page |
 | `(extension)/` | Extension pages | Browser extension UI |
 | `(provider)/` | Provider pages | Provider bridge UI |
 | `(app)/oauth/` | `/oauth/authorize` | OAuth authorization grant page |
