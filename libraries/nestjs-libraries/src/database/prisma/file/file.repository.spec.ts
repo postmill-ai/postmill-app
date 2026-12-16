@@ -146,6 +146,57 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   });
 });
 
+describe('FileRepository — design export artifacts', () => {
+  it('finds live export files by their media job stamp', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFilesByJob('org-1', 'job-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
+      },
+    });
+  });
+
+  it('optionally restricts the lookup to one runner’s file id', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFilesByJob('org-1', 'job-1', 'artifact-file-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        id: 'artifact-file-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
+      },
+    });
+  });
+});
+
 describe('FileRepository — findAnyByPath', () => {
   it('scopes by org and includes trashed rows when checking path ownership', async () => {
     const { repo, model } = makeRepo();

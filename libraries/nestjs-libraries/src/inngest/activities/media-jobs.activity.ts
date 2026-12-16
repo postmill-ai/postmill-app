@@ -327,27 +327,44 @@ export class MediaJobsActivity {
           // STILL `processing` is dead. A conditional write — not a separate read
           // then update — closes the race against a runner finishing right now, so
           // the member gets exactly one outcome.
-          const failed = await this._aiSettings.claimMediaJobStatus(
-            job.organizationId,
-            job.id,
-            ['processing'],
-            'failed',
-            { error },
-          );
-          if (failed !== 1) {
-            this.logger.log(
-              `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+          let claimedCleanup = false;
+          try {
+            const failed = await this._aiSettings.claimMediaJobStatus(
+              job.organizationId,
+              job.id,
+              ['processing'],
+              'failed',
+              { error, artifactUrl: null },
             );
-            continue;
+            if (failed !== 1) {
+              this.logger.log(
+                `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+              );
+              continue;
+            }
+            claimedCleanup = true;
+            // The initiating member's poll is long gone by now; the sweep owns
+            // the user-facing outcome for a dead runner.
+            await this._designExportActivity.notifyExportFailed(job, error);
+            result.processed++;
+            result.failed++;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          } catch (err) {
+            // The conditional write may have committed before the client threw;
+            // cleanup re-reads the row, so it only removes a genuinely failed job.
+            claimedCleanup = true;
+            this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
           }
-          // The initiating member's poll is long gone by now; the sweep owns
-          // the user-facing outcome for a dead runner.
-          await this._designExportActivity.notifyExportFailed(job, error);
-          result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          if (claimedCleanup) {
+            await this._designExportActivity.discardArtifact(
+              job.organizationId,
+              job.id,
+            );
+          }
         } catch (err) {
-          this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
+          this.logger.warn(
+            `Failing stuck export ${job.id} failed: ${(err as Error).message}`,
+          );
         }
       }
 

@@ -421,6 +421,31 @@ export class FileRepository {
     });
   }
 
+  /**
+   * Live `.pdesign` export artifacts for one media job. The export stamps
+   * `mediaJobId` on the File precisely so a failed/crashed runner can find and
+   * remove the artifact it may have written before recording the failure.
+   */
+  findDesignExportFilesByJob(org: string, jobId: string, fileId?: string) {
+    return this._file.model.file.findMany({
+      where: {
+        ...(fileId ? { id: fileId } : {}),
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: jobId } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
+      },
+    });
+  }
+
   findDesignFilesForMetadataBackfill(org: string, limit: number, cursor?: string) {
     return this._file.model.file.findMany({
       where: {

@@ -84,6 +84,7 @@ function makeActivity(opts: {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
     notifyExportFailed: vi.fn(async () => undefined),
+    discardArtifact: vi.fn(async () => undefined),
   };
   const designBulkCreate = {
     failStuckBulkCreate: vi.fn(async () => true),
@@ -318,7 +319,9 @@ describe('MediaJobsActivity', () => {
     // Atomic confirm-and-fail: only a row that is STILL processing is failed.
     expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith('org-1', 'x1', ['processing'], 'failed', {
       error: 'Export exceeded its wall-clock budget with no live runner',
+      artifactUrl: null,
     });
+    expect(designExportActivity.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     // The initiator's poll is long gone; the sweep must deliver the notice.
     expect(designExportActivity.notifyExportFailed).toHaveBeenCalledWith(
@@ -420,6 +423,31 @@ describe('MediaJobsActivity', () => {
       'org-1', 'x1', ['processing'], 'failed', expect.anything()
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+  });
+
+  it('still offers cleanup when the failure write throws after it may have committed', async () => {
+    const { activity, aiSettings, designExportActivity } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+    aiSettings.claimMediaJobStatus.mockRejectedValueOnce(new Error('database down'));
+
+    const result = await activity.processPendingMediaJobs();
+
+    // discardArtifact re-reads the row: a failure that did not commit leaves it
+    // processing (no deletion, next sweep retries), while a committed-then-threw
+    // failure is cleaned in this pass.
+    expect(designExportActivity.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
+    expect(designExportActivity.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(0);
   });
 

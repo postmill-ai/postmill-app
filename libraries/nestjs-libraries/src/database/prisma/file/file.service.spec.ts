@@ -2994,3 +2994,106 @@ describe('FileService — cross-provider source cleanup and content type', () =>
     ).rejects.toMatchObject({ status: 502 });
   });
 });
+
+describe('FileService — failed design export cleanup', () => {
+  it('removes the artifact, its copied thumbnail, and the File rows', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/thumb.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/thumb.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const service = makeService(fileRepo, { removeFile });
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          deletedAt: null,
+          AND: expect.arrayContaining([
+            { metadata: { path: ['source'], equals: 'design-export' } },
+            { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          ]),
+        }),
+      })
+    );
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/thumb.png');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.zip');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'artifact-file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('can restrict cleanup to one runner’s file id', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: null,
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: null,
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.discardDesignExportArtifacts('org-1', 'job-1', 'artifact-file-1')
+    ).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'artifact-file-1' }),
+      })
+    );
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'artifact-file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('still removes the row when the thumbnail object is already gone', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/gone.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/gone.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('not found'))
+      .mockResolvedValue(undefined);
+    const service = makeService(fileRepo, { removeFile });
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+});

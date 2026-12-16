@@ -59,4 +59,10 @@ export class DesignExportActivity {
     return this._designExportService.notifyExportFailed(...args);
   }
 
+  async discardArtifact(
+    ...args: Parameters<DesignExportService['discardArtifact']>
+  ): Promise<void> {
+    return this._designExportService.discardArtifact(...args);
+  }
+
 }

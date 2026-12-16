@@ -702,6 +702,45 @@ export class FileService {
     return this._fileRepository.findDesignExportFiles(org, designId);
   }
 
+  /**
+   * Remove every artifact a failed/crashed design export may have persisted.
+   * `deleteFile` removes the zip object + row; the copied thumbnail is a second
+   * paid object on the same row, so remove it too when it is not the same path.
+   * Best-effort on storage: the row still goes away if an object is already gone.
+   */
+  async discardDesignExportArtifacts(
+    org: string,
+    jobId: string,
+    fileId?: string
+  ): Promise<number> {
+    const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
+    let removed = 0;
+    for (const file of files) {
+      if (file.thumbnail && file.thumbnail !== file.path) {
+        try {
+          const adapter = await this._storageService.resolveAdapterForFolder(
+            file.folderId,
+            org
+          );
+          await adapter.removeFile(file.thumbnail);
+        } catch (err) {
+          this._logger.warn(
+            `Could not remove thumbnail for discarded design export file ${file.id}: ${(err as Error).message}`
+          );
+        }
+      }
+      try {
+        await this.deleteFile(org, file.id);
+        removed++;
+      } catch (err) {
+        this._logger.warn(
+          `Could not discard design export file ${file.id}: ${(err as Error).message}`
+        );
+      }
+    }
+    return removed;
+  }
+
   getSubmissionFileByJob(org: string, jobId: string) {
     return this._fileRepository.findSubmissionFileByJob(org, jobId);
   }
