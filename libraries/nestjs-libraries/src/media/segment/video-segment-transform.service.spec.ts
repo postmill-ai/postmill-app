@@ -292,4 +292,27 @@ describe('VideoSegmentTransformService', () => {
     expect(adapter.readFile).toHaveBeenCalledWith('/uploads/v.mp4');
     expect(mockSafeFetch).not.toHaveBeenCalled();
   });
+
+  it('redacts signed source URLs from download failures', async () => {
+    const { service } = makeService();
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+
+    const error = await service
+      .transformSegment('org-1', {
+        videoUrl:
+          'https://user:pass@cdn.example.com/video.mp4?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      })
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe('Video download failed (403) from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('user:pass');
+  });
 });
