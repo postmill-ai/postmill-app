@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   hasPermission: vi.fn(),
   copy: vi.fn(),
+  teamData: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -25,7 +26,14 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toast }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (
+    _key: string,
+    fallback: string,
+    params?: Record<string, string | number>
+  ) =>
+    fallback.replace(/\{\{(\w+)\}\}/g, (match, key) =>
+      params?.[key] !== undefined ? String(params[key]) : match
+    ),
 }));
 vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
   useRoles: () => ({ data: [] }),
@@ -35,10 +43,20 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
 }));
 vi.mock('copy-to-clipboard', () => ({ default: mocks.copy }));
 vi.mock('swr', () => ({
-  default: () => ({ data: [], mutate: mocks.mutate, isLoading: false, error: undefined }),
+  default: () => ({ data: mocks.teamData(), mutate: mocks.mutate, isLoading: false, error: undefined }),
 }));
 
 import { TeamsComponent } from './teams.component';
+
+const makeMembers = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    roleId: null,
+    user: {
+      id: `user-${index}`,
+      email: `member-${index}@example.com`,
+      profile: { name: `Member ${index}` },
+    },
+  }));
 
 describe('TeamsComponent', () => {
   beforeEach(() => {
@@ -50,6 +68,8 @@ describe('TeamsComponent', () => {
     mocks.hasPermission.mockReset();
     mocks.hasPermission.mockReturnValue(true);
     mocks.copy.mockReset();
+    mocks.teamData.mockReset();
+    mocks.teamData.mockReturnValue([]);
   });
 
   afterEach(cleanup);
@@ -127,5 +147,30 @@ describe('TeamsComponent', () => {
     );
     expect(mocks.closeAll).toHaveBeenCalled();
     expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+  it('uses the filtered member count for pagination', () => {
+    mocks.teamData.mockReturnValue(makeMembers(30));
+    render(<TeamsComponent />);
+
+    fireEvent.change(screen.getByPlaceholderText('Search by name or email...'), {
+      target: { value: 'member-0@example.com' },
+    });
+
+    expect(screen.getByText('member-0@example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  });
+
+  it('clamps a later page when the member count shrinks', () => {
+    mocks.teamData.mockReturnValue(makeMembers(30));
+    const { rerender } = render(<TeamsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('26–30 of 30')).toBeTruthy();
+
+    mocks.teamData.mockReturnValue(makeMembers(1));
+    rerender(<TeamsComponent />);
+
+    expect(screen.getByText('member-0@example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
   });
 });
