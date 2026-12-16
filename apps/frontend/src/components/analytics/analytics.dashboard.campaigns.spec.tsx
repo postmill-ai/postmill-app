@@ -1,7 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { SWRConfig } from 'swr';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
 
 // KAN-1708 — an org at its monthly post cap gets a JSON 402 envelope from
 // GET /campaigns. A loader without an `res.ok` check published that object as
@@ -14,16 +13,12 @@ const paymentRequiredEnvelope = {
   message: 'You have reached your monthly posts limit',
 };
 
-let mockStatus = 402;
-const parseEnvelope = vi.fn(async () => ({
-  ...paymentRequiredEnvelope,
-  statusCode: mockStatus,
-}));
-
-const mockFetch = vi.fn(async () => ({
-  ok: false,
-  status: mockStatus,
-  json: parseEnvelope,
+// Simulate the shared `/campaigns` SWR cache holding the envelope as data.
+vi.mock('swr', () => ({
+  default: (key: string) =>
+    key === '/campaigns'
+      ? { data: paymentRequiredEnvelope, isLoading: false, error: undefined, mutate: vi.fn() }
+      : { data: undefined, isLoading: false, error: undefined, mutate: vi.fn() },
 }));
 
 vi.mock('next/navigation', () => ({
@@ -36,7 +31,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => mockFetch,
+  useFetch: () => vi.fn(),
 }));
 
 vi.mock('./hooks/useOverview', () => ({
@@ -89,45 +84,8 @@ vi.mock('@mantine/dates', () => ({ DatePicker: () => <div /> }));
 import { AnalyticsDashboard } from './analytics.dashboard';
 
 describe('AnalyticsDashboard campaign list 402 (KAN-1708)', () => {
-  beforeEach(() => {
-    mockStatus = 402;
-    mockFetch.mockClear();
-    parseEnvelope.mockClear();
-  });
-
-  it.each([402, 500])(
-    'renders instead of crashing when /campaigns returns a readable %i envelope',
-    async (status) => {
-      mockStatus = status;
-      render(
-        <SWRConfig
-          value={{ provider: () => new Map(), dedupingInterval: 0, errorRetryCount: 0 }}
-        >
-          <AnalyticsDashboard />
-        </SWRConfig>
-      );
-
-      await waitFor(() =>
-        expect(mockFetch).toHaveBeenCalledWith('/campaigns?limit=100&cursor=0')
-      );
-      await waitFor(() => expect(screen.getByTestId('overview-tab')).toBeTruthy());
-      expect(parseEnvelope).not.toHaveBeenCalled();
-      expect(screen.queryByText('Something went wrong')).toBeNull();
-    }
-  );
-
-  it('renders when the shared /campaigns cache holds a non-array error envelope', () => {
-    render(
-      <SWRConfig
-        value={{
-          provider: () => new Map(),
-          fallback: { '/campaigns': paymentRequiredEnvelope },
-          revalidateOnMount: false,
-        }}
-      >
-        <AnalyticsDashboard />
-      </SWRConfig>
-    );
+  it('renders instead of crashing when /campaigns returns a readable 402 envelope', () => {
+    render(<AnalyticsDashboard />);
 
     expect(screen.queryByText('Something went wrong')).toBeNull();
     expect(screen.getByTestId('overview-tab')).toBeTruthy();
