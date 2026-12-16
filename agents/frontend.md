@@ -64,7 +64,10 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. If it returns false the fetch never resolves — don't swallow that.
+  **406 → finish-trial dialog**. The wrapper always settles and returns the response once
+  `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
+  After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
+  reset any in-progress UI. Handlers must clone before reading the body.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
@@ -300,7 +303,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   model, not a separate carousel doc type. **View → Pages / Carousel** opens the side-by-side strip;
   adding or duplicating page content also reopens it after a saved hide override by clearing that
   override, not by saving an always-on preference. Every page has
-  right-click and always-visible three-dot actions. Carousel can insert after any slide and delete
+  right-click and always-visible three-dot actions, including pointer-free Move earlier / Move later
+  commands that call the same store reorder as a drag (one Undo, edge-disabled, frozen-aware).
+  Carousel can insert after any slide and delete
   slide 1 by promoting the next slide (`allowFirst`), while ordinary Pages keeps the base-slot
   deletion restriction. Selection/reorder/duplicate/delete/insert each commit one Undo. Page
   duplication fresh-mints element/origin ids and consistently remaps `parentId`/`groupId`. Shared
@@ -309,7 +314,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   `output.children` directly in an editing surface. Headless `addPage` accepts `afterPageNumber`, and
   `removePage` accepts `allowFirst`. Linked-edit (`originId`) propagation across outputs is a
   PAGE-1-only behavior; per-page edits stay local. Video outputs reject `pages` in the schema. The
-  store tracks `currentPage` (editor state, reset/clamped on output/history changes);
+  store tracks `currentPage` (editor state, reset/clamped on output changes and when history page
+  identity is unavailable; a reorder keeps the viewed page selected — `currentPageAfterReorder`
+  follows the moved page or shifts one slot the other way when the move crosses it, and undo/redo
+  follows the same page through `currentPageAfterHistory` by page id or, for the base page, its
+  children array — so neither silently switches the edit target);
   `DesignRenderService.renderPage(doc, outputIndex, opts, pageNumber)` renders one page and
   `renderPdf` flattens all pages of all outputs sequentially. Server-persisted snapshots of the
   whole doc live in the `DesignVersion` table (`/media/designs/:id/versions*`) — the versions panel,
@@ -475,7 +484,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   client token, enabled/comments settings, expiry, approval, and bounded feedback. Client links live at
   `/share/design/<token>` and reflect the latest saved doc; opening Share does not implicitly save.
   Re-enabling a disabled link rotates its token exactly once through a conditional write and clears the
-  old approval; concurrent enables reuse the persisted token instead of rotating again. Any document update clears
+  old approval; concurrent enables reuse the persisted token instead of rotating again. A settings
+  save writes `enabled` only to disable; turning a link on goes only through that conditional
+  re-enable. Any document update clears
   approval atomically through `DesignRepository.update`, so the latest saved revision can be approved
   again; comments remain as history and metadata-only updates do not reset approval. Can view is only a
   read-only route, not an ACL: the dialog states that teammates with existing edit access can still edit.
@@ -648,17 +659,29 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Freeze Frame uses fixed-duration replacement: it holds
+  half, and Freeze Frame selects the inserted hold so the Inspector and a repeat shortcut act on a
+  live clip rather than the replaced original. A split partitions the clip's transitions
+  (`splitClipTransitions`): the incoming edge stays on the first half, the outgoing edge on the
+  second, so the new internal boundary stays a plain cut. Split is a labeled transport action.
+  Freeze Frame uses fixed-duration replacement: it holds
   the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
   bakes any keyframed or motion-path transform at the cut, and carries no fades, transitions,
   keyframes, motion path or ramp. It then resumes at the source mapping for the cut plus the hold.
   Near the clip end the hold consumes
   the remaining tail without creating an empty resumed segment; output duration stays unchanged.
-  Consecutive clips follow the renderer's
+  Freeze Frame partitions transitions the same way when it creates a resumed part: the first part
+  keeps only the incoming edge and the final part only the outgoing edge, so the inserted hold —
+  and the seam left when it is deleted — stays a plain cut. Near the clip end, where no resumed
+  part is created, the first part keeps its outgoing edge because there is no resumed part to move
+  it onto; the resumed part always drops its inherited incoming edge. Consecutive clips follow the
+  renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing
-  transition popover; do not add another timeline model. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
+  transition popover; do not add another timeline model. Freeze Frame (Ctrl+F) reuses the same
+  timed-text contract as Split: the frozen hold (`speed: 0`) shows the reveal/caption state it held at
+  the cut for its whole length, and the resumed segment continues at `resumeOffsetMs` instead of
+  replaying. The transport's duration stepper uses `setVideoDuration` and the shared 1–180 s cap. Clip
   replacement/background removal lives in `clip-media.ts`; static replacement shares
   `image-replacement.ts`. Replacement preserves frame, fit, and focal intent, remaps same-aspect crops,
   and derives a bounded frame-aspect cover crop around the old relative center when source aspects differ
@@ -1139,12 +1162,9 @@ previews. Bulk Create supplies JPGs encoded from its existing row PNG renders, a
 render of every row. The export activity
 (`media/design-export/design-export.service.ts`) pre-flights summed asset bytes against a 1 GB
 ceiling, reads each file through its folder-resolved adapter, streams the zip (never `zipSync`)
-and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. On completion it sends a
-best-effort, initiator-targeted in-app `media` notification (`Designer export finished`, linking
-to `/files`) through `NotificationService.notify`, so an export that finishes after the Designer
-unmounts is still announced instead of existing only as a passive Files row. The media-jobs sweep
-routes export jobs to their own event (never the provider-poll path) and fails stuck ones past a
-15 min budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
+and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. The media-jobs sweep routes
+export jobs to their own event (never the provider-poll path) and fails stuck ones past a 15 min
+budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
 `fileId`/`originalFileId`/`maskFileId` + their paired `/uploads/…` srcs
@@ -1168,7 +1188,11 @@ have explicit UI; no store callback or second seller dashboard is invented.
 The `.pdesign` archive is a path on the submission row
 in org local storage (no File row). The manifest contains `exportedAt`, so a retry must never rebuild it:
 store the archive, ordered renders, exact metadata JSON, idempotency key and SHA-256 values before the
-first upload, then reread and hash-check those same objects after an uncertain response.
+first upload, then reread and hash-check those same objects after an uncertain response. The row also
+stores the `storeOrigin` and `storeAccountId` current at creation; every upload, resume and status
+enrichment is compared with the live pairing, and a mismatch parks retained work as
+`destination_mismatch` instead of sending it to the new store/account. Same-account reconnection is the
+one safe replay path and reuses the stable idempotency key.
 
 Submission video renders complete through the existing `completeJobWithBuffer` path with
 `metadata.internal: 'design-submission'`, `notify: false`, and no thumbnail/poster. They keep the media

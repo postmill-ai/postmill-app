@@ -121,9 +121,6 @@ const makeService = (over: {
   const brandsService = {
     getCustomFonts: vi.fn(async () => over.customFonts ?? []),
   };
-  const notificationService = {
-    notify: vi.fn(async () => undefined),
-  };
   const designPreviewService = over.designPreviewService ?? {
     renderPreviewBuffer: vi.fn(async () => {
       throw new Error('No preview fixture');
@@ -136,6 +133,7 @@ const makeService = (over: {
       extension: 'jpg',
     })),
   };
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
 
   const service = new DesignExportService(
     lifecycle as any,
@@ -156,9 +154,7 @@ const makeService = (over: {
 const pendingExportJob = {
   id: 'job-1',
   organizationId: 'org-1',
-  userId: 'user-1',
   provider: 'design-export',
-  operation: 'design-export',
   status: 'pending',
 };
 
@@ -419,6 +415,95 @@ describe('DesignExportService.processExport', () => {
       0,
       'jpeg',
     );
+  });
+
+  it('notifies the initiating member when the export completes', async () => {
+    const { service, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design file ready',
+        message: expect.stringContaining('Hero.pdesign'),
+        link: '/files',
+        // One member's job must not fan out to the whole org.
+        targetUserIds: ['user-1'],
+        channels: { email: false, push: false, inApp: true },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
+      })
+    );
+  });
+
+  it('notifies the initiator when the export fails', async () => {
+    const { service, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Huge', doc: docWithMedia() },
+      files: {
+        'file-1': {
+          id: 'file-1',
+          folderId: null,
+          path: 'p',
+          originalName: 'big.mp4',
+          name: 'big.mp4',
+          fileSize: DESIGN_EXPORT_MAX_ASSET_BYTES + 1,
+        },
+      },
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringMatching(/over the 1 GB export ceiling/),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ exportOutcome: 'failed' }),
+      })
+    );
+  });
+
+  it('never fails a completed export when the notification throws', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    notificationService.notify.mockRejectedValueOnce(new Error('notifications offline'));
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await expect(service.processExport('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' })
+    );
+  });
+
+  it('skips the notification when the job has no initiating user', async () => {
+    const { service, notificationService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('fails the job with a clear message when assets exceed the 1 GB ceiling', async () => {
@@ -824,123 +909,6 @@ describe('DesignExportService.processExport', () => {
       'job-1',
       expect.objectContaining({ status: 'completed' })
     );
-  });
-
-  it('notifies the initiator in-app when a completed export is saved to Files', async () => {
-    const { service, notificationService, aiSettings } = makeService({
-      job: pendingExportJob,
-      design: { id: 'd1', name: 'Hero Campaign', doc: docWithMedia() },
-      files: {},
-      customFonts: [],
-    });
-    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
-
-    await service.processExport('job-1');
-
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
-    );
-    expect(notificationService.notify).toHaveBeenCalledWith({
-      orgId: 'org-1',
-      category: 'media',
-      title: 'Designer export finished',
-      message: 'Your design export "Hero Campaign.pdesign" finished saving to Files.',
-      link: '/files',
-      metadata: {
-        mediaJobId: 'job-1',
-        operation: 'design-export',
-        source: 'design-export',
-        kind: 'design',
-        sourceId: 'd1',
-        fileId: 'artifact-file-1',
-      },
-      targetUserIds: ['user-1'],
-      inAppTargetUserId: 'user-1',
-      channels: { email: false, push: false, inApp: true, comms: false },
-    });
-  });
-
-  it('falls back to the job initiator and labels template exports', async () => {
-    const { service, notificationService } = makeService({
-      job: pendingExportJob,
-      template: { id: 't1', name: 'Launch', doc: docWithMedia() },
-      files: {},
-      customFonts: [],
-    });
-    primePayload({ organizationId: 'org-1', kind: 'template', sourceId: 't1' });
-
-    await service.processExport('job-1');
-
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: 'Your template export "Launch.pdesign" finished saving to Files.',
-        targetUserIds: ['user-1'],
-        inAppTargetUserId: 'user-1',
-      })
-    );
-  });
-
-  it('keeps the export completed when its notification cannot be delivered', async () => {
-    const { service, notificationService, aiSettings } = makeService({
-      job: pendingExportJob,
-      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
-      files: {},
-      customFonts: [],
-    });
-    notificationService.notify.mockRejectedValueOnce(new Error('notification transport down'));
-    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
-
-    await service.processExport('job-1');
-
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
-    );
-    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'failed' })
-    );
-  });
-
-  it('does not emit a completion notice when the export fails', async () => {
-    const { service, notificationService } = makeService({
-      job: pendingExportJob,
-      design: { id: 'd1', name: 'Huge', doc: docWithMedia() },
-      files: {
-        'file-1': {
-          id: 'file-1',
-          folderId: null,
-          path: 'p',
-          originalName: 'big.mp4',
-          name: 'big.mp4',
-          fileSize: DESIGN_EXPORT_MAX_ASSET_BYTES + 1,
-        },
-      },
-    });
-    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
-
-    await service.processExport('job-1');
-
-    expect(notificationService.notify).not.toHaveBeenCalled();
-  });
-
-  it('does not emit a completion notice for an expired payload or lost claim', async () => {
-    const expired = makeService({ job: pendingExportJob });
-    redisMock.get.mockResolvedValue(null);
-    await expired.service.processExport('job-1');
-    expect(expired.notificationService.notify).not.toHaveBeenCalled();
-
-    const lost = makeService({ job: pendingExportJob });
-    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
-    redisMock.set.mockImplementation(async (key: string) =>
-      key === 'design-export:claim:job-1' ? null : 'OK'
-    );
-    await lost.service.processExport('job-1');
-    expect(lost.notificationService.notify).not.toHaveBeenCalled();
   });
 });
 

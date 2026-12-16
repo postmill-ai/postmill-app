@@ -383,6 +383,9 @@ export class DesignExportService {
         status: 'failed',
         error: 'Export payload expired — please re-export the design',
       });
+      // The poll that started this job may already be gone (tab closed, network
+      // drop), so the terminal outcome must reach the initiating member itself.
+      await this.notifyExportFailed(job, 'The export payload expired before the job ran.');
       return;
     }
     if (!claimed) {
@@ -391,8 +394,10 @@ export class DesignExportService {
 
     await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
 
+    let userId = job.userId ?? undefined;
     try {
       const payload = JSON.parse(raw) as DesignExportPayload;
+      userId = payload.userId ?? userId;
       const { name, bytes, previewPath, previewBuffer, metadata } = await this._buildBundle(orgId, jobId, payload);
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
@@ -455,22 +460,7 @@ export class DesignExportService {
         artifactUrl: path,
         error: null,
       });
-
-      // The Designer's completion toast lives in a poll that unmounts with the
-      // view, so an export that finishes after the dialog closes would leave
-      // only a passive Files row. Persist an initiator-targeted in-app notice,
-      // matching the late-export notice for browser-side Designer exports.
-      await this._notifyExportCompleted({
-        orgId,
-        userId: payload.userId ?? job.userId ?? undefined,
-        jobId,
-        operation: job.operation,
-        kind: payload.kind,
-        sourceId: payload.sourceId,
-        name,
-        fileId: created.id,
-      });
-
+      await this.notifyExportCompleted(orgId, userId, jobId, name, created.id);
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
           designIds: payload.kind === 'design' ? [payload.sourceId] : [],
@@ -486,51 +476,76 @@ export class DesignExportService {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
       await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+      await this.notifyExportFailed({ ...job, userId }, message);
     }
   }
 
   /**
-   * Persistent in-app notice for the member who started the export. Best-effort:
-   * notification failures are logged and can never change the completed job.
+   * In-app notice for the member who started the export, delivered even when
+   * the Designer's status poll already gave up (closed tab, network drop, 5xx).
+   * Best-effort: a notification failure never changes the job outcome.
    */
-  private async _notifyExportCompleted(params: {
+  private async _notifyExport(params: {
     orgId: string;
     userId?: string;
     jobId: string;
-    operation: string;
-    kind: DesignExportPayload['kind'];
-    sourceId: string;
-    name: string;
-    fileId: string;
+    title: string;
+    message: string;
+    link?: string;
+    metadata?: Record<string, unknown>;
   }): Promise<void> {
     if (!params.userId) return;
     try {
-      const sourceLabel = params.kind === 'template' ? 'template' : 'design';
       await this._notificationService.notify({
         orgId: params.orgId,
         category: 'media',
-        title: 'Designer export finished',
-        message: `Your ${sourceLabel} export "${sanitizeDownloadName(params.name)}.pdesign" finished saving to Files.`,
-        link: '/files',
-        metadata: {
-          mediaJobId: params.jobId,
-          operation: params.operation,
-          source: 'design-export',
-          kind: params.kind,
-          sourceId: params.sourceId,
-          fileId: params.fileId,
-        },
+        title: params.title,
+        message: params.message,
+        ...(params.link ? { link: params.link } : {}),
+        metadata: { mediaJobId: params.jobId, ...params.metadata },
+        // Only the initiator — a media job is one member's action, not an org
+        // wide event (same targeting rule as async AI media jobs).
         targetUserIds: [params.userId],
-        // Personal activity: address the shared in-app row to the initiator
-        // instead of letting the whole organization see it.
-        inAppTargetUserId: params.userId,
-        channels: { email: false, push: false, inApp: true, comms: false },
+        channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {
       this._logger.warn(
-        `Design export ${params.jobId}: completion notification failed: ${(err as Error)?.message}`
+        `Design export ${params.jobId}: notification failed: ${(err as Error)?.message}`
       );
     }
+  }
+
+  private async notifyExportCompleted(
+    orgId: string,
+    userId: string | undefined,
+    jobId: string,
+    name: string,
+    fileId: string
+  ): Promise<void> {
+    await this._notifyExport({
+      orgId,
+      userId,
+      jobId,
+      title: 'Design file ready',
+      message: `"${sanitizeDownloadName(name)}.pdesign" is ready in Files.`,
+      link: '/files',
+      metadata: { exportOutcome: 'completed', fileId },
+    });
+  }
+
+  /** Announce a failed export. Also used by the media-jobs sweep. */
+  async notifyExportFailed(
+    job: { id?: string; organizationId: string; userId?: string | null },
+    error: string
+  ): Promise<void> {
+    await this._notifyExport({
+      orgId: job.organizationId,
+      userId: job.userId ?? undefined,
+      jobId: job.id ?? '',
+      title: 'Design export failed',
+      message: `The .pdesign export could not be completed: ${error}`,
+      metadata: { exportOutcome: 'failed' },
+    });
   }
 
   /**
