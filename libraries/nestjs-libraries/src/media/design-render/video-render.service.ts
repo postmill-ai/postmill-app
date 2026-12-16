@@ -355,6 +355,7 @@ export class VideoRenderService {
       sourceDesignName?: string;
       templateStoreSubmissionId?: string;
       idempotencyKey?: string;
+      uncharged?: boolean;
     },
   ) {
     const inputComposition = body.composition || {};
@@ -393,7 +394,7 @@ export class VideoRenderService {
       provider: 'chromium-ffmpeg',
       operation: 'video',
       costUsd: 0,
-      creditType: 'video_export',
+      creditType: body.uncharged ? NO_CREDIT : 'video_export',
       idempotencyKey: body.idempotencyKey,
     });
     if (body.idempotencyKey && (
@@ -445,7 +446,12 @@ export class VideoRenderService {
    * static JPEG thumbnail stays as the fallback if this render fails. No
    * `video_export` credit is charged (NO_CREDIT sentinel — see media-jobs.activity).
    */
-  async enqueueTemplatePreview(orgId: string, templateId: string, composition: any) {
+  async enqueueTemplatePreview(
+    orgId: string,
+    templateId: string,
+    composition: any,
+    previewRevision: number,
+  ) {
     const capped = capCompositionDuration(
       composition || {},
       TEMPLATE_PREVIEW_DURATION_MS,
@@ -483,6 +489,7 @@ export class VideoRenderService {
       scale,
       fps,
       templateId,
+      previewRevision,
       enqueuedAt: new Date().toISOString(),
     };
 
@@ -793,7 +800,12 @@ export class VideoRenderService {
       }
 
       if (isTemplatePreview) {
-        await this.linkTemplatePreview(orgId, jobId, input.templateId);
+        await this.linkTemplatePreview(
+          orgId,
+          jobId,
+          input.templateId,
+          input.previewRevision,
+        );
       }
     } catch (err) {
       const error = this.renderFailure(jobId, err);
@@ -804,15 +816,16 @@ export class VideoRenderService {
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
-        // claim marker. Never touch these keys when we lost the claim race: they
-        // belong to the winning runner, which may still be rendering.
+        // claim marker. Never touch these keys or the shared workdir when we lost
+        // the claim race: they belong to the winning runner, which may still be
+        // rendering.
         await this.releasePayload(jobId);
+        this.cleanupWorkDir(workDir);
+        // The pre-downloaded assets dir (render-assets.ts) is separate from the
+        // encoder tmpdir on the in-process path; it is the same dir as workDir on
+        // the podman path (cleanup is force:true — a second removal is a no-op).
+        this.cleanupWorkDir(renderWorkDir(jobId));
       }
-      this.cleanupWorkDir(workDir);
-      // The pre-downloaded assets dir (render-assets.ts) is separate from the
-      // encoder tmpdir on the in-process path; it is the same dir as workDir on
-      // the podman path (cleanup is force:true — a second removal is a no-op).
-      this.cleanupWorkDir(renderWorkDir(jobId));
     }
   }
 
@@ -826,6 +839,7 @@ export class VideoRenderService {
 
     const workDir = renderWorkDir(jobId);
     let claimed = false;
+    let ownsWorkDir = false;
 
     try {
       // Take the single-winner marker BEFORE consuming the payload. A duplicate
@@ -860,6 +874,10 @@ export class VideoRenderService {
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
+      // Only the runner that actually took the payload owns the shared workdir.
+      // A duplicate that wins an expired claim marker but loses GETDEL must not
+      // delete the active winner's raw clips, trim temps, or output.
+      ownsWorkDir = true;
       // Write `processing` only after the claim and payload are won. Writing it
       // first made the status check above read this runner's own write, so a
       // genuinely lost merge payload looked like a duplicate and never failed.
@@ -924,25 +942,31 @@ export class VideoRenderService {
           );
         }
       }
-      this.cleanupWorkDir(workDir);
+      // A GETDEL loser must not delete the winner's shared workdir (raw clips,
+      // trim temps, and output all live there).
+      if (ownsWorkDir) {
+        this.cleanupWorkDir(workDir);
+      }
     }
   }
 
   /**
    * Point a template's thumbnail at the freshly rendered animated preview file.
    * Best-effort: the static JPEG uploaded at template save stays as the
-   * fallback, so a link failure is logged, never thrown. `updateTemplate`
-   * soft-deletes the replaced static thumbnail file itself.
+   * fallback, so a link failure is logged, never thrown.
+   *
+   * The render carries the template revision it was started from. A newer save
+   * bumps that revision; a render that finishes late for an older save is
+   * discarded (artifact soft-deleted) instead of overwriting the current preview
+   * or letting the replaced-file cleanup delete the newer File.
    */
-  private async linkTemplatePreview(orgId: string, jobId: string, templateId: string) {
+  private async linkTemplatePreview(
+    orgId: string,
+    jobId: string,
+    templateId: string,
+    previewRevision: number,
+  ) {
     try {
-      const template = await this._designService.getTemplate(orgId, templateId);
-      if (!template) {
-        this.logger.warn(
-          `Template preview ${jobId}: template ${templateId} no longer exists; leaving static thumbnail`,
-        );
-        return;
-      }
       const completed = await this._aiSettings.getMediaJobById(orgId, jobId);
       const file = completed?.artifactUrl
         ? await this._fileService.getFileByPath(orgId, completed.artifactUrl)
@@ -951,10 +975,24 @@ export class VideoRenderService {
         this.logger.warn(`Template preview ${jobId}: stored artifact file not found`);
         return;
       }
-      await this._designService.updateTemplate(orgId, templateId, {
-        thumbnailFileId: file.id,
-      });
-      this.logger.log(`Template ${templateId} thumbnail set to animated preview ${file.id}`);
+      const result = await this._designService.linkTemplatePreview(
+        orgId,
+        templateId,
+        previewRevision,
+        file.id,
+      );
+      if (result.linked) {
+        this.logger.log(`Template ${templateId} thumbnail set to animated preview ${file.id}`);
+        return;
+      }
+      this.logger.log(
+        `Template preview ${jobId}: revision ${previewRevision} is no longer current for template ${templateId}; discarding artifact ${file.id}`,
+      );
+      // The artifact is new and unreferenced, but never delete the File the
+      // template currently points at (a duplicate completion can land here).
+      if (result.currentThumbnailFileId !== file.id) {
+        await this._fileService.softDelete(file.id, orgId);
+      }
     } catch (err) {
       this.logger.warn(
         `Linking template preview ${jobId} to template ${templateId} failed: ${(err as Error).message}`,

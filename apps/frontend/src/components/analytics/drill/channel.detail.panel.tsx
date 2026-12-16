@@ -371,6 +371,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                         format={
                           kpi.format === 'percent' ? 'percent' : 'number'
                         }
+                        dataTable={false}
                       />
                     </div>
                   )}

@@ -45,6 +45,8 @@ function fixture(overrides: Record<string, unknown> = {}) {
     mode: 'image',
     status: 'ready',
     storeTemplateId: null,
+    storeOrigin: 'https://templates.postmill.ai',
+    storeAccountId: 'store-account-1',
     archivePath: 'archive.pdesign',
     archiveSha256: sha256(archive),
     archiveBytes: archive.length,
@@ -58,7 +60,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   const repository = {
-    findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', scopes: 'profile:read templates:publish' })),
+    findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
     stalledQueuedSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
@@ -487,6 +489,139 @@ describe('TemplateStoreSubmissionService organization artifact reservations', ()
   });
 });
 
+describe('TemplateStoreSubmissionService destination binding', () => {
+  const imageDoc = { version: 17, mode: 'image', outputs: [{ id: 'output-1', width: 1080, height: 1080, children: [] }] };
+  const createBody = {
+    designId: 'design-1', name: 'Launch', categories: ['coffee'],
+    offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+  } as any;
+
+  it('records the creating store origin and seller account on a new submission', async () => {
+    const f = fixture();
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: imageDoc });
+    f.designerDocs.validate.mockReturnValue(imageDoc);
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, createBody, 'image', undefined, f.jobsReady);
+
+    expect(f.repository.createSubmission).toHaveBeenCalledWith(expect.objectContaining({
+      storeOrigin: 'https://templates.postmill.ai',
+      storeAccountId: 'store-account-1',
+    }));
+  });
+
+  it('refuses to upload retained artifacts when the seller account changed', async () => {
+    const f = fixture();
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.local.readFile).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('refuses to upload retained artifacts when the store origin changed', async () => {
+    const f = fixture({ storeOrigin: 'https://old-store.example.com' });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('replays the stable idempotency key after the same account reconnects', async () => {
+    const f = fixture();
+    f.store.request
+      .mockRejectedValueOnce(new BadRequestException({ error: 'pairing_repair_required' }))
+      .mockResolvedValueOnce(response(202, { id: 'store-template-1', status: 'submitted' }));
+
+    await f.service.processOne(f.submission.id);
+    expect(f.submission.errorCode).toBe('pairing_repair_required');
+    await f.service.processOne(f.submission.id);
+
+    expect(f.store.request.mock.calls.map((call) => call[2].headers['idempotency-key'])).toEqual(['stable-key', 'stable-key']);
+    expect(f.store.request.mock.calls.map((call) => call[3])).toEqual([
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
+    ]);
+  });
+
+  it('does not enrich an accepted submission through a different seller account', async () => {
+    const f = fixture({ storeTemplateId: 'store-1', status: 'live' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationMismatch).toBe(true);
+    expect(result.storeOrigin).toBe('https://templates.postmill.ai');
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(f.submission.status).toBe('live');
+  });
+
+  it('enriches an accepted submission only through its bound seller account', async () => {
+    const f = fixture({ storeTemplateId: 'store-1', status: 'live' });
+    f.store.request.mockResolvedValue(response(200, { status: 'live', processingError: null }));
+
+    await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.store.request).toHaveBeenCalledWith(
+      'org-1',
+      '/templates/store-1',
+      {},
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' }
+    );
+  });
+
+  it('refuses an uncertain-upload resume under a different seller account', async () => {
+    const f = fixture({ status: 'uncertain' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(f.submission.status).toBe('uncertain');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+  });
+
+  it('resumes a destination-mismatch submission after the original account reconnects', async () => {
+    const f = fixture({ status: 'ready', errorCode: 'destination_mismatch' });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(f.repository.transitionSubmission).toHaveBeenCalledWith(
+      'org-1', f.submission.id, ['ready'],
+      { nextAttemptAt: null, errorCode: null, errorMessage: null }
+    );
+  });
+
+  it('does not spend video-export work on a different seller account', async () => {
+    const f = fixture({ status: 'awaiting_credits', mode: 'video' });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+    const allowance = vi.fn(async () => undefined);
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+  });
+});
+
 describe('TemplateStoreSubmissionService reviewed recovery', () => {
   it.each([429, 502, 503])('keeps artifacts and replays after HTTP %s without extending expiry', async (status) => {
     const f = fixture();
@@ -599,6 +734,39 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     expect(f.submission.status).toBe('cancelled');
     expect(f.submission.errorCode).toBe('cleanup_pending');
     expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
+  });
+
+  it('keeps the File row when cleanup hits an unknown 404 such as a missing bucket', async () => {
+    const f = fixture({
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes), bytes: renderBytes.length, storageProviderId: 'bound-provider', storagePath: 'bound.mp4' }],
+    });
+    f.bound.removeFile.mockRejectedValue(
+      Object.assign(new Error('Bucket not found'), { code: 'NoSuchBucket', statusCode: 404 })
+    );
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    expect(f.files.hardDeleteFileRecord).not.toHaveBeenCalled();
+    expect(f.submission.renders[0].status).toBe('completed');
+  });
+
+  it('drops the File row when the provider confirms the render object is already gone', async () => {
+    const f = fixture({
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes), bytes: renderBytes.length, storageProviderId: 'bound-provider', storagePath: 'bound.mp4' }],
+    });
+    f.bound.removeFile.mockRejectedValue(Object.assign(new Error('missing key'), { code: 'NoSuchKey' }));
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(f.submission.renders[0].status).toBe('deleted');
   });
 
   it('refuses cancellation while upload is in flight', async () => {
@@ -953,6 +1121,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
         method: 'POST',
         headers: { 'idempotency-key': 'stable-key' },
       }),
+      { storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1' },
     );
   });
 
@@ -1024,6 +1193,178 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       name: 'template-store/submit',
       data: { submissionId: 'sub-1' },
     });
+  });
+
+  it('restores the original error after re-cleanup and allows the submission to resume', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc: videoDoc,
+      renders: [{ outputId: 'output-1', jobId: 'job-old', status: 'rendering' }],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.files.getSubmissionFileByJob.mockResolvedValue(null);
+    f.video.getJob
+      .mockResolvedValueOnce({ id: 'job-old', status: 'processing' })
+      .mockResolvedValue({ id: 'job-old', status: 'failed' });
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+
+    await f.service.processPending();
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    const preservedErrorCode = f.submission.cleanupErrorCode;
+
+    await f.service.processPending();
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(preservedErrorCode).toBe('handler_unavailable');
+    expect(f.submission.cleanupErrorCode).toBeNull();
+    expect(f.submission.renders[0].status).toBe('deleted');
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, vi.fn(async () => undefined));
+
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.renders).toEqual([{
+      outputId: 'output-1',
+      jobId: 'job-new',
+      status: 'rendering',
+    }]);
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('recovers handler_unavailable from the preserved message when cleanupErrorCode is missing', async () => {
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'cleanup_pending',
+      cleanupErrorCode: null,
+      errorMessage: 'The submission never started processing. The connected Inngest app may not have the template-store handler registered; re-sync it, then resume this submission.',
+      archivePath: null,
+      renders: [],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.cleanupErrorCode).toBeNull();
+  });
+
+  it('reserves replacement renders when resuming a cleaned-up video submission', async () => {
+    inngestState.enabled = true;
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: 'output-1', durationMs: 1000, tracks: [] }],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [{
+        outputId: 'output-1',
+        jobId: 'job-old',
+        fileId: 'file-old',
+        status: 'completed',
+        bytes: renderBytes.length,
+      }],
+    });
+    f.repository.cleanupPendingSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.files.getSubmissionFileByJob.mockResolvedValue(null);
+    f.video.getJob.mockResolvedValue({ id: 'job-old', status: 'completed' });
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+    const allowance = vi.fn(async () => undefined);
+
+    await f.service.processPending();
+    expect(f.submission.renders[0].status).toBe('deleted');
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).toHaveBeenCalledWith('org-1', expect.objectContaining({
+      templateStoreSubmissionId: 'sub-1',
+      composition: sourceDoc.outputs[0],
+      uncharged: true,
+    }));
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.renders).toEqual([{
+      outputId: 'output-1',
+      jobId: 'job-new',
+      status: 'rendering',
+    }]);
+    expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('preserves deleted render payment evidence across a partial allowance failure', async () => {
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [
+        { id: 'output-1', durationMs: 1000, tracks: [] },
+        { id: 'output-2', durationMs: 1000, tracks: [] },
+        { id: 'output-3', durationMs: 1000, tracks: [] },
+      ],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [
+        { outputId: 'output-1', jobId: 'job-old-1', status: 'deleted' },
+        { outputId: 'output-2', jobId: 'job-old-2', status: 'deleted' },
+        { outputId: 'output-3', jobId: 'job-old-3', status: 'deleted' },
+      ],
+    });
+    f.video.getJob.mockImplementation(async (_org: string, id: string) => ({
+      id,
+      status: id === 'job-old-3' ? 'completed' : 'failed',
+    }));
+    f.video.enqueueRender.mockImplementation(async (_org: string, body: any) => ({
+      id: `job-new-${body.composition.id}`,
+    }));
+    const allowance = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('No video-export credits'))
+      .mockResolvedValueOnce(undefined);
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(f.submission.status).toBe('awaiting_credits');
+    expect(allowance).toHaveBeenCalledTimes(2);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(1);
+    expect(f.submission.renders).toEqual([
+      { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
+      { outputId: 'output-2', jobId: 'job-old-2', status: 'deleted' },
+      { outputId: 'output-3', jobId: 'job-old-3', status: 'deleted' },
+    ]);
+
+    allowance.mockClear();
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance);
+
+    expect(allowance).toHaveBeenCalledTimes(1);
+    expect(f.video.enqueueRender).toHaveBeenCalledTimes(3);
+    expect(f.video.enqueueRender).toHaveBeenNthCalledWith(3, 'org-1', expect.objectContaining({
+      composition: sourceDoc.outputs[2],
+      uncharged: true,
+    }));
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.renders).toEqual([
+      { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
+      { outputId: 'output-2', jobId: 'job-new-output-2', status: 'rendering' },
+      { outputId: 'output-3', jobId: 'job-new-output-3', status: 'rendering' },
+    ]);
   });
 
   it('still dispatches active intents when jobs are enabled', async () => {

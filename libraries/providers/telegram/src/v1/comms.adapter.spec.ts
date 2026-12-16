@@ -47,15 +47,22 @@ describe('TelegramCommsAdapter', () => {
     });
   });
 
+  it('refuses to send to a group chat id left by a group-claimed link', async () => {
+    await expect(
+      adapter.sendDirectMessage({ externalUserId: '-100777', text: 'hi' }),
+    ).rejects.toThrow('not a private chat');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   describe('parseInbound', () => {
-    it('maps a text message update', () => {
+    it('maps a private text message update', () => {
       const [msg] = adapter.parseInbound(
         Buffer.from(
           JSON.stringify({
             update_id: 5,
             message: {
               message_id: 42,
-              from: { is_bot: false },
+              from: { id: 777, is_bot: false },
               chat: { id: 777, type: 'private' },
               text: 'hello',
             },
@@ -73,41 +80,62 @@ describe('TelegramCommsAdapter', () => {
       });
     });
 
-    it('marks only private chats as direct messages', () => {
-      const parse = (type: string) => {
-        const [msg] = adapter.parseInbound(
+    it.each(['group', 'supergroup', 'channel'])(
+      'ignores %s chat messages so the group id never becomes a linked user',
+      (type) => {
+        const messages = adapter.parseInbound(
           Buffer.from(
             JSON.stringify({
               message: {
                 message_id: 1,
-                from: { is_bot: false },
-                chat: { id: 777, type },
+                from: { id: 123, is_bot: false },
+                chat: { id: -100777, type },
                 text: 'hello',
               },
             }),
           ),
           {},
         );
-        return msg.isDirectMessage;
-      };
+        expect(messages).toEqual([{ kind: 'ignore' }]);
+      },
+    );
 
-      expect(parse('private')).toBe(true);
-      expect(parse('group')).toBe(false);
-      expect(parse('supergroup')).toBe(false);
+    it('refuses a connect code posted in a group chat', () => {
+      const messages = adapter.parseInbound(
+        Buffer.from(
+          JSON.stringify({
+            message: {
+              message_id: 2,
+              from: { id: 123, is_bot: false },
+              chat: { id: -100777, type: 'supergroup' },
+              text: 'link ABCD2345',
+            },
+          }),
+        ),
+        {},
+      );
+      expect(messages).toEqual([{ kind: 'ignore' }]);
     });
 
     it('ignores bot messages and non-text updates', () => {
       const bot = adapter.parseInbound(
         Buffer.from(
           JSON.stringify({
-            message: { message_id: 1, from: { is_bot: true }, chat: { id: 1 }, text: 'x' },
+            message: {
+              message_id: 1,
+              from: { is_bot: true },
+              chat: { id: 1, type: 'private' },
+              text: 'x',
+            },
           }),
         ),
         {},
       );
       expect(bot[0].kind).toBe('ignore');
       const sticker = adapter.parseInbound(
-        Buffer.from(JSON.stringify({ message: { message_id: 2, chat: { id: 1 } } })),
+        Buffer.from(
+          JSON.stringify({ message: { message_id: 2, chat: { id: 1, type: 'private' } } }),
+        ),
         {},
       );
       expect(sticker[0].kind).toBe('ignore');

@@ -33,6 +33,8 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { instagramOAuthErrorDetail } from '@postmill-ai/provider-kernel';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { Integration } from '@prisma/client';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -43,8 +45,18 @@ export class NoAuthIntegrationsController {
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
     private _organizationService: OrganizationService,
-    private _campaignTagService: CampaignTagService
+    private _campaignTagService: CampaignTagService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Post('/social-connect/:integration')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
@@ -76,6 +88,25 @@ export class NoAuthIntegrationsController {
         integration,
         organization
       );
+
+    // Direct-connect and browser-extension channels submit credentials to
+    // /integrations/social/:provider/credentials (a request body) before the
+    // callback. Prefer that server-side one-time blob; fall back to the legacy
+    // body payload so in-flight clients and the inline settings connect keep
+    // working. Credentials are never read from the callback URL itself.
+    if (
+      integrationProvider.customFields ||
+      integrationProvider.isChromeExtension
+    ) {
+      const storedCode =
+        await this._integrationManager.consumeChannelCredentials(
+          body.state,
+          integration
+        );
+      if (storedCode) {
+        body.code = storedCode;
+      }
+    }
 
     const getCodeVerifier = integrationProvider.customFields
       ? 'none'
@@ -132,6 +163,13 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`config:${body.state}`);
     }
 
+    const egressIntegration = {
+      id: providerConfigId || integration,
+      organizationId: org.id,
+      providerConfigId: providerConfigId || null,
+      providerIdentifier: integration,
+    } as Integration;
+
     const clientInformation = await this._integrationManager.requireClientInformation(
       integration,
       org.id,
@@ -167,13 +205,15 @@ export class NoAuthIntegrationsController {
       AuthTokenDetails & { expectedAuthorizationError?: boolean }
     >(async (res) => {
       try {
-        const auth = await integrationProvider.authenticate(
-          {
-            code: body.code,
-            codeVerifier: getCodeVerifier,
-            refresh: body.refresh,
-          },
-          authClientInformation
+        const auth = await this._runWithChannelEgress(egressIntegration, () =>
+          integrationProvider.authenticate(
+            {
+              code: body.code,
+              codeVerifier: getCodeVerifier,
+              refresh: body.refresh,
+            },
+            authClientInformation
+          )
         );
 
         if (typeof auth === 'string') {
@@ -192,10 +232,14 @@ export class NoAuthIntegrationsController {
         if (refresh && integrationProvider.reConnect) {
           this._logger.log('reconnect');
           try {
-            const newAuth = await integrationProvider.reConnect(
-              auth.id,
-              refresh,
-              auth.accessToken
+            const newAuth = await this._runWithChannelEgress(
+              egressIntegration,
+              () =>
+                integrationProvider.reConnect!(
+                  auth.id,
+                  refresh,
+                  auth.accessToken
+                )
             );
             return res({ ...newAuth, refreshToken: body.refresh });
           } catch (err: any) {
@@ -270,6 +314,13 @@ export class NoAuthIntegrationsController {
       );
     }
 
+    // A refresh or a plain re-add of the same account goes through the upsert's
+    // update branch, which must keep the row's stored pin instead of repinning
+    // it to the credential source's version (the env app's `v1` default in
+    // particular). Only a brand-new row takes the credential source's version.
+    const pinnedProviderVersion =
+      await this._integrationService.getProviderVersion(org.id, String(id));
+
     let validName = name;
     if (!validName) {
       if (username) {
@@ -319,7 +370,7 @@ export class NoAuthIntegrationsController {
             )
           : undefined,
         providerConfigId || undefined,
-        (clientInformation as any)?.version ?? 'v1',
+        pinnedProviderVersion ?? (clientInformation as any)?.version ?? 'v1',
         rootId ? String(rootId) : undefined
       );
 
@@ -368,8 +419,10 @@ export class NoAuthIntegrationsController {
             : null;
 
         if (fetchMethod) {
-          // @ts-ignore - dynamic method call
-          pages = await integrationProvider[fetchMethod](accessToken);
+          pages = await this._runWithChannelEgress(createUpdate, () =>
+            // @ts-ignore - dynamic method call
+            integrationProvider[fetchMethod](accessToken)
+          );
         }
       } catch (err) {
         this._logger.warn(
@@ -484,10 +537,15 @@ export class NoAuthIntegrationsController {
       integration.organizationId
     ).catch(() => undefined);
 
-    const authResult = await integrationProvider.authenticate({
-      code: body.cookies,
-      codeVerifier: '',
-    }, clientInformation);
+    const authResult = await this._runWithChannelEgress(integration, () =>
+      integrationProvider.authenticate(
+        {
+          code: body.cookies,
+          codeVerifier: '',
+        },
+        clientInformation
+      )
+    );
 
     if (typeof authResult === 'string') {
       throw new HttpException(authResult, 400);
