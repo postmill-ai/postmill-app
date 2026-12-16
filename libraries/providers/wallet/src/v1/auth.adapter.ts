@@ -41,13 +41,50 @@ interface WalletPayload {
   signature: string;
 }
 
-function parsePayload(code: string): WalletPayload {
-  return JSON.parse(Buffer.from(code, 'base64').toString());
+/**
+ * Decode the callback `code`. It is attacker-controlled, so every failure —
+ * non-base64, non-JSON, JSON null/primitives, or missing/blank identity
+ * fields — is "cannot verify this caller" (`null`) rather than a
+ * SyntaxError/TypeError escaping as a 500 (KAN-1629).
+ */
+function parseWalletPayload(code: string): WalletPayload | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(Buffer.from(code ?? '', 'base64').toString());
+  } catch {
+    return null;
+  }
+
+  // JSON.parse accepts `null` and primitives; reading fields off those would
+  // throw a TypeError. Only a plain object can carry the callback fields.
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null;
+  }
+
+  const { publicKey, challenge, signature } = payload as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof publicKey !== 'string' ||
+    !publicKey.trim() ||
+    typeof challenge !== 'string' ||
+    !challenge.trim() ||
+    typeof signature !== 'string' ||
+    !signature.trim()
+  ) {
+    return null;
+  }
+
+  return { publicKey, challenge, signature };
 }
 
 function hexToUint8Array(hex: string): Uint8Array {
   if (hex.startsWith('0x')) {
     hex = hex.slice(2);
+  }
+  if (!/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('Invalid hex string. It must contain only hexadecimal characters.');
   }
   if (hex.length % 2 !== 0) {
     throw new Error('Invalid hex string. It must have an even length.');
@@ -82,23 +119,12 @@ class WalletAuthCapability implements AuthCapability {
     // non-object and malformed hex must fail closed as '' (a recoverable 400
     // in checkExists), never escape as a SyntaxError/TypeError/500 to Sentry
     // (KAN-1349).
-    let payload: unknown;
-    try {
-      payload = parsePayload(code);
-    } catch {
+    const payload = parseWalletPayload(code);
+    if (!payload) {
       return '';
     }
 
-    // JSON.parse accepts `null` and primitives; destructuring those would throw
-    // a TypeError (another 500). Only an object can carry the fields below.
-    if (!payload || typeof payload !== 'object') {
-      return '';
-    }
-
-    const { publicKey, challenge, signature } = payload as Partial<WalletPayload>;
-    if (!publicKey || !challenge || !signature) {
-      return '';
-    }
+    const { publicKey, challenge, signature } = payload;
 
     const redisGet = await this._redis.get(
       walletChallengeKey(publicKey, challenge),
@@ -107,6 +133,9 @@ class WalletAuthCapability implements AuthCapability {
       return '';
     }
 
+    // A malformed key/signature (bad base58, odd-length or non-hex hex, wrong
+    // byte length) is an unverifiable caller, not a server failure: fail closed
+    // so checkExists answers 400 instead of surfacing a 500 to Sentry.
     let isValid = false;
     try {
       isValid = nacl.sign.detached.verify(
@@ -115,7 +144,6 @@ class WalletAuthCapability implements AuthCapability {
         bs58.decode(publicKey),
       );
     } catch {
-      // Odd-length/invalid hex, non-base58 public key, wrong-length inputs.
       return '';
     }
 
@@ -134,11 +162,12 @@ class WalletAuthCapability implements AuthCapability {
    * this.
    */
   async consumeToken(providerToken: string): Promise<void> {
-    const { publicKey, challenge } = parsePayload(providerToken);
-    if (!publicKey || !challenge) {
+    const payload = parseWalletPayload(providerToken);
+    if (!payload) {
       throw new Error('Invalid wallet login payload');
     }
 
+    const { publicKey, challenge } = payload;
     const stored = await this._redis.getdel(
       walletChallengeKey(publicKey, challenge),
     );
@@ -158,7 +187,12 @@ class WalletAuthCapability implements AuthCapability {
       return false;
     }
 
-    const { publicKey } = parsePayload(providerToken);
+    const payload = parseWalletPayload(providerToken);
+    if (!payload) {
+      return false;
+    }
+
+    const { publicKey } = payload;
 
     return {
       id: String(`wallet_${publicKey}`),

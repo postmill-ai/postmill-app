@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as crypto from 'crypto';
 import dayjs from 'dayjs';
 import jwt from 'jsonwebtoken';
+import nacl from 'tweetnacl';
+import bs58 from 'bs58';
 import { Provider } from '@prisma/client';
 import { BadRequestException, Logger } from '@nestjs/common';
 
@@ -3442,6 +3444,149 @@ describe('AuthService (backend)', () => {
       });
       expect(usersService.getUserByProvider).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['non-base64 garbage', '%%%'],
+      ['base64 that is not JSON', Buffer.from('not json').toString('base64')],
+      ['JSON null', Buffer.from('null').toString('base64')],
+    ])(
+      'checkExists turns a malformed WALLET callback (%s) into a 400, not a 500 (KAN-1629)',
+      async (_label, code) => {
+        const redis = {
+          set: vi.fn().mockResolvedValue('OK'),
+          get: vi.fn().mockResolvedValue(null),
+          getdel: vi.fn().mockResolvedValue(null),
+        };
+        providerManager.getProvider.mockReturnValue(
+          walletProviderModules[0].create({ extras: { redis } } as any)
+        );
+
+        await expect(
+          service.checkExists('WALLET', code)
+        ).rejects.toMatchObject({
+          status: 400,
+          response: {
+            message:
+              'Sign-in could not be completed. Please restart the sign-in and try again.',
+          },
+        });
+        expect(redis.get).not.toHaveBeenCalled();
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('checkExists verifies a valid WALLET callback through the real adapter, burns the challenge, and returns a login ticket', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-valid';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}:${challenge}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: `wallet_${publicKey}` } }],
+      });
+
+      const check = (await service.checkExists('WALLET', providerToken)) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(check.userId).toBeUndefined();
+      expect(check.token).not.toBe(providerToken);
+      expect(redis.getdel).toHaveBeenCalledWith(
+        `wallet:${publicKey}:${challenge}`
+      );
+      expect(redisValues.has(`wallet:${publicKey}:${challenge}`)).toBe(false);
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: check.token }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-2');
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.WALLET,
+          providerId: `wallet_${publicKey}`,
+        }),
+        'ip',
+        'ua',
+        expect.anything()
+      );
+    });
+
+    it('checkExists signs in a valid WALLET callback through the real adapter', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-login';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}:${challenge}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
+
+      const result = await service.checkExists('WALLET', providerToken);
+
+      expect(usersService.getUserByProvider).toHaveBeenCalledWith(
+        `wallet_${publicKey}`,
+        Provider.WALLET
+      );
+      expect(result).toMatchObject({ jwt: 'jwt:user-1', userId: 'user-1' });
+      expect(redisValues.has(`wallet:${publicKey}:${challenge}`)).toBe(false);
     });
 
     it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {

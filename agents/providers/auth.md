@@ -46,6 +46,9 @@ export interface AuthCapability {
 
 Every auth module is registered in the kernel regardless of its credentials, so kernel resolution alone is **not** authorization to authenticate. `AuthService.loginOrRegisterProvider` and `AuthService.checkExists` call `AuthProviderManager.isConfigured(provider)` first and refuse an unknown/unconfigured provider with a `400` before resolving the adapter or touching the user table. `isConfigured` is true for `LOCAL`, for a provider whose env credential gate is satisfied, or for a provider with an enabled `AuthProviderConfig` row — the same set `getProviders()` advertises, because both read `_envProviders()`. A new provider's env gate therefore must be added there; otherwise the login page never offers it **and** its `/auth/register` and `/auth/oauth/:provider/exists` paths are refused.
 
+### Malformed callback payloads
+
+A callback `code`/`providerToken` is attacker-controlled. Adapters that wrap state in it (Wallet's `{publicKey, challenge, signature}` base64 JSON) must parse it defensively: non-base64/non-JSON input, JSON `null`/primitives, missing or blank fields, and undecodable keys or signatures all fail closed as `''` from `getToken`, never as an escaping `SyntaxError`/`TypeError`. The same payloads make `getUser` return `false` (never a truthy object with an empty `id`), so the register/login path cannot create or sign into the shared empty-identity account; `loginOrRegisterProvider` maps that `false` to a recoverable `400`. `AuthService.checkExists` turns an empty token or a `false` user into the same recoverable `400` before it touches the account table, so `POST /auth/oauth/:provider/exists` answers `400` rather than `500` (and reports nothing to Sentry) for a bot probe, a truncated/expired callback, or a challenge that expires between `getToken` and `getUser`.
 
 ### Missing-email providers (`emailRequired`)
 

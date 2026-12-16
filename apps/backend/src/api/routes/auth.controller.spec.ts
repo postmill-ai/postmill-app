@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
+import walletProviderModules from '@postmill-ai/provider-wallet';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { OAUTH_STATE_COOKIE } from '@postmill-ai/helpers/auth/oauth.state';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
@@ -1931,6 +1932,56 @@ describe('AuthController — F1 behavioural tests', () => {
         'agent'
       );
       expect(res.json).toHaveBeenCalledWith({ token: 'provider-token', emailRequired: undefined });
+    });
+
+    it('rejects a malformed WALLET callback with a 400 and issues no cookies (KAN-1629)', async () => {
+      // The ticket's trigger is this endpoint: the real wallet adapter used to
+      // throw SyntaxError from getToken for a non-JSON code, which surfaced as
+      // a 500. It must now fail closed as the recoverable 400.
+      const providerManager = {
+        isConfigured: vi.fn().mockResolvedValue(true),
+        getProvider: vi.fn().mockReturnValue(
+          walletProviderModules[0].create({
+            extras: {
+              redis: { get: vi.fn(), set: vi.fn().mockResolvedValue('OK') },
+            },
+          } as never)
+        ),
+      };
+      const service = new AuthService(
+        {} as any,
+        {} as any,
+        {} as any,
+        providerManager as any
+      );
+      const controller = new AuthController(
+        service,
+        { hasProvider: vi.fn().mockReturnValue(false) } as any,
+        { getProviders: vi.fn() } as any
+      );
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthExists(
+          { cookies: {} } as any,
+          '%%%',
+          '',
+          undefined,
+          'WALLET',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toMatchObject({
+        status: 400,
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+      });
+      expect(res.cookie).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.json).not.toHaveBeenCalled();
     });
 
     it('does not issue auth cookies when the provider rejects the authorization code', async () => {
