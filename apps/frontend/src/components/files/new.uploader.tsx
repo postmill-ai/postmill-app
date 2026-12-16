@@ -263,6 +263,20 @@ export function useUppyUploader(props: {
   folderId?: string | null;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
+  /**
+   * When a batch completes with both saved and failed files, keep a persistent
+   * notice that names Files. Opt in where the surface cannot show the failed
+   * file again (e.g. the composer's upload overlay is hidden afterwards).
+   */
+  notifySavedFilesOnPartialFailure?: boolean;
+  /**
+   * Drop files that failed in a completed batch. Opt in for surfaces that do
+   * not offer a retry control (the composer hides its upload overlay), because
+   * Uppy retries every errored file on the next `upload()` call: the composer
+   * would silently re-upload a file the user can no longer see, and the retry's
+   * saved row would never reach `onUploadSuccess`.
+   */
+  removeFailedFilesOnComplete?: boolean;
 }) {
   const {
     onUploadSuccess,
@@ -274,6 +288,8 @@ export function useUppyUploader(props: {
     onEnd,
     preserveFilesOnError = false,
     validateBeforeAdd = false,
+    notifySavedFilesOnPartialFailure = false,
+    removeFailedFilesOnComplete = false,
   } = props;
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
@@ -311,6 +327,10 @@ export function useUppyUploader(props: {
   });
   const preserveFilesOnErrorRef = useRef(preserveFilesOnError);
   const validateBeforeAddRef = useRef(validateBeforeAdd);
+  const notifySavedFilesOnPartialFailureRef = useRef(
+    notifySavedFilesOnPartialFailure
+  );
+  const removeFailedFilesOnCompleteRef = useRef(removeFailedFilesOnComplete);
   const backendUrlRef = useRef(backendUrl);
   const disableImageCompressionRef = useRef(disableImageCompression);
   const transloaditRef = useRef(transloadit);
@@ -331,6 +351,9 @@ export function useUppyUploader(props: {
   };
   preserveFilesOnErrorRef.current = preserveFilesOnError;
   validateBeforeAddRef.current = validateBeforeAdd;
+  notifySavedFilesOnPartialFailureRef.current =
+    notifySavedFilesOnPartialFailure;
+  removeFailedFilesOnCompleteRef.current = removeFailedFilesOnComplete;
   backendUrlRef.current = backendUrl;
   disableImageCompressionRef.current = disableImageCompression;
   transloaditRef.current = transloadit;
@@ -993,6 +1016,43 @@ export function useUppyUploader(props: {
       );
     };
 
+    // Saved rows live in Files even when the composer cannot take them (it was
+    // left mid-upload, or the media handler threw). Keep a dismissible toast
+    // that points at Files so the result is not only discoverable by hand.
+    const reportBatchOutcome = (savedCount: number, failedCount: number) => {
+      if (!notifySavedFilesOnPartialFailureRef.current) return;
+      if (failedCount === 0) return;
+      const uploadFailed = tRef.current('upload_failed', 'Upload failed');
+      if (savedCount === 0) {
+        toastRef.current.show(uploadFailed, 'warning');
+        return;
+      }
+      toastRef.current.show(
+        `${tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: savedCount,
+        })} — ${tRef.current('saved_to_files', 'Saved to Files')} · ${uploadFailed}`,
+        'warning',
+        '/files',
+        tRef.current('open_in_files', 'Open in Files'),
+        true
+      );
+    };
+
+    const deliverSavedMedia = async (savedFiles: any[]) => {
+      const saved = savedFiles.filter(
+        (file) =>
+          file && typeof file === 'object' && Boolean((file as any).id)
+      );
+      if (saved.length === 0) return 0;
+      try {
+        await callbacksRef.current.onUploadSuccess(saved);
+      } catch {
+        // The rows are already in Files; the outcome notice below still
+        // points the user there instead of stranding the batch.
+      }
+      return saved.length;
+    };
+
     const { plugin, options } = getUppyUploadPlugin(
       transloaditRef.current.length > 0 ? 'transloadit' : 'local',
       fetchRef.current,
@@ -1044,8 +1104,12 @@ export function useUppyUploader(props: {
           uppy.info(message, 'error', 5000);
           toastRef.current.show(message, 'warning');
           // Remove only this file. Rejecting the upload run instead would let
-          // Uppy's whole-run error clear every other file queued with it.
+          // Uppy's whole-run error clear every other file queued with it. A
+          // removed selection still settles the host's loading state once no
+          // other file remains.
+          awaitingEnd = true;
           uppy.removeFile(file.id);
+          releaseLockIfIdle();
           return;
         }
       }
@@ -1126,6 +1190,12 @@ export function useUppyUploader(props: {
             releaseLockIfIdle();
           }
         }, 0);
+      } else {
+        // A validation rejection removes its file and produces no `complete`,
+        // so release the lock here once nothing is left. A per-file upload
+        // failure keeps its sibling in the queue and `complete` releases it.
+        awaitingEnd = true;
+        releaseLockIfIdle();
       }
       releaseLocalBatch();
     });
@@ -1205,9 +1275,12 @@ export function useUppyUploader(props: {
       // a store entry that no longer represents this upload.
       if (disposedRef.current) return;
 
+      // A later batch may already be queued; remove only this batch's files.
+      const successful = (result.successful ?? []).filter(Boolean);
+      const failed = (result.failed ?? []).filter(Boolean);
       // This run reached completion, so its files are not an aborted batch even
       // if a later error arrives while they wait for thumbnail cleanup.
-      for (const file of [...result.successful, ...(result.failed ?? [])]) {
+      for (const file of [...successful, ...failed]) {
         completedRunFileIds.add(file.id);
       }
       // Keep the lock raised for the whole settlement: removing successful
@@ -1223,8 +1296,8 @@ export function useUppyUploader(props: {
         // carries the new batch. Reconcile those successes from Uppy's state
         // so their saved media is delivered instead of being left unattached
         // for another retry.
-        const completedIds = new Set(result.successful.map((file) => file.id));
-        const failedIds = new Set((result.failed ?? []).map((file) => file.id));
+        const completedIds = new Set(successful.map((file) => file.id));
+        const failedIds = new Set(failed.map((file) => file.id));
         // Files in another active upload are not retries from an earlier batch.
         const activeUploadFileIds = new Set(
           Object.values(uppy.getState().currentUploads ?? {}).flatMap(
@@ -1243,20 +1316,27 @@ export function useUppyUploader(props: {
                   file.progress?.uploadComplete
               )
             : [];
-        const successfulFiles = [...result.successful, ...retriedSuccessful];
+        const successfulFiles = [...successful, ...retriedSuccessful];
         for (const file of successfulFiles) {
           deliveredFileIds.add(file.id);
         }
 
         removeSuccessfulFiles(successfulFiles.map((file) => file.id));
+        if (removeFailedFilesOnCompleteRef.current) {
+          // Uppy retries errored files on the next upload; this surface cannot
+          // show them, so never leave them behind to be retried invisibly.
+          for (const file of failed) {
+            if (uppy.getState().files[file.id]) uppy.removeFile(file.id);
+          }
+        }
         // A failed file is left in place for hosts that preserve it for retry,
         // but its batch has settled and it no longer holds the composer lock.
-        settleFiles((result.failed ?? []).map((file) => file.id));
+        settleFiles(failed.map((file) => file.id));
 
         // Rejecting every file in a selection leaves Uppy with an empty upload
         // run. It still emits `complete` with no files, which must not be
         // reported as a successful batch or read as a Transloadit assembly.
-        if (!result.successful.length && !(result.failed?.length ?? 0)) {
+        if (!successful.length && !failed.length) {
           if (isLocalUpload() && localLostWorkspaceRef.current) {
             if (!hasActiveUploads()) {
               routeLostLocalBatch();
@@ -1309,7 +1389,12 @@ export function useUppyUploader(props: {
             for (const savedFile of savedRows) {
               callbacksRef.current.onFileUploadSuccess?.(savedFile);
             }
-            callbacksRef.current.onUploadSuccess(savedRows);
+            const savedCount = await deliverSavedMedia(savedRows);
+            if (refused.length === 0 && unconfirmedNames.length === 0) {
+              reportBatchOutcome(savedCount, failed.length);
+            }
+          } else if (refused.length === 0 && unconfirmedNames.length === 0) {
+            reportBatchOutcome(0, failed.length);
           }
           if (lostWorkspace) {
             // The layout skipped its redirect for this batch (and every other
@@ -1330,7 +1415,9 @@ export function useUppyUploader(props: {
           // the batch; there is nothing left to hand to the host.
           return;
         }
-        const persisted = sortedSuccessful.map((p) => p.response.body);
+        const persisted = sortedSuccessful
+          .map((p) => p.response?.body)
+          .filter(Boolean);
         const localLost =
           localLostWorkspaceRef.current || isNoWorkspaceRedirectPending();
         fileOrderIndex = 0;
@@ -1342,12 +1429,21 @@ export function useUppyUploader(props: {
           }
           return;
         }
-        callbacksRef.current.onUploadSuccess(persisted);
+        const savedMedia = sortedSuccessful
+          .map((p) => p.response?.body)
+          .filter(Boolean);
+        const savedCount = await deliverSavedMedia(savedMedia);
         // These rows are with the host now. A later row in this batch losing
         // the workspace must not hand them over a second time.
-        for (const body of persisted) {
+        for (const body of savedMedia) {
           localReportedRef.current.add(reportedKey(body));
         }
+        // A successful file without a persisted row was not saved, so it
+        // counts as failed rather than being silently dropped.
+        reportBatchOutcome(
+          savedCount,
+          failed.length + (sortedSuccessful.length - savedCount)
+        );
         if (!hasActiveUploads()) {
           releaseLocalBatch();
         }

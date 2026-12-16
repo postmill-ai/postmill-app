@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import i18next from '../translation/i18next';
 
 type ToasterEvent = {
   text: string;
@@ -10,6 +11,12 @@ type ToasterEvent = {
   /** Optional action link rendered after the text (e.g. "Open settings"). */
   href?: string;
   hrefLabel?: string;
+  /**
+   * Leave the toast up until the user dismisses it. Use for a completed
+   * background job whose result the user must be able to act on later, where
+   * a 4-second toast would be gone before they look back.
+   */
+  sticky?: boolean;
 };
 
 class ToasterEmitter extends EventTarget {
@@ -36,30 +43,43 @@ export const Toaster = () => {
   );
   const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
   const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
+  const [toasterSticky, setToasterSticky] = useState(false);
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel } = params;
+      const { text, type, href, hrefLabel, sticky } = params;
       setToasterText(text);
       setToasterType(type || 'success');
       setToasterHref(href);
       setToasterHrefLabel(hrefLabel);
+      setToasterSticky(!!sticky);
       setShowToaster(true);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
-      }
-      timeoutRef.current = setTimeout(() => {
-        setShowToaster(false);
         timeoutRef.current = null;
-      }, 4200);
+      }
+      if (!sticky) {
+        timeoutRef.current = setTimeout(() => {
+          setShowToaster(false);
+          timeoutRef.current = null;
+        }, 4200);
+      }
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
       }
     };
+  }, []);
+  const dismiss = useCallback(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+    setShowToaster(false);
   }, []);
   // The toast lives in a body portal, which has no server-rendered markup.
   // Defer mounting until after hydration so SSR output and the first client
@@ -110,6 +130,30 @@ export const Toaster = () => {
         <a href={toasterHref} className="shrink-0 underline text-textColor">
           {toasterHrefLabel || toasterHref}
         </a>
+      )}
+      {toasterSticky && (
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label={i18next.t('dismiss', 'Dismiss')}
+          className="shrink-0 rounded p-1 -m-1 text-textColor/70 hover:text-textColor focus:outline-none focus-visible:ring-2 focus-visible:ring-textColor/40"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 6l12 12M18 6L6 18"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
       )}
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -174,13 +218,23 @@ export const Toaster = () => {
 };
 export const useToaster = () => {
   return {
-    show: useCallback((text: string, type?: 'success' | 'warning', href?: string, hrefLabel?: string) => {
-      toaster.show({
-        text,
-        type,
-        href,
-        hrefLabel,
-      });
-    }, []),
+    show: useCallback(
+      (
+        text: string,
+        type?: 'success' | 'warning',
+        href?: string,
+        hrefLabel?: string,
+        sticky = false
+      ) => {
+        toaster.show({
+          text,
+          type,
+          href,
+          hrefLabel,
+          sticky,
+        });
+      },
+      []
+    ),
   };
 };

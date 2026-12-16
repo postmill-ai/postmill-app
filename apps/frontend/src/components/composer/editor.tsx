@@ -909,6 +909,15 @@ export const Editor: FC<{
       // still queued or uploading.
     },
     allowedFileTypes: 'image/*,video/mp4',
+    // A failed file must not clear the siblings the upload endpoint already
+    // saved; keep the batch so completion can deliver them.
+    preserveFilesOnError: true,
+    // The composer cannot show the failed file once its upload overlay hides,
+    // so keep a persistent notice that names Files.
+    notifySavedFilesOnPartialFailure: true,
+    // The composer hides upload retry/cancel controls, so do not leave a
+    // failed file in the queue for Uppy to retry silently on the next add.
+    removeFailedFilesOnComplete: true,
     onStart: () => {},
     onEnd: () => setLoading(false),
   });
