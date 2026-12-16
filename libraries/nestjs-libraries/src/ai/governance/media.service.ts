@@ -52,6 +52,10 @@ import {
   type AiMediaCategory,
 } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
+import {
+  serializeTimelineDesignTarget,
+  type TimelineMediaContext,
+} from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // Read-only, credential-free view of which media providers are active per operation.
 // Surfaced to non-admin users (4F) so they can see what media capabilities the org
@@ -1281,6 +1285,8 @@ export class AiMediaService {
     status?: string;
     error?: string;
     reservationId?: string;
+    designId?: string;
+    designTarget?: TimelineMediaContext['designTarget'];
   }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number }> {
     const model = params.model || params.provider;
     const costUsd = await this._chargeCost(
@@ -1309,6 +1315,10 @@ export class AiMediaService {
         costUsd,
         creditType: OPERATION_CREDIT_TYPE[params.operation],
         error: params.error,
+        ...(params.designId ? { designId: params.designId } : {}),
+        ...(params.designTarget
+          ? { designTarget: serializeTimelineDesignTarget(params.designTarget) }
+          : {}),
       });
     }
 
@@ -1490,7 +1500,7 @@ export class AiMediaService {
       voice?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     const orientation = videoOrientationToGenerationOptions(options?.orientation);
     const candidates = await this._resolveForOperation(
@@ -1565,6 +1575,8 @@ export class AiMediaService {
                   } satisfies VideoOrientationInputJson),
                 }
               : {}),
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
 
           try {
@@ -1649,7 +1661,7 @@ export class AiMediaService {
       sourceUrl?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     return this._startAsyncJob('video', prompt, options);
   }
@@ -1662,21 +1674,21 @@ export class AiMediaService {
       sourceUrl?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<string> {
     return (await this.generateVideoResult(prompt, options)).artifact;
   }
 
   async generateAudio(
     prompt: string,
-    options?: { orgId?: string; userId?: string; voice?: string },
+    options?: { orgId?: string; userId?: string; voice?: string } & TimelineMediaContext,
   ): Promise<string> {
     return (await this._startAsyncJob('audio', prompt, options)).artifact;
   }
 
   async generateAvatar(
     prompt: string,
-    options?: { orgId?: string; userId?: string; sourceUrl?: string },
+    options?: { orgId?: string; userId?: string; sourceUrl?: string } & TimelineMediaContext,
   ): Promise<string> {
     return (await this._startAsyncJob('avatar', prompt, options)).artifact;
   }
@@ -2400,7 +2412,10 @@ export class AiMediaService {
 
   // ── Video edits (async) ──
 
-  async upscaleVideo(videoUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
+  async upscaleVideo(
+    videoUrl: string,
+    options?: { orgId?: string; scale?: number } & TimelineMediaContext,
+  ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'video-upscale');
 
     let lastError: Error | undefined;
@@ -2432,6 +2447,8 @@ export class AiMediaService {
             costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-upscale'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
@@ -2462,7 +2479,10 @@ export class AiMediaService {
     );
   }
 
-  async removeVideoBackground(videoUrl: string, options?: { orgId?: string; model?: string }): Promise<string> {
+  async removeVideoBackground(
+    videoUrl: string,
+    options?: { orgId?: string; model?: string } & TimelineMediaContext,
+  ): Promise<string> {
     // A caller-pinned model (the Designer's White/Green-screen choice) must be
     // on the curated 'video-background' allowlist — the client sends a raw
     // Replicate model id, so without this check the field would be an
@@ -2502,6 +2522,8 @@ export class AiMediaService {
             costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-bg'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
@@ -2546,7 +2568,7 @@ export class AiMediaService {
       aspect?: 'square' | 'wide' | 'tall';
       width?: number;
       height?: number;
-    },
+    } & TimelineMediaContext,
   ): Promise<string> {
     if (!this._moduleRef) {
       throw new CapabilityNotAvailable(
@@ -2574,6 +2596,8 @@ export class AiMediaService {
       aspect: options?.aspect,
       targetWidth: options?.width,
       targetHeight: options?.height,
+      designId: options?.designId,
+      designTarget: options?.designTarget,
     });
   }
 

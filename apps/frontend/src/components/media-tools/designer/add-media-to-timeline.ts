@@ -141,6 +141,12 @@ interface AddMediaToTimelineOptions {
   durationMs?: number;
   sticker?: boolean;
   at?: { x: number; y: number };
+  /**
+   * Checked after async metadata probing and before the clip is inserted.
+   * A render can finish after the user switched designs; returning false makes
+   * the landing a no-op so the artifact never leaks into another document.
+   */
+  isStillValid?: () => boolean;
 }
 
 export const timelineMediaTypeForPick = (
@@ -653,6 +659,7 @@ export function addMediaToTimeline(
     let landedClipId: string | undefined;
 
     const correctLateMetadata = (metadata: VideoMetadata) => {
+      if (options.isStillValid && !options.isStillValid()) return;
       if (!landedSnapshot || !landedTrackId || !landedClipId) return;
       const cur = store.getState();
       const curVo = cur.doc.outputs[out] as VideoOutput | undefined;
@@ -698,6 +705,10 @@ export function addMediaToTimeline(
           : probeVideoMetadata(url, correctLateMetadata);
 
     probe.then(({ durationMs: probedDurationMs, width: probedWidth, height: probedHeight, probeFailed }) => {
+      if (options.isStillValid && !options.isStillValid()) {
+        resolve(null);
+        return;
+      }
       const durationMs = knownDurationMs ?? probedDurationMs;
       const natW = hasKnownDimensions ? knownWidth : probedWidth;
       const natH = hasKnownDimensions ? knownHeight : probedHeight;

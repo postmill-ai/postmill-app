@@ -30,6 +30,10 @@ import {
   reelFarmSlideshowOptions,
   transformReelFarmSlideshow,
 } from '@postmill-ai/nestjs-libraries/media/reelfarm-slideshow-completion';
+import {
+  serializeTimelineDesignTarget,
+  type TimelineDesignTarget,
+} from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // AIMediaJob has no dedicated provider-job-id column; while a job is pending the
 // provider's external reference is stored in `artifactUrl` under this scheme and is
@@ -257,6 +261,8 @@ export class MediaJobLifecycleService {
     version?: string | null;
     inputJson?: string | null;
     idempotencyKey?: string;
+    designId?: string | null;
+    designTarget?: TimelineDesignTarget | null;
   }): Promise<AIMediaJob> {
     const data = {
       organizationId: params.organizationId,
@@ -270,6 +276,10 @@ export class MediaJobLifecycleService {
       model: params.model,
       version: params.version ?? 'v1',
       inputJson: params.inputJson,
+      ...(params.designId ? { designId: params.designId } : {}),
+      ...(params.designTarget
+        ? { designTarget: serializeTimelineDesignTarget(params.designTarget) }
+        : {}),
       idempotencyKey: params.idempotencyKey,
     };
 

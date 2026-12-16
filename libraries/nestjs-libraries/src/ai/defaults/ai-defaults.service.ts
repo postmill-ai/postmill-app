@@ -27,6 +27,7 @@ import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/provide
 import { ProviderKernel, DEFAULT_VERSION } from '@postmill-ai/provider-kernel';
 import { ProviderConfigDto } from '@postmill-ai/nestjs-libraries/types/provider-config.types';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import type { TimelineMediaContext } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 export { DefaultNotConfiguredError, DefaultOperationNotImplementedError };
 
@@ -405,19 +406,21 @@ export class AiDefaultsService {
   async textToVideoResult(
     orgId: string,
     prompt: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'text-to-video');
     return this._aiMediaService.generateVideoResult(prompt, {
       orgId,
       ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      ...(opts?.designId ? { designId: opts.designId } : {}),
+      ...(opts?.designTarget ? { designTarget: opts.designTarget } : {}),
     });
   }
 
   async textToVideo(
     orgId: string,
     prompt: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<string> {
     return (await this.textToVideoResult(orgId, prompt, opts)).artifact;
   }
@@ -427,9 +430,9 @@ export class AiDefaultsService {
     return this._aiMediaService.textToSpeech(text, { orgId, voice: opts?.voice });
   }
 
-  async textToMusic(orgId: string, prompt: string) {
+  async textToMusic(orgId: string, prompt: string, context?: TimelineMediaContext) {
     await this._requireMedia(orgId, 'text-to-music');
-    return this._aiMediaService.generateAudio(prompt, { orgId });
+    return this._aiMediaService.generateAudio(prompt, { orgId, ...context });
   }
 
   async imageUpscale(orgId: string, imageUrl: string) {
@@ -464,13 +467,15 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrl: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'image-to-video');
     return this._aiMediaService.generateVideoResult(prompt, {
       orgId,
       sourceUrl: imageUrl,
       ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      ...(opts?.designId ? { designId: opts.designId } : {}),
+      ...(opts?.designTarget ? { designTarget: opts.designTarget } : {}),
     });
   }
 
@@ -478,7 +483,7 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrl: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<string> {
     return (await this.imageToVideoResult(orgId, prompt, imageUrl, opts)).artifact;
   }
@@ -487,7 +492,7 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     videoUrl: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'video-to-video');
     return this._aiMediaService.generateVideoResult(prompt, {
@@ -495,6 +500,8 @@ export class AiDefaultsService {
       sourceUrl: videoUrl,
       category: 'video-to-video',
       ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+      ...(opts?.designId ? { designId: opts.designId } : {}),
+      ...(opts?.designTarget ? { designTarget: opts.designTarget } : {}),
     });
   }
 
@@ -502,7 +509,7 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     videoUrl: string,
-    opts?: { orientation?: 'vertical' | 'horizontal' },
+    opts?: { orientation?: 'vertical' | 'horizontal' } & TimelineMediaContext,
   ): Promise<string> {
     return (await this.videoToVideoResult(orgId, prompt, videoUrl, opts)).artifact;
   }
@@ -511,15 +518,29 @@ export class AiDefaultsService {
     orgId: string,
     prompt: string,
     imageUrls?: string[],
-    opts?: { fitMode?: 'contain' | 'cover'; aspect?: 'square' | 'wide' | 'tall'; width?: number; height?: number },
+    opts?: {
+      fitMode?: 'contain' | 'cover';
+      aspect?: 'square' | 'wide' | 'tall';
+      width?: number;
+      height?: number;
+    } & TimelineMediaContext,
   ) {
     await this._requireMedia(orgId, 'image-slide');
     return this._aiMediaService.generateSlide(orgId, prompt, imageUrls, opts);
   }
 
-  async videoAvatar(orgId: string, script: string, opts?: { imageUrl?: string; avatarId?: string }) {
+  async videoAvatar(
+    orgId: string,
+    script: string,
+    opts?: { imageUrl?: string; avatarId?: string } & TimelineMediaContext,
+  ) {
     await this._requireMedia(orgId, 'video-avatar');
-    return this._aiMediaService.generateAvatar(script, { orgId, sourceUrl: opts?.imageUrl });
+    return this._aiMediaService.generateAvatar(script, {
+      orgId,
+      sourceUrl: opts?.imageUrl,
+      ...(opts?.designId ? { designId: opts.designId } : {}),
+      ...(opts?.designTarget ? { designTarget: opts.designTarget } : {}),
+    });
   }
 
   async videoCaption(orgId: string, videoUrl: string) {
@@ -527,14 +548,27 @@ export class AiDefaultsService {
     return this._aiMediaService.captionVideo(orgId, videoUrl);
   }
 
-  async videoBackground(orgId: string, videoUrl: string, opts?: { model?: string }) {
+  async videoBackground(
+    orgId: string,
+    videoUrl: string,
+    opts?: { model?: string } & TimelineMediaContext,
+  ) {
     await this._requireMedia(orgId, 'video-background');
-    return this._aiMediaService.removeVideoBackground(videoUrl, { orgId, model: opts?.model });
+    return this._aiMediaService.removeVideoBackground(videoUrl, {
+      orgId,
+      model: opts?.model,
+      ...(opts?.designId ? { designId: opts.designId } : {}),
+      ...(opts?.designTarget ? { designTarget: opts.designTarget } : {}),
+    });
   }
 
-  async videoUpscale(orgId: string, videoUrl: string) {
+  async videoUpscale(
+    orgId: string,
+    videoUrl: string,
+    context?: TimelineMediaContext,
+  ) {
     await this._requireMedia(orgId, 'video-upscale');
-    return this._aiMediaService.upscaleVideo(videoUrl, { orgId });
+    return this._aiMediaService.upscaleVideo(videoUrl, { orgId, ...context });
   }
 
   // ── Shared helpers ─────────────────────────────────────────────────────────
