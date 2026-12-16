@@ -8,6 +8,7 @@ import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
+import { storedFileStorageIdentityKeys } from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
 // resolved path only when it stays inside the root (else null). The containment test is a
@@ -291,6 +292,7 @@ export class FileRepository {
       name: fileName,
       type: fileType,
       path: filePath,
+      storageIdentityKeys: storedFileStorageIdentityKeys(org, filePath, null),
       originalName: originalName || null,
       fileSize: resolvedFileSize,
       metadata: meta as Prisma.InputJsonValue,
@@ -336,6 +338,11 @@ export class FileRepository {
         organization: { connect: { id: org } },
         name: data.name,
         path: data.path,
+        storageIdentityKeys: storedFileStorageIdentityKeys(
+          org,
+          data.path,
+          null
+        ),
         // Callers pass either a bare category or a full MIME; only the bare
         // category is stored, so the library's type filter can find the row.
         type: data.type.includes('/') ? mediaCategoryFromMime(data.type) : data.type,
@@ -532,9 +539,11 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed. Cleanup of an
-   * untracked object must not delete bytes another row still points at, and
-   * trashed rows count: restoring one must still find its object.
+   * Any row referencing this storage path or thumbnail, live or trashed, across
+   * every organization. Used when deciding whether an object may be discarded:
+   * bytes another row points at must never be removed, and two organizations can
+   * share a custom storage provider publicUrl, so the lookup must be path-global.
+   * Trashed rows count because restoring one must still find its object.
    */
   findAnyByPath(org: string, filePath: string) {
     return this._file.model.file.findFirst({
@@ -572,6 +581,63 @@ export class FileRepository {
           })),
         ],
       },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Bounded, indexed reference lookup for refused save-media cleanup. Matches
+   * persisted storage-object identity keys (GIN-indexed; normalized at write
+   * time so query/fragment/dot-segment/percent-encoded/alias/flat-key variants
+   * share identities) plus raw path/thumbnail equality (B-tree indexed and
+   * covers rows written before the identity backfill). No organization or
+   * deletedAt filter: custom storage can be shared across organizations and a
+   * trashed row still owns its restore bytes.
+   *
+   * Fails closed while any legacy File row still has an empty identity-key set
+   * (for example before the boot backfill finishes, when seed-on-init is
+   * disabled, or a row written by an older replica during a rolling deploy):
+   * such a row may reference the requested object through an alias the raw
+   * path/thumbnail check cannot see, so deletion must wait until it is healed.
+   * The check is a single indexed query against the partial empty-keys index.
+   */
+  async findStorageReference(candidate: {
+    identityKeys: string[];
+    rawPaths: string[];
+  }) {
+    const unfilled =
+      typeof this._file.$queryRaw === 'function'
+        ? await this._file.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "File"
+            WHERE cardinality("storageIdentityKeys") = 0
+            LIMIT 1
+          `
+        : await this._file.model.file.findFirst({
+            where: { storageIdentityKeys: { isEmpty: true } },
+            select: { id: true },
+          });
+    const unfilledRow = Array.isArray(unfilled) ? unfilled[0] : unfilled;
+    if (unfilledRow) {
+      return unfilledRow;
+    }
+
+    const or: Prisma.FileWhereInput[] = [];
+    if (candidate.identityKeys.length) {
+      or.push({
+        storageIdentityKeys: { hasSome: candidate.identityKeys },
+      });
+    }
+    if (candidate.rawPaths.length) {
+      or.push(
+        { path: { in: candidate.rawPaths } },
+        { thumbnail: { in: candidate.rawPaths } }
+      );
+    }
+    if (!or.length) {
+      return Promise.resolve(null);
+    }
+    return this._file.model.file.findFirst({
+      where: { OR: or },
       select: { id: true },
     });
   }
@@ -754,7 +820,11 @@ export class FileRepository {
     return r.count;
   }
 
-  saveMediaInformation(org: string, data: SaveMediaInformationDto) {
+  async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
+    const existing = await this._file.model.file.findFirst({
+      where: { id: data.id, organizationId: org },
+      select: { path: true, thumbnail: true },
+    });
     return this._file.model.file.update({
       where: {
         id: data.id,
@@ -764,6 +834,17 @@ export class FileRepository {
         alt: data.alt,
         thumbnail: data.thumbnail,
         thumbnailTimestamp: data.thumbnailTimestamp,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                org,
+                existing.path,
+                data.thumbnail === undefined
+                  ? existing.thumbnail
+                  : data.thumbnail
+              ),
+            }
+          : {}),
       },
       select: {
         id: true,
@@ -1077,17 +1158,35 @@ export class FileRepository {
   }
 
   // Cross-provider moves relocate the bytes, so the row's `path` changes along
-  // with the folder.
-  moveFileWithPath(
+  // with the folder. Refresh the stored storage-object identities too so the
+  // old path is no longer protected and the new path is.
+  async moveFileWithPath(
     org: string,
     fileId: string,
     folderId: string | null,
     newPath: string,
     storageProviderId: string | null
   ) {
+    const existing = await this._file.model.file.findFirst({
+      where: { id: fileId, organizationId: org },
+      select: { thumbnail: true },
+    });
     return this._file.model.file.update({
       where: { id: fileId, organizationId: org },
-      data: { folderId, path: newPath, storageProviderId },
+      data: {
+        folderId,
+        path: newPath,
+        storageProviderId,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                org,
+                newPath,
+                existing.thumbnail
+              ),
+            }
+          : {}),
+      },
     });
   }
 

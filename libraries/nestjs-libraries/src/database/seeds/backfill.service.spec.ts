@@ -1747,6 +1747,7 @@ describe('BackfillService — TIFF media rows', () => {
       organizationId: 'org-1',
       folderId: null,
       fileSize: written[0].buffer.length,
+      storageIdentityKeys: expect.any(Array),
     });
     expect(removed).toEqual(['/uploads/scan.tif']);
     expect(objects.has('/uploads/scan.tif')).toBe(false);
