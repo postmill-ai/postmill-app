@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -62,6 +62,8 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
+  const [shareBusy, setShareBusy] = useState(false);
+  const sharePending = useRef(false);
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
   const publicUrl = useMemo(() => {
@@ -128,6 +130,11 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   }, [fetch, toast, t, campaign, onMutate]);
 
   const shareCampaign = useCallback(async () => {
+    // A ref guards against a second click landing before React re-renders the
+    // disabled/loading button; two inflight enables would otherwise race.
+    if (sharePending.current) return;
+    sharePending.current = true;
+    setShareBusy(true);
     try {
       const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
       if (!r.ok) {
@@ -143,6 +150,9 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
       // A rejected request (offline, DNS, connection reset) must not escape as
       // an unhandled rejection or leave the user without feedback.
       toast.show(t('share_failed', 'Failed to create share link'), 'warning');
+    } finally {
+      sharePending.current = false;
+      setShareBusy(false);
     }
   }, [fetch, toast, t, campaign, onMutate]);
 
@@ -181,7 +191,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
 
   const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
 
-  const createdByName = campaign.createdBy?.name || campaign.createdBy?.email || t('unknown', 'Unknown');
+  const createdByName = campaign.createdBy?.name || t('team_member_fallback', 'Team member');
   const createdByElement = campaign.createdBy?.id ? (
     <Link
       href={`/profile/${campaign.createdBy.id}`}
@@ -199,6 +209,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
         {(canUpdate || (shareEnabled && publicUrl)) && (
           <Button
             secondary
+            loading={shareBusy}
             onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
             className="h-[36px]! px-[12px]! text-[13px]"
           >
@@ -221,7 +232,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
           items={[
             ...(canUpdate ? [{ label: t('edit', 'Edit'), onClick: openEditModal }] : []),
             ...(canCreate ? [{ label: t('copy', 'Copy'), onClick: openCopyModal }] : []),
-            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
+            { label: t('inbox', 'Inbox'), href: `/replies?campaignId=${campaign.id}` },
             ...(canUpdate
               ? [{ label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign }]
               : []),

@@ -270,6 +270,53 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     return next ?? input;
   }
 
+  // Video orientation is operation-specific on Replicate: a model can declare
+  // `aspect_ratio` for text-to-video while its image-to-video entry omits it or
+  // explicitly says the field is ignored once a source image is supplied. The
+  // generic declared-field lookup above intentionally unions every media
+  // category (it only filters org tunables), so decide applicability against
+  // the category that actually runs.
+  private static _videoCategory(
+    sourceKind?: 'image' | 'video',
+  ): 'text-to-video' | 'image-to-video' | 'video-to-video' {
+    if (sourceKind === 'video') return 'video-to-video';
+    if (sourceKind === 'image') return 'image-to-video';
+    return 'text-to-video';
+  }
+
+  private static _videoAspectRatioField(
+    model: string,
+    sourceKind?: 'image' | 'video',
+  ): { help?: string } | undefined {
+    if (isVersionHash(model)) return undefined;
+    const mediaModels = providerMetadata.mediaModels as
+      | Record<string, { id: string; fields?: { name: string; help?: string }[] }[]>
+      | undefined;
+    const category = ReplicateMediaAdapter._videoCategory(sourceKind);
+    const entry = (mediaModels?.[category] ?? []).find((m) => m.id === model);
+    return entry?.fields?.find((field) => field.name === 'aspect_ratio');
+  }
+
+  private static _videoOrientationAcceptsAspectRatio(
+    model: string,
+    sourceKind?: 'image' | 'video',
+  ): boolean {
+    const field = ReplicateMediaAdapter._videoAspectRatioField(model, sourceKind);
+    if (!field) return false;
+    // Some entries declare the field but document that a source image wins:
+    // "Ignored if start_image is provided" / "Ignored if an image is used".
+    // Reporting those as applied is the silent ignore KAN-1207 rules out.
+    if (
+      sourceKind === 'image' &&
+      /ignored\b[^.]*\b(?:image|start_image|first_frame_image|source)\b/i.test(
+        field.help ?? '',
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   private static _declaredInputFields(model: string): Set<string> | null {
     if (isVersionHash(model)) return null;
     const mediaModels = providerMetadata.mediaModels as
@@ -584,6 +631,28 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
       }
     }
 
+    // Map a requested orientation onto `aspect_ratio` only for the category that
+    // actually runs and only when the model honours it (Replicate 422s unknown
+    // inputs and some source-driven models ignore the field). The request wins
+    // over a stored org default.
+    if (modelId && options?.aspectRatio) {
+      const source = sourceUrl
+        ? ReplicateMediaAdapter._videoSourceInputField(modelId)
+        : null;
+      if (
+        ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(
+          modelId,
+          source?.kind,
+        )
+      ) {
+        input.aspect_ratio = options.aspectRatio;
+        if (passthroughInput && 'aspect_ratio' in passthroughInput) {
+          passthroughInput = { ...passthroughInput };
+          delete passthroughInput.aspect_ratio;
+        }
+      }
+    }
+
     if (modelId) validateVideoInput(modelId, { ...input, ...passthroughInput });
     if (
       modelId === 'google/veo-3.1' &&
@@ -599,6 +668,26 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     const data = await this._createPrediction(opts, input);
     if (!data.id) throw new Error('Replicate returned no prediction id');
     return { jobId: data.id };
+  }
+
+  // Only the operation that actually runs can honour the orientation. A model
+  // may declare aspect_ratio for text-to-video while its image-to-video entry
+  // omits it or documents that a supplied source image wins; those requests
+  // must report false instead of silently ignoring the requested frame.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const modelId = options?.version || options?.model;
+    if (!modelId) return false;
+    const hasSource =
+      Boolean(options?.sourceUrl) ||
+      typeof options?.input?.video_url === 'string';
+    if (!hasSource) {
+      return ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(modelId);
+    }
+    const source = ReplicateMediaAdapter._videoSourceInputField(modelId);
+    return ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(
+      modelId,
+      source?.kind ?? 'image',
+    );
   }
 
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {

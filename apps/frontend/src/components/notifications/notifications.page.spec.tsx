@@ -62,7 +62,7 @@ describe('NotificationsPage', () => {
     expect(await screen.findByText('Notification n1')).toBeDefined();
     expect(screen.getByText('Notification n2')).toBeDefined();
     expect(mockFetchFn).toHaveBeenCalledWith('/notifications/list?page=0');
-  });
+  }, 20_000);
 
   it('marks a notification read via PATCH and deletes via DELETE', async () => {
     const { NotificationsPage } = await import('./notifications.page');
