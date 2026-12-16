@@ -341,6 +341,7 @@ describe('OrganizationRepository', () => {
           email: 'new@example.com',
           inviteId: 'invite-1',
           activated: true,
+          providerId: null,
         }),
         include: { profile: true },
       });
@@ -383,6 +384,52 @@ describe('OrganizationRepository', () => {
       ).rejects.toThrow('database failure');
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createOrgAndUser provider identity', () => {
+    const providerSubjectOf = () =>
+      orgModel.create.mock.calls[0][0].data.users.create.user.create.providerId;
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner', key: 'owner' });
+      orgModel.create.mockResolvedValue({
+        id: 'org-1',
+        users: [{ user: { id: 'u-1', email: 'new@example.com' } }],
+      });
+    });
+
+    it('stores a provider subject as-is', async () => {
+      await repository.createOrgAndUser(
+        {
+          company: 'Acme',
+          email: 'new@example.com',
+          password: '',
+          provider: 'APPLE' as const,
+          providerId: 'apple-1',
+        },
+        false,
+        'ip',
+        'ua'
+      );
+
+      expect(providerSubjectOf()).toBe('apple-1');
+    });
+
+    it('stores a missing provider subject as NULL so unrelated accounts do not collide', async () => {
+      await repository.createOrgAndUser(
+        {
+          company: 'Acme',
+          email: 'new@example.com',
+          password: 'secret123',
+          provider: 'LOCAL' as const,
+        },
+        false,
+        'ip',
+        'ua'
+      );
+
+      expect(providerSubjectOf()).toBeNull();
     });
   });
 
