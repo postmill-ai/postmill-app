@@ -15,6 +15,21 @@ const makeRedis = () => {
   };
 };
 
+const FULL_PERMISSIONS = [
+  'posts:create', 'posts:read', 'posts:update', 'posts:delete', 'posts:manage',
+  'media:create', 'media:read', 'media:update', 'media:delete', 'media:manage',
+  'channels:read', 'channels:update', 'channels:manage',
+  'analytics:read', 'comments:read', 'comments:create', 'brands:read', 'brands:update',
+];
+
+function withTestPermissions(raw: unknown) {
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (parsed && (parsed.mode === 'comms' || parsed.mode === 'user')) {
+    return { permissions: FULL_PERMISSIONS, ...parsed };
+  }
+  return raw;
+}
+
 const ctx = (over: Record<string, unknown> = {}) => {
   const rc = new RequestContext<any>();
   const values: Record<string, unknown> = {
@@ -26,7 +41,10 @@ const ctx = (over: Record<string, unknown> = {}) => {
     linkId: 'link-1',
     ...over,
   };
-  for (const [k, v] of Object.entries(values)) if (v !== undefined) rc.set(k, v as any);
+  for (const [k, v] of Object.entries(values)) {
+    if (v === undefined) continue;
+    rc.set(k, k === 'access' ? JSON.stringify(withTestPermissions(v)) : (v as any));
+  }
   return { requestContext: rc };
 };
 
@@ -50,6 +68,21 @@ describe('CommsConfirmationGate', () => {
     expect(gate.wrap('integrationList', tool)).toBe(tool);
   });
 
+  it('denies a comms call the linked user may not perform, before parking', async () => {
+    const tool = { id: 'deletePost', mcp: { annotations: { readOnlyHint: false } }, execute: vi.fn() };
+    const wrapped = gate.wrap('deletePost', tool);
+    await expect(
+      wrapped.execute(
+        { group: 'g1' },
+        ctx({
+          access: JSON.stringify({ mode: 'comms', permissions: ['posts:read'] }),
+        }),
+      ),
+    ).rejects.toThrow('Access denied: posts:delete permission required');
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['user', { mode: 'user' }, 'true'],
     ['mcp', { mode: 'mcp', scopes: ['mcp:posts:write'] }, 'false'],
@@ -66,7 +99,7 @@ describe('CommsConfirmationGate', () => {
 
   it('refuses a comms call without a thread and does not execute', async () => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     const result = await wrapped.execute({}, ctx({ thread: undefined }));
     expect(result).toEqual({ error: 'Confirmation gate: no thread in context' });
     expect(tool.execute).not.toHaveBeenCalled();
@@ -74,7 +107,7 @@ describe('CommsConfirmationGate', () => {
 
   it('parks an outward comms call: needsConfirmation shape, Redis record, tool not executed', async () => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     const input = {
       socialPost: [
         { integrationId: 'int-1', date: '2026-09-15T10:00:00Z', type: 'schedule', postsAndComments: [{ content: '<p>hi</p>', attachments: [] }] },
@@ -104,7 +137,7 @@ describe('CommsConfirmationGate', () => {
   });
 
   it('keeps the same id for a retried identical call and replaces it for different args', async () => {
-    const wrapped = gate.wrap('x', outwardTool());
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
     const a = await wrapped.execute({ socialPost: [{ integrationId: 'a' }] }, ctx());
     const again = await wrapped.execute({ socialPost: [{ integrationId: 'a' }] }, ctx());
     expect(again.confirmationId).toBe(a.confirmationId);
@@ -115,7 +148,7 @@ describe('CommsConfirmationGate', () => {
 
   it('runs the tool when the confirmed id matches the action carried in the call context', async () => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     const input = { socialPost: [{ integrationId: 'a' }] };
     const parked = await wrapped.execute(input, ctx());
     const pending = await gate.getPending('comms:link-1:D1');
@@ -132,7 +165,7 @@ describe('CommsConfirmationGate', () => {
 
   it('a confirmed access id alone (no action in context) never executes', async () => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     const input = { socialPost: [{ integrationId: 'a' }] };
     const parked = await wrapped.execute(input, ctx());
     const result = await wrapped.execute(
@@ -148,7 +181,7 @@ describe('CommsConfirmationGate', () => {
     ['no id', {}],
   ])('re-parks instead of executing on %s', async (_l, extra) => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     await wrapped.execute({ socialPost: [{ integrationId: 'a' }] }, ctx());
     const result = await wrapped.execute(
       { socialPost: [{ integrationId: 'a' }] },
@@ -161,8 +194,8 @@ describe('CommsConfirmationGate', () => {
   it('does not let a confirmation for one tool run another', async () => {
     const schedule = outwardTool();
     const del = { id: 'deletePost', mcp: { annotations: { readOnlyHint: false } }, execute: vi.fn() };
-    const wrappedSchedule = gate.wrap('x', schedule);
-    const wrappedDelete = gate.wrap('y', del);
+    const wrappedSchedule = gate.wrap('integrationSchedulePostTool', schedule);
+    const wrappedDelete = gate.wrap('deletePost', del);
     const parked = await wrappedSchedule.execute({ socialPost: [] }, ctx());
     const pending = await gate.getPending('comms:link-1:D1');
     const result = await wrappedDelete.execute(
@@ -184,7 +217,7 @@ describe('CommsConfirmationGate', () => {
 
   it('executeConfirmed re-invokes the registered wrapped execute with the parked args', async () => {
     const tool = outwardTool();
-    const wrapped = gate.wrap('x', tool);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
     const parked = await wrapped.execute({ socialPost: [{ integrationId: 'a' }] }, ctx());
     const pending = await gate.getPending('comms:link-1:D1');
     const rc = ctx({ access: JSON.stringify({ mode: 'comms', confirmed: parked.confirmationId }) }).requestContext;

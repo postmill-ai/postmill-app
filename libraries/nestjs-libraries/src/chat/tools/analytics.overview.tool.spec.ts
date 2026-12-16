@@ -97,6 +97,18 @@ describe('AnalyticsOverviewTool', () => {
     );
   });
 
+  it('denies a user with only posts:create', async () => {
+    await expect(
+      executeTool(tool, {
+        inputData: { from: '2024-01-01', to: '2024-01-31' },
+        organization: makeOrganization(),
+        user: makeUser(),
+        access: { mode: 'user', permissions: ['posts:create'] },
+      }),
+    ).rejects.toThrow('Access denied: analytics:read permission required');
+    expect(analyticsService.getOverview).not.toHaveBeenCalled();
+  });
+
   it('denies read without read access', async () => {
     await expect(
       executeTool(tool, {

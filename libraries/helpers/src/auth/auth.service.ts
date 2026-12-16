@@ -1,4 +1,4 @@
-import { sign, verify } from 'jsonwebtoken';
+import { sign, verify, SignOptions } from 'jsonwebtoken';
 import { hashSync, compareSync } from 'bcrypt';
 import crypto from 'crypto';
 
@@ -52,6 +52,14 @@ function decryptGcm(stored: string): string {
   return out.toString('utf8');
 }
 
+export const AUTH_TOKEN_PURPOSE = {
+  PASSWORD_RESET: 'password_reset',
+  ACTIVATION: 'activation',
+} as const;
+
+export type AuthTokenPurpose =
+  (typeof AUTH_TOKEN_PURPOSE)[keyof typeof AUTH_TOKEN_PURPOSE];
+
 export class AuthService {
   static hashPassword(password: string) {
     return hashSync(password, 12);
@@ -59,8 +67,11 @@ export class AuthService {
   static comparePassword(password: string, hash: string) {
     return compareSync(password, hash);
   }
-  static signJWT(value: object) {
-    return sign(value, process.env.JWT_SECRET!, { expiresIn: '30d' });
+  static signJWT(
+    value: object,
+    expiresIn: SignOptions['expiresIn'] = '30d'
+  ) {
+    return sign(value, process.env.JWT_SECRET!, { expiresIn });
   }
   static verifyJWT(token: string) {
     return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
@@ -85,6 +96,67 @@ export class AuthService {
     }
 
     return payload;
+  }
+
+  static signPurposeJWT(
+    purpose: AuthTokenPurpose,
+    value: object,
+    expiresIn: SignOptions['expiresIn']
+  ) {
+    return AuthService.signJWT({ ...value, purpose }, expiresIn);
+  }
+
+  /**
+   * True when a verified payload may act as a session.
+   *
+   * Purpose-scoped tokens (reset/activation) must be rejected everywhere a
+   * session is accepted. Two shapes minted before the purpose claim existed are
+   * also not sessions and must be rejected here:
+   *   - reset links: `{ id, expires }` (signed by forgot() with the old 30-day
+   *     signJWT; `expires` was a display-only field, so this is the only marker)
+   *   - activation links: `{ id, email, activated: false }` (signed from the
+   *     pending row). Real sessions are always signed from an activated row, so
+   *     `activated: false` never appears in one.
+   */
+  static isSessionPayload(payload: unknown): boolean {
+    if (!payload || typeof payload !== 'object') {
+      return false;
+    }
+    const claims = payload as {
+      purpose?: unknown;
+      expires?: unknown;
+      activated?: unknown;
+    };
+    return (
+      !claims.purpose &&
+      claims.expires === undefined &&
+      claims.activated !== false
+    );
+  }
+
+  /**
+   * Read-only recovery for credentials that older releases persisted as a
+   * signed JWT instead of a `v2:`-encrypted value (the pre-v1.7 Skool
+   * extension cookie refresh). This is NOT an authentication path: it accepts
+   * expired tokens because the row only has to prove it was minted by this
+   * deployment. Callers must only use the payload to migrate the stored value.
+   * Returns the payload without registered claims, or null when the signature
+   * or shape is invalid.
+   */
+  static recoverLegacySignedJWT(token: string): Record<string, unknown> | null {
+    try {
+      const payload = verify(token, process.env.JWT_SECRET!, {
+        algorithms: ['HS256'],
+        ignoreExpiration: true,
+      });
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return null;
+      }
+      const { iat: _iat, exp: _exp, ...rest } = payload as Record<string, unknown>;
+      return rest;
+    } catch {
+      return null;
+    }
   }
 
   static fixedEncryption(value: string) {

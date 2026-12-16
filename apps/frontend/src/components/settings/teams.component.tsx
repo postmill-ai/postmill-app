@@ -21,6 +21,7 @@ import { DataTable, StatusPill, AvatarCell } from '@postmill-ai/frontend/compone
 import { useRoles, RoleItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/roles/manage-roles.modal';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import {
   getTeamMemberStatus,
   type TeamMemberStatus,
@@ -83,7 +84,7 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   );
 };
 
-const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
+export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
@@ -100,18 +101,20 @@ const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
     });
-    // The shared fetch returns the response instead of throwing on 4xx/5xx. A
-    // refused invite (402 team-seat cap, 400 validation, 403 RBAC) must keep the
-    // form open and show the server's refusal. A 402 dialog may already have read
-    // the envelope, so the body read is best-effort — the fallback still refuses
-    // to claim success.
-    const body = await res.json().catch(() => ({} as any));
+    // The shared fetch resolves handled refusals (billing 402, ordinary 403,
+    // 429) with a non-OK Response, so parsing the body unconditionally would
+    // read the error envelope as `{ url }` and claim the invite was sent.
+    // A 429 already gets the shared localized rate-limit notice.
     if (!res.ok) {
-      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toast.show(msg || t('invite_member_failed', 'Failed to send the invitation'), 'warning');
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('failed_to_invite_member', 'Failed to send invitation')),
+          'warning'
+        );
+      }
       return;
     }
-    const { url } = body;
+    const { url } = await res.json();
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else if (typeof url === 'string' && url) {
@@ -218,8 +221,8 @@ export const TeamsComponent = () => {
     shouldRetryOnError: (err: { status?: number }) => err?.status !== 402,
   });
 
-  const members = useMemo(() => {
-    if (!data) return [];
+  const { members, totalMembers, currentPage } = useMemo(() => {
+    if (!data) return { members: [], totalMembers: 0, currentPage: 0 };
     let list = data.map((m, idx) => ({ ...m, _sortIdx: idx }));
 
     if (search) {
@@ -235,11 +238,15 @@ export const TeamsComponent = () => {
       list.sort((a, b) => (a.user.profile?.name || a.user.email).localeCompare(b.user.profile?.name || b.user.email));
     }
 
-    const start = page * PAGE_SIZE;
-    return list.slice(start, start + PAGE_SIZE);
+    const totalMembers = list.length;
+    const currentPage = Math.min(page, Math.max(0, Math.ceil(totalMembers / PAGE_SIZE) - 1));
+    const start = currentPage * PAGE_SIZE;
+    return {
+      members: list.slice(start, start + PAGE_SIZE),
+      totalMembers,
+      currentPage,
+    };
   }, [data, search, roleFilter, sortBy, page]);
-
-  const totalPages = data ? Math.ceil((data.length || 0) / PAGE_SIZE) : 0;
 
   const openInvite = useCallback(() => {
     modals.openModal({
@@ -437,8 +444,8 @@ export const TeamsComponent = () => {
               keyExtractor={(m: any) => m.user.id}
               selectedIds={Array.from(selected)}
               onSelectionChange={(ids) => setSelected(new Set(ids))}
-              page={page + 1}
-              total={data.length}
+              page={currentPage + 1}
+              total={totalMembers}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />

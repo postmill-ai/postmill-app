@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SWRConfig } from 'swr';
+import { SWRConfig, useSWRConfig } from 'swr';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
   copy: vi.fn(),
   deleteDialog: vi.fn(),
   hasPermission: vi.fn(),
-  t: vi.fn((_key: string, fallback?: string) => fallback ?? _key),
+  t: vi.fn(
+    (_key: string, fallback?: string, params?: Record<string, string | number>) =>
+      (fallback ?? _key).replace(/\{\{(\w+)\}\}/g, (match, key) =>
+        params?.[key] !== undefined ? String(params[key]) : match
+      )
+  ),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -110,6 +115,21 @@ const appRetryWrapper = ({ children }: { children: ReactNode }) => (
 );
 
 const renderTeamList = () => render(<TeamsComponent />, { wrapper });
+
+const makeMembers = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    roleId: null,
+    user: {
+      id: `user-${index}`,
+      email: `member-${index}@example.com`,
+      profile: { name: `Member ${index}` },
+    },
+  }));
+
+const Revalidate = () => {
+  const { mutate } = useSWRConfig();
+  return <button onClick={() => mutate('/api/teams')}>revalidate</button>;
+};
 
 const openInviteForm = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Invite Member' }));
@@ -211,6 +231,41 @@ describe('TeamsComponent', () => {
         )
       ).toHaveLength(2)
     );
+  });
+
+  it('uses the filtered member count for pagination', async () => {
+    mocks.fetchFn.mockResolvedValue(response(200, { users: makeMembers(30) }));
+    renderTeamList();
+
+    await screen.findByText('member-0@example.com');
+    fireEvent.change(screen.getByPlaceholderText('Search by name or email...'), {
+      target: { value: 'member-0@example.com' },
+    });
+
+    expect(screen.getByText('member-0@example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+  });
+
+  it('clamps a later page when the member count shrinks', async () => {
+    let count = 30;
+    mocks.fetchFn.mockImplementation(() =>
+      Promise.resolve(response(200, { users: makeMembers(count) }))
+    );
+    render(
+      <>
+        <TeamsComponent />
+        <Revalidate />
+      </>,
+      { wrapper }
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('26–30 of 30')).toBeTruthy();
+
+    count = 1;
+    fireEvent.click(screen.getByRole('button', { name: 'revalidate' }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Next' })).toBeNull());
+    expect(screen.getByText('member-0@example.com')).toBeTruthy();
   });
 });
 
@@ -324,7 +379,7 @@ describe('InviteMemberForm — a refused invite is not reported as sent', () => 
 
     await waitFor(() =>
       expect(mocks.toasterShow).toHaveBeenCalledWith(
-        'Failed to send the invitation',
+        'Failed to send invitation',
         'warning'
       )
     );
