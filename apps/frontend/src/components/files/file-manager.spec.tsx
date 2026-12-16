@@ -427,6 +427,50 @@ describe('FileManager URL sync', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  it('opens the folder named by a ?folderId link and rewrites it to the path', async () => {
+    // Media-tool "Open in Files" links only know the folder id, so they link
+    // to `/files?folderId=<id>`. The route must open that folder (KAN-1824)
+    // and canonicalize the address bar to the path form it owns.
+    navigation.search = '?folderId=d1a';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith('/files/Brand%20assets/Logos', { scroll: false })
+    );
+    const trail = await screen.findByLabelText('Folder path');
+    expect(trail.textContent).toContain('Logos');
+  });
+
+  it('rewrites a ?folderId link to an unambiguous id-segment path for duplicate siblings', async () => {
+    respondWith({ folders: SAME_NAMED_SIBLINGS });
+    navigation.search = '?folderId=dup-b';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=dup-b'));
+    await waitFor(() =>
+      expect(mockReplace).toHaveBeenCalledWith('/files/Campaigns/dup-b', { scroll: false })
+    );
+    const trail = await screen.findByLabelText('Folder path');
+    expect(trail.textContent).toContain('Launch');
+  });
+
+  it('shows the root for a ?folderId that no longer exists', async () => {
+    navigation.search = '?folderId=deleted-folder';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/files', { scroll: false }));
+    expect(lastFilesQuery()).toContain('folderId=null');
+  });
+
+  it('ignores ?folderId in picker hosts that do not own the location', async () => {
+    navigation.search = '?folderId=d1a';
+    renderManager({ standalone: false, sidebarMode: 'drawer' });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
   it('pushes the folder path without a server navigation', async () => {
     renderManager({ urlSync: true });
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
