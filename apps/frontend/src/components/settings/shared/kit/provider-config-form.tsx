@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
   ProviderVersionSelect,
@@ -235,7 +235,7 @@ export function ProviderConfigForm<Meta = any>({
           {updatedAt && (
             <span className="text-newTableText">
               {t('config_last_updated', 'Last updated {{date}}', {
-                date: dayjs(updatedAt).format('MMM D, YYYY h:mm A'),
+                date: formatDateForLanguage(updatedAt, 'MMM D, YYYY h:mm A'),
               })}
             </span>
           )}

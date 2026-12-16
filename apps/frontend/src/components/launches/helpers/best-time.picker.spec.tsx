@@ -26,6 +26,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/hooks/useBestTime', () => ({
   useBestTime: (...args: any[]) => mockUseBestTime(...args),
 }));
 
+import { Component as ModalComponent } from '../../layout/new-modal';
 import { BestTimePicker } from './best-time.picker';
 
 const response = {
@@ -88,6 +89,39 @@ describe('BestTimePicker', () => {
     expect(screen.getByText('Not enough data yet')).toBeTruthy();
     expect(screen.getByText('Based on 1 post')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Monday/ })).toBeNull();
+  });
+
+  it('closes only the best-time popover on the first Escape and the modal on the second', () => {
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: (
+            <BestTimePicker integrationIds={['int-1']} onSelect={vi.fn()} />
+          ),
+        }}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Best time' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Best Time to Post' }), {
+      key: 'Escape',
+      code: 'Escape',
+    });
+
+    expect(screen.queryByRole('dialog', { name: 'Best Time to Post' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(closeModal).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(closeModal).toHaveBeenCalledWith('composer');
   });
 
   it('disables the action without selected channels', () => {

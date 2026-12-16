@@ -117,15 +117,18 @@ When viewing a post detail modal (from the schedule), the comments section is **
 - **Unread count** is available per post.
 
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
-Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
+Standalone, Facebook Page, Threads, YouTube, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
 
 Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
 public API has no endpoint for creating comments or reacting to them.
 
+Telegram channels that use a linked discussion group receive comments only when the Postmill bot is
+an admin of that discussion group — comments are posted there, not in the channel itself.
+
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
-Matrix, Odysee, Medium, Discourse.
+Matrix, Odysee, Medium, Discourse, TikTok.
 
 ## First-Comment Auto-Post
 

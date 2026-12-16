@@ -343,6 +343,46 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
   });
 
+  it('delivers a failed file retried by the next batch instead of saving it silently', async () => {
+    const { uppy, onUploadSuccess, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      folderId: 'folder-1',
+    });
+
+    const retriedId = uppy.addFile(makeFile('retried.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
+    expect(uppy.getFile(retriedId).error).toBe('Temporary failure');
+
+    // Adding the next batch makes Uppy retry the retained failure first, then
+    // upload its own file. Uppy discards the retry result once the new batch
+    // exists, so the retried media would otherwise be saved without delivery.
+    uppy.addFile(makeFile('next.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png', 1)).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png', 1).succeed(savedFile('saved-retry', 'retried.png'));
+    });
+    await waitFor(() => expect(requestNamed('next.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('next.png').succeed(savedFile('saved-next', 'next.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
+    const delivered = onUploadSuccess.mock.calls.at(-1)?.[0];
+    expect(delivered).toHaveLength(2);
+    expect(delivered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'saved-retry' }),
+        expect.objectContaining({ id: 'saved-next' }),
+      ])
+    );
+    expect(uppy.getFiles()).toHaveLength(0);
+  });
+
   it('keeps successful files available to thumbnail generation until the batch completes', async () => {
     const { uppy, onFileUploadSuccess } = setup({
       validateBeforeAdd: true,
@@ -403,6 +443,25 @@ describe('useUppyUploader', () => {
       }
     });
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
+  });
+
+  it('aborts an in-flight upload on unmount so a late failure cannot surface', async () => {
+    const { uppy, onFileUploadError, unmount } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    uppy.addFile(makeFile('late.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+    expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Storage is full' });
+    });
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onFileUploadError).not.toHaveBeenCalled();
   });
 
   it('retains the existing clear-on-error behavior by default', async () => {

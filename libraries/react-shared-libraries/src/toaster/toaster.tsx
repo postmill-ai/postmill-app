@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -10,6 +11,12 @@ type ToasterEvent = {
   /** Optional action link rendered after the text (e.g. "Open settings"). */
   href?: string;
   hrefLabel?: string;
+  /**
+   * Leave the toast up until the user dismisses it. Use for a result whose
+   * only record would otherwise be a passive list row (for example media saved
+   * after its composer closed), where a 4-second toast is easy to miss.
+   */
+  sticky?: boolean;
 };
 
 class ToasterEmitter extends EventTarget {
@@ -19,50 +26,89 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
+const subscribeToClient = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 export const Toaster = () => {
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [showToaster, setShowToaster] = useState(false);
-  const [toasterText, setToasterText] = useState('');
-  const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
-    ''
+  // `useSuspense: false` keeps the live region mounted before translations
+  // finish loading, so a toast (or its dismiss label) never blanks the app.
+  const t = useT(undefined, { useSuspense: false });
+  const mounted = useSyncExternalStore(
+    subscribeToClient,
+    getClientSnapshot,
+    getServerSnapshot
   );
-  const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
-  const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
+  const [notice, setNotice] = useState<ToasterEvent | null>(null);
+  // Sticky notices are queued separately from whatever is on screen so a later
+  // transient toast can temporarily take the slot without destroying them, and
+  // a second late batch queues behind the first instead of replacing it.
+  const stickyNotices = useRef<ToasterEvent[]>([]);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHideTimer = useCallback(() => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  }, []);
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel } = params;
-      setToasterText(text);
-      setToasterType(type || 'success');
-      setToasterHref(href);
-      setToasterHrefLabel(hrefLabel);
-      setShowToaster(true);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
+      const next: ToasterEvent = {
+        text: params.text,
+        type: params.type || 'success',
+        href: params.href,
+        hrefLabel: params.hrefLabel,
+        sticky: !!params.sticky,
+      };
+      if (next.sticky) {
+        stickyNotices.current.push(next);
+        // A transient toast already on screen keeps its full slot (for example
+        // a partial-save warning shown just before the late-save notice); the
+        // sticky notice appears when that transient toast hides. With no active
+        // transient, show the oldest pending sticky notice immediately.
+        if (!hideTimer.current) {
+          setNotice(stickyNotices.current[0]);
+        }
+        return;
       }
-      timeoutRef.current = setTimeout(() => {
-        setShowToaster(false);
-        timeoutRef.current = null;
+      clearHideTimer();
+      setNotice(next);
+      // A transient toast may take the slot, but the sticky notice is still
+      // pending: bring it back as soon as the transient toast auto-hides.
+      hideTimer.current = setTimeout(() => {
+        hideTimer.current = null;
+        setNotice(stickyNotices.current[0] ?? null);
       }, 4200);
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
+      clearHideTimer();
     };
-  }, []);
-  if (!showToaster) {
+  }, [clearHideTimer]);
+  const dismiss = useCallback(() => {
+    clearHideTimer();
+    stickyNotices.current.shift();
+    setNotice(stickyNotices.current[0] ?? null);
+  }, [clearHideTimer]);
+  // The toast lives in a body portal, which has no server-rendered markup.
+  // Defer mounting until after hydration so SSR output and the first client
+  // render match; the live region then exists before any toast can be shown.
+  if (!mounted) {
     return <></>;
   }
-  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
-  // fixed toast loses the stacking battle against the settings nav and the
-  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
-  const toast = (
+  const toasterText = notice?.text ?? '';
+  const toasterType = notice?.type || 'success';
+  const toasterHref = notice?.href;
+  const toasterHrefLabel = notice?.hrefLabel;
+  const toasterSticky = !!notice?.sticky;
+  const toast = notice ? (
     <div
       className={clsx(
-        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] h-[56px] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
+        toasterSticky
+          ? 'h-auto min-h-[56px] max-w-[calc(100vw-32px)] sm:max-w-[640px]'
+          : 'h-[56px]',
         toasterType === 'success' ? 'shadow-greenToast before:bg-[#6CE9A6]' : toasterType === 'warning' ? 'shadow-yellowToast before:bg-[#EF4444]' : 'shadow-greenToast before:bg-[#3B82F6]'
       )}
     >
@@ -95,13 +141,37 @@ export const Toaster = () => {
           </svg>
         )}
       </div>
-      <div className="flex-1 text-textColor">{toasterText}</div>
+      <div className="flex-1 text-textColor break-words">{toasterText}</div>
       {toasterHref && (
         // Plain <a>: the shared library has no next/link dependency, and a
         // toast action navigating away loses nothing by a full load.
         <a href={toasterHref} className="shrink-0 underline text-textColor">
           {toasterHrefLabel || toasterHref}
         </a>
+      )}
+      {toasterSticky && (
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label={t('dismiss', 'Dismiss')}
+          className="shrink-0 rounded p-[2px] text-textColor/70 hover:text-textColor focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M6 6l12 12M18 6L6 18"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
       )}
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -145,20 +215,44 @@ export const Toaster = () => {
         </defs>
       </svg>
     </div>
+  ) : null;
+
+  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
+  // fixed toast loses the stacking battle against the settings nav and the
+  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
+  //
+  // The live region wrapper is always mounted (empty when no toast is visible)
+  // because screen readers only announce content inserted into a live region
+  // that already exists in the accessibility tree. Mounting the region together
+  // with its text leaves most assistive tech silent.
+  const liveRegion = (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {toast}
+    </div>
   );
   return typeof document !== 'undefined'
-    ? createPortal(toast, document.body)
-    : toast;
+    ? createPortal(liveRegion, document.body)
+    : liveRegion;
 };
 export const useToaster = () => {
   return {
-    show: useCallback((text: string, type?: 'success' | 'warning', href?: string, hrefLabel?: string) => {
-      toaster.show({
-        text,
-        type,
-        href,
-        hrefLabel,
-      });
-    }, []),
+    show: useCallback(
+      (
+        text: string,
+        type?: 'success' | 'warning',
+        href?: string,
+        hrefLabel?: string,
+        sticky = false
+      ) => {
+        toaster.show({
+          text,
+          type,
+          href,
+          hrefLabel,
+          sticky,
+        });
+      },
+      []
+    ),
   };
 };

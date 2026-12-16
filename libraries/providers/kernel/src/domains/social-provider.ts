@@ -1,5 +1,10 @@
 import { Integration } from '@prisma/client';
-import { SocialCommentDTO, SocialPublishedPost } from './social';
+import {
+  SocialCommentDTO,
+  SocialCommentReplyContext,
+  SocialCommentUpdatesResult,
+  SocialPublishedPost,
+} from './social';
 
 /**
  * Legacy-named social provider types, relocated into the kernel (step 7.5.2) so
@@ -66,7 +71,8 @@ export interface IAuthenticator {
     id: string,
     accessToken: string,
     name: string,
-    integration?: Integration
+    integration?: Integration,
+    clientInformation?: ClientInformation
   ): Promise<{ name: string }>;
   changeProfilePicture?(
     id: string,
@@ -171,6 +177,7 @@ export type PostResponse = {
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  settings?: Record<string, any>; // Provider-resolved settings to persist with the post
 };
 
 export type PostDetails<T = any> = {
@@ -200,19 +207,52 @@ export interface ISocialMediaComments {
     read: boolean;
     reply: boolean;
     like: boolean;
+    /**
+     * How many days of comment history the read API can return, counted back
+     * from now (X's Recent Search, for example, only covers the last seven
+     * days). When set, a conversation older than the window can never be
+     * fully enumerated, so a successful response — including an empty or
+     * short one — is not a complete snapshot and must not drive deletion
+     * reconciliation. Omit for APIs that expose the full conversation.
+     */
+    readWindowDays?: number;
+    /**
+     * Whether a successful fetch is an authoritative full list of the post's
+     * comments, so missing ids mean the comments were deleted on-platform.
+     * Defaults to true. Queue-backed sources (Telegram `getUpdates`) set this
+     * to false: an empty queue is "no new items", not "every comment is gone".
+     */
+    reconcileDeletions?: boolean;
   };
 
   // An empty list is authoritative only after a successful response. Fetch,
   // authentication, parsing, and malformed-response failures must throw so the
-  // caller never reconciles stored comments against a failed fetch.
+  // caller never reconciles stored comments against a failed fetch. A provider
+  // that can only return a partial thread (pagination/depth/request budget)
+  // sets `complete: false` so the caller skips deletion reconciliation.
   fetchComments?(
     id: string,
     accessToken: string,
     postId: string,
     cursor: string | undefined,
     integration: Integration,
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }>;
+
+  /**
+   * Queue-backed comment source (Telegram Bot API `getUpdates`). Reads pending
+   * updates for the bot once and returns every comment with the post it replies
+   * to. The caller persists the comments first and stores `nextCursor` after, so
+   * the platform cursor only advances once nothing can be lost.
+   */
+  fetchCommentUpdates?(
+    id: string,
+    accessToken: string,
+    integration: Integration,
+    cursor: string | undefined,
     clientInformation?: ClientInformation
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }>;
+  ): Promise<SocialCommentUpdatesResult>;
 
   replyToComment?(
     id: string,
@@ -221,7 +261,9 @@ export interface ISocialMediaComments {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO>;
 
   likeComment?(
@@ -324,7 +366,8 @@ export interface SocialProvider
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) => Promise<
     | { id: string; label: string; image: string; doNotCache?: boolean }[]
     | { none: true }

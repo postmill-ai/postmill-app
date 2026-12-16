@@ -1,6 +1,9 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
+import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import dayjs from 'dayjs';
 import {
   CreateSavedReplyDto,
@@ -37,7 +40,12 @@ export class SocialCommentsRepository {
     };
   }
 
-  async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
+  async getInbox(
+    orgId: string,
+    userId: string,
+    filters: InboxFilterOptions,
+    includeHandledByEmail = false
+  ) {
     const where: any = {
       organizationId: orgId,
       deletedAt: null,
@@ -105,14 +113,14 @@ export class SocialCommentsRepository {
             publishDate: true,
             brandId: true,
             brand: { select: { id: true, name: true } },
-            integration: { select: { name: true, providerIdentifier: true, providerVersion: true, picture: true } },
+            integration: { select: { name: true, providerIdentifier: true, providerVersion: true, picture: true, commentsRefreshNeeded: true } },
           },
         },
         // Who marked the thread handled — surfaced as "Handled by …" in the list.
         handledBy: {
           select: {
             id: true,
-            email: true,
+            email: includeHandledByEmail,
             profile: { select: { name: true } },
           },
         },
@@ -219,7 +227,7 @@ export class SocialCommentsRepository {
     });
   }
 
-  upsertComment(data: {
+  async upsertComment(data: {
     organizationId: string;
     postId: string;
     integrationId: string;
@@ -234,10 +242,14 @@ export class SocialCommentsRepository {
     replyCount?: number;
     likedByMe?: boolean;
     isOwn?: boolean;
-    platformCreatedAt: Date;
+    // Optional on purpose: the provider may not return a usable timestamp ('' or
+    // missing). On update, an absent value must leave the stored one untouched so
+    // a provider that never returns a time isn't re-stamped with "now" on every
+    // sync. On create it still needs a value, so fall back to the current time.
+    platformCreatedAt?: Date;
     raw?: string;
   }) {
-    return this._socialComment.model.socialComment.upsert({
+    const row = await this._socialComment.model.socialComment.upsert({
       where: {
         integrationId_platformCommentId: {
           integrationId: data.integrationId,
@@ -246,6 +258,7 @@ export class SocialCommentsRepository {
       },
       create: {
         ...data,
+        platformCreatedAt: data.platformCreatedAt ?? new Date(),
         likeCount: data.likeCount ?? 0,
         replyCount: data.replyCount ?? 0,
         likedByMe: data.likedByMe ?? false,
@@ -261,6 +274,9 @@ export class SocialCommentsRepository {
         authorUsername: data.authorUsername,
         authorPicture: data.authorPicture,
         content: data.content,
+        ...(data.platformCreatedAt !== undefined
+          ? { platformCreatedAt: data.platformCreatedAt }
+          : {}),
         ...(data.likeCount !== undefined ? { likeCount: data.likeCount } : {}),
         ...(data.replyCount !== undefined ? { replyCount: data.replyCount } : {}),
         ...(data.likedByMe !== undefined ? { likedByMe: data.likedByMe } : {}),
@@ -271,23 +287,152 @@ export class SocialCommentsRepository {
         deletedAt: null,
       },
     });
+
+    // Fill a missing parent after the upsert, but never re-parent: an existing
+    // comment keeps the parent it was stored with. Only a stored comment of this
+    // same integration qualifies, so a post-id parent cannot hide a top-level
+    // reply. The update block above intentionally omits parentPlatformCommentId.
+    if (data.parentPlatformCommentId && row && !row.parentPlatformCommentId) {
+      const parent = await this._socialComment.model.socialComment.findFirst({
+        where: {
+          organizationId: data.organizationId,
+          integrationId: data.integrationId,
+          platformCommentId: data.parentPlatformCommentId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (parent) {
+        return this._socialComment.model.socialComment.update({
+          where: { id: row.id },
+          data: { parentPlatformCommentId: data.parentPlatformCommentId },
+        });
+      }
+    }
+
+    return row;
   }
 
-  getKnownCommentIds(postId: string, orgId: string) {
+  getKnownCommentIds(
+    integrationId: string,
+    platformCommentIds: string[],
+    orgId: string,
+  ) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, post: { organizationId: orgId, deletedAt: null } },
+      where: {
+        organizationId: orgId,
+        integrationId,
+        platformCommentId: { in: platformCommentIds },
+      },
       select: { platformCommentId: true },
     });
   }
 
-  getActiveCommentIds(postId: string, orgId: string) {
+  /**
+   * Active comment ids for reconciliation. When `snapshotAt` is supplied, rows
+   * written after the provider snapshot are excluded. `updatedAt` is set on
+   * insert as well as update, so this protects both concurrent replies and
+   * concurrent sync writes.
+   */
+  getActiveCommentIds(postId: string, orgId: string, snapshotAt?: Date) {
     return this._socialComment.model.socialComment.findMany({
-      where: { postId, deletedAt: null, post: { organizationId: orgId, deletedAt: null } },
+      where: {
+        postId,
+        deletedAt: null,
+        post: { organizationId: orgId, deletedAt: null },
+        ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
+      },
       select: { id: true, platformCommentId: true },
     });
   }
 
-  softDeleteCommentsByIds(ids: string[], orgId: string) {
+  // Resolve the posts a bot-wide comment queue refers to. The caller drains one
+  // bot shared by every channel/org that uses it, so targets are matched by the
+  // chat the update came from plus the replied-to message id. Message ids are
+  // per chat (`postPlatformId` alone would collide across chats and across
+  // providers), and a shared bot can carry another organization's replies, so
+  // this is deliberately not scoped to one org: each comment is written with
+  // its target post's own `organizationId`.
+  //
+  // `Integration.token` is stored v2:-encrypted with a random IV, so it cannot
+  // be compared in SQL. Query by provider and release id, then decrypt each
+  // candidate and keep the ones whose token is one of the drained chats.
+  async getPostsByCommentQueueTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    releaseIds: string[]
+  ) {
+    if (!chatIds.length || !releaseIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const wantedReleaseIds = new Set(releaseIds);
+    // Telegram albums store a comma-separated compound release id ('42,43').
+    // Match each incoming message id at a token boundary, then verify with the
+    // same split used elsewhere (the SQL LIKE patterns are a superset filter).
+    const releaseIdMatches = releaseIds.flatMap((id) => [
+      { releaseId: { startsWith: `${id},` } },
+      { releaseId: { startsWith: `${id}, ` } },
+      { releaseId: { endsWith: `,${id}` } },
+      { releaseId: { endsWith: `, ${id}` } },
+      { releaseId: { contains: `,${id},` } },
+      { releaseId: { contains: `,${id}, ` } },
+      { releaseId: { contains: `, ${id},` } },
+      { releaseId: { contains: `, ${id}, ` } },
+    ]);
+    const candidates = await this._post.model.post.findMany({
+      where: {
+        deletedAt: null,
+        integration: {
+          is: {
+            providerIdentifier,
+            deletedAt: null,
+          },
+        },
+        OR: [
+          { releaseId: { in: releaseIds } },
+          ...releaseIdMatches,
+        ],
+      },
+      select: {
+        id: true,
+        releaseId: true,
+        integrationId: true,
+        organizationId: true,
+        integration: { select: { token: true } },
+      },
+    });
+
+    const targets: typeof candidates = [];
+    for (const candidate of candidates) {
+      if (
+        !candidate.releaseId ||
+        !splitReleaseIds(candidate.releaseId).some((id) => wantedReleaseIds.has(id))
+      ) {
+        continue;
+      }
+      if (!candidate.integration?.token) continue;
+      try {
+        const { token } = decryptIntegrationTokens({
+          token: candidate.integration.token,
+        });
+        if (!token || !chats.has(token)) continue;
+        targets.push({ ...candidate, integration: { token } });
+      } catch {
+        // A row that cannot be decrypted is not a usable target; skip it rather
+        // than failing the whole drain.
+        continue;
+      }
+    }
+    return targets;
+  }
+
+  /**
+   * Soft-delete comments by id. Re-applying `snapshotAt` in the delete closes
+   * the race between selecting reconciliation candidates and writing them: a
+   * row inserted or updated in between no longer matches and is preserved.
+   */
+  softDeleteCommentsByIds(ids: string[], orgId: string, snapshotAt?: Date) {
     if (!ids.length) {
       return Promise.resolve({ count: 0 });
     }
@@ -295,6 +440,7 @@ export class SocialCommentsRepository {
       where: {
         id: { in: ids },
         post: { organizationId: orgId, deletedAt: null },
+        ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
       },
       data: { deletedAt: new Date() },
     });
@@ -324,6 +470,7 @@ export class SocialCommentsRepository {
             disabled: false,
             deletedAt: null,
             refreshNeeded: false,
+            commentsRefreshNeeded: false,
             inBetweenSteps: false,
           },
         },
@@ -336,7 +483,7 @@ export class SocialCommentsRepository {
       include: { integration: true },
       take: 50,
       orderBy: { id: 'asc' },
-    });
+    }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
   getReadState(userId: string, postId: string) {

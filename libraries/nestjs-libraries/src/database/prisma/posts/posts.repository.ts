@@ -703,7 +703,7 @@ export class PostsRepository {
     return decryptPostIntegrationTokens(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
+  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
     return this._post.model.post.update({
       where: {
         id,
@@ -715,6 +715,7 @@ export class PostsRepository {
         state: 'PUBLISHED',
         releaseURL,
         releaseId: postId,
+        ...(settings !== undefined ? { settings: JSON.stringify(settings) } : {}),
       },
     });
   }
@@ -820,7 +821,9 @@ export class PostsRepository {
       where: {
         organizationId: orgId,
         state: 'PUBLISHED',
-        intervalInDays: { not: null },
+        // KAN-635: legacy rows may hold zero or negative intervals; only a
+        // positive interval is a recurring series.
+        intervalInDays: { gt: 0 },
         deletedAt: null,
         parentPostId: null,
       },
@@ -1103,6 +1106,7 @@ export class PostsRepository {
         state: true,
         publishDate: true,
         integrationId: true,
+        creationMethod: true,
         integration: {
           select: {
             providerIdentifier: true,

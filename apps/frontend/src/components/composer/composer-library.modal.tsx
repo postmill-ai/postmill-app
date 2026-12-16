@@ -16,11 +16,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Button } from '@postmill-ai/react/form/button';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
-import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -111,7 +112,11 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
     setGlobalValueText,
     addGlobalValueMedia,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     setCurrent,
+    repeater,
+    setRepeater,
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
@@ -129,7 +134,11 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
+      repeater: state.repeater,
+      setRepeater: state.setRepeater,
     }))
   );
 
@@ -222,44 +231,33 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
-      const parsed = JSON.parse(template.content || '{}');
-      const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
-
-      reset();
+      let templateRepeater: number | undefined;
+      try {
+        const parsed = JSON.parse(template.content || '{}');
+        if (!Array.isArray(parsed)) {
+          templateRepeater = toPositiveRepeatInterval(parsed?.inter);
+        }
+      } catch {
+        // applyTemplateContent handles malformed template content.
+      }
+      applyTemplateContent(template.content, integrations, {
+        reset,
+        addOrRemoveSelectedIntegration,
+        addRemoveInternal,
+        setGlobalValue,
+        setInternalValue,
+        setCurrent,
+      });
+      // applyTemplateContent resets the store first; restore the composer
+      // session context afterwards. A template's own valid interval wins over
+      // the interval that happened to be open in the composer.
+      if (templateRepeater) setRepeater(templateRepeater);
+      else if (repeater) setRepeater(repeater);
       setAllIntegrations(integrations);
       setBrandId(brandId);
       setCampaignId(campaignId);
       setDate(date);
       setTags(tags);
-      for (const post of posts) {
-        const integration = integrations.find(
-          (i) => i.id === post?.integration?.id
-        );
-        if (integration) {
-          addOrRemoveSelectedIntegration(integration, post.settings || {});
-        }
-      }
-
-      const values = (posts[0]?.value || []).map((v: any) => ({
-        id: makeId(10),
-        key: makeId(10),
-        content:
-          (v.content || '').indexOf('<p>') > -1
-            ? v.content
-            : (v.content || '')
-                .split('\n')
-                .map((line: string) => `<p>${line}</p>`)
-                .join(''),
-        delay: v.delay || 0,
-        media: (v.image || v.media || []).map(serializeComposerMedia),
-      }));
-
-      setGlobalValue(
-        values.length
-          ? values
-          : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }]
-      );
-      setCurrent('global');
       onClose();
     },
     [
@@ -275,9 +273,13 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setDate,
       setTags,
       addOrRemoveSelectedIntegration,
+      addRemoveInternal,
       setGlobalValue,
+      setInternalValue,
       setCurrent,
       onClose,
+      repeater,
+      setRepeater,
     ]
   );
 
@@ -449,7 +451,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                       </span>
                       <span className="text-[12px] text-newTableText">
                         · {draft.publishDate
-                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          ? formatDateForLanguage(draft.publishDate, 'MMM D, YYYY')
                           : t('no_date', 'No date')}
                       </span>
                     </div>

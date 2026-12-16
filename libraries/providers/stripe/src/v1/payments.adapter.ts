@@ -442,23 +442,71 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
   }
 
-  private async _listSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+  /**
+   * List every subscription for a customer, following Stripe's pagination.
+   * Stripe returns at most 10 rows by default (newest first) and counts
+   * canceled rows toward that limit when `status: 'all'`, so a customer with
+   * more subscriptions would otherwise lose the oldest live add-on or base plan.
+   */
+  private async _listSubscriptions(
+    customer: string,
+    options: {
+      status?: Stripe.SubscriptionListParams.Status;
+      expandPrice?: boolean;
+      expandDiscounts?: boolean;
+    } = {},
+  ): Promise<Stripe.Subscription[]> {
+    const { status = 'all', expandPrice = false, expandDiscounts = false } = options;
     const expand = [
       ...(expandPrice ? ['data.items.data.price'] : []),
       ...(expandDiscounts ? ['data.discounts'] : []),
     ];
-    const list = await this.stripe.subscriptions.list({
-      customer,
-      status: 'all',
-      ...(expand.length ? { expand } : {}),
-    });
-    return list.data;
+    const subscriptions: Stripe.Subscription[] = [];
+    let startingAfter: string | undefined;
+    for (;;) {
+      const page = await this.stripe.subscriptions.list({
+        customer,
+        status,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+        ...(expand.length ? { expand } : {}),
+      });
+      subscriptions.push(...page.data);
+      // `has_more` is absent on legacy mocks/old SDK versions; an empty page or
+      // a row without an id is also terminal, so a missing cursor can never
+      // re-request the same page forever.
+      const lastId = page.data[page.data.length - 1]?.id;
+      if (!page.has_more || !lastId) {
+        break;
+      }
+      startingAfter = lastId;
+    }
+    // One Stripe account/customer can carry another application's subscriptions.
+    // Only Postmill-tagged ones may be selected as this org's base or add-on
+    // subscription — the same ownership check the webhook path applies.
+    return subscriptions.filter((f) => f.metadata?.service === SERVICE_TAG);
   }
 
-  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
-    return (await this._listSubscriptions(customer, expandPrice, expandDiscounts)).filter(
-      (f) => f.status === 'active' || f.status === 'trialing'
-    );
+  private async _activeSubscriptions(
+    customer: string,
+    expandPrice = false,
+    expandDiscounts = false,
+  ) {
+    // Only live rows matter here, so ask Stripe for active and trialing rather
+    // than paging through every historical (canceled) subscription.
+    const pages = await Promise.all([
+      this._listSubscriptions(customer, { status: 'active', expandPrice, expandDiscounts }),
+      this._listSubscriptions(customer, { status: 'trialing', expandPrice, expandDiscounts }),
+    ]);
+    const byId = new Map<string, Stripe.Subscription>();
+    for (const sub of pages.flat()) {
+      // Keep the status guard even though the queries are scoped: it protects
+      // against a page containing an unexpected terminal row.
+      if ((sub.status === 'active' || sub.status === 'trialing') && !byId.has(sub.id)) {
+        byId.set(sub.id, sub);
+      }
+    }
+    return [...byId.values()].sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
   }
 
   private async _getBaseSubscription(customer: string, expandDiscounts = false) {
@@ -473,7 +521,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // deliberately absent — this adapter maps it to `canceled` in _toStatus, so
   // it is not treated as live anywhere else.
   private async _getCancellableBaseSubscription(customer: string) {
-    const baseSubs = (await this._listSubscriptions(customer, true)).filter(
+    const baseSubs = (await this._listSubscriptions(customer, { expandPrice: true })).filter(
       (s) => !s.metadata?.addon
     );
     return (
@@ -484,6 +532,19 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   private async _getAddonSubscriptions(customer: string) {
     return (await this._activeSubscriptions(customer)).filter((s) => s.metadata?.addon);
+  }
+
+  // A subscription still exists at Stripe unless it was canceled or its
+  // incomplete checkout expired. Teardown paths must reach these rows too:
+  // past_due/unpaid add-ons are not "active", but they still exist and can
+  // bill again once paid.
+  private _isCancelable(sub: Stripe.Subscription) {
+    return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
+  }
+
+  private async _getAddonSubscriptionsForCancellation(customer: string) {
+    const list = await this._listSubscriptions(customer);
+    return list.filter((s) => s.metadata?.addon && this._isCancelable(s));
   }
 
   // ---------------------------------------------------------------- checkout
@@ -627,6 +688,33 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
     }
 
+    if (request.direction === 'undo') {
+      // Cancelling a scheduled downgrade: the earlier downgrade swapped the
+      // renewal price immediately with no proration, so restore the current
+      // tier's price with no proration too. Unset `pendingTier` (an empty string
+      // deletes the key) so a later snapshot cannot resurrect the downgrade.
+      const baseSub = await this._getBaseSubscription(customer);
+      if (!baseSub) {
+        throw new Error('No active base subscription to undo');
+      }
+      const period: PaymentsPeriod =
+        baseSub.items.data[0]?.price?.recurring?.interval === 'year' ? 'YEARLY' : 'MONTHLY';
+      const currentPrice = await this._getOrCreatePrice(request.plan, period);
+      await this.stripe.subscriptions.update(baseSub.id, {
+        proration_behavior: 'none',
+        items: [{ id: baseSub.items.data[0].id, price: currentPrice.id, quantity: 1 }],
+        metadata: {
+          ...(baseSub.metadata || {}),
+          service: SERVICE_TAG,
+          billing: request.plan.tier,
+          period,
+          uniqueId: baseSub.metadata?.uniqueId || request.identifier,
+          pendingTier: '',
+        },
+      });
+      return { kind: 'applied' };
+    }
+
     // Downgrade: swap the price now (no proration) and tag the pending tier so
     // the next `customer.subscription.updated` keeps the current entitlements
     // until the renewal invoice applies the lower tier.
@@ -699,7 +787,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
     const baseSub = await this._getCancellableBaseSubscription(customerRef);
-    const addonSubs = await this._getAddonSubscriptions(customerRef);
+    const addonSubs = await this._getAddonSubscriptionsForCancellation(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
     }
@@ -746,7 +834,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       metadata: { service: SERVICE_TAG },
     });
     await Promise.all(
-      addonSubs.map((s) => this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true })),
+      addonSubs.map((s) =>
+        // `incomplete` subscriptions only accept metadata/default_source updates,
+        // so cancel_at_period_end is rejected. They also have no paid period to
+        // run out; cancel instead so a pending first payment can't start a
+        // subscription that outlives the base.
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true }),
+      ),
     );
     return {
       cancelAt: cancel_at ? new Date(cancel_at * 1000) : null,
@@ -756,9 +852,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async cancelNow(customerRef: string): Promise<void> {
-    const subscriptions = (
-      await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled' && f.status !== 'incomplete_expired');
+    const subscriptions = (await this._listSubscriptions(customerRef)).filter(
+      (f) =>
+        f.status !== 'canceled' &&
+        f.status !== 'incomplete_expired' &&
+        f.metadata?.service === SERVICE_TAG,
+    );
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
@@ -766,9 +865,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async finishTrial(customerRef: string): Promise<void> {
-    const baseSub = (
-      await this.stripe.subscriptions.list({ customer: customerRef })
-    ).data.find((f) => f.status === 'trialing' && !f.metadata?.addon);
+    const baseSub = (await this._listSubscriptions(customerRef, { status: 'trialing' })).find(
+      (f) => !f.metadata?.addon,
+    );
     if (!baseSub) {
       throw new Error('No trialing base subscription found');
     }
@@ -820,6 +919,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
     const quantity = Math.max(1, Math.floor(packs));
+    // KAN-1530: never resume or start an add-on while the base is scheduled to
+    // cancel. Postmill's `cancelAt` can lag Stripe (a portal cancel whose webhook
+    // has not been applied yet), so check the vendor state too.
+    const base = await this._getBaseSubscription(customerRef);
+    if (base?.cancel_at_period_end || base?.cancel_at) {
+      throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
+    }
     const existing = (await this._getAddonSubscriptions(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
@@ -853,10 +959,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async cancelAddons(customerRef: string): Promise<void> {
-    const addons = (
-      await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter(
+    const addons = (await this._listSubscriptions(customerRef)).filter(
       (s) =>
+        s.metadata?.service === SERVICE_TAG &&
         !!s.metadata?.addon &&
         s.status !== 'canceled' &&
         s.status !== 'incomplete_expired',
@@ -1066,11 +1171,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!input.customerRef) {
       return 'unknown';
     }
-    const subs = await this.stripe.subscriptions.list({ customer: input.customerRef, status: 'all' });
-    if (subs.data.length === 0) {
+    const subs = await this._listSubscriptions(input.customerRef);
+    if (subs.length === 0) {
       return 'unknown';
     }
-    return subs.data.find((p) => p.metadata.uniqueId === input.identifier)?.canceled_at
+    return subs.find((p) => p.metadata.uniqueId === input.identifier)?.canceled_at
       ? 'canceled'
       : 'pending';
   }

@@ -11,6 +11,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { PostValidationException } from '@postmill-ai/nestjs-libraries/errors/post-validation.exception';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
@@ -26,8 +27,7 @@ import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { effectivePlanLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   Integration,
@@ -63,6 +63,7 @@ dayjs.extend(isoWeek);
 import * as Sentry from '@sentry/nestjs';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 import { AnalyticsData } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { normalizeMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { timer } from '@postmill-ai/helpers/utils/timer';
@@ -86,6 +87,7 @@ import { plainToInstance } from 'class-transformer';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { weightedLength } from '@postmill-ai/helpers/utils/count.length';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 type PostWithConditionals = Post & {
   integration?: Integration;
@@ -161,7 +163,19 @@ export class PostsService {
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
     private _brandsService: BrandsService,
+    private _channelEgressService?: ChannelEgressService,
   ) {}
+
+  // Live post-analytics fetches (and the refresh they can trigger) are channel
+  // egress, so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
     if (post?.creationMethod === CreationMethod.IMPORT) {
@@ -183,8 +197,8 @@ export class PostsService {
     return this._postRepository.resetStalePublishingToQueue();
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    return this._postRepository.updatePost(id, postId, releaseURL, orgId);
+  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
+    return this._postRepository.updatePost(id, postId, releaseURL, orgId, settings);
   }
 
   updatePostSettings(id: string, settings: string, orgId: string) {
@@ -220,8 +234,8 @@ export class PostsService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return [];
@@ -242,9 +256,11 @@ export class PostsService {
     }
 
     try {
-      return await integrationProvider.missing(
-        getIntegration.internalId,
-        getIntegration.token
+      return await this._runWithChannelEgress(getIntegration, () =>
+        integrationProvider.missing(
+          getIntegration.internalId,
+          getIntegration.token
+        )
       );
     } catch (e) {
       Logger.warn(`getMissingContent error: ${(e as Error)?.message}`);
@@ -286,6 +302,19 @@ export class PostsService {
       return { missing: true };
     }
 
+    // Comment-object thread children cannot be queried as posts. Analytics is
+    // always empty for them, so skip the provider call entirely (Facebook keeps
+    // these ids in comment sync, where `GET /{comment-id}/comments` returns the
+    // replies, but `/insights` does not accept comment ids).
+    if (
+      post.parentPostId &&
+      PARENT_COMMENT_ANALYTICS_PROVIDER_IDS.includes(
+        post.integration.providerIdentifier
+      )
+    ) {
+      return [];
+    }
+
     // Unchecked lookup: see getMissingContent above — keep analytics working for
     // already-connected channels whose provider was later disabled.
     const integrationProvider =
@@ -304,8 +333,8 @@ export class PostsService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return [];
@@ -342,12 +371,16 @@ export class PostsService {
         ).catch(() => undefined)
       );
 
-      const loadAnalytics = await integrationProvider.postAnalytics(
-        getIntegration.internalId,
-        getIntegration.token,
-        post.releaseId,
-        date,
-        clientInformation
+      const loadAnalytics = await this._runWithChannelEgress(
+        getIntegration,
+        () =>
+          integrationProvider.postAnalytics(
+            getIntegration.internalId,
+            getIntegration.token,
+            post.releaseId,
+            date,
+            clientInformation
+          )
       );
       await ioRedis.set(
         `integration:${orgId}:${post.id}:${date}`,
@@ -1432,12 +1465,10 @@ export class PostsService {
         // Don't swallow trailing punctuation into the URL — reattach it after.
         const trailing = url.match(/[).,]+$/)?.[0] || '';
         const core = trailing ? url.slice(0, -trailing.length) : url;
-        if (core.includes('utm_campaign')) return url;
         if (shortLinkDomain && shortLinkDomain !== 'empty' && isShortLinkUrl(core, shortLinkDomain)) {
           return url;
         }
-        const sep = core.includes('?') ? '&' : '?';
-        return `${core}${sep}${utm}${trailing}`;
+        return `${appendUtmToUrl(core, utm)}${trailing}`;
       })
     );
   }
@@ -2058,6 +2089,105 @@ export class PostsService {
     return this._postRepository.changeState(id, state, orgId, err, body);
   }
 
+  /**
+   * Draft creation deliberately suppresses provider settings/media/length
+   * failures, so a draft can be stored with content that would never pass a
+   * normal scheduled creation. Promotion and the post-detail Schedule action
+   * must re-run those checks: campaign approval only approves the draft, it
+   * does not make invalid content publishable.
+   */
+  private async assertPostReadyToSchedule(orgId: string, post: any) {
+    // A past publishDate would be clamped to zero sleep by the worker and
+    // published immediately, without the user choosing a new date.
+    if (dayjs.utc(post.publishDate).isBefore(dayjs.utc())) {
+      throw new BadRequestException(
+        'Cannot schedule a post in the past. Choose a future date before scheduling.'
+      );
+    }
+
+    const integrationId = post.integrationId || post.integration?.id;
+    const groupPosts = post.group
+      ? await this._postRepository.getPostsByGroup(orgId, post.group)
+      : [post];
+    const validation = await this.validatePosts(orgId, [
+      {
+        integration: { id: integrationId },
+        value: this.buildThreadValuesForChannel(post, groupPosts),
+        settings: this._parsePostJson(post.settings, {}),
+      },
+    ]);
+
+    const result = validation[0];
+    if (!result) {
+      return;
+    }
+
+    const fail = (error: string) => {
+      throw new PostValidationException({
+        provider: result.identifier,
+        name: result.name,
+        error,
+      });
+    };
+
+    if (result.emptyContent) {
+      fail('Your post should have at least one character or one image.');
+    }
+    if (!result.valid) {
+      fail(result.settingsError || 'Please fix your settings');
+    }
+    if (result.errors !== true) {
+      fail(result.errors as string);
+    }
+    if (result.tooLong) {
+      fail('post is too long, please fix it');
+    }
+  }
+
+  /** Rebuild the stored thread values for one channel, root first. */
+  private buildThreadValuesForChannel(post: any, groupPosts: any[]) {
+    const integrationId = post.integrationId || post.integration?.id;
+    const channelPosts = (groupPosts || []).filter(
+      (candidate) =>
+        (candidate.integrationId || candidate.integration?.id) === integrationId
+    );
+    const byId = new Map(
+      channelPosts.map((candidate) => [candidate.id, candidate])
+    );
+
+    let root = byId.get(post.id) || post;
+    const seenRoots = new Set<string>();
+    while (
+      root?.parentPostId &&
+      byId.has(root.parentPostId) &&
+      !seenRoots.has(root.id)
+    ) {
+      seenRoots.add(root.id);
+      root = byId.get(root.parentPostId);
+    }
+
+    const values: Array<{
+      content: string;
+      image: Array<{ path: string; thumbnail?: string }>;
+      delay: number;
+    }> = [];
+    const visited = new Set<string>();
+    let current = root;
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      values.push({
+        content: current.content || '',
+        image: this._parsePostJson(current.image, []),
+        delay: current.delay || 0,
+      });
+      current = channelPosts.find(
+        (candidate) => candidate.parentPostId === current.id
+      );
+    }
+
+    return values;
+  }
+
   async changePostStatus(
     orgId: string,
     id: string,
@@ -2093,6 +2223,10 @@ export class PostsService {
       getPostById.approvalStatus !== 'approved'
     ) {
       throw new BadRequestException('Draft not approved');
+    }
+
+    if (status === 'schedule') {
+      await this.assertPostReadyToSchedule(orgId, getPostById);
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
@@ -2267,12 +2401,31 @@ export class PostsService {
     for (const id of postIds) {
       posts.push(await this._postRepository.getPostById(id, orgId));
     }
-    const eligibleCount = posts.filter(
-      (post) =>
-        post?.state === 'DRAFT' &&
-        post.campaignId === campaignId &&
-        post.approvalStatus === 'approved'
-    ).length;
+    // Count only drafts that can actually be promoted: a draft whose date has
+    // passed or whose content fails the channel's checks stays a draft, so it
+    // must not consume the monthly quota (KAN-508).
+    let eligibleCount = 0;
+    for (const post of posts) {
+      if (
+        !post ||
+        post.state !== 'DRAFT' ||
+        post.campaignId !== campaignId ||
+        post.approvalStatus !== 'approved'
+      ) {
+        continue;
+      }
+      try {
+        await this.assertPostReadyToSchedule(orgId, post);
+        eligibleCount++;
+      } catch (err) {
+        // A repairable draft issue blocks only that draft; the batch keeps
+        // going and the per-draft loop reports the reason. Unexpected
+        // failures still abort.
+        if (!(err instanceof HttpException)) {
+          throw err;
+        }
+      }
+    }
     await this.enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
@@ -2286,8 +2439,23 @@ export class PostsService {
         results.push({ id, status: 'blocked', reason: 'Draft must be approved before promotion' });
         continue;
       }
-      await this.changePostStatus(orgId, id, 'schedule');
-      results.push({ id, status: 'promoted' });
+      try {
+        await this.changePostStatus(orgId, id, 'schedule');
+        results.push({ id, status: 'promoted' });
+      } catch (err) {
+        // One invalid draft must not abort the rest of the batch: report why
+        // this one stayed a draft, exactly as a non-approved draft does.
+        // Unexpected (non-validation) failures still abort — they signal a
+        // systemic problem, not a repairable draft.
+        if (!(err instanceof HttpException)) {
+          throw err;
+        }
+        results.push({
+          id,
+          status: 'blocked',
+          reason: this._errorText(err),
+        });
+      }
     }
 
     const promotedCount = results.filter((r) => r.status === 'promoted').length;
@@ -2362,7 +2530,7 @@ export class PostsService {
     if (
       action === 'schedule' &&
       getPostById.state === 'PUBLISHED' &&
-      !(getPostById.pausedAt && getPostById.intervalInDays)
+      !(getPostById.pausedAt && (getPostById.intervalInDays ?? 0) > 0)
     ) {
       throw new BadRequestException(
         'Published posts cannot be rescheduled; duplicate the post instead'
@@ -2381,7 +2549,7 @@ export class PostsService {
       action === 'schedule' &&
       getPostById.state === 'PUBLISHED' &&
       getPostById.pausedAt &&
-      getPostById.intervalInDays
+      (getPostById.intervalInDays ?? 0) > 0
     ) {
       const newDate = await this._postRepository.changeHeldRepeatDate(
         orgId,
@@ -2459,6 +2627,9 @@ export class PostsService {
     if (!posts.length) {
       throw new NotFoundException('Post not found');
     }
+    // KAN-472: imported posts are read-only. `update` would otherwise rewrite an
+    // imported row's publishDate (and clear pausedAt) without any workflow.
+    posts.forEach((post) => this._assertNotImported(post));
     if (action === 'schedule' && posts.some((post) => post.state === 'PUBLISHED')) {
       throw new BadRequestException('Cannot reschedule a published post');
     }
@@ -2826,7 +2997,11 @@ export class PostsService {
    * Enforce the remaining POSTS_PER_MONTH quota for a queue-producing batch,
    * mirroring the PermissionsService POSTS_PER_MONTH computation — which only
    * fires once per request, so a large batch would otherwise blow past the cap.
-   * No-op when billing is disabled (no payment provider configured).
+   *
+   * Uses the same grace-aware effective limits as the guard — baseline tier +
+   * add-on extras + manual overrides — and the same billing-month anchor, so a
+   * batch the guard admitted is never rejected here against a raw plan cap or a
+   * different window. No-op when billing is disabled.
    */
   async enforcePostsBudget(orgId: string, requestedCount: number) {
     if (!billingEnabled() || requestedCount <= 0) {
@@ -2835,14 +3010,9 @@ export class PostsService {
 
     const stored =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
-    const subscription = stored?.gracePeriodEnd && dayjs(stored.gracePeriodEnd).isBefore(dayjs())
-      ? null
-      : stored;
-    const tier = (subscription?.subscriptionTier ||
-      'STARTER') as keyof typeof pricing;
-    const options = mergeEffectiveLimits(
-      pricing[tier] ?? pricing.STARTER,
-      subscription,
+    const { subscription, options } = effectivePlanLimits(
+      stored,
+      billingEnabled()
     );
 
     const anchor = dayjs(

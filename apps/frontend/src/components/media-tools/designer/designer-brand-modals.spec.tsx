@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   kebabItems: [] as Array<{ label?: string; onClick?: () => void; divider?: boolean }>,
   fetch: vi.fn(),
   toastShow: vi.fn(),
+  permissions: { isAdmin: true },
   brands: {
     data: [
       {
@@ -42,7 +43,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mocks.fetch,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ orgId: 'org-1', role: 'admin' }),
+  useUser: () => ({ orgId: 'org-1', role: 'membership-role-id' }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toastShow }),
@@ -60,7 +61,7 @@ vi.mock('@postmill-ai/frontend/components/layout/use-media-tools-status', () => 
   useMediaToolsStatus: () => ({ status: undefined }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin, hasPermission: () => true }),
 }));
 vi.mock('./collaboration', () => ({
   useCollaboration: () => ({
@@ -159,6 +160,8 @@ const renderDesigner = (showStart = false) =>
 
 describe('Designer app-root behavior', () => {
   beforeEach(() => {
+    mocks.permissions.isAdmin = true;
+    mocks.brands.data[0].enforcement.enabled = false;
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
         ? { templates: [], total: 0, page: 1, limit: 24 }
@@ -180,6 +183,7 @@ describe('Designer app-root behavior', () => {
     mocks.store = null;
     mocks.closeAll = null;
     mocks.kebabItems = [];
+    localStorage.removeItem('designer-workspace-panel-org-1');
   });
 
   it('keeps a pending autosave across an unrelated re-render', async () => {
@@ -396,6 +400,33 @@ describe('Designer app-root behavior', () => {
     );
   });
 
+  describe('brand override permissions', () => {
+    beforeEach(() => {
+      mocks.brands.data[0].enforcement.enabled = true;
+      localStorage.setItem(
+        'designer-workspace-panel-org-1',
+        JSON.stringify({ activeTab: 'brand', collapsed: false })
+      );
+    });
+
+    it.each(['owner', 'admin'])('shows the workspace override to an %s with admin permission', async () => {
+      renderDesigner();
+
+      const override = await screen.findByRole('checkbox', { name: 'Admin override — allow save/export' });
+      fireEvent.click(override);
+      expect(mocks.store!.getState().brandAdminOverride).toBe(true);
+    });
+
+    it('hides the workspace override from an editor without admin permission', async () => {
+      mocks.permissions.isAdmin = false;
+      renderDesigner();
+
+      await screen.findByRole('region', { name: 'Brand' });
+      await waitFor(() => expect(screen.getByText('Brand Enforcement')).toBeTruthy());
+      expect(screen.queryByRole('checkbox', { name: 'Admin override — allow save/export' })).toBeNull();
+    });
+  });
+
   describe('Sell Design close guard', () => {
     const openSellDesign = async () => {
       expect(mocks.kebabItems).toEqual(expect.arrayContaining([
@@ -435,5 +466,52 @@ describe('Designer app-root behavior', () => {
         expect(screen.queryByRole('dialog', { name: 'Are you sure?' })).toBeNull();
       }
     );
+  });
+
+  describe('move-to-folder messages', () => {
+    const RATE_LIMITED = 'Too many requests. Please slow down and try again in a moment.';
+    const jsonResponse = (body: unknown, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    });
+    const folder = {
+      id: 'folder-1', name: 'Campaigns', parentId: null, children: [],
+      _count: { files: 2, designs: 1, children: 0 },
+    };
+
+    const moveToCampaigns = async (putResponse: () => Promise<unknown>) => {
+      renderDesigner();
+      const store = mocks.store!;
+      act(() => store.getState().loadDesign(store.getState().doc, 'design-1', 'My design'));
+      mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url === '/files/folders') return jsonResponse([folder]);
+        if (url === '/media/designs/design-1' && init?.method === 'PUT') return putResponse();
+        return jsonResponse([]);
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Move to folder' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Campaigns 3/ }));
+    };
+
+    it('replaces the throttled move body with the rate-limit notice', async () => {
+      await moveToCampaigns(async () => jsonResponse(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        429
+      ));
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith(RATE_LIMITED, 'warning'));
+      expect(mocks.toastShow).not.toHaveBeenCalledWith(
+        expect.stringContaining('ThrottlerException'),
+        expect.anything()
+      );
+    });
+
+    it('still surfaces a specific move failure reason', async () => {
+      await moveToCampaigns(async () => jsonResponse({ message: 'Folder is full' }, 409));
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith('Folder is full', 'warning'));
+    });
   });
 });

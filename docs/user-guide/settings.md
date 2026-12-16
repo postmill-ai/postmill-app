@@ -340,9 +340,11 @@ The **Content** page groups the content-authoring surfaces into one tabbed view:
 
 - **AI Media** — the AI media-generation providers (see [AI Media sub-tab](#ai-media-sub-tab) below).
 - **Media Defaults** — the default provider/model per media task (see below).
-- **Content Packs** — premium stock-media packs (shown to members who can manage media
-  configuration).
+- **Content Packs** — premium stock-media packs.
 - **Post Templates** (sets) and **Signatures** — reusable post templates and signatures.
+
+**Media Defaults** and **Content Packs** are shown only to members who can manage media
+configuration (`media-config:manage`).
 
 ### Content Packs sub-tab
 
@@ -579,7 +581,7 @@ These live outside the Settings page, in the avatar menu:
   currently using the first time they sign in.
 - **Security** (`/user/me/security`) — change your password, and an **Active Sessions** device list (browser,
   IP, last used). Revoke any session individually, or log out all other sessions at once. Logging
-  out revokes all of your sessions.
+  out signs out only the current device.
 - **Notifications** (`/user/me/notifications`) — per-category notification preferences across
   email, push, and in-app channels for all ten categories (post published, post failed, channel
   issues, replies, AI budget, media jobs, announcements, streak reminders, agent briefs, analytics
