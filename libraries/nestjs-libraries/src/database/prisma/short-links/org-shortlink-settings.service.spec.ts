@@ -74,11 +74,13 @@ describe('OrgShortLinkSettingsService', () => {
     repository = {
       getByOrg: vi.fn().mockResolvedValue([]),
       getByIdentifier: vi.fn().mockResolvedValue(null),
+      getActiveByIdentifier: vi.fn().mockResolvedValue(null),
       getById: vi.fn().mockResolvedValue(null),
       getActive: vi.fn().mockResolvedValue(null),
       upsert: vi.fn().mockResolvedValue({}),
       updateById: vi.fn().mockResolvedValue({}),
       delete: vi.fn().mockResolvedValue({}),
+      deleteById: vi.fn().mockResolvedValue({}),
       setActive: vi.fn().mockResolvedValue({}),
       recordLink: vi.fn(),
       findLinkByShortUrl: vi.fn(),
@@ -201,6 +203,62 @@ describe('OrgShortLinkSettingsService', () => {
       expect(result[0].isConfigured).toBe(false);
     });
 
+    it('exposes saved OAuth client settings (not the secret) before an access token exists', async () => {
+      const adapter = createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' });
+      register(adapter);
+      const extraConfig = JSON.stringify({
+        clientId: 'saved-client-id',
+        clientSecret: 'saved-client-secret',
+      });
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', { credentials: null, extraConfig: `encrypted:${extraConfig}` }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+
+      expect(result[0]).toMatchObject({
+        // The access token required credential is still absent.
+        isConfigured: false,
+        oauthClientId: 'saved-client-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      });
+      // The client secret must never leave the server.
+      expect(JSON.stringify(result)).not.toContain('saved-client-secret');
+    });
+
+    it('does not report OAuth client settings as usable when either half is missing', async () => {
+      register(createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', {
+          extraConfig: `encrypted:${JSON.stringify({ clientId: 'only-id' })}`,
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        oauthClientId: 'only-id',
+        oauthClientSecretConfigured: false,
+        oauthClientConfigured: false,
+      });
+    });
+
+    it('recognises legacy plaintext OAuth extraConfig', async () => {
+      register(createMockAdapter('bitly', { name: 'Bitly', authType: 'oauth2' }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('bitly', {
+          extraConfig: JSON.stringify({ clientId: 'legacy-id', clientSecret: 'legacy-secret' }),
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        oauthClientId: 'legacy-id',
+        oauthClientSecretConfigured: true,
+        oauthClientConfigured: true,
+      });
+    });
+
     it('handles multiple adapters with mixed configs', async () => {
       register(createMockAdapter('bitly', { name: 'Bitly' }));
       register(createMockAdapter('dub', { name: 'Dub.co' }));
@@ -216,6 +274,30 @@ describe('OrgShortLinkSettingsService', () => {
       expect(bitly?.isActive).toBe(true);
       expect(dub?.enabled).toBe(false);
       expect(dub?.isActive).toBe(false);
+    });
+
+    it('keeps an existing config visible for a provider that cannot create links', async () => {
+      register(createMockAdapter('owly', {
+        name: 'Ow.ly',
+        caps: { create: false, expand: false, statistics: false, bulkStatistics: false },
+        fields: [{ key: 'hootsuiteToken', label: 'Hootsuite Token', type: 'password', required: true }],
+      }));
+      (repository.getByOrg as any).mockResolvedValue([
+        dbConfig('owly', {
+          enabled: true,
+          isActive: true,
+          credentials: `encrypted:${JSON.stringify({ hootsuiteToken: 'token' })}`,
+        }),
+      ]);
+
+      const result = await service.getProviders(orgId);
+      expect(result[0]).toMatchObject({
+        identifier: 'owly',
+        enabled: true,
+        isActive: true,
+        isConfigured: true,
+        capabilities: expect.objectContaining({ create: false }),
+      });
     });
   });
 
@@ -484,6 +566,224 @@ describe('OrgShortLinkSettingsService', () => {
     });
   });
 
+  describe('updateById partial credential merge (KAN-1184)', () => {
+    const existingRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'cfg-1',
+      organizationId: orgId,
+      identifier: 'shortio',
+      version: 'v1',
+      credentials: `encrypted:${JSON.stringify({
+        secretKey: 'old-secret',
+        domain: 'go.example',
+      })}`,
+      customDomain: 'links.example',
+      extraConfig: `encrypted:${JSON.stringify({
+        clientId: 'old-client',
+        clientSecret: 'old-client-secret',
+      })}`,
+      ...overrides,
+    });
+
+    const updateArgs = () =>
+      (repository.updateById as any).mock.calls.at(-1)[2] as Record<string, any>;
+
+    const decrypt = (value: string) =>
+      JSON.parse(value.slice('encrypted:'.length));
+
+    beforeEach(() => {
+      register(createMockAdapter('shortio', { name: 'Short.io' }));
+      (repository.getById as any).mockResolvedValue(existingRow());
+    });
+
+    it('keeps stored credential fields that the partial save omitted', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { credentials: { secretKey: 'new-secret' } },
+        'shortio',
+      );
+
+      const update = updateArgs();
+      expect(decrypt(update.credentials)).toEqual({
+        secretKey: 'new-secret',
+        domain: 'go.example',
+      });
+      // Fingerprint describes the merged credential set and the stored domain,
+      // not the submitted subset.
+      expect(update.accountFingerprint).toBe(
+        shortLinkAccountFingerprint(
+          'shortio',
+          { secretKey: 'new-secret', domain: 'go.example' },
+          'links.example',
+        ),
+      );
+    });
+
+    it('recomputes from stored credentials when only the custom domain changes', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { customDomain: 'new.example' },
+        'shortio',
+      );
+
+      const update = updateArgs();
+      expect(update).not.toHaveProperty('credentials');
+      expect(update.customDomain).toBe('new.example');
+      expect(update.accountFingerprint).toBe(
+        shortLinkAccountFingerprint(
+          'shortio',
+          { secretKey: 'old-secret', domain: 'go.example' },
+          'new.example',
+        ),
+      );
+    });
+
+    it('keeps stored extraConfig fields that the partial OAuth save omitted', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { extraConfig: { clientId: 'new-client' } },
+        'shortio',
+      );
+
+      expect(decrypt(updateArgs().extraConfig)).toEqual({
+        clientId: 'new-client',
+        clientSecret: 'old-client-secret',
+      });
+    });
+
+    it('keeps the stored value of a field submitted blank', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        {
+          credentials: { secretKey: 'new-secret', domain: '' },
+          extraConfig: { clientSecret: '' },
+        },
+        'shortio',
+      );
+
+      const update = updateArgs();
+      expect(decrypt(update.credentials)).toEqual({
+        secretKey: 'new-secret',
+        domain: 'go.example',
+      });
+      expect(decrypt(update.extraConfig)).toEqual({
+        clientId: 'old-client',
+        clientSecret: 'old-client-secret',
+      });
+    });
+
+    it('leaves both maps and the fingerprint untouched when no map is supplied', async () => {
+      await service.updateById(orgId, 'cfg-1', { name: 'Renamed' }, 'shortio');
+
+      const update = updateArgs();
+      expect(update).not.toHaveProperty('credentials');
+      expect(update).not.toHaveProperty('extraConfig');
+      expect(update).not.toHaveProperty('accountFingerprint');
+      expect(update.name).toBe('Renamed');
+    });
+
+    it('keeps stored credentials and fingerprint when every submitted value is blank', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { credentials: { secretKey: '', domain: '' } },
+        'shortio',
+      );
+
+      const update = updateArgs();
+      expect(decrypt(update.credentials)).toEqual({
+        secretKey: 'old-secret',
+        domain: 'go.example',
+      });
+      expect(update.accountFingerprint).toBe(
+        shortLinkAccountFingerprint(
+          'shortio',
+          { secretKey: 'old-secret', domain: 'go.example' },
+          'links.example',
+        ),
+      );
+    });
+
+    it('merges into legacy plaintext extraConfig and re-encrypts the result', async () => {
+      (repository.getById as any).mockResolvedValue(
+        existingRow({
+          extraConfig: JSON.stringify({
+            clientId: 'legacy-client',
+            clientSecret: 'legacy-secret',
+          }),
+        }),
+      );
+
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { extraConfig: { clientId: 'new-client' } },
+        'shortio',
+      );
+
+      expect(decrypt(updateArgs().extraConfig)).toEqual({
+        clientId: 'new-client',
+        clientSecret: 'legacy-secret',
+      });
+    });
+
+    it('treats an empty submitted map as a no-op for the stored values', async () => {
+      await service.updateById(
+        orgId,
+        'cfg-1',
+        { credentials: {}, extraConfig: {} },
+        'shortio',
+      );
+
+      const update = updateArgs();
+      expect(decrypt(update.credentials)).toEqual({
+        secretKey: 'old-secret',
+        domain: 'go.example',
+      });
+      expect(decrypt(update.extraConfig)).toEqual({
+        clientId: 'old-client',
+        clientSecret: 'old-client-secret',
+      });
+    });
+
+    it('applies the same merge through the identifier upsert route', async () => {
+      (repository.getActiveByIdentifier as any).mockResolvedValue({ id: 'cfg-1' });
+
+      await service.upsertConfig(orgId, 'shortio', {
+        credentials: { secretKey: 'new-secret' },
+      });
+
+      const update = updateArgs();
+      expect(decrypt(update.credentials)).toEqual({
+        secretKey: 'new-secret',
+        domain: 'go.example',
+      });
+      expect(update.accountFingerprint).toBe(
+        shortLinkAccountFingerprint(
+          'shortio',
+          { secretKey: 'new-secret', domain: 'go.example' },
+          'links.example',
+        ),
+      );
+    });
+
+    it('applies the same merge through the by-id update route', async () => {
+      (repository.getById as any).mockResolvedValue(existingRow());
+
+      await service.updateConfigById(orgId, 'cfg-1', 'shortio', {
+        credentials: { secretKey: 'new-secret' },
+      });
+
+      expect(decrypt(updateArgs().credentials)).toEqual({
+        secretKey: 'new-secret',
+        domain: 'go.example',
+      });
+    });
+  });
+
   describe('setActive', () => {
     it('throws when config does not exist for the org', async () => {
       (repository.getByIdentifier as any).mockResolvedValue(null);
@@ -506,6 +806,23 @@ describe('OrgShortLinkSettingsService', () => {
       }));
       await expect(service.setActive(orgId, 'bitly'))
         .rejects.toThrow('not fully configured');
+    });
+
+    it('rejects a provider that cannot create short links even with valid credentials', async () => {
+      register(createMockAdapter('owly', {
+        name: 'Ow.ly',
+        caps: { create: false, expand: false, statistics: false, bulkStatistics: false },
+      }));
+      (repository.getByIdentifier as any).mockResolvedValue(dbConfig('owly', {
+        credentials: `encrypted:${JSON.stringify({ accessToken: 'valid-token' })}`,
+      }));
+
+      await expect(service.setActive(orgId, 'owly'))
+        .rejects.toMatchObject({
+          status: 400,
+          message: expect.stringContaining('cannot create short links'),
+        });
+      expect(repository.setActive).not.toHaveBeenCalled();
     });
 
     it('calls repository.setActive when validation passes', async () => {

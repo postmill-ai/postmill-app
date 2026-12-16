@@ -202,3 +202,85 @@ describe('AnalyticsRepository anomaly ledger (integration)', () => {
     }
   });
 });
+
+describe('AnalyticsRepository — post snapshot sweep pagination (KAN-1631)', () => {
+  const buildRepository = (prisma: ReturnType<typeof getTestPrisma>) => {
+    const scoped = () => new PrismaRepository(prisma as unknown as PrismaService);
+    return new AnalyticsRepository(
+      scoped(),
+      scoped(),
+      scoped(),
+      scoped(),
+      scoped(),
+      prisma as unknown as PrismaService
+    );
+  };
+
+  it('resumes after a page-boundary post that was soft-deleted between pages', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = buildRepository(prisma);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `kan-1631-org-${suffix}`;
+    const integrationId = `kan-1631-int-${suffix}`;
+    const postIds = ['p1', 'p2', 'p3', 'p4'].map((n) => `kan-1631-${n}-${suffix}`);
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'KAN-1631 analytics org' },
+      });
+      await prisma.integration.create({
+        data: {
+          id: integrationId,
+          internalId: integrationId,
+          organizationId,
+          name: 'KAN-1631 channel',
+          providerIdentifier: 'x',
+          type: 'social',
+          token: 'token',
+        },
+      });
+      await prisma.post.createMany({
+        data: postIds.map((id) => ({
+          id,
+          organizationId,
+          integrationId,
+          group: id,
+          content: 'snapshot sweep post',
+          releaseId: `release-${id}`,
+          publishDate: since,
+        })),
+      });
+
+      // Page one, as the durable sweep collects it.
+      const firstPage = await repository.findPostsForSnapshots(
+        organizationId,
+        since,
+        2
+      );
+      expect(firstPage.map((post) => post.id)).toEqual(postIds.slice(0, 2));
+
+      // The page-boundary post is soft-deleted before the sweep requests page
+      // two. The cursor row no longer matches `deletedAt: null`, so page two
+      // must keyset past its id instead of trusting cursor row lookup + skip.
+      await prisma.post.update({
+        where: { id: postIds[1] },
+        data: { deletedAt: new Date() },
+      });
+
+      const secondPage = await repository.findPostsForSnapshots(
+        organizationId,
+        since,
+        2,
+        postIds[1]
+      );
+
+      expect(secondPage.map((post) => post.id)).toEqual(postIds.slice(2));
+    } finally {
+      await prisma.organization
+        .delete({ where: { id: organizationId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});

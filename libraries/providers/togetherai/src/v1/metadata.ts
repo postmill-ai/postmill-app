@@ -17,7 +17,6 @@ export const metadata: ProviderMetadata = {
   "mediaCategories": [
     "image-focal-point",
     "image-slide",
-    "image-to-image",
     "image-to-video",
     "text-to-image",
     "text-to-speech",
@@ -46,9 +45,6 @@ export const metadata: ProviderMetadata = {
     ],
     "text-to-image": [
       "FLUX.1-schnell",
-      "FLUX"
-    ],
-    "image-to-image": [
       "FLUX"
     ],
     "text-to-speech": [
