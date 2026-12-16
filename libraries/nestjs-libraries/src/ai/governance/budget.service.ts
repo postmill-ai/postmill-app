@@ -106,9 +106,25 @@ export class BudgetService {
     { caps: ProviderBudgetCaps | null; ts: number }
   >();
 
+  // Budget windows are UTC everywhere: enforcement, admission leases, alerts,
+  // and the Usage tab (`getUsageSummary` uses `dayjs.utc()`). Building them with
+  // the local Date constructor let a non-UTC server start a new day/month hours
+  // early, so spend from earlier in the UTC day was ignored.
+  private _getUtcWindows(now: Date = new Date()): {
+    startOfMonth: Date;
+    startOfDay: Date;
+  } {
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth();
+    return {
+      startOfMonth: new Date(Date.UTC(year, month, 1)),
+      startOfDay: new Date(Date.UTC(year, month, now.getUTCDate())),
+    };
+  }
+
   private _getAccumKey(): string {
     const now = new Date();
-    return `${now.getFullYear()}-${now.getMonth()}::${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+    return `${now.getUTCFullYear()}-${now.getUTCMonth()}::${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}`;
   }
 
   private async _ensureAccum(): Promise<void> {
@@ -122,9 +138,7 @@ export class BudgetService {
 
     this._thresholdFired.clear();
 
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { startOfMonth, startOfDay } = this._getUtcWindows();
 
     const [totals, providerTotals] = await Promise.all([
       this._batchTotals(startOfMonth, startOfDay),
@@ -588,9 +602,7 @@ export class BudgetService {
       return { allowed: true };
     }
 
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { startOfMonth, startOfDay } = this._getUtcWindows();
     const buffer = this.RESERVATION_BUFFER;
 
     // Org-wide ceiling first: it is the broader limit and applies even to
