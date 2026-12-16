@@ -62,6 +62,26 @@ describe('useCampaigns (KAN-1708)', () => {
     );
   });
 
+  it('treats a readable 500 envelope as an error without parsing its body', async () => {
+    const { useCampaigns } = await import('./campaign.hooks');
+    const parseEnvelope = vi.fn(async () => ({
+      statusCode: 500,
+      message: 'Internal Server Error',
+    }));
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: parseEnvelope,
+    } as unknown as Response);
+
+    const { result } = renderHook(() => useCampaigns(), { wrapper });
+
+    await waitFor(() => expect(result.current.error).toBeDefined());
+    expect(parseEnvelope).not.toHaveBeenCalled();
+    expect(result.current.data).toBeUndefined();
+    expect((result.current.error as Error).message).toBe('Failed to load campaigns');
+  });
+
   it('returns the campaign array on 200', async () => {
     const { useCampaigns } = await import('./campaign.hooks');
     const campaigns = [{ id: 'c1', name: 'Launch', startDate: null }];
