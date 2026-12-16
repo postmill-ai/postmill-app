@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import sharp from 'sharp';
 
 const {
   safeFetch,
@@ -267,5 +268,110 @@ describe('PublicIntegrationsController upload quota', () => {
     ).rejects.toBe(error);
 
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/upload.png');
+  });
+});
+
+describe('PublicIntegrationsController.uploadsFromUrl media allowlist', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    safeFetch.mockResolvedValue(makeResponse());
+    readResponseCapped.mockResolvedValue(bytes);
+    checkUploadLimit.mockReturnValue({ ok: true });
+    uploadFile.mockResolvedValue({ originalname: 'upload.png', path: '/uploads/upload.png' });
+    removeFile.mockResolvedValue(undefined);
+    saveFile.mockResolvedValue({ id: 'file-1' });
+  });
+
+  it.each([
+    ['image/jpeg', 'jpg'],
+    ['image/png', 'png'],
+    ['image/gif', 'gif'],
+    ['image/webp', 'webp'],
+    ['video/mp4', 'mp4'],
+  ])('accepts %s as a post attachment', async (mime, ext) => {
+    fromBuffer.mockResolvedValue({ mime, ext });
+    uploadFile.mockResolvedValue({
+      originalname: `upload.${ext}`,
+      path: `/uploads/upload.${ext}`,
+    });
+    const { controller, adapter } = makeController();
+
+    const result = await controller.uploadsFromUrl(org, {
+      url: `https://example.com/upload.${ext}`,
+    });
+
+    expect(adapter.uploadFile).toHaveBeenCalledWith(
+      expect.objectContaining({ mimetype: mime }),
+    );
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      `upload.${ext}`,
+      `/uploads/upload.${ext}`,
+      undefined,
+      undefined,
+      bytes.length,
+    );
+    expect(result).toEqual({ id: 'file-1' });
+  });
+
+  it('converts a TIFF to PNG before storing it as a post attachment', async () => {
+    const tiff = await sharp({
+      create: {
+        width: 4,
+        height: 3,
+        channels: 4,
+        background: { r: 10, g: 20, b: 30, alpha: 1 },
+      },
+    })
+      .tiff()
+      .toBuffer();
+    safeFetch.mockResolvedValue(makeResponse());
+    readResponseCapped.mockResolvedValue(tiff);
+    fromBuffer.mockResolvedValue({ mime: 'image/tiff', ext: 'tif' });
+    const { controller, adapter } = makeController();
+
+    const result = await controller.uploadsFromUrl(org, {
+      url: 'https://example.com/upload.tif',
+    });
+
+    const uploaded = adapter.uploadFile.mock.calls[0][0];
+    expect(uploaded.mimetype).toBe('image/png');
+    expect(uploaded.originalname).toBe('upload.png');
+    expect(uploaded.size).toBe(uploaded.buffer.length);
+    expect(
+      uploaded.buffer.subarray(0, 8),
+    ).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(checkUploadLimit).toHaveBeenCalledWith(
+      expect.objectContaining({ mimetype: 'image/png' }),
+    );
+    expect(saveFile).toHaveBeenCalledWith(
+      'org-1',
+      'upload.png',
+      '/uploads/upload.png',
+      undefined,
+      undefined,
+      uploaded.size,
+    );
+    expect(result).toEqual({ id: 'file-1' });
+  });
+
+  it.each([
+    ['application/x-msdownload', 'exe'],
+    ['application/pdf', 'pdf'],
+    ['audio/mpeg', 'mp3'],
+    ['image/svg+xml', 'svg'],
+    ['video/webm', 'webm'],
+    ['video/quicktime', 'mov'],
+    ['image/avif', 'avif'],
+    ['image/bmp', 'bmp'],
+  ])('still rejects %s', async (mime, ext) => {
+    fromBuffer.mockResolvedValue({ mime, ext });
+    const { controller, adapter } = makeController();
+
+    await expect(
+      controller.uploadsFromUrl(org, { url: `https://example.com/file.${ext}` }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(adapter.uploadFile).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
   });
 });

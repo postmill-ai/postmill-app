@@ -2,8 +2,27 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockGroupBy = vi.fn().mockResolvedValue([]);
 const mockCreateSpendLog = vi.fn().mockResolvedValue(undefined);
+const mockFindUniqueSpendLog = vi.fn().mockResolvedValue(null);
 const mockGetSettings = vi.fn().mockResolvedValue(null);
 const mockGetOrgBudget = vi.fn().mockResolvedValue(null);
+
+const mockRedis = vi.hoisted(() => {
+  const data = new Map<string, string>();
+  return {
+    data,
+    set: vi.fn(
+      async (key: string, value: string, ...args: (string | number)[]) => {
+        if (args.includes('NX') && data.has(key)) return null;
+        data.set(key, value);
+        return 'OK';
+      },
+    ),
+  };
+});
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: mockRedis,
+}));
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
   AiSettingsManager: class MockManager {
@@ -44,6 +63,33 @@ const mockOrgProviderRepo = {
 };
 const mockSpendLogRepo = { model: { aISpendLog: { groupBy: mockGroupBy } } };
 const mockNotificationService = { notifyBudgetThreshold: vi.fn().mockResolvedValue(undefined) };
+const mockReservationGroupBy = vi.fn().mockResolvedValue([]);
+const mockReservationCreate = vi.fn().mockResolvedValue({ id: 'reservation-1' });
+const mockReservationDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+const mockReservationFindFirst = vi.fn().mockResolvedValue(null);
+const mockAdvisoryLock = vi.fn().mockResolvedValue(undefined);
+const mockTx = {
+  $executeRaw: mockAdvisoryLock,
+  aISpendLog: {
+    groupBy: mockGroupBy,
+    create: mockCreateSpendLog,
+    findUnique: mockFindUniqueSpendLog,
+  },
+  aIBudgetReservation: {
+    groupBy: mockReservationGroupBy,
+    create: mockReservationCreate,
+    deleteMany: mockReservationDeleteMany,
+    findFirst: mockReservationFindFirst,
+  },
+};
+const mockTransaction = {
+  model: {
+    $transaction: vi.fn(async (callback: any) => callback(mockTx)),
+  },
+};
+const mockReservationRepo = {
+  model: { aIBudgetReservation: { deleteMany: mockReservationDeleteMany } },
+};
 
 describe('BudgetService', () => {
   let service: BudgetService;
@@ -55,12 +101,23 @@ describe('BudgetService', () => {
       mockOrgProviderRepo as any,
       mockSpendLogRepo as any,
       mockNotificationService as any,
+      mockReservationRepo as any,
+      mockTransaction as any,
     );
   }
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateSpendLog.mockReset().mockResolvedValue(undefined);
+    mockFindUniqueSpendLog.mockReset().mockResolvedValue(null);
+    mockRedis.data.clear();
+    mockRedis.set.mockClear();
+    process.env.REDIS_URL = 'redis://localhost:6379';
     mockGroupBy.mockReset().mockResolvedValue([]);
+    mockReservationGroupBy.mockReset().mockResolvedValue([]);
+    mockReservationCreate.mockReset().mockResolvedValue({ id: 'reservation-1' });
+    mockReservationDeleteMany.mockReset().mockResolvedValue({ count: 0 });
+    mockReservationFindFirst.mockReset().mockResolvedValue(null);
     mockFindFirstProviderConfig.mockReset().mockResolvedValue(null);
     mockGetSettings.mockReset().mockResolvedValue(null);
     mockGetOrgBudget.mockReset().mockResolvedValue(null);
@@ -303,6 +360,322 @@ describe('BudgetService', () => {
       const anthropic = await service.checkBudget('utility', 'org-1', 'anthropic');
       expect(anthropic.allowed).toBe(true);
     });
+
+    // ── Atomic admission (in-flight leases) ──
+    it('creates an in-flight reservation against the org ceiling', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(4, 1);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({ allowed: true, reservationId: 'reservation-1' });
+      expect(mockTransaction.model.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          provider: 'openai',
+          scope: 'utility',
+          amountUsd: 1,
+        }),
+      });
+      expect(mockAdvisoryLock).toHaveBeenCalled();
+      // Namespaced so seat admission (KAN-1035) and AI budget admission for the
+      // same organization never serialize on the same advisory lock.
+      expect(mockAdvisoryLock.mock.calls[0]).toContain('org-1:ai_budget');
+    });
+
+    it('counts another caller’s in-flight reservation as spent headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(9, 0);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: null, _sum: { amountUsd: 1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({ allowed: false, reason: 'org_budget_exceeded' });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('counts in-flight reservations against the provider cap too', async () => {
+      mockFindFirstProviderConfig.mockResolvedValue({
+        budgetMonthlyCap: 10,
+        budgetDailyCap: null,
+        budgetAlertThresholdPct: null,
+      });
+      mockGroupBy
+        .mockResolvedValueOnce([{ organizationId: 'org-1', provider: 'openai', _sum: { costUsd: 9 } }])
+        .mockResolvedValueOnce([]);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: 'openai', _sum: { amountUsd: 1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', 'openai');
+
+      expect(result).toEqual({
+        allowed: false,
+        reason: 'provider_budget_exceeded',
+        provider: 'openai',
+      });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('does not create a lease for a checkOnly pre-flight gate', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      expect(result).toEqual({ allowed: true });
+      expect(mockTransaction.model.$transaction).not.toHaveBeenCalled();
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    it('honors a caller-supplied reservation estimate', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(4, 0);
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        reservationUsd: 2.5,
+      });
+
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ amountUsd: 2.5 }),
+      });
+    });
+
+    it('admits a call under a cap smaller than the default lease and leases only the headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 0.5));
+      ledger(0, 0);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result).toEqual({ allowed: true, reservationId: 'reservation-1' });
+      expect(mockReservationCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ amountUsd: 0.5 }),
+      });
+    });
+
+    it('rejects the next caller once a clamped lease has taken the remaining headroom', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(10));
+      ledger(9.2, 9.2);
+      mockReservationGroupBy.mockResolvedValueOnce([
+        { provider: null, _sum: { amountUsd: 0.8 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result).toEqual({ allowed: false, reason: 'org_budget_exceeded' });
+      expect(mockReservationCreate).not.toHaveBeenCalled();
+    });
+
+    // Regression (KAN-1229): the cap lookup used to require isActive=true, so a
+    // provider selected as a category default or fallback while not being the
+    // org's primary found no caps row and bypassed its configured cap.
+    const nonActiveRow = (caps: {
+      budgetMonthlyCap?: number | null;
+      budgetDailyCap?: number | null;
+    }) =>
+      mockFindFirstProviderConfig.mockImplementation((args: any) =>
+        Promise.resolve(
+          args.where.isActive
+            ? null
+            : {
+                identifier: 'anthropic',
+                budgetMonthlyCap: caps.budgetMonthlyCap ?? null,
+                budgetDailyCap: caps.budgetDailyCap ?? null,
+                budgetAlertThresholdPct: null,
+              },
+        ),
+      );
+
+    it('enforces a non-active provider monthly cap (category default / fallback)', async () => {
+      nonActiveRow({ budgetMonthlyCap: 1 });
+      mockGroupBy
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ])
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ]);
+      service = freshService();
+
+      const result = await service.checkBudget('generator', 'org-1', 'anthropic');
+
+      expect(result).toEqual({
+        allowed: false,
+        reason: 'provider_budget_exceeded',
+        provider: 'anthropic',
+      });
+      const where = mockFindFirstProviderConfig.mock.calls[0][0].where;
+      expect(where.isActive).toBeUndefined();
+    });
+
+    it('enforces a non-active provider daily cap (category default / fallback)', async () => {
+      nonActiveRow({ budgetDailyCap: 1 });
+      mockGroupBy
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ])
+        .mockResolvedValueOnce([
+          { organizationId: 'org-1', provider: 'anthropic', _sum: { costUsd: 1 } },
+        ]);
+      service = freshService();
+
+      const result = await service.checkBudget('generator', 'org-1', 'anthropic');
+
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe('provider_budget_exceeded');
+    });
+  });
+
+  // ── UTC day/month windows (KAN-1424) ──
+  // Enforcement and alert windows must match the Usage tab, which reports UTC
+  // windows. A self-hoster on a non-UTC server used to see enforcement restart
+  // at the server-local midnight, ignoring spend from earlier in the UTC day.
+  describe('UTC day and month windows', () => {
+    const orgRow = (
+      monthlyCap: number | null,
+      dailyCap: number | null = null,
+    ) => ({
+      monthlyCap,
+      dailyCap,
+      alertThresholdPct: null,
+    });
+    const windowStarts = () =>
+      mockGroupBy.mock.calls.map(
+        ([args]: any[]) => args.where.createdAt.gte as Date,
+      );
+
+    // Simulate a UTC-8 host without relying on `process.env.TZ`, which Vitest's
+    // worker threads cannot change process-wide. Shift the local-time getters
+    // back eight hours so buggy local-window code sees Los Angeles wall time.
+    const shiftToLosAngeles = function (this: Date) {
+      return new Date(this.getTime() - 8 * 60 * 60 * 1000);
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(Date.prototype, 'getFullYear').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCFullYear();
+      });
+      vi.spyOn(Date.prototype, 'getMonth').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCMonth();
+      });
+      vi.spyOn(Date.prototype, 'getDate').mockImplementation(function (
+        this: Date,
+      ) {
+        return shiftToLosAngeles.call(this).getUTCDate();
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it('reads the UTC day window at 07:00 UTC (23:00 the previous day in Los Angeles)', async () => {
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      // At 07:00 UTC it is still Dec 11 in Los Angeles. The daily window must
+      // start at 00:00 UTC on Dec 12, not at the server-local midnight (08:00
+      // UTC on Dec 11), which would also count Dec 11 spend.
+      expect(windowStarts()[1].toISOString()).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
+    });
+
+    it('reads the UTC month window on the first UTC day of the month', async () => {
+      vi.setSystemTime(new Date('2026-12-01T07:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(10, null));
+      service = freshService();
+
+      await service.checkBudget('utility', 'org-1', undefined, {
+        checkOnly: true,
+      });
+
+      // At 07:00 UTC on Dec 1 it is still Nov 30 in Los Angeles. A server-local
+      // month window would start at 08:00 UTC on Nov 1 and count November's
+      // spend against December's cap.
+      expect(windowStarts()[0].toISOString()).toBe(
+        '2026-12-01T00:00:00.000Z',
+      );
+    });
+
+    it('reads UTC windows when rebuilding the alert accumulator', async () => {
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
+      mockGetSettings.mockResolvedValue({ budgetSettings: {} });
+      service = freshService();
+
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.01,
+      });
+
+      // _batchTotals (month, day), then _batchProviderTotals (month, day).
+      const windows = windowStarts();
+      expect(windows[0].toISOString()).toBe('2026-12-01T00:00:00.000Z');
+      expect(windows[1].toISOString()).toBe('2026-12-12T00:00:00.000Z');
+      expect(windows[2].toISOString()).toBe('2026-12-01T00:00:00.000Z');
+      expect(windows[3].toISOString()).toBe('2026-12-12T00:00:00.000Z');
+    });
+
+    it('uses the UTC day window when admitting an in-flight lease', async () => {
+      vi.setSystemTime(new Date('2026-12-12T07:00:00.000Z'));
+      mockGetOrgBudget.mockResolvedValue(orgRow(null, 10));
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', _sum: { costUsd: 0.1 } },
+      ]);
+      service = freshService();
+
+      const result = await service.checkBudget('utility', 'org-1');
+
+      expect(result.allowed).toBe(true);
+      expect(windowStarts()[1].toISOString()).toBe(
+        '2026-12-12T00:00:00.000Z',
+      );
+    });
+
+    it('keeps one alert accumulator across 02:00 and 09:00 UTC on the same UTC day', () => {
+      vi.setSystemTime(new Date('2026-12-12T02:00:00.000Z'));
+      const before = (service as any)._getAccumKey();
+      vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+      const after = (service as any)._getAccumKey();
+
+      expect(after).toBe(before);
+    });
+
+    it('rolls the alert accumulator at the UTC month boundary', () => {
+      vi.setSystemTime(new Date('2026-12-31T23:30:00.000Z'));
+      const december = (service as any)._getAccumKey();
+      vi.setSystemTime(new Date('2027-01-01T00:30:00.000Z'));
+      const january = (service as any)._getAccumKey();
+
+      expect(january).not.toBe(december);
+    });
   });
 
   describe('recordSpend', () => {
@@ -319,14 +692,40 @@ describe('BudgetService', () => {
       });
       expect(mockCreateSpendLog).toHaveBeenCalledTimes(1);
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({
+        { data: expect.objectContaining({
           organizationId: 'org-1',
           provider: 'openai',
           model: 'gpt-4.1',
           scope: 'utility',
           costUsd: 0.05,
-        }),
+        }) },
       );
+    });
+
+    it('settles the admission lease by id in the same transaction', async () => {
+      await service.recordSpend({
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 100,
+        outputTokens: 200,
+        costUsd: 0.05,
+        reservationId: 'reservation-1',
+      });
+
+      expect(mockReservationDeleteMany).toHaveBeenCalledWith({
+        where: { id: 'reservation-1', organizationId: 'org-1' },
+      });
+    });
+
+    it('releases an abandoned lease by id', async () => {
+      await service.releaseReservation('reservation-2');
+
+      expect(mockReservationDeleteMany).toHaveBeenCalledWith({
+        where: { id: 'reservation-2' },
+      });
     });
 
     it('updates the in-memory accumulators', async () => {
@@ -387,7 +786,7 @@ describe('BudgetService', () => {
       });
       expect(mockComputeCost).toHaveBeenCalledWith(1000, 500, 'gpt-4.1', 'openai');
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0.123 }),
+        { data: expect.objectContaining({ costUsd: 0.123 }) },
       );
     });
 
@@ -403,7 +802,7 @@ describe('BudgetService', () => {
       });
       expect(mockComputeCost).not.toHaveBeenCalled();
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0.07 }),
+        { data: expect.objectContaining({ costUsd: 0.07 }) },
       );
     });
 
@@ -420,6 +819,166 @@ describe('BudgetService', () => {
         });
       }
       expect(mockCreateSpendLog).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('creditSpend', () => {
+    const charge = {
+      id: 'media-charge-job-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      provider: 'luma',
+      model: 'luma',
+      scope: 'media',
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0.04,
+    };
+    const credit = {
+      organizationId: 'org-1',
+      chargeId: 'media-charge-job-1',
+      idempotencyKey: 'media-refund-job-1',
+    };
+
+    it('writes a compensating negative ledger row and restores the accumulator', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.04);
+      mockFindUniqueSpendLog.mockResolvedValue(charge);
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockFindUniqueSpendLog).toHaveBeenCalledWith({
+        where: { id: 'media-charge-job-1' },
+      });
+      expect(mockCreateSpendLog).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          provider: 'luma',
+          model: 'luma',
+          scope: 'media',
+          costUsd: -0.04,
+        }),
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+      expect((service as any)._spendAccum.providerMonthly.get('org-1::luma')).toBeCloseTo(0);
+      expect(mockAdvisoryLock).toHaveBeenCalled();
+    });
+
+    it('dates the refund to the charge so it nets out in the charge window', async () => {
+      const chargedAt = new Date('2026-11-30T23:30:00.000Z');
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, createdAt: chargedAt });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+
+      expect(mockCreateSpendLog).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          id: 'media-refund-job-1',
+          costUsd: -0.04,
+          createdAt: chargedAt,
+        }),
+      });
+    });
+
+    it('records the deterministic charge id on the spend row', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+
+      expect(mockCreateSpendLog).toHaveBeenCalledWith({
+        data: expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.04 }),
+      });
+    });
+
+    it('credits nothing when the job has no charge row', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'replicate',
+        model: 'replicate',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.05,
+      });
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.05);
+
+      // A job that never wrote `media-charge-<id>` (Replicate Studio, HeyGen,
+      // caption/slide pipelines) must not hand back headroom it never spent.
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+
+      expect(mockCreateSpendLog).toHaveBeenCalledTimes(1);
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0.05);
+    });
+
+    it('does not credit a charge row owned by another organization', async () => {
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, organizationId: 'org-2' });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
+    });
+
+    it('does not credit a zero or negative charge row', async () => {
+      mockFindUniqueSpendLog.mockResolvedValue({ ...charge, costUsd: 0 });
+
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
+    });
+
+    it('is a no-op when the same credit was already written (P2002)', async () => {
+      mockGetSettings.mockResolvedValue({ budgetSettings: { monthlyCap: 100 } });
+      service = freshService();
+      await service.recordSpend({
+        id: 'media-charge-job-1',
+        organizationId: 'org-1',
+        provider: 'luma',
+        model: 'luma',
+        scope: 'media',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+      });
+      mockFindUniqueSpendLog.mockResolvedValue(charge);
+
+      await expect(service.creditSpend(credit)).resolves.toBe(true);
+      mockCreateSpendLog.mockRejectedValueOnce(
+        Object.assign(new Error('duplicate id'), { code: 'P2002' }),
+      );
+      await expect(service.creditSpend(credit)).resolves.toBe(false);
+
+      // The replay did not decrement the accumulator a second time.
+      expect((service as any)._spendAccum.orgMonthly.get('org-1')).toBeCloseTo(0);
+    });
+
+    it('rethrows unexpected ledger failures', async () => {
+      mockFindUniqueSpendLog.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.creditSpend(credit)).rejects.toThrow('db down');
+      expect(mockCreateSpendLog).not.toHaveBeenCalled();
     });
   });
 
@@ -440,7 +999,7 @@ describe('BudgetService', () => {
       expect(mockComputeCost).toHaveBeenCalled();
       // computeCost threw → cost stays at the caller-supplied 0
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
@@ -456,7 +1015,7 @@ describe('BudgetService', () => {
         costUsd: 0,
       });
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
@@ -472,7 +1031,7 @@ describe('BudgetService', () => {
         costUsd: 0,
       });
       expect(mockCreateSpendLog).toHaveBeenCalledWith(
-        expect.objectContaining({ costUsd: 0 }),
+        { data: expect.objectContaining({ costUsd: 0 }) },
       );
     });
 
@@ -501,6 +1060,351 @@ describe('BudgetService', () => {
   });
 
   describe('budget alerts (threshold firing + dedupe)', () => {
+    it('does not re-fire a monthly alert when the 60s accumulator refreshes', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date(2026, 11, 12, 9, 0, 0));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(80);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Past SPEND_ACCUMULATOR_TTL: the accumulator is rebuilt from the
+        // ledger, but the alert for this window already fired.
+        vi.setSystemTime(new Date(2026, 11, 12, 9, 1, 1));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not resend a monthly alert after a restart when instances share the dedupe store', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const spend = (target: BudgetService) =>
+          target.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        // The first instance (or process) sends the window's alert.
+        await spend(freshService());
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // A fresh instance simulates a restart/redeploy: the ledger is still at
+        // 80%, but the shared store remembers this window already alerted.
+        await spend(freshService());
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sends once when two instances record spend in the same window', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const spend = (target: BudgetService) =>
+          target.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        const instances = [freshService(), freshService()];
+        await Promise.all(instances.map(spend));
+
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('expires the Redis dedupe key at the end of the UTC window', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { dailyCap: 50 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        await freshService().recordSpend({
+          organizationId: 'org-1',
+          provider: 'openai',
+          model: 'gpt-4.1',
+          scope: 'utility',
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 10,
+        });
+
+        const secondsUntilEndOfUtcDay = Math.ceil(
+          (Date.UTC(2026, 11, 13) - Date.now()) / 1000,
+        );
+        expect(mockRedis.set).toHaveBeenCalledWith(
+          'ai:budget:alert:global:daily:2026-11-12',
+          '1',
+          'EX',
+          secondsUntilEndOfUtcDay,
+          'NX',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('falls back to in-process dedupe when Redis is not configured', async () => {
+      const savedRedisUrl = process.env.REDIS_URL;
+      delete process.env.REDIS_URL;
+      try {
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+
+        const instance = freshService();
+        const spend = () =>
+          instance.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: 10,
+          });
+
+        await spend();
+        await spend();
+
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+        expect(mockRedis.set).not.toHaveBeenCalled();
+      } finally {
+        process.env.REDIS_URL = savedRedisUrl;
+      }
+    });
+
+    it('does not duplicate alerts when a Redis claim fails', async () => {
+      mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
+      mockGetSettings.mockResolvedValue({
+        budgetSettings: { monthlyCap: 100 },
+      });
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+      ]);
+
+      const instance = freshService();
+      const spend = () =>
+        instance.recordSpend({
+          organizationId: 'org-1',
+          provider: 'openai',
+          model: 'gpt-4.1',
+          scope: 'utility',
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 10,
+        });
+
+      await spend();
+      await spend();
+
+      expect(
+        mockNotificationService.notifyBudgetThreshold,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps one monthly alert across UTC days and fires again in a new UTC month', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { monthlyCap: 100 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Same UTC month, next day: the monthly alert already fired.
+        vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // New UTC month: the monthly window rolls and alerts again.
+        vi.setSystemTime(new Date('2027-01-01T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps one daily-cap alert per UTC day and fires again the next UTC day', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-12T09:00:00.000Z'));
+        mockGetSettings.mockResolvedValue({
+          budgetSettings: { dailyCap: 50 },
+        });
+        mockGroupBy.mockResolvedValue([
+          { organizationId: 'org-1', scope: 'utility', _sum: { costUsd: 80 } },
+        ]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // Past SPEND_ACCUMULATOR_TTL on the same UTC day: no re-fire.
+        vi.setSystemTime(new Date('2026-12-12T09:01:01.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // New UTC day: the daily-cap alert fires again.
+        vi.setSystemTime(new Date('2026-12-13T09:00:00.000Z'));
+        await spend(10);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keys an alert by the accumulator window when the clock crosses midnight mid-spend', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date('2026-12-31T23:59:59.900Z'));
+        mockGetSettings.mockImplementation(async () => {
+          // The accumulator already read December's totals. Advancing the clock
+          // here (as an await can) must not re-key the alert to January, or
+          // January's real crossing is deduped before it can alert.
+          vi.setSystemTime(new Date('2027-01-01T00:00:00.100Z'));
+          return { budgetSettings: { monthlyCap: 100 } };
+        });
+        mockGroupBy.mockResolvedValue([]);
+        service = freshService();
+
+        const spend = (costUsd: number) =>
+          service.recordSpend({
+            organizationId: 'org-1',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            scope: 'utility',
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd,
+          });
+
+        await spend(80);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(1);
+
+        // January now rebuilds from January's (empty) ledger and alerts on its
+        // own first crossing instead of reusing December's dedupe entry.
+        await spend(80);
+        expect(
+          mockNotificationService.notifyBudgetThreshold,
+        ).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('fires a global-monthly budget alert once when crossing the 80% threshold', async () => {
       mockGetSettings.mockResolvedValue({
         budgetSettings: { monthlyCap: 100 },

@@ -20,13 +20,15 @@ Example: `pm_live_ABC123...`
 - Authentication inherits the user's actual role in that organization.
 - Keys can have an optional expiry date (`expiresAt`).
 - Keys can be revoked (soft-delete via `revokedAt`).
+- Creating or rotating a key requires the plan's API entitlement. On a billing-enabled deployment, an org on a plan without API access (for example **Starter**) receives `402`; listing and revoking existing keys still works.
 
 ## Usage
 
-Include the key in the `Authorization` header as a raw string (no `Bearer` prefix):
+Include the key in the `Authorization` header, either as a raw string or with a `Bearer` prefix:
 
 ```http
 Authorization: pm_live_abc123...
+Authorization: Bearer pm_live_abc123...
 ```
 
 This applies to:
@@ -34,7 +36,7 @@ This applies to:
 - Public API v1 (`/public/v1/*`)
 - MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`)
 
-On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and only check that the org's plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); otherwise they return `402`.
+On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and apply the same liveness rule before checking that the plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); a subscription that is not live counts as `STARTER`, and they return `402`.
 
 ## Management endpoints
 
@@ -43,8 +45,8 @@ All endpoints under `/user/api-keys` are cookie-authenticated and org-scoped. Us
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/user/api-keys` | List my API keys for this org |
-| POST | `/user/api-keys` | Create a new API key |
-| POST | `/user/api-keys/:id/rotate` | Rotate an API key |
+| POST | `/user/api-keys` | Create a new API key (requires the API entitlement) |
+| POST | `/user/api-keys/:id/rotate` | Rotate an API key (requires the API entitlement) |
 | DELETE | `/user/api-keys/:id` | Revoke an API key |
 
 ### Create a key
@@ -69,7 +71,8 @@ Response:
 }
 ```
 
-`expiresAt` is optional and must be a valid ISO 8601 string.
+`expiresAt` is optional and must be a valid ISO 8601 string. When provided, it must be in the
+future; an `expiresAt` at or before the current time returns `400 Bad Request` and creates no key.
 
 ### Rotate a key
 
@@ -83,13 +86,25 @@ Content-Type: application/json
 }
 ```
 
-Rotation revokes the old key and returns a new plaintext key with the same ownership.
+Rotation revokes the old key and returns a new plaintext key with the same ownership. Only an active key can be rotated: a key that is already revoked (or a second concurrent rotation of the same key) returns `404` and no replacement is created.
+
+An omitted `expiresAt` preserves the expiry of the key being rotated. A key that expires
+stays expiring; a key without an expiry stays non-expiring. To change the boundary, send an
+explicit ISO 8601 `expiresAt`. Rotation never silently turns an expiring key into a
+non-expiring one.
+
+The replacement expiry must be in the future. Rotating an expired key without a new
+`expiresAt`, or sending a past `expiresAt`, returns `400 Bad Request` and leaves the old key
+unchanged.
 
 ### Revoke a key
 
 ```http
 DELETE /user/api-keys/:id
 ```
+
+Only an active key owned by the caller can be revoked. A key that is already revoked, or that
+does not belong to the caller, returns `404` and nothing is changed.
 
 Response:
 

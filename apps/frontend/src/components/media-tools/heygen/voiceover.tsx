@@ -5,6 +5,12 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import { VoicePicker } from './voice-picker';
 import { HeyGenVoice } from './use-heygen';
 
@@ -34,6 +40,15 @@ export const Voiceover: FC<VoiceoverProps> = ({ voices, onGenerated }) => {
         body: JSON.stringify({ voiceId: voice!.voiceId, text }),
       });
       if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
         toaster.show(t('heygen_failed_to_start_voiceover', 'Failed to start the voiceover'), 'warning');
         return;
       }
