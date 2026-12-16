@@ -532,7 +532,9 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
     const id = queue(uppy, 'a.png');
     await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+      await expect(
+        uppy.emit('complete', transloaditComplete(id, 'a.png'))
+      ).rejects.toBeInstanceOf(Error);
     });
 
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
