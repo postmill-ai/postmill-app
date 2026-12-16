@@ -1271,7 +1271,8 @@ export class FileService {
       }
     }
     if (!ids.length) {
-      return this._fileRepository.bulkMove(org, ids, folderId, null);
+      const result = await this._fileRepository.bulkMove(org, ids, folderId, null);
+      return { count: result.count, failedIds: [] as string[] };
     }
 
     // Every file lands on the same destination provider; resolve it once.
@@ -1280,15 +1281,18 @@ export class FileService {
 
     // Files already on the destination provider take the batched cheap path;
     // the rest get their bytes migrated one by one. Per-file failures are
-    // logged and skipped so one bad object doesn't block the rest — the
-    // response keeps the repository's `{ count }` shape (frontend ignores the
-    // body), counting only files that actually moved.
+    // logged and skipped so one bad object doesn't block the rest. The response
+    // reports both how many files actually moved and which ones stayed behind,
+    // so callers can keep the leftovers selected instead of announcing a full
+    // move.
     const cheapIds: string[] = [];
+    const failedIds: string[] = [];
     let migrated = 0;
     for (const id of ids) {
       const file = await this._fileRepository.getFileById(org, id);
       if (!file) {
         this._logger?.warn?.(`bulkMove: file ${id} not found, skipped`);
+        failedIds.push(id);
         continue;
       }
       const source = await this._storageService.resolveAdapterForFile(file, org);
@@ -1303,6 +1307,7 @@ export class FileService {
         this._logger?.warn?.(
           `bulkMove: could not move file ${id}: ${(err as Error).message}`
         );
+        failedIds.push(id);
       }
     }
 
@@ -1316,8 +1321,23 @@ export class FileService {
           destination.configId
         )
       ).count;
+      // A row can disappear between the ownership read and the batch update.
+      // updateMany only returns a count, so re-read just the cheap set in this
+      // rare case to name the files that are still in the old folder.
+      if (moved < cheapIds.length) {
+        const rows = await Promise.all(
+          cheapIds.map((id) => this._fileRepository.getFileById(org, id))
+        );
+        rows.forEach((row, index) => {
+          if (!row || row.folderId !== folderId) failedIds.push(cheapIds[index]);
+        });
+      }
     }
-    return { count: moved + migrated };
+
+    return {
+      count: moved + migrated,
+      failedIds: [...new Set(failedIds)],
+    };
   }
 
   searchFiles(org: string, query: string, folderId?: string) {

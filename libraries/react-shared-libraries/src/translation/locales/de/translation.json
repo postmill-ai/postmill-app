@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "Kampagne konnte nicht aktualisiert werden",
   "failed_to_save_webhook": "Webhook konnte nicht gespeichert werden",
   "failed_to_save_autopost": "Auto-Post-Regel konnte nicht gespeichert werden",
-  "failed_to_connect_channel": "Kanal konnte nicht verbunden werden"
+  "failed_to_connect_channel": "Kanal konnte nicht verbunden werden",
+  "files_moved_partial": "{{moved}} von {{total}} Dateien verschoben; {{count}} verblieben am bisherigen Ort",
+  "files_move_result_unknown": "Das Ergebnis des Verschiebens konnte nicht bestätigt werden. Prüfen Sie den Ordner, bevor Sie es erneut versuchen."
 }

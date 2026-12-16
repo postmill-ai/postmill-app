@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "캠페인을 업데이트하지 못했습니다",
   "failed_to_save_webhook": "웹훅을 저장하지 못했습니다",
   "failed_to_save_autopost": "자동 게시 규칙을 저장하지 못했습니다",
-  "failed_to_connect_channel": "채널을 연결하지 못했습니다"
+  "failed_to_connect_channel": "채널을 연결하지 못했습니다",
+  "files_moved_partial": "{{total}}개 중 {{moved}}개 파일을 이동했습니다. {{count}}개는 원래 위치에 남아 있습니다",
+  "files_move_result_unknown": "이동 결과를 확인할 수 없습니다. 다시 시도하기 전에 폴더를 확인하세요."
 }

@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "Không thể cập nhật chiến dịch",
   "failed_to_save_webhook": "Không thể lưu webhook",
   "failed_to_save_autopost": "Không thể lưu quy tắc đăng tự động",
-  "failed_to_connect_channel": "Không thể kết nối kênh"
+  "failed_to_connect_channel": "Không thể kết nối kênh",
+  "files_moved_partial": "Đã di chuyển {{moved}} trong {{total}} tệp; {{count}} tệp vẫn ở lại vị trí cũ",
+  "files_move_result_unknown": "Không thể xác nhận kết quả di chuyển. Hãy kiểm tra thư mục trước khi thử lại."
 }

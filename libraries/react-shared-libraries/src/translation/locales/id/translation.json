@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "Gagal memperbarui kampanye",
   "failed_to_save_webhook": "Gagal menyimpan webhook",
   "failed_to_save_autopost": "Gagal menyimpan aturan autopost",
-  "failed_to_connect_channel": "Gagal menghubungkan saluran"
+  "failed_to_connect_channel": "Gagal menghubungkan saluran",
+  "files_moved_partial": "{{moved}} dari {{total}} file dipindahkan; {{count}} tetap di tempatnya",
+  "files_move_result_unknown": "Hasil pemindahan tidak dapat dikonfirmasi. Periksa folder sebelum mencoba lagi."
 }

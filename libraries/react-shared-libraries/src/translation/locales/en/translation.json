@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "Failed to update campaign",
   "failed_to_save_webhook": "Failed to save webhook",
   "failed_to_save_autopost": "Failed to save autopost rule",
-  "failed_to_connect_channel": "Failed to connect channel"
+  "failed_to_connect_channel": "Failed to connect channel",
+  "files_moved_partial": "{{moved}} of {{total}} files moved; {{count}} stayed in place",
+  "files_move_result_unknown": "Could not confirm the move result. Check the folder before retrying."
 }

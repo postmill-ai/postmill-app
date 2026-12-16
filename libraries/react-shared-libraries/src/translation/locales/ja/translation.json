@@ -9027,5 +9027,7 @@
   "failed_to_update_campaign": "キャンペーンを更新できませんでした",
   "failed_to_save_webhook": "Webhookを保存できませんでした",
   "failed_to_save_autopost": "自動投稿ルールを保存できませんでした",
-  "failed_to_connect_channel": "チャンネルを接続できませんでした"
+  "failed_to_connect_channel": "チャンネルを接続できませんでした",
+  "files_moved_partial": "{{total}} 件中 {{moved}} 件のファイルを移動しました。{{count}} 件は元の場所に残っています",
+  "files_move_result_unknown": "移動の結果を確認できませんでした。再試行する前にフォルダーを確認してください。"
 }

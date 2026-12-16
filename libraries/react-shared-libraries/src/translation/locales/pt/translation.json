@@ -9035,5 +9035,7 @@
   "failed_to_update_campaign": "Não foi possível atualizar a campanha",
   "failed_to_save_webhook": "Não foi possível salvar o webhook",
   "failed_to_save_autopost": "Não foi possível salvar a regra de autopost",
-  "failed_to_connect_channel": "Não foi possível conectar o canal"
+  "failed_to_connect_channel": "Não foi possível conectar o canal",
+  "files_moved_partial": "{{moved}} de {{total}} arquivos movidos; {{count}} permaneceram no lugar",
+  "files_move_result_unknown": "Não foi possível confirmar o resultado da movimentação. Verifique a pasta antes de tentar novamente."
 }

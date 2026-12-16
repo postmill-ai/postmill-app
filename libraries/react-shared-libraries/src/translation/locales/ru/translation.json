@@ -9197,5 +9197,7 @@
   "failed_to_update_campaign": "Не удалось обновить кампанию",
   "failed_to_save_webhook": "Не удалось сохранить вебхук",
   "failed_to_save_autopost": "Не удалось сохранить правило автопостинга",
-  "failed_to_connect_channel": "Не удалось подключить канал"
+  "failed_to_connect_channel": "Не удалось подключить канал",
+  "files_moved_partial": "Перемещено {{moved}} из {{total}} файлов; {{count}} осталось на месте",
+  "files_move_result_unknown": "Не удалось подтвердить результат перемещения. Проверьте папку перед повторной попыткой."
 }

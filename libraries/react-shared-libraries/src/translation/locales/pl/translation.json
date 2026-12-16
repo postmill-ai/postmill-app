@@ -9205,5 +9205,7 @@
   "failed_to_update_campaign": "Nie udało się zaktualizować kampanii",
   "failed_to_save_webhook": "Nie udało się zapisać webhooka",
   "failed_to_save_autopost": "Nie udało się zapisać reguły automatycznego publikowania",
-  "failed_to_connect_channel": "Nie udało się połączyć kanału"
+  "failed_to_connect_channel": "Nie udało się połączyć kanału",
+  "files_moved_partial": "Przeniesiono {{moved}} z {{total}} plików; {{count}} pozostało na miejscu",
+  "files_move_result_unknown": "Nie można potwierdzić wyniku przenoszenia. Sprawdź folder przed ponowną próbą."
 }

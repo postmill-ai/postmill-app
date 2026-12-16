@@ -9035,5 +9035,7 @@
   "failed_to_update_campaign": "Impossibile aggiornare la campagna",
   "failed_to_save_webhook": "Impossibile salvare il webhook",
   "failed_to_save_autopost": "Impossibile salvare la regola di autopubblicazione",
-  "failed_to_connect_channel": "Impossibile connettere il canale"
+  "failed_to_connect_channel": "Impossibile connettere il canale",
+  "files_moved_partial": "{{moved}} file su {{total}} spostati; {{count}} sono rimasti al loro posto",
+  "files_move_result_unknown": "Impossibile confermare l'esito dello spostamento. Controlla la cartella prima di riprovare."
 }

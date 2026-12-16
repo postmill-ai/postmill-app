@@ -9367,5 +9367,7 @@
   "failed_to_update_campaign": "تعذّر تحديث الحملة",
   "failed_to_save_webhook": "تعذّر حفظ الويب هوك",
   "failed_to_save_autopost": "تعذّر حفظ قاعدة النشر التلقائي",
-  "failed_to_connect_channel": "تعذّر ربط القناة"
+  "failed_to_connect_channel": "تعذّر ربط القناة",
+  "files_moved_partial": "تم نقل {{moved}} من {{total}} ملفات؛ وبقي {{count}} في مكانه",
+  "files_move_result_unknown": "تعذّر تأكيد نتيجة النقل. تحقق من المجلد قبل إعادة المحاولة."
 }
