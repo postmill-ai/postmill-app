@@ -168,11 +168,11 @@ const completeBatch = (names: string[]) => ({
   ],
 });
 
-const renderUploader = () => {
+const renderUploader = (instanceIndex = 0) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
+  const { unmount } = renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
       onFileUploadSuccess,
@@ -181,7 +181,13 @@ const renderUploader = () => {
       allowedFileTypes: 'image/*',
     })
   );
-  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
+  return {
+    uppy: h.instances[instanceIndex],
+    onUploadSuccess,
+    onFileUploadSuccess,
+    onEnd,
+    unmount,
+  };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -810,5 +816,184 @@ describe('useUppyUploader mixed refused and unreadable save batches', () => {
     expect(message).toContain('Storage quota exceeded');
     expect(message).toContain('Could not confirm: b.png');
     expect(message).not.toContain('Could not confirm: c.png');
+  });
+});
+
+describe('useUppyUploader settled save-media batches (KAN-1871)', () => {
+  it('settles a partially refused 3-file batch and unlocks the composer', async () => {
+    h.fetch = vi.fn((url: string, init?: any) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return Promise.resolve(
+            refusal(402, { message: 'Payment required' })
+          );
+        }
+        return Promise.resolve(
+          response({ ok: true, status: 200, body: savedMedia(name) })
+        );
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png', 'c.png']);
+    await runBatch(uppy, ['a.png', 'b.png', 'c.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-c.png' }),
+    ]);
+    expect(
+      onFileUploadSuccess.mock.calls.map(([row]) => row.id)
+    ).toEqual(['media-a.png', 'media-c.png']);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 2 of 3 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('reports every file when the whole batch is refused and unlocks', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.resolve(refusal(402, { message: 'Payment required' }));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('settles the batch when one save-media call rejects outright', async () => {
+    useSaveMedia(({ name }) => {
+      if (name === 'b.png') return Promise.reject(new Error('network down'));
+      return Promise.resolve(
+        response({ ok: true, status: 200, body: savedMedia(name) })
+      );
+    });
+
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('unlocks and warns when the completion payload is malformed', async () => {
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    await act(async () => {
+      await expect(
+        uppy.emit('complete', {
+          successful: [
+            {
+              id: 'file-a.png',
+              meta: { addedOrder: '0' },
+              response: { body: {} },
+            },
+          ],
+          failed: [],
+          transloadit: [{ results: { ':original': [{ name: 'a.png' }] } }],
+        })
+      ).rejects.toBeInstanceOf(Error);
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'The upload finished, but the files could not be added. Check the Files page before trying again.',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('does not clear a newer uploader lock when a disposed uploader settles', async () => {
+    let resolveSave!: (value: any) => void;
+    useSaveMedia(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const first = renderUploader();
+    await act(async () => {});
+    addFiles(first.uppy, ['a.png']);
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = first.uppy.emit('complete', completeBatch(['a.png']));
+    });
+    expect(resolveSave).toBeTypeOf('function');
+
+    first.unmount();
+
+    const second = renderUploader(1);
+    await act(async () => {});
+    addFiles(second.uppy, ['b.png']);
+    h.locked = true;
+
+    resolveSave(
+      response({ ok: true, status: 200, body: savedMedia('a.png') })
+    );
+    await act(async () => {
+      await completion;
+    });
+
+    expect(h.locked).toBe(true);
+    expect(first.onUploadSuccess).not.toHaveBeenCalled();
+    expect(first.onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(second.onUploadSuccess).not.toHaveBeenCalled();
+  });
+
+  it('unlocks and warns when a host callback throws', async () => {
+    renderHook(() =>
+      useUppyUploader({
+        onUploadSuccess: () => {
+          throw new Error('host callback failed');
+        },
+        onStart: vi.fn(),
+        onEnd: vi.fn(),
+        allowedFileTypes: 'image/*',
+      })
+    );
+    const uppy = h.instances[0];
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    await expect(runBatch(uppy, ['a.png'])).rejects.toBeInstanceOf(Error);
+
+    expect(h.toast).toHaveBeenCalledWith(
+      'The upload finished, but the files could not be added. Check the Files page before trying again.',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
   });
 });

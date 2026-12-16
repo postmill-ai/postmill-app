@@ -4492,6 +4492,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Die maximal zulässige Größe beträgt {{size}} MB.",
   "upload_save_failed": "Die hochgeladenen Medien \"{{file}}\" konnten nicht gespeichert werden.",
+  "upload_complete_failed": "Der Upload ist abgeschlossen, aber die Dateien konnten nicht hinzugefügt werden. Prüfe die Dateien-Seite, bevor du es erneut versuchst.",
   "upload_save_partial": "{{saved}} von {{total}} Dateien gespeichert. Nicht gespeichert: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "KI-Bild",

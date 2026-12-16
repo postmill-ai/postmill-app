@@ -4492,6 +4492,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "最大許容サイズは {{size}}MB です。",
   "upload_save_failed": "アップロードしたメディア「{{file}}」を保存できませんでした。",
+  "upload_complete_failed": "アップロードは完了しましたが、ファイルを追加できませんでした。再試行する前にファイルページを確認してください。",
   "upload_save_partial": "{{total}} 件中 {{saved}} 件を保存しました。保存できなかったファイル: {{files}}",
   "stock_import_fallback": "在庫インポート",
   "ai_image": "AI 画像",

@@ -1050,12 +1050,9 @@ export function useUppyUploader(props: {
           file && typeof file === 'object' && Boolean((file as any).id)
       );
       if (saved.length === 0) return 0;
-      try {
-        await callbacksRef.current.onUploadSuccess(saved);
-      } catch {
-        // The rows are already in Files; the outcome notice below still
-        // points the user there instead of stranding the batch.
-      }
+      // Host callback errors propagate so the completion catch/finally can
+      // still surface any save-failure warning before the caller sees them.
+      await callbacksRef.current.onUploadSuccess(saved);
       return saved.length;
     };
 
@@ -1453,6 +1450,17 @@ export function useUppyUploader(props: {
         if (!hasActiveUploads()) {
           releaseLocalBatch();
         }
+      } catch (error) {
+        if (!disposedRef.current) {
+          toastRef.current.show(
+            tRef.current(
+              'upload_complete_failed',
+              'The upload finished, but the files could not be added. Check the Files page before trying again.'
+            ),
+            'warning'
+          );
+        }
+        throw error;
       } finally {
         if (saveWarning) {
           await saveWarning();

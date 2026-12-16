@@ -4492,6 +4492,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "De maximaal toegestane grootte is {{size}}MB.",
   "upload_save_failed": "Kan de geüploade media \"{{file}}\" niet opslaan.",
+  "upload_complete_failed": "De upload is voltooid, maar de bestanden konden niet worden toegevoegd. Controleer de pagina Bestanden voordat je het opnieuw probeert.",
   "upload_save_partial": "{{saved}} van {{total}} bestanden opgeslagen. Kan niet opslaan: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "AI-afbeelding",

@@ -4492,6 +4492,7 @@
   "file_size_mb": "{{size}} MB",
   "upload_max_size_toast": "Kích thước tối đa cho phép là {{size}} MB.",
   "upload_save_failed": "Không thể lưu tệp phương tiện đã tải lên \"{{file}}\".",
+  "upload_complete_failed": "Tải lên đã hoàn tất nhưng không thể thêm tệp. Hãy kiểm tra trang Tệp trước khi thử lại.",
   "upload_save_partial": "Đã lưu {{saved}} trên {{total}} tệp. Không thể lưu: {{files}}",
   "stock_import_fallback": "stock-import",
   "ai_image": "Hình ảnh AI",
