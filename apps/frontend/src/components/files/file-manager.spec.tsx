@@ -615,6 +615,7 @@ describe('FileManager file deep links', () => {
     renderManager({ urlSync: true });
 
     await waitFor(() => expect(window.location.search).toBe(''));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=missing');
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
