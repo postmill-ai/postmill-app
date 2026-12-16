@@ -114,9 +114,13 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `ANALYTICS_ANOMALY_Z` | 3 | Z-score threshold for anomaly detection on fresh channel snapshots |
 | `ANALYTICS_ANOMALY_COOLDOWN_DAYS` | 3 | Suppress repeat anomaly notifications for the same (channel, metric) |
 
+Analytics, short-link, and email-log retention values may be fractional (for example `0.5` = 12 hours). A value that is not positive and finite, or that is too small to produce a cutoff before the current time, falls back to its documented default.
+
 Rollup behaviour:
 
-- **Flow metrics** (likes, comments, views) — **summed** within each ISO week.
+- Only **complete ISO weeks** are compacted; the week containing the cutoff stays daily until all of its days are older than the cutoff.
+- **Count flow metrics** (likes, comments, views) — **summed** within each ISO week.
+- **Percent flow metrics** (`avg_view_percentage`, `pin_click_rate`) — **averaged** over the week's daily rows.
 - **Stock metrics** (follower count, reach) — keep the **latest** value in the week.
 
 ### Comment data
@@ -127,7 +131,7 @@ Rollup behaviour:
 | `SOCIAL_COMMENT_RETENTION_DAYS` | 90 days | Comments soft-deleted after this age |
 | `COMMENTS_SWEEP_INTERVAL_MINUTES` | 30 minutes | Interval between comment collection sweeps |
 
-A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` by the publishing/token-refresh lifecycle are skipped; comment sync does not change channel credential state. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync.
+A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` (publishing/token-refresh lifecycle) or `commentsRefreshNeeded` are skipped. Comment sync can pause comment collection for a channel without pausing publishing: when a provider reports missing OAuth scopes (Slack's `missing_scope` after the history scopes were added), the channel is marked `commentsRefreshNeeded`, comment sync and inbox replies for it stop, and the channel shows a reconnect prompt. Publishing continues until the user reconnects; a successful reconnect clears the flag. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync. `SOCIAL_COMMENT_RETENTION_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 90 days.
 
 ### Retention purge
 
@@ -150,6 +154,8 @@ Retention values may be fractional (for example `0.5` = 12 hours) and are honore
 | Configuration | Default | Effect |
 |---------------|---------|--------|
 | `CAMPAIGN_PURGE_DAYS` | 30 days | `CampaignItem` tags purged after this many days past `endDate` |
+
+`CAMPAIGN_PURGE_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 30 days.
 
 ## Local development
 
@@ -194,7 +200,35 @@ curl --fail-with-body --request PUT \
 
 Confirm that `template-store-submission` appears in the connected app's registered function list with the `template-store/submit` trigger. Do not create a replacement submission. Submissions that are still active are redispatched by the next `media-jobs-poll` sweep; processing retains the original archive, stable store idempotency key and upload state. Once a submission reaches `pending_review`, `live`, or another inactive status, the sweep no longer selects or redispatches it. Expired active submissions move to `needs_reconciliation` rather than being uploaded again.
 
-The redispatch loop is bounded: a submission that makes no progress for `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This covers an unconsumed `queued` intent — including a missing handler or a queue backlog longer than the window — and a video intent still `rendering` after all its renders finished; a video intent with a render still running stays active. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key.
+The redispatch loop is bounded: a submission that makes no progress for `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This covers an unconsumed `queued` intent — including a missing handler or a queue backlog longer than the window — and a video intent still `rendering` after all its renders finished; a video intent with a render still running stays active. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key. For a video submission, Resume also reserves replacements for deleted or missing renders. It rechecks the video-export allowance only for outputs whose previous job did not complete and therefore was not charged; an unavailable allowance moves the submission to `awaiting_credits`. Replacements for previously completed jobs do not consume a second video-export credit.
+
+### Repairing submissions from the pre-cleanupErrorCode bug
+
+Older Template Store builds overwrote a failed submission's original error code with
+`cleanup_pending` when a cleanup was retried. A successful cleanup could then settle the submission as
+`failed` with no error code at all, which hid **Resume submission** for a `handler_unavailable`
+submission. The cleanup fix stores the original code in `cleanupErrorCode`, and the one-time,
+ledger-gated boot backfill `template store cleanup errors` repairs the rows that were already stuck:
+
+- a row still waiting for cleanup gets `cleanupErrorCode = 'handler_unavailable'`, so the next
+  `media-jobs-poll` sweep removes its artifacts and restores the original code;
+- a row already settled with a null `errorCode` gets `handler_unavailable` written back directly.
+
+The backfill uses the failure message preserved by cleanup (`The submission never started
+processing.`) as its evidence, so it runs automatically on the first boot after the migration and
+needs no manual SQL. The cleanup path uses the same message as a fallback when it settles an older
+`cleanup_pending` row, so a sweep racing the boot backfill cannot drop the code again. To repair the
+data without restarting the new image, run the equivalent idempotent
+[`tools/db/backfill-template-store-cleanup-errors.sql`](https://github.com/postmill-ai/postmill-app/blob/main/tools/db/backfill-template-store-cleanup-errors.sql)
+after the migration. After the next `media-jobs-poll` sweep, this audit query must return no rows:
+
+```sql
+SELECT id, status, "errorCode", "cleanupErrorCode"
+FROM "TemplateStoreSubmission"
+WHERE status = 'failed'
+  AND "errorMessage" LIKE 'The submission never started processing.%'
+  AND ("errorCode" IS NULL OR "errorCode" = 'cleanup_pending');
+```
 
 ## Agent digest
 

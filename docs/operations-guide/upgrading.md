@@ -147,7 +147,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
-  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+  - `20261208120003_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
   - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
@@ -160,7 +160,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     unique index),
     `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
     `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
-    `20261208120002_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
+    `20261208120004_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
     `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
