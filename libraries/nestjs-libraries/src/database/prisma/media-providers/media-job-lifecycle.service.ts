@@ -789,8 +789,9 @@ export class MediaJobLifecycleService {
     folderId?: string | null,
     options?: { notify?: boolean; retryable?: boolean; rethrowStorageQuota?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
-      const stored = await this.storeArtifact({
+      stored = await this.storeArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -801,6 +802,19 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored, options);
     } catch (err) {
+      // The update can commit and still throw (e.g. the connection drops before
+      // the reply arrives). If the job row already points at this artifact, the
+      // completion landed: keep the File row/object and finish the success path.
+      if (stored && (await this._completionLanded(job, stored))) {
+        return this._afterJobCompletion(job, stored, options);
+      }
+      // The artifact was written but the terminal completion did not land. A
+      // retry will store the artifact again, so remove this attempt's File row
+      // and storage object before deferring/failing — otherwise the retry
+      // leaves a second, unowned copy in the library and quota.
+      if (stored) {
+        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -905,12 +919,13 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata,
     options?: { retryable?: boolean },
   ): Promise<boolean> {
+    let stored: StoredArtifact | undefined;
     try {
       const transformed = await transformReelFarmSlideshow(
         slides,
         reelFarmSlideshowOptions(job.inputJson),
       );
-      const stored = await this._storeBufferArtifact({
+      stored = await this._storeBufferArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
         operation: job.operation,
@@ -922,6 +937,14 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
+      // Same compensation as the URL-artifact path, and the same commit-then-throw
+      // guard: if the row already points at this artifact, completion landed.
+      if (stored && (await this._completionLanded(job, stored))) {
+        return this._afterJobCompletion(job, stored);
+      }
+      if (stored) {
+        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
       return this._handleCompletionFailure(job, err, options);
     }
   }
@@ -937,13 +960,31 @@ export class MediaJobLifecycleService {
       error: null,
     });
 
+    return this._afterJobCompletion(job, stored, options);
+  }
+
+  // Runs after the terminal `completed` write. Must never throw: the job already
+  // reached success, so a thumbnail or notification failure must not flip it to
+  // failed or discard the artifact its row now points at. Also used when the
+  // completed write committed but threw before replying.
+  private async _afterJobCompletion(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+    options?: { notify?: boolean },
+  ): Promise<boolean> {
     if (stored.mediaType === 'video') {
-      const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
-      const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-        ? file.metadata as Record<string, unknown>
-        : {};
-      if (metadata.internal !== 'design-submission') {
-        this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+      try {
+        const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
+        const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+          ? file.metadata as Record<string, unknown>
+          : {};
+        if (metadata.internal !== 'design-submission') {
+          this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion thumbnail setup failed for job ${job.id}: ${(err as Error).message}`,
+        );
       }
     }
 
@@ -1549,6 +1590,14 @@ export class MediaJobLifecycleService {
       }
       throw err;
     }
+  }
+
+  // Did the terminal `completed` write land? `updateMediaJob` can commit and
+  // still throw, so a failed write is not proof the job did not complete. Re-read
+  // the row and compare the artifact it points at with this attempt's artifact.
+  private async _completionLanded(job: AIMediaJob, stored: StoredArtifact): Promise<boolean> {
+    const latest = await this._latestJobOrNull(job);
+    return latest?.status === 'completed' && latest.artifactUrl === stored.path;
   }
 
   /**
