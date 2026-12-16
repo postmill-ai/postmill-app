@@ -61,9 +61,19 @@ function makeServices(prisma: PrismaClient) {
     {} as any,
     {} as any,
   );
-  const deletion = new DeletionService(asService, {
-    create: async () => ({}),
-  } as any);
+  const deletion = new DeletionService(
+    asService,
+    {
+      create: async () => ({}),
+    } as any,
+    {
+      queueOrganizationObjects: async () => ({
+        queued: 0,
+        unreachable: [] as string[],
+      }),
+      processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+    } as any
+  );
   return { payments, deletion };
 }
 
