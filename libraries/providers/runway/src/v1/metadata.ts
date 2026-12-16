@@ -65,49 +65,6 @@ export const metadata: ProviderMetadata = {
             "label": "Seed (optional)"
           }
         ]
-      },
-      {
-        "id": "gen3a_turbo",
-        "label": "Gen-3 Alpha Turbo",
-        "fields": [
-          {
-            "name": "duration",
-            "type": "select",
-            "label": "Duration",
-            "default": "5",
-            "options": [
-              {
-                "value": "5",
-                "label": "5 seconds"
-              },
-              {
-                "value": "10",
-                "label": "10 seconds"
-              }
-            ]
-          },
-          {
-            "name": "ratio",
-            "type": "select",
-            "label": "Ratio",
-            "default": "1280:768",
-            "options": [
-              {
-                "value": "1280:768",
-                "label": "Landscape 1280×768"
-              },
-              {
-                "value": "768:1280",
-                "label": "Portrait 768×1280"
-              }
-            ]
-          },
-          {
-            "name": "seed",
-            "type": "number",
-            "label": "Seed (optional)"
-          }
-        ]
       }
     ],
     "text-to-image": [

@@ -1,4 +1,9 @@
-import { descendantIds, groupBounds, groupGeometryPatches } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  descendantIds,
+  groupBounds,
+  groupGeometryPatches,
+  isEffectivelyLocked,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type { Box } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
 import type { DesignerElement } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
@@ -46,6 +51,45 @@ export const selectionTargetGeometryPatches = (
     const element = byId.get(patch.id);
     return !!element && canMove(element);
   });
+};
+
+const patchMatchesElement = (
+  element: DesignerElement,
+  updates: Partial<DesignerElement>,
+): boolean =>
+  Object.entries(updates).every(
+    ([key, value]) => (element as unknown as Record<string, unknown>)[key] === value,
+  );
+
+/**
+ * Apply one alignment/distribution result to every movable member of a target.
+ *
+ * This is the single write path for Arrange, the Inspector and the assistant:
+ * locked layers (including members of locked groups) are skipped, patches that
+ * would write the value a layer already has are dropped, and the return value
+ * says whether anything actually moved so callers only push history for a real
+ * change.
+ */
+export const applySelectionTargetGeometry = (
+  children: DesignerElement[],
+  target: SelectionGeometryTarget,
+  updates: Partial<DesignerElement>,
+  updateElement: (id: string, updates: Partial<DesignerElement>) => boolean,
+): boolean => {
+  const byId = new Map(children.map((element) => [element.id, element]));
+  let changed = false;
+  const patches = selectionTargetGeometryPatches(
+    children,
+    target,
+    updates,
+    (element) => !isEffectivelyLocked(children, element),
+  );
+  for (const patch of patches) {
+    const element = byId.get(patch.id);
+    if (!element || patchMatchesElement(element, patch.updates)) continue;
+    if (updateElement(patch.id, patch.updates)) changed = true;
+  }
+  return changed;
 };
 
 export const selectedGroupOutlines = (

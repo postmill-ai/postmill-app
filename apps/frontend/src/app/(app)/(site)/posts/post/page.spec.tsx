@@ -63,6 +63,7 @@ vi.mock('swr', () => ({
 }));
 
 import CreatePostPage from './page';
+import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 function stubSWR({
   data = [],
@@ -104,6 +105,7 @@ function stubPermissions(over: any = {}) {
 describe('CreatePostPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     h.params = {};
     h.composerProps = undefined;
     stubPermissions();
@@ -235,6 +237,134 @@ describe('CreatePostPage', () => {
     ).toHaveLength(0);
   });
 
+  it('opens every post of a Generator thread and resolves all picture ids in one lookup', () => {
+    const handoff = saveGeneratorHandoff([
+      { content: 'H\nfirst', imageIds: ['file-1'] },
+      { content: 'second', imageIds: [] },
+      { content: 'third', imageIds: ['file-2'] },
+    ]);
+    h.params = { handoff: handoff! };
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      media: [
+        { id: 'file-1', path: '/uploads/org/one.png' },
+        { id: 'file-2', path: '/uploads/org/two.png' },
+      ],
+    });
+
+    render(<CreatePostPage />);
+
+    expect(mockUseSWR).toHaveBeenCalledWith(
+      ['composer-handoff-media', 'file-1,file-2'],
+      expect.any(Function),
+      expect.any(Object)
+    );
+    expect(h.composerProps.onlyValues).toEqual([
+      {
+        content: 'H\nfirst',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+      { content: 'second', id: 'new' },
+      {
+        content: 'third',
+        id: 'new',
+        image: [{ id: 'file-2', path: '/uploads/org/two.png' }],
+      },
+    ]);
+  });
+
+  it('keeps onlyValues stable when the integrations data re-renders', () => {
+    h.params = { content: encodeURIComponent('H\nhello') };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+    expect(seeded).toEqual([{ content: 'H\nhello', id: 'new' }]);
+
+    // Connecting a channel from the no-channels banner calls mutate(), which
+    // hands the page a new integrations array and re-renders it.
+    stubSWR({ data: [{ id: 'int-1' }, { id: 'int-2' }] });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toBe(seeded);
+  });
+
+  it('keeps a Generator thread with resolved pictures stable across an integrations re-render', () => {
+    const handoff = saveGeneratorHandoff([
+      { content: 'H\nfirst', imageIds: ['file-1'] },
+      { content: 'second', imageIds: [] },
+    ]);
+    const media = [{ id: 'file-1', path: '/uploads/org/one.png' }];
+    h.params = { handoff: handoff! };
+    stubSWR({ data: [{ id: 'int-1' }], media });
+
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+    expect(seeded).toEqual([
+      {
+        content: 'H\nfirst',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+      { content: 'second', id: 'new' },
+    ]);
+
+    stubSWR({ data: [{ id: 'int-1' }, { id: 'int-2' }], media });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toBe(seeded);
+  });
+
+  it('rebuilds onlyValues when the handoff content changes', () => {
+    h.params = { content: encodeURIComponent('first') };
+    stubSWR({ data: [{ id: 'int-1' }] });
+    const { rerender } = render(<CreatePostPage />);
+    const seeded = h.composerProps.onlyValues;
+
+    h.params = { content: encodeURIComponent('second') };
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).not.toBe(seeded);
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'second', id: 'new' },
+    ]);
+  });
+
+  it('attaches handoff pictures that resolve after the first render', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({ data: [{ id: 'int-1' }], isMediaLoading: true });
+
+    const { rerender } = render(<CreatePostPage />);
+    expect(screen.getByTestId('loading')).toBeTruthy();
+
+    const media = [{ id: 'file-1', path: '/uploads/org/one.png' }];
+    stubSWR({ data: [{ id: 'int-1' }], media });
+    rerender(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      {
+        content: 'hello',
+        id: 'new',
+        image: [{ id: 'file-1', path: '/uploads/org/one.png' }],
+      },
+    ]);
+  });
+
+  it('ignores a handoff id this tab did not store', () => {
+    h.params = {
+      handoff: 'forged',
+      content: encodeURIComponent('hello'),
+    };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
+  });
+
   it('passes the calendar instant, brand, and explicit zone to the composer', () => {
     stubSWR({ data: [{ id: 'int-1' }] });
     h.params = {
@@ -299,5 +429,65 @@ describe('CreatePostPage', () => {
     expect(mockTourRegistration).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabled: false })
     );
+  });
+
+  it('opens the composer with the full set picked from a calendar slot', () => {
+    const setContent = JSON.stringify({
+      inter: 7,
+      posts: [
+        {
+          integration: { id: 'channel-1' },
+          settings: { some: 'setting' },
+          value: [{ content: 'Weekly launch body', delay: 0 }],
+        },
+      ],
+    });
+    h.params = { set: 'set-1', date: '2030-01-02T10:30:00' };
+    mockUseSWR.mockImplementation((key: string) =>
+      key === '/sets'
+        ? {
+            data: [
+              { id: 'set-1', name: 'Weekly launch', content: setContent },
+            ],
+            isLoading: false,
+          }
+        : {
+            data: [{ id: 'int-1' }],
+            isLoading: false,
+            mutate: vi.fn(),
+          }
+    );
+
+    render(<CreatePostPage />);
+
+    expect(h.composerProps.set).toEqual(JSON.parse(setContent));
+    expect(h.composerProps.onlyValues).toBeUndefined();
+  });
+
+  it('waits for the set before mounting the composer', () => {
+    h.params = { set: 'set-1' };
+    mockUseSWR.mockImplementation((key: string) =>
+      key === '/sets'
+        ? { data: undefined, isLoading: true, isValidating: true }
+        : {
+            data: [{ id: 'int-1' }],
+            isLoading: false,
+            mutate: vi.fn(),
+          }
+    );
+
+    render(<CreatePostPage />);
+
+    expect(screen.getByTestId('loading')).toBeTruthy();
+    expect(screen.queryByTestId('composer')).toBeNull();
+  });
+
+  it('does not load sets without a set parameter', () => {
+    stubSWR({ data: [{ id: 'int-1' }] });
+    render(<CreatePostPage />);
+
+    const keys = mockUseSWR.mock.calls.map((call) => call[0]);
+    expect(keys).toContain('/integrations/list');
+    expect(keys).not.toContain('/sets');
   });
 });

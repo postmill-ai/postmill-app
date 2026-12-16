@@ -9,6 +9,7 @@ import {
   selectionLeafIds,
   isEffectivelyHidden,
   isEffectivelyLocked,
+  effectivelyLockedIds,
   moveLayers,
 } from './layer-tree';
 import type { DesignerElement } from './designer-doc.schema';
@@ -192,6 +193,31 @@ describe('effective visibility and lock', () => {
   it('locks an unlocked layer inside a locked group', () => {
     expect(isEffectivelyLocked(children, children[3])).toBe(true);
     expect(isEffectivelyLocked(children, children[4])).toBe(false);
+  });
+
+  it('collects own and inherited locks in one pass', () => {
+    const nested = [
+      group('outer', { locked: true }),
+      group('inner', { parentId: 'outer' }),
+      el('inherited', { parentId: 'inner' }),
+      el('own', { locked: true }),
+      el('free'),
+    ];
+    expect([...effectivelyLockedIds(nested)].sort()).toEqual([
+      'inherited',
+      'inner',
+      'outer',
+      'own',
+    ]);
+  });
+
+  it('terminates on a parentId cycle without marking unrelated layers locked', () => {
+    const cyclic = [
+      group('a', { parentId: 'b' }),
+      group('b', { parentId: 'a' }),
+      el('free'),
+    ];
+    expect([...effectivelyLockedIds(cyclic)]).toEqual([]);
   });
 });
 

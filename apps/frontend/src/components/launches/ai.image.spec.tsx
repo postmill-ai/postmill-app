@@ -88,3 +88,30 @@ describe('AiImage generation failures', () => {
     );
   });
 });
+
+describe('AiImage style selection', () => {
+  it('renders style choices as focusable buttons that update the selected style', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'file-1', path: '/uploads/image.png' }),
+    } as Response);
+    await openImageModal();
+
+    const realistic = screen.getByRole('button', { name: 'Realistic' });
+    const cartoon = screen.getByRole('button', { name: 'Cartoon' });
+    expect(realistic.getAttribute('aria-pressed')).toBe('true');
+    expect(cartoon.getAttribute('aria-pressed')).toBe('false');
+
+    cartoon.focus();
+    expect(document.activeElement).toBe(cartoon);
+    fireEvent.click(cartoon);
+    expect(realistic.getAttribute('aria-pressed')).toBe('false');
+    expect(cartoon.getAttribute('aria-pressed')).toBe('true');
+
+    await submitPrompt();
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const request = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(request.body as string).prompt).toContain('Cartoon');
+  });
+});
