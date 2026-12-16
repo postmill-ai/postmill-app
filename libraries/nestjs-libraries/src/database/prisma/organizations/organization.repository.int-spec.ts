@@ -717,6 +717,10 @@ describe('OrganizationRepository member removal (integration)', () => {
       await prisma.user
         .deleteMany({ where: { id: { in: [removedUserId, otherUserId] } } })
         .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
 
 describe('OrganizationRepository deleteTeamMember credentials (integration)', () => {
   it('removing a member revokes OAuth and federation credentials for that org only', async () => {
