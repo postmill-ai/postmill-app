@@ -431,6 +431,40 @@ describe('AiDesignerSaverService deferred preview registration', () => {
     });
   });
 
+  it('meters every delivered page with its rendered PNG byte size', async () => {
+    const pages = [Buffer.from('page-one-bytes'), Buffer.from('page-two')];
+    renderService.renderAllPages.mockResolvedValue(pages);
+    const doc = makeDoc();
+    doc.outputs.push({
+      ...doc.outputs[0],
+      id: 'o2',
+      formatId: 'story',
+    });
+
+    const saved = await service.saveDesign('org1', 'user1', 'v1', doc, {
+      name: 'announcement-v1',
+      registerPreviews: false,
+    });
+    // No quota-counted row until delivery.
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+
+    const registered = await service.registerPreviews(
+      'org1',
+      saved.designId,
+      saved,
+      { name: 'announcement-v1' }
+    );
+
+    // The deferred insert must carry the buffer size: without it the File
+    // row is minted with 0 and hosted usage never counts the delivery.
+    expect(
+      fileService.saveGeneratedMedia.mock.calls.map(([, data]) => data.fileSize)
+    ).toEqual(pages.map((page) => page.length));
+    expect(registered.map((preview) => preview.fileSize)).toEqual(
+      pages.map((page) => page.length)
+    );
+  });
+
   it('deletes the superseded buffer set on each intermediate save, but never the delivered one', async () => {
     const saved = await service.saveDesign('org1', 'user1', 'v1', makeDoc(), {
       registerPreviews: false,

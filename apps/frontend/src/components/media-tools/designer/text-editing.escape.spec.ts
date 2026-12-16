@@ -127,3 +127,58 @@ describe('runsToHtml escaping', () => {
     expect(html).toContain('font-family:system-ui');
   });
 });
+
+describe('runsToHtml trailing empty lines', () => {
+  it('renders a trailing newline as an empty block, not a bare <br>', () => {
+    expect(runsToHtml([{ text: 'abcd\n' } as TextRun], el)).toBe('abcd<div><br></div>');
+  });
+
+  it('keeps the run styling on the text before the empty line', () => {
+    expect(runsToHtml([{ text: 'abcd\n', fontWeight: 700 } as TextRun], el)).toBe(
+      '<span style="font-weight:700">abcd</span><div><br></div>'
+    );
+  });
+
+  it('renders newline-only text as the empty lines it round-trips to', () => {
+    // One newline is two empty lines; two newlines are three.
+    expect(runsToHtml([{ text: '\n' } as TextRun], el)).toBe(
+      '<div><br></div><div><br></div>'
+    );
+    expect(runsToHtml([{ text: '\n\n' } as TextRun], el)).toBe(
+      '<div><br></div><div><br></div><div><br></div>'
+    );
+  });
+
+  it('adds one empty block for a trailing newline after earlier runs', () => {
+    expect(
+      runsToHtml([{ text: 'ab', fontWeight: 700 }, { text: '\n' } as TextRun], el)
+    ).toBe('<span style="font-weight:700">ab</span><div><br></div>');
+  });
+
+  it('counts trailing newlines across runs when a style splits the tail', () => {
+    // The Text panel writes this shape for a selection that starts at the end
+    // of the line and ends inside the first blank line.
+    expect(
+      runsToHtml(
+        [
+          { text: 'abcd' },
+          { text: '\n', fontWeight: 700 },
+          { text: '\n' },
+        ] as TextRun[],
+        el
+      )
+    ).toBe('abcd<span style="font-weight:700"></span><div><br></div><div><br></div>');
+  });
+
+  it('renders newline-only text split across runs as all its empty lines', () => {
+    expect(runsToHtml([{ text: '\n' }, { text: '\n' }] as TextRun[], el)).toBe(
+      '<div><br></div><div><br></div><div><br></div>'
+    );
+  });
+
+  it('keeps an internal newline as a <br> when a later run ends the text', () => {
+    expect(
+      runsToHtml([{ text: 'a\nb' }, { text: '\n', fontWeight: 700 }] as TextRun[], el)
+    ).toBe('a<br>b<span style="font-weight:700"></span><div><br></div>');
+  });
+});

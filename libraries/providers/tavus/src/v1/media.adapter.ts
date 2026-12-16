@@ -42,6 +42,8 @@ export class TavusAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // The replica/source frame fixes the output geometry.
+    videoOrientation: false,
   };
 
   private _headers(options?: MediaCredentialOptions): Record<string, string> {

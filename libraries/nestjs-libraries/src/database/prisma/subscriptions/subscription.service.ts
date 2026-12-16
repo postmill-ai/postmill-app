@@ -50,8 +50,16 @@ export class SubscriptionService {
   }
 
   // Record one credit for an already-completed operation (plain insert, no transaction).
-  recordCredit(organization: Organization, type = 'video_export') {
-    return this._subscriptionRepository.recordCredit(organization.id, type);
+  // Pass `jobId` for job-scoped metering so the repository's unique key makes retries
+  // and reconciliation idempotent.
+  recordCredit(
+    organization: Organization | string,
+    type = 'video_export',
+    jobId?: string
+  ) {
+    const organizationId =
+      typeof organization === 'string' ? organization : organization.id;
+    return this._subscriptionRepository.recordCredit(organizationId, type, jobId);
   }
 
   getCode(code: string) {
@@ -147,28 +155,39 @@ export class SubscriptionService {
   }
 
   /**
-   * Parse a JWT-signed `params` payload from the public `/modify-subscription`
-   * webhook and apply the requested billing tier. Non-fatal: returns { success: false }
-   * on any validation or processing error.
+   * Parse a provisioning-JWT-signed `params` payload from the public
+   * `/modify-subscription` webhook and apply the requested billing tier.
+   *
+   * This route mutates billing for an arbitrary organization, so it must never
+   * accept the app-wide `JWT_SECRET`: any other signing site that signs
+   * caller-controlled JSON with that secret would otherwise become a free
+   * tier-upgrade primitive. It uses the dedicated enterprise provisioning
+   * credential instead (same rules as `POST /enterprise/create-user`): separate
+   * `ENTERPRISE_PROVISIONING_SECRET`, `purpose: 'enterprise-provision'`,
+   * `iat`/`exp`, and a lifetime of at most five minutes. Non-fatal: returns
+   * { success: false } on any validation or processing error.
    */
   async modifyFromJwtToken(params: string): Promise<{ success: boolean }> {
     try {
-      const load = AuthService.verifyJWT(params) as {
-        orgId: string;
-        billing: BillingTier;
+      const load = AuthService.verifyEnterpriseProvisioningJWT(params) as {
+        orgId?: unknown;
+        billing?: unknown;
       };
 
-      if (!load || !load.orgId || !load.billing || !pricing[load.billing]) {
+      const orgId = load.orgId;
+      const billing = load.billing;
+      if (
+        typeof orgId !== 'string' ||
+        !orgId ||
+        typeof billing !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(pricing, billing)
+      ) {
         return { success: false };
       }
 
-      const plan = pricing[load.billing];
+      const plan = pricing[billing as BillingTier];
 
-      await this.modifySubscriptionByOrg(
-        load.orgId,
-        plan.channel,
-        load.billing
-      );
+      await this.modifySubscriptionByOrg(orgId, plan.channel, billing as BillingTier);
 
       return { success: true };
     } catch {
@@ -230,17 +249,19 @@ export class SubscriptionService {
     schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
   ) {
     if (!code) {
-      try {
-        const load = await this.modifySubscription(
-          customerId,
-          totalChannels,
-          billing,
-          provider
-        );
-        if (!load) {
-          return {};
-        }
-      } catch (e) {
+      // Prune to the new plan BEFORE the upsert, and let every failure escape.
+      // The webhook pipeline records its idempotency ledger only after a
+      // successful apply, so swallowing a transient lookup/pruning error here
+      // would ack the vendor and permanently discard a paid activation. A
+      // `false` result is the deliberate no-op (unknown customer ref or a
+      // lifetime row) and is safe to acknowledge.
+      const modified = await this.modifySubscription(
+        customerId,
+        totalChannels,
+        billing,
+        provider
+      );
+      if (!modified) {
         return {};
       }
     }

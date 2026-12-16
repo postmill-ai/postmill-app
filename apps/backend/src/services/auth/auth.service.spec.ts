@@ -35,16 +35,36 @@ vi.mock('@postmill-ai/nestjs-libraries/newsletter/newsletter.service', () => ({
 }));
 
 const authCheckerMock = {
-  signJWT: vi.fn((payload: { id: string }) => `jwt:${payload.id}`),
+  signJWT: vi.fn(
+    (payload: { id: string }, _expiresIn?: string) => `jwt:${payload.id}`
+  ),
+  signPurposeJWT: vi.fn(
+    (purpose: string, payload: { id: string }, expiresIn: string) =>
+      authCheckerMock.signJWT({ ...payload, purpose }, expiresIn)
+  ),
   verifyJWT: vi.fn(),
   comparePassword: vi.fn(),
+  hashPassword: vi.fn().mockReturnValue('hashed-password'),
 };
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: {
-    signJWT: (payload: { id: string }) => authCheckerMock.signJWT(payload),
+    signJWT: (payload: { id: string }, expiresIn?: string) =>
+      expiresIn === undefined
+        ? authCheckerMock.signJWT(payload)
+        : authCheckerMock.signJWT(payload, expiresIn),
+    signPurposeJWT: (
+      purpose: string,
+      payload: { id: string },
+      expiresIn: string
+    ) => authCheckerMock.signPurposeJWT(purpose, payload, expiresIn),
     verifyJWT: (token: string) => authCheckerMock.verifyJWT(token),
     comparePassword: (password: string, hash: string) =>
       authCheckerMock.comparePassword(password, hash),
+    hashPassword: (password: string) => authCheckerMock.hashPassword(password),
+  },
+  AUTH_TOKEN_PURPOSE: {
+    PASSWORD_RESET: 'password_reset',
+    ACTIVATION: 'activation',
   },
 }));
 
@@ -55,6 +75,13 @@ import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user
 
 const sha256 = (value: string) =>
   crypto.createHash('sha256').update(value).digest('hex');
+
+// Mirrors AuthService.passwordFingerprint: HMAC(JWT_SECRET, current bcrypt hash).
+const resetFingerprint = (passwordHash: string) =>
+  crypto
+    .createHmac('sha256', process.env.JWT_SECRET || '')
+    .update(passwordHash)
+    .digest('hex');
 
 type PrivateAuthService = {
   handleProviderPicture(
@@ -115,7 +142,7 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
-      activateUser: vi.fn().mockResolvedValue(undefined),
+      activateUser: vi.fn().mockResolvedValue(true),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
@@ -132,8 +159,13 @@ describe('AuthService (backend)', () => {
       createOrgAndUser: vi.fn(),
       createInvitedUser: vi.fn(),
       addUserToOrg: vi.fn(),
+      assertInviteUsable: vi.fn().mockResolvedValue(undefined),
+      getInviteJoinFailureReason: vi.fn().mockResolvedValue(null),
     };
-    notificationService = { sendEmail: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      sendEmail: vi.fn().mockResolvedValue(undefined),
+      hasEmailProvider: vi.fn().mockReturnValue(true),
+    };
     providerInstance = {
       getUser: vi.fn(),
       getToken: vi.fn(),
@@ -202,7 +234,7 @@ describe('AuthService (backend)', () => {
 
     it('rotates the token: new hash stored, new jwt + raw token returned', async () => {
       usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
-      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
 
       const oldToken = 'a'.repeat(128);
       const result = await service.refreshAccessToken(oldToken, '5.6.7.8', 'UA2');
@@ -236,13 +268,13 @@ describe('AuthService (backend)', () => {
 
     it('does not issue tokens when the session cannot be extended', async () => {
       usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
       usersService.extendSession.mockResolvedValue({ count: 0 });
 
       await expect(
         service.refreshAccessToken('current-token', 'ip', 'ua')
       ).rejects.toThrow('Session is no longer active');
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
-      expect(usersService.getUserById).not.toHaveBeenCalled();
     });
 
     it('rejects the loser of a concurrent rotation without revoking the session', async () => {
@@ -253,7 +285,7 @@ describe('AuthService (backend)', () => {
         tokenHash: 'winner-hash',
         previousTokenHash: 'current-hash',
       });
-      usersService.getUserById.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: true });
 
       await expect(
         service.refreshAccessToken('a'.repeat(128), 'ip', 'ua')
@@ -261,7 +293,18 @@ describe('AuthService (backend)', () => {
 
       expect(usersService.findSessionByPreviousTokenHash).not.toHaveBeenCalled();
       expect(usersService.revokeSession).not.toHaveBeenCalled();
-      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('rejects a deactivated account without rotating or signing a jwt', async () => {
+      usersService.findSessionByTokenHash.mockResolvedValue({ ...baseSession });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
+
+      await expect(
+        service.refreshAccessToken('deactivated-token', 'ip', 'ua')
+      ).rejects.toThrow('User is not activated');
+
+      expect(usersService.rotateSessionToken).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -343,6 +386,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.refreshAccessToken('orphan-token', 'ip', 'ua')
       ).rejects.toThrow('User not found');
+      expect(usersService.rotateSessionToken).not.toHaveBeenCalled();
     });
   });
 
@@ -350,8 +394,24 @@ describe('AuthService (backend)', () => {
     it('getUserSessions delegates to UsersService', async () => {
       const sessions = [{ id: 'session-1' }];
       usersService.getUserSessions.mockResolvedValue(sessions);
-      expect(await service.getUserSessions('user-1')).toBe(sessions);
+      expect(await service.getUserSessions('user-1')).toEqual([
+        { id: 'session-1', current: false },
+      ]);
       expect(usersService.getUserSessions).toHaveBeenCalledWith('user-1');
+    });
+
+    it('flags only the session matching the current session id', async () => {
+      usersService.getUserSessions.mockResolvedValue([
+        { id: 'session-1' },
+        { id: 'session-2' },
+      ]);
+
+      await expect(
+        service.getUserSessions('user-1', 'session-2')
+      ).resolves.toEqual([
+        { id: 'session-1', current: false },
+        { id: 'session-2', current: true },
+      ]);
     });
 
     it('getSessionByTokenHash delegates the hash lookup', async () => {
@@ -395,17 +455,92 @@ describe('AuthService (backend)', () => {
     });
   });
 
+  describe('getCurrentSessionId', () => {
+    it('prefers the sid-bound token and ignores the refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        sid: 'session-bound',
+      });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'cookie-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('bound-jwt', 'refresh-cookie')
+      ).resolves.toBe('session-bound');
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the refresh-cookie session for a legacy JWT', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'legacy-session',
+        userId: 'user-1',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBe('legacy-session');
+      expect(usersService.findSessionByTokenHash).toHaveBeenCalledWith(
+        sha256('refresh-cookie')
+      );
+    });
+
+    it("does not use another user's refresh-cookie session", async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'other-session',
+        userId: 'user-2',
+        revokedAt: null,
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBeUndefined();
+    });
+
+    it('does not use a revoked refresh-cookie session', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+      usersService.findSessionByTokenHash.mockResolvedValue({
+        id: 'revoked-session',
+        userId: 'user-1',
+        revokedAt: new Date(),
+      });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt', 'refresh-cookie')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a legacy JWT without a refresh cookie', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({ id: 'user-1' });
+
+      await expect(
+        service.getCurrentSessionId('legacy-jwt')
+      ).resolves.toBeUndefined();
+      expect(usersService.findSessionByTokenHash).not.toHaveBeenCalled();
+    });
+
+    it('returns undefined without a JWT', async () => {
+      await expect(service.getCurrentSessionId()).resolves.toBeUndefined();
+      expect(authCheckerMock.verifyJWT).not.toHaveBeenCalled();
+    });
+  });
+
   describe('revokeAllSessions', () => {
-    it('keeps the current session when its hash is provided', async () => {
-      await service.revokeAllSessions('user-1', 'current-hash');
+    it('keeps the current session when its id is provided', async () => {
+      await service.revokeAllSessions('user-1', 'session-current');
       expect(usersService.revokeAllSessionsExcept).toHaveBeenCalledWith(
         'user-1',
-        'current-hash'
+        'session-current'
       );
       expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
-    it('revokes everything when no current hash is provided', async () => {
+    it('revokes everything when no current session id is provided', async () => {
       await service.revokeAllSessions('user-1');
       expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
       expect(usersService.revokeAllSessionsExcept).not.toHaveBeenCalled();
@@ -502,12 +637,23 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
         expect.objectContaining({ preferredLanguage: 'de' }),
         '1.2.3.4',
-        'UA'
+        'UA',
+        { enforceBootstrapLimit: false }
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'new@example.com',
         'Activate your account',
         expect.stringContaining('jwt:user-1')
+      );
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'new@example.com',
+          activated: false,
+          sid: 'session-1',
+        }),
+        '7d'
       );
       expect(result.addedOrg).toBe(false);
       expect(result.jwt).toBe('jwt:user-1');
@@ -536,13 +682,173 @@ describe('AuthService (backend)', () => {
       expect(usersService.getUserByEmail).toHaveBeenCalledWith('new@example.com');
     });
 
-    it('rejects an already registered email', async () => {
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1' });
+    it('returns a successful existing-account outcome, burns equivalent password work, and sends a notice', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(result.existingAccount).toBe(true);
+      expect(authCheckerMock.hashPassword).toHaveBeenCalledWith('password123');
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.stringContaining('https://app.example.com/auth/login')
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.stringContaining('https://app.example.com/auth/forgot')
+      );
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('keeps the explicit error for an existing email without an email provider', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      notificationService.hasEmailProvider.mockReturnValue(false);
 
       await expect(
         service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
       ).rejects.toThrow('Email already exists');
+
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
     });
+
+    it('puts the invite link and a reset link in the notice for an invited existing account', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+
+      await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua',
+        invite,
+        'invite-jwt'
+      );
+
+      const html = notificationService.sendEmail.mock.calls[0][2];
+      expect(html).toContain('https://app.example.com/?org=invite-jwt');
+      expect(html).toContain('/auth/forgot');
+      expect(html).not.toContain('/auth/login');
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+    });
+
+    it('rejects an existing email with the invite error a new email would get', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      organizationService.assertInviteUsable.mockRejectedValue(
+        new BadRequestException('Invitation has already been used')
+      );
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua', invite, 'invite-jwt')
+      ).rejects.toThrow('Invitation has already been used');
+
+      expect(organizationService.assertInviteUsable).toHaveBeenCalledWith(invite);
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });
+
+    it('uses the same existing-account outcome during invite acceptance', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+      });
+      const invite = {
+        orgId: 'org-9',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-member',
+      };
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(result.existingAccount).toBe(true);
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+      expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.any(String)
+      );
+    });
+
+    it.each(['new', 'existing'])(
+      'does not wait for the registration email enqueue for a %s email',
+      async (kind) => {
+        usersService.getUserByEmail.mockResolvedValue(
+          kind === 'existing'
+            ? { id: 'user-1', email: 'new@example.com' }
+            : null
+        );
+        notificationService.sendEmail.mockReturnValue(new Promise(() => {}));
+
+        const outcome = await Promise.race([
+          service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua'),
+          new Promise<'pending'>((resolve) =>
+            setTimeout(() => resolve('pending'), 50)
+          ),
+        ]);
+
+        expect(outcome).not.toBe('pending');
+        expect(notificationService.sendEmail).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it.each(['new', 'existing'])(
+      'does not reject a %s registration when email delivery fails',
+      async (kind) => {
+        usersService.getUserByEmail.mockResolvedValue(
+          kind === 'existing'
+            ? { id: 'user-1', email: 'new@example.com' }
+            : null
+        );
+        notificationService.sendEmail.mockRejectedValue(new Error('inngest down'));
+
+        await expect(
+          service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
+        ).resolves.toMatchObject({ existingAccount: kind === 'existing' });
+      }
+    );
 
     it('rejects when registration is disabled', async () => {
       process.env.DISABLE_REGISTRATION = 'true';
@@ -552,6 +858,26 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(Provider.LOCAL, makeRegisterBody(), 'ip', 'ua')
       ).rejects.toThrow('Registration is disabled');
+    });
+
+    it('marks the empty-instance bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      usersService.getUserByEmail.mockResolvedValue(null);
+
+      await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'new@example.com' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
     });
 
     it('rejects plus-addressed emails when DISALLOW_PLUS is set', async () => {
@@ -786,6 +1112,122 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
     });
+
+    it('logs in but returns why an invite could not be joined', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'role-admin',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-9',
+        'ADMIN',
+        'role-admin'
+      );
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-9');
+      expect(result.addedOrg).toBe(false);
+      expect(result.inviteError).toBe('invitation_already_used');
+      expect(result.jwt).toBe('jwt:user-1');
+    });
+
+    it('logs in but returns why an invite could not be joined', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'role-admin',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua',
+        invite
+      );
+
+      expect(organizationService.addUserToOrg).toHaveBeenCalledWith(
+        'user-1',
+        'invite-1',
+        'org-9',
+        'ADMIN',
+        'role-admin'
+      );
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-9');
+      expect(result.addedOrg).toBe(false);
+      expect(result.inviteError).toBe('invitation_already_used');
+      expect(result.jwt).toBe('jwt:user-1');
+    });
+
+    it('logs in and reports a generic invite failure when a stale invite join throws', async () => {
+      const invite = {
+        orgId: 'org-9',
+        role: 'ADMIN' as const,
+        id: 'invite-1',
+        roleId: 'deleted-role',
+      };
+      usersService.getUserByEmail.mockResolvedValue({ ...existingUser });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      organizationService.addUserToOrg.mockRejectedValue(
+        new BadRequestException('Role not found in organization')
+      );
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+
+      try {
+        const result = await service.routeAuth(
+          Provider.LOCAL,
+          makeLoginBody(),
+          'ip',
+          'ua',
+          invite
+        );
+
+        expect(result.addedOrg).toBe(false);
+        expect(result.inviteError).toBe('invitation_join_failed');
+        expect(result.jwt).toBe('jwt:user-1');
+        expect(result.refreshToken).toMatch(/^[0-9a-f]{128}$/);
+        expect(usersService.createSession).toHaveBeenCalledWith(
+          expect.objectContaining({ userId: 'user-1' })
+        );
+        expect(
+          organizationService.getInviteJoinFailureReason
+        ).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Invite join failed at login'),
+          AuthService.name
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   describe('routeAuth — provider login/registration', () => {
@@ -951,7 +1393,8 @@ describe('AuthService (backend)', () => {
           preferredLanguage: 'fr',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('gh@example.com');
       expect(providerInstance.postRegistration).toHaveBeenCalledWith(
@@ -963,6 +1406,65 @@ describe('AuthService (backend)', () => {
         'https://avatars.example.com/gh-1.png'
       );
       expect(result.jwt).toBe('jwt:user-2');
+    });
+
+    it('marks an empty-instance provider bootstrap for the repository atomic guard', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(0);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: Provider.GITHUB, providerId: 'gh-1' }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: true }
+      );
+    });
+
+    it('keeps GENERIC SSO provisioning unrestricted when registration is disabled', async () => {
+      process.env.DISABLE_REGISTRATION = 'true';
+      organizationService.getCount.mockResolvedValue(3);
+      providerInstance.getUser.mockResolvedValue({
+        id: 'oidc-1',
+        email: 'sso@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-5',
+        users: [{ user: { id: 'user-5', email: 'sso@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GENERIC,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.GENERIC,
+          providerId: 'oidc-1',
+        }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
     });
 
     it('registers an invited provider user without creating a personal org', async () => {
@@ -1086,6 +1588,34 @@ describe('AuthService (backend)', () => {
       expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
     });
 
+    it('survives a newsletter signup failure (registration still succeeds)', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+      newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-2');
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'gh@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
+      );
+    });
+
     it('survives a postRegistration failure (registration still succeeds)', async () => {
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',
@@ -1147,6 +1677,41 @@ describe('AuthService (backend)', () => {
         'New Postmill signup: gh@example.com',
         expect.stringContaining('Acme')
       );
+    });
+
+    it('escapes registrant-controlled company markup in the admin signup email', async () => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'gh@example.com',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: 'token-1',
+          company:
+            '<img src="https://attacker.example/pixel"> & <a href="https://phish.example">click</a>',
+        }),
+        'ip',
+        'ua'
+      );
+
+      const adminEmail = notificationService.sendEmail.mock.calls.find(
+        ([to]) => to === 'admin@example.com'
+      );
+      expect(adminEmail).toBeDefined();
+      const html = adminEmail![2] as string;
+      expect(html).toContain(
+        '&lt;img src=&quot;https://attacker.example/pixel&quot;&gt; &amp; &lt;a href=&quot;https://phish.example&quot;&gt;click&lt;/a&gt;'
+      );
+      expect(html).not.toContain('<img');
+      expect(html).not.toContain('<a href="https://phish.example">');
     });
 
     it('sends neither email when the provider user already exists', async () => {
@@ -1216,7 +1781,8 @@ describe('AuthService (backend)', () => {
           password: '',
         }),
         'ip',
-        'ua'
+        'ua',
+        { enforceBootstrapLimit: false }
       );
       expect(newsletterRegister).toHaveBeenCalledWith('prompted@example.com');
       expect(result.jwt).toBe('jwt:user-4');
@@ -1352,17 +1918,23 @@ describe('AuthService (backend)', () => {
       expect(await service.forgot('x@example.com')).toBe(false);
     });
 
-    it('emails a reset link for a LOCAL account', async () => {
+    it('emails a purpose-scoped, 20-minute reset link for a LOCAL account', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'x@example.com',
         providerName: Provider.LOCAL,
+        password: 'hashed-password',
       });
 
       await service.forgot('x@example.com');
 
-      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'user-1' })
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'password_reset',
+        expect.objectContaining({
+          id: 'user-1',
+          pwd: resetFingerprint('hashed-password'),
+        }),
+        '20m'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
@@ -1376,6 +1948,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         email: 'x@example.com',
         providerName: Provider.LOCAL,
+        password: 'hashed-password',
       });
       notificationService.sendEmail.mockReturnValue(new Promise(() => {}));
 
@@ -1388,6 +1961,7 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         email: 'x@example.com',
         providerName: Provider.LOCAL,
+        password: 'hashed-password',
       });
       notificationService.sendEmail.mockRejectedValue(new Error('inngest down'));
       const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
@@ -1403,51 +1977,131 @@ describe('AuthService (backend)', () => {
         warn.mockRestore();
       }
     });
+
+    it('does not sign a reset link for an account without a password hash', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'x@example.com',
+        providerName: Provider.LOCAL,
+        password: null,
+      });
+
+      expect(await service.forgot('x@example.com')).toBe(false);
+      expect(authCheckerMock.signPurposeJWT).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
   });
 
   describe('forgotReturn', () => {
-    it('returns false for an expired reset token', () => {
-      authCheckerMock.verifyJWT.mockReturnValue({
-        id: 'user-1',
-        expires: dayjs().subtract(1, 'minute').format('YYYY-MM-DD HH:mm:ss'),
+    const dto = {
+      token: 't',
+      password: 'newpass123',
+      repeatPassword: 'newpass123',
+    };
+    const resetUser = {
+      id: 'user-1',
+      providerName: Provider.LOCAL,
+      password: 'hashed-password',
+    };
+    const validPayload = () => ({
+      id: 'user-1',
+      purpose: 'password_reset',
+      pwd: resetFingerprint('hashed-password'),
+    });
+
+    it('returns false for an expired reset token', async () => {
+      // verifyJWT enforces the 20-minute exp; an expired token throws.
+      authCheckerMock.verifyJWT.mockImplementation(() => {
+        throw new Error('jwt expired');
       });
 
-      expect(
-        service.forgotReturn({
-          token: 't',
-          password: 'newpass123',
-          repeatPassword: 'newpass123',
-        })
-      ).toBe(false);
+      expect(await service.forgotReturn(dto)).toBe(false);
       expect(usersService.updatePassword).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the token is valid', () => {
+    it('rejects a token without the reset purpose', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        pwd: resetFingerprint('hashed-password'),
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects an activation token presented to forgotReturn', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        ...validPayload(),
+        purpose: 'activation',
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects a pre-deploy reset link that carries no purpose', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         expires: dayjs().add(10, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
       });
 
-      service.forgotReturn({
-          token: 't',
-          password: 'newpass123',
-          repeatPassword: 'newpass123',
-        });
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reset token after the password changed', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockResolvedValue({
+        ...resetUser,
+        password: 'different-hash',
+      });
+
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('updates the password while the purpose-bound token is valid', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockResolvedValue(resetUser);
+
+      await service.forgotReturn(dto);
 
       expect(usersService.updatePassword).toHaveBeenCalledWith(
         'user-1',
         'newpass123'
       );
+      expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
+      expect(usersService.updatePassword.mock.invocationCallOrder[0]).toBeLessThan(
+        usersService.revokeAllUserSessions.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('is single-use: the same token fails once the password has been updated', async () => {
+      let currentHash = 'hashed-password';
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockImplementation(async () => ({
+        ...resetUser,
+        password: currentHash,
+      }));
+      usersService.updatePassword.mockImplementation(async () => {
+        currentHash = 'rotated-hash';
+        return { id: 'user-1' };
+      });
+
+      await service.forgotReturn(dto);
+      expect(await service.forgotReturn(dto)).toBe(false);
+      expect(usersService.updatePassword).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('activate', () => {
-    it('activates a pending user and returns a fresh session-bound jwt', async () => {
+    it('activates a pending user with an activation-purpose token and returns a fresh session-bound jwt', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
         activated: false,
         email: 'x@example.com',
         sid: 'session-1',
+        purpose: 'activation',
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.getSessionById.mockResolvedValue({
@@ -1468,10 +2122,97 @@ describe('AuthService (backend)', () => {
       // verified activation payload, whose exp claim makes sign({expiresIn})
       // throw (live-probed 500 on prod before this fix).
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('exp');
+      expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).not.toHaveProperty('purpose');
       expect(authCheckerMock.signJWT.mock.calls.at(-1)[0]).toHaveProperty(
         'sid',
         'session-1'
       );
+    });
+
+    it('still activates with a link mailed before the purpose claim existed', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
+
+      expect(await service.activate('code', 'visitor-1')).toBe('jwt:user-1');
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+    });
+
+    it('rejects a real session token used as an activation code', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      const code = RealAuthService.signJWT({
+        id: 'user-1',
+        email: 'x@example.com',
+        activated: true,
+      });
+      authCheckerMock.verifyJWT.mockImplementationOnce((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(await service.activate(code, 'visitor-1')).toBeNull();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('rejects a purpose-scoped password-reset token used as an activation code', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        purpose: 'password_reset',
+      });
+
+      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('rejects a real forgot-signed reset token without another user lookup or session', async () => {
+      const { AuthService: RealAuthService } = await vi.importActual<
+        typeof import('@postmill-ai/helpers/auth/auth.service')
+      >('@postmill-ai/helpers/auth/auth.service');
+      process.env.JWT_SECRET = 'auth-service-spec-secret';
+      authCheckerMock.signJWT.mockImplementationOnce((payload) =>
+        RealAuthService.signJWT(payload)
+      );
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'reset-user',
+        email: 'reset@example.com',
+        providerName: Provider.LOCAL,
+        password: 'hashed-reset-password',
+      });
+
+      await service.forgot('reset@example.com');
+
+      const emailBody = notificationService.sendEmail.mock.calls[0][2] as string;
+      const resetToken = emailBody.match(/\/auth\/forgot\/([^\"]+)/)?.[1];
+      expect(resetToken).toBeTruthy();
+
+      usersService.getUserByEmail.mockClear();
+      usersService.getUserById.mockResolvedValue({
+        id: 'pending-user',
+        email: 'pending@example.com',
+        activated: false,
+      });
+      notificationService.sendEmail.mockClear();
+      authCheckerMock.signJWT.mockClear();
+      authCheckerMock.verifyJWT.mockImplementationOnce((token) =>
+        RealAuthService.verifyJWT(token)
+      );
+
+      expect(await service.activate(resetToken!, 'visitor-1')).toBeNull();
+      expect(usersService.getUserByEmail).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('binds a pre-binding activation link to a new session', async () => {
@@ -1573,7 +2314,10 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.activate('garbage', 'visitor-1')).toBeNull();
+      expect(usersService.getUserByEmail).not.toHaveBeenCalled();
+      expect(usersService.getUserById).not.toHaveBeenCalled();
       expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('sends the welcome email and admin alert on first activation', async () => {
@@ -1600,6 +2344,26 @@ describe('AuthService (backend)', () => {
       );
     });
 
+    it('still activates when newsletter signup fails', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
+      newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
+
+      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+        'jwt:user-1'
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'x@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
+      );
+    });
+
     it('sends no admin alert when ADMIN_NOTIFICATIONS_EMAIL is unset', async () => {
       authCheckerMock.verifyJWT.mockReturnValue({
         id: 'user-1',
@@ -1622,11 +2386,58 @@ describe('AuthService (backend)', () => {
         id: 'user-1',
         activated: true,
         email: 'x@example.com',
+        purpose: 'activation',
       });
 
       await service.activate('code', 'visitor-1');
 
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('runs first-activation side effects once for overlapping activations', async () => {
+      process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+      const track = vi.spyOn(service as any, '_track').mockResolvedValue(undefined);
+      let completeFirstUpdate!: (flipped: boolean) => void;
+      const firstUpdate = new Promise<boolean>((resolve) => {
+        completeFirstUpdate = resolve;
+      });
+      usersService.activateUser
+        .mockImplementationOnce(() => firstUpdate)
+        .mockResolvedValueOnce(false);
+
+      const first = service.activate('code', 'visitor-1');
+      const second = service.activate('code', 'visitor-1');
+      await vi.waitFor(() => {
+        expect(usersService.activateUser).toHaveBeenCalledTimes(2);
+      });
+      completeFirstUpdate(true);
+
+      await expect(first).resolves.toBe('jwt:user-1');
+      await expect(second).resolves.toBe(false);
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(newsletterRegister).toHaveBeenCalledTimes(1);
+      expect(newsletterRegister).toHaveBeenCalledWith('x@example.com');
+      expect(notificationService.sendEmail).toHaveBeenCalledTimes(2);
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'x@example.com',
+        'Welcome to Postmill',
+        expect.any(String),
+        'support@postmill.ai'
+      );
+      expect(notificationService.sendEmail).toHaveBeenCalledWith(
+        'admin@example.com',
+        'New Postmill signup: x@example.com',
+        expect.any(String)
+      );
     });
 
     it('a mail failure does not break activation', async () => {
@@ -1672,6 +2483,16 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.resendActivationEmail('x@example.com')).toBe(true);
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'x@example.com',
+          activated: false,
+          sid: 'session-1',
+        }),
+        '7d'
+      );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
         'Activate your account',
@@ -1824,6 +2645,37 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.objectContaining({ sid: 'session-1' })
       );
+      // A deleted role/org has no stable reason code — only a refused join does.
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).not.toHaveBeenCalled();
+    });
+
+    it('checkExists returns why an invite could not be joined', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      organizationService.addUserToOrg.mockResolvedValue(false);
+      organizationService.getInviteJoinFailureReason.mockResolvedValue(
+        'invitation_already_used'
+      );
+
+      expect(
+        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+          id: 'invite-1',
+          orgId: 'org-1',
+          role: 'USER',
+        })
+      ).toEqual({
+        jwt: 'jwt:user-1',
+        refreshToken: expect.stringMatching(/^[0-9a-f]{128}$/),
+        userId: 'user-1',
+        addedOrg: false,
+        inviteError: 'invitation_already_used',
+      });
+      expect(
+        organizationService.getInviteJoinFailureReason
+      ).toHaveBeenCalledWith('invite-1', 'org-1');
     });
 
     it('checkExists consumes a single-use credential before signing the session', async () => {
