@@ -34,6 +34,9 @@ beforeEach(() => {
 describe('useCampaigns (KAN-1708)', () => {
   it('treats a readable 402 envelope as an error, never as the campaign list', async () => {
     const { useCampaigns } = await import('./campaign.hooks');
+    const { PaymentRequiredError } = await import(
+      '@postmill-ai/frontend/components/layout/payment-required'
+    );
     const parseEnvelope = vi.fn(async () => ({
       statusCode: 402,
       error: 'Payment Required',
@@ -53,6 +56,7 @@ describe('useCampaigns (KAN-1708)', () => {
     // `data` and an object has no `.map`.
     expect(parseEnvelope).not.toHaveBeenCalled();
     expect(result.current.data).toBeUndefined();
+    expect(result.current.error).toBeInstanceOf(PaymentRequiredError);
     expect((result.current.error as Error).message).toBe(
       'Failed to load campaigns'
     );
