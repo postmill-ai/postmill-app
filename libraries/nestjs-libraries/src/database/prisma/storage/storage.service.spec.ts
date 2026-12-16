@@ -840,6 +840,109 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
       'tgt-cloud'
     );
   });
+
+  // KAN-2276: trashed rows still hold bytes on the source and count toward
+  // deleteConfig's countFilesByProvider. Migrating them preserves deletedAt,
+  // stamps the destination folder/provenance, and unblocks source deletion.
+  it('migrates trashed rows without clearing deletedAt and unblocks deleting the source', async () => {
+    const deletedAt = new Date('2026-01-01T00:00:00Z');
+    const cloudSource = { ...source, mounted: false };
+    const cloudTarget = {
+      ...target,
+      id: 'tgt-cloud',
+      name: 'Target S3',
+      type: StorageProviderType.S3,
+      credentials: 'enc:{}',
+      region: 'us-east-1',
+      bucket: 'tgt-bucket',
+    };
+    const rows = [
+      {
+        id: 'trash-1',
+        name: 'trashed.png',
+        path: 'old-path',
+        type: 'image',
+        fileSize: 10,
+        deletedAt,
+        folderId: 'source-folder',
+        storageProviderId: 'src',
+      },
+    ];
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(
+          id === cloudSource.id
+            ? cloudSource
+            : id === cloudTarget.id
+              ? cloudTarget
+              : undefined
+        )
+      ),
+      findSourceMediaPage: vi.fn().mockImplementation(
+        (_orgId: string, sourceConfig: { id: string }) =>
+          Promise.resolve(
+            rows.filter(
+              (row) => row.storageProviderId === sourceConfig.id
+            )
+          )
+      ),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+      updateMediaLocation: vi
+        .fn()
+        .mockImplementation(
+          (
+            _orgId: string,
+            id: string,
+            path: string,
+            folderId: string | null,
+            storageProviderId: string | null
+          ) => {
+            const row = rows.find((candidate) => candidate.id === id);
+            Object.assign(row!, { path, folderId, storageProviderId });
+            return Promise.resolve(row);
+          }
+        ),
+      countFilesByProvider: vi
+        .fn()
+        .mockImplementation(
+          (_orgId: string, providerId: string) =>
+            Promise.resolve(
+              rows.filter(
+                (row) => row.storageProviderId === providerId
+              ).length
+            )
+        ),
+      delete: vi.fn().mockResolvedValue(cloudSource),
+    });
+    adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt-cloud', 'org-1');
+
+    expect(res).toMatchObject({ migrated: 1, failed: 0, done: true });
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'trash-1',
+      'new-path',
+      'target-folder',
+      'tgt-cloud'
+    );
+    expect(rows[0]).toMatchObject({
+      deletedAt,
+      path: 'new-path',
+      folderId: 'target-folder',
+      storageProviderId: 'tgt-cloud',
+    });
+    expect(repo.updateMediaLocation.mock.calls[0]).toHaveLength(5);
+    expect(await repo.countFilesByProvider('org-1', 'src')).toBe(0);
+
+    await expect(service.deleteConfig('src', 'org-1')).resolves.toEqual(
+      cloudSource
+    );
+    expect(repo.delete).toHaveBeenCalledWith('org-1', 'src');
+  });
   it('migrates every file across 25-file batch boundaries', async () => {
     const files = Array.from({ length: 60 }, (_, index) => ({
       id: `m-${String(index).padStart(3, '0')}`,

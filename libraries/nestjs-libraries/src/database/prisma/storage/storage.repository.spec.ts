@@ -21,6 +21,7 @@ const mockModel = {
   },
   file: {
     findMany: vi.fn(),
+    findFirst: vi.fn(),
     count: vi.fn(),
     aggregate: vi.fn(),
     groupBy: vi.fn(),
@@ -282,6 +283,25 @@ describe('StorageRepository', () => {
           storageProviderId: 'target-provider',
         },
       });
+    });
+
+    it('does not touch deletedAt so migrated trashed rows stay trashed', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        thumbnail: 'thumb-path',
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
+
+      const data = mockModel.file.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('deletedAt');
     });
   });
 
