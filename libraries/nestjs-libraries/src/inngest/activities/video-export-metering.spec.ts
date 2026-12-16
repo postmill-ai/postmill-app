@@ -57,8 +57,8 @@ describe('MediaJobsActivity — video export metering', () => {
       ...((overrides.aiSettings as any) || {}),
     };
     const videoRenderService = {
-      processVideoRender: vi.fn().mockResolvedValue(undefined),
-      processMergeRender: vi.fn().mockResolvedValue(undefined),
+      processVideoRender: vi.fn().mockResolvedValue(true),
+      processMergeRender: vi.fn().mockResolvedValue(true),
       ...((overrides.videoRenderService as any) || {}),
     };
     const organizationService = {
@@ -365,7 +365,6 @@ describe('MediaJobsActivity — video export metering', () => {
       const organizationService = { getTeam: vi.fn(), getOrgById: vi.fn() };
       const brandsRepository = { countBrands: vi.fn() };
       const watchlistRepository = { countByOrg: vi.fn() };
-      const fileRepository = { getStorageBytes: vi.fn() };
       const storageService = { getMountedConfigs: vi.fn().mockResolvedValue([]) };
       const aiSettingsRepository = {
         countInFlightVideoExports: vi.fn().mockResolvedValue(0),
@@ -380,7 +379,6 @@ describe('MediaJobsActivity — video export metering', () => {
           organizationService as any,
           brandsRepository as any,
           watchlistRepository as any,
-          fileRepository as any,
           storageService as any,
           aiSettingsRepository as any
         ),

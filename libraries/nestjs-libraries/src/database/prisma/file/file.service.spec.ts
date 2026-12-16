@@ -656,7 +656,7 @@ describe('FileService — cross-provider move', () => {
     const result = await service.moveFile('org-1', 'f-1', 'dst-folder');
 
     expect(srcAdapter.readFile).toHaveBeenCalledWith('old-path');
-    // writeBuffer sniffs the mime itself — no contentType argument is passed.
+    // No stored MIME/extension in this fixture — writeBuffer still sniffs.
     expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
     expect(model.file.update).toHaveBeenCalledWith({
       where: { id: 'f-1', organizationId: 'org-1' },
@@ -673,6 +673,86 @@ describe('FileService — cross-provider move', () => {
       srcAdapter.removeFile.mock.invocationCallOrder[0]
     );
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
+  });
+
+  it('carries the stored document MIME across a cross-provider move', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'a1b2.md',
+      originalName: 'notes.md',
+      type: 'document',
+      metadata: { mimeType: 'text/markdown' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(
+      Buffer.from('bytes'),
+      'text/markdown'
+    );
+  });
+
+  it('never forwards a client-set name that maps to an unsafe content type', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'x.svg',
+      type: 'document',
+      metadata: { mimeType: 'image/svg+xml' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+  });
+
+  it('recovers the document MIME from the extension when saved metadata is generic', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'a1b2.csv',
+      originalName: 'export.csv',
+      type: 'document',
+      metadata: { mimeType: 'application/octet-stream' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(
+      Buffer.from('bytes'),
+      'text/csv'
+    );
   });
 
   it('write failure throws 502 and leaves the row untouched', async () => {
@@ -1491,5 +1571,84 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+});
+
+describe('FileService — storage destination forwarding (KAN-1175)', () => {
+  function makeForwardingService() {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      storageService,
+      model,
+    };
+  }
+
+  it('forwards the destination config through saveFile, saveGeneratedMedia and bulkSave', async () => {
+    const { service, storageService, model } = makeForwardingService();
+
+    await service.saveFile(
+      'org-1',
+      'a.png',
+      'https://cdn.example.com/a.png',
+      'a.png',
+      undefined,
+      5,
+      { storageConfigId: 'r2-1' }
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[0][0].data.metadata).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    await service.saveGeneratedMedia('org-1', {
+      name: 'b.png',
+      path: 'https://cdn.example.com/b.png',
+      type: 'image',
+      fileSize: 7,
+      storageConfigId: 'r2-1',
+    });
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      7,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[1][0].data).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    const saveSpy = vi
+      .spyOn(service, 'saveFile')
+      .mockResolvedValue({ id: 'bulk-file' } as any);
+    await service.bulkSave('org-1', [
+      {
+        name: 'c.png',
+        path: 'https://cdn.example.com/c.png',
+        fileSize: 3,
+        storageConfigId: 'r2-2',
+      },
+    ]);
+    expect(saveSpy).toHaveBeenCalledWith(
+      'org-1',
+      'c.png',
+      'https://cdn.example.com/c.png',
+      undefined,
+      undefined,
+      3,
+      { storageConfigId: 'r2-2' }
+    );
   });
 });

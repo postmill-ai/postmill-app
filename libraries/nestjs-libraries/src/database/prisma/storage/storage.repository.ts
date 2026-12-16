@@ -154,7 +154,15 @@ export class StorageRepository {
       where: cursor ? { ...where, id: { gt: cursor } } : where,
       orderBy: { id: 'asc' },
       take: limit,
-      select: { id: true, name: true, path: true, type: true, fileSize: true },
+      select: {
+        id: true,
+        name: true,
+        originalName: true,
+        path: true,
+        type: true,
+        fileSize: true,
+        metadata: true,
+      },
     });
   }
 

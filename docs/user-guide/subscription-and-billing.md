@@ -33,7 +33,7 @@ Postmill uses four fixed plans. Prices and limits are defined in `libraries/nest
 
 Two resources are metered against the plan limits plus any active add-ons:
 
-- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap for that provider (BYO storage is unlimited).
+- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap only for files written into that connected bucket (BYO storage is unlimited); files you keep in Postmill-hosted storage — including the Files root and other unbound folders — still count toward the plan's cap.
 - **Video exports** — completed exports from the Designer timeline and media studios count toward the plan's `video_exports` cap.
 
 Both caps are **hard caps**: once you hit the limit, the action is blocked until you upgrade or buy an add-on. There are no automatic overages.

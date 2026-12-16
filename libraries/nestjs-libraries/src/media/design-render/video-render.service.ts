@@ -12,6 +12,7 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { mediaJobWebhookToken } from '@postmill-ai/nestjs-libraries/media/media-job-token';
 import { isPodmanRenderEnabled, getRenderTimeoutMs } from './render-config';
+import { NO_CREDIT } from './render-credit';
 import { DesignRenderJobSpec, MergeRenderJobSpec, renderWorkDir, renderOutputName } from './render-job-spec';
 import {
   RENDER_MISCONFIGURED_FINGERPRINT,
@@ -40,6 +41,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { preloadRenderMedia } from './render-assets';
 import { resolveCompositionFileSources } from './composition-file-sources';
+import { runWithRenderDeadline } from './render-deadline';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import * as fs from 'fs';
@@ -66,9 +68,10 @@ export const TEMPLATE_PREVIEW_SCALE = 0.5;
  * `processRenderJob` charges every job whose creditType is not this sentinel,
  * so a null-means-free rule would silently unmeter any null-credit render.
  * The VIDEO_EXPORTS in-flight gate counts only `creditType: 'video_export'`
- * rows, so 'none' jobs never hold a slot either.
+ * rows, so 'none' jobs never hold a slot either. Defined in ./render-credit so
+ * crash-recovery code can import the sentinel without a circular dependency.
  */
-export const NO_CREDIT = 'none';
+export { NO_CREDIT };
 
 /**
  * Per-frame wall-clock budget per megapixel for scaling the render timeout. The
@@ -229,18 +232,6 @@ function validateVideoComposition(composition: any): void {
       }
     }
   }
-}
-
-/** Reject a promise if it does not settle within `ms` (in-process encoder wall-clock cap). Exported for unit testing. */
-export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} exceeded the ${ms}ms wall-clock timeout`)),
-      ms,
-    );
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer)) as Promise<T>;
 }
 
 function baseUrl(): string {
@@ -555,20 +546,25 @@ export class VideoRenderService {
     return readRenderProgress(jobId);
   }
 
-  async processVideoRender(jobId: string) {
+  /**
+   * Returns true only when this invocation performed the terminal completion
+   * transition. The caller (`processRenderJob`) charges the `video_export` credit
+   * only in that case: if the stale-landing sweep recovered the artifact first,
+   * this run returns false and must neither notify nor charge again.
+   */
+  async processVideoRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.provider !== 'chromium-ffmpeg' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     let workDir: string | undefined;
     let claimed = false;
+    let completionOwned = false;
 
     try {
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
-
       // Read the payload WITHOUT deleting it: the render-frame route serves this
       // key to headless Chromium (possibly repeatedly) while the encode runs, so a
       // GETDEL here 404s the frame page and the render times out waiting for
@@ -579,15 +575,20 @@ export class VideoRenderService {
       const raw = await ioRedis.get(renderPayloadKey(jobId));
       claimed =
         raw != null &&
-        (await ioRedis.set(claimKey(jobId), '1', 'EX', RENDER_PAYLOAD_TTL_SECONDS, 'NX')) !==
-          null;
+        (await ioRedis.set(
+          claimKey(jobId),
+          String(Date.now()),
+          'EX',
+          RENDER_PAYLOAD_TTL_SECONDS,
+          'NX',
+        )) !== null;
       if (!raw || !claimed) {
         const current = await this._aiSettings.getMediaJobById(orgId, jobId);
         if (current && current.status !== 'pending') {
           this.logger.log(
             `Render ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         if (!raw) {
           throw new Error(`No pending composition found for job ${jobId}`);
@@ -596,13 +597,24 @@ export class VideoRenderService {
         // runner owns it (fresh progress) or the holder crashed without
         // rendering. A live runner → skip the duplicate; a stale claim →
         // break it and re-dispatch rather than failing a job nothing is
-        // rendering.
+        // rendering. The marker stores its acquisition time because the
+        // runner now writes `processing` only after winning the claim: a
+        // duplicate can lose the race in that window, read `pending`, and must
+        // not mistake the just-taken claim for a crashed one.
         const progress = await readRenderProgress(jobId);
-        if (progress && Date.now() - progress.updatedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS) {
+        const claimStartedAt = Number(await ioRedis.get(claimKey(jobId)));
+        const claimIsFresh =
+          Number.isFinite(claimStartedAt) &&
+          claimStartedAt > 0 &&
+          Date.now() - claimStartedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS;
+        if (
+          (progress && Date.now() - progress.updatedAt < LIVE_RUNNER_PROGRESS_WINDOW_MS) ||
+          claimIsFresh
+        ) {
           this.logger.log(
             `Render ${jobId} claim held by a live runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         this.logger.warn(
           `Render ${jobId}: breaking a stale claim with no live runner and re-dispatching`,
@@ -610,8 +622,13 @@ export class VideoRenderService {
         await ioRedis.del(claimKey(jobId), renderProgressKey(jobId));
         await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'pending' });
         await this.dispatch(jobId, 'design');
-        return;
+        return false;
       }
+      // Write `processing` only after the payload exists and this runner owns the
+      // claim. Writing it first made the duplicate check above read the runner's
+      // own write, so a lost payload looked like a live duplicate and the job was
+      // left stuck in `processing` instead of failing with the clear message.
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
       // Re-store the payload for the render's duration: the headless page loads
       // the composition from `GET /media/designs/render-frame/:jobId` (token-
       // gated), which reads this same key — GETDEL alone left it 404ing. The
@@ -707,20 +724,28 @@ export class VideoRenderService {
         const progress = createThrottledProgressWriter((frame, total) =>
           writeRenderProgress(jobId, frame, total),
         );
-        // The in-process encoder has no external timeout (only Podman enforces one);
-        // cap its wall-clock so a pathological composition can't pin a worker forever.
-        const result = await withTimeout(
-          this._encoder.encode(renderComposition, {
-            ...options,
-            onProgress: (p) => progress.report(p.frame, p.total),
-          }),
+        // Own the encoder's output directory BEFORE encoding: the job workdir is
+        // known from the start, so a deadline that fires while the encoder is in
+        // flight can always remove the frame sequence/output it leaves behind.
+        workDir = renderWorkDir(jobId);
+        const encoderWorkDir = path.join(workDir, 'encode');
+        // The in-process encoder has no external timeout (only Podman enforces one).
+        // The deadline aborts a signal the encoder forwards to Chromium/ffmpeg, so
+        // a pathological composition cannot keep burning CPU after the job fails.
+        const result = await runWithRenderDeadline(
+          (signal) =>
+            this._encoder.encode(renderComposition, {
+              ...options,
+              tmpDir: encoderWorkDir,
+              signal,
+              onProgress: (p) => progress.report(p.frame, p.total),
+            }),
           renderTimeoutMs,
           'In-process video encode',
         );
         await progress.flush();
         videoPath = result.videoPath;
         thumbnailPath = result.thumbnailPath;
-        workDir = path.dirname(videoPath);
       }
 
       const videoBuffer = fs.readFileSync(videoPath);
@@ -763,7 +788,7 @@ export class VideoRenderService {
         }
       }
 
-      const ok = isInternal
+      const completion = isInternal
         ? await this._lifecycle.completeJobWithBuffer(
             job,
             videoBuffer,
@@ -795,9 +820,10 @@ export class VideoRenderService {
             },
           );
 
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store artifact');
       }
+      completionOwned = completion === 'completed';
 
       if (isTemplatePreview) {
         await this.linkTemplatePreview(
@@ -807,12 +833,20 @@ export class VideoRenderService {
           input.previewRevision,
         );
       }
+      return completionOwned;
     } catch (err) {
       const error = this.renderFailure(jobId, err);
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') {
+        // The sweep recovered the artifact while this run was finishing; never
+        // overwrite the completed row (or charge/notify again).
+        return false;
+      }
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error,
       });
+      return false;
     } finally {
       if (claimed) {
         // The render concluded (success or failure) — release the payload and the
@@ -829,17 +863,19 @@ export class VideoRenderService {
     }
   }
 
-  async processMergeRender(jobId: string) {
+  /** See `processVideoRender`: true only when this run finalized the job. */
+  async processMergeRender(jobId: string): Promise<boolean> {
     // Job-id-only Inngest entry point: unscoped lookup, then all updates are org-scoped.
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     if (!job || job.model !== 'local/ffmpeg-merge' || job.status !== 'pending') {
-      return;
+      return false;
     }
     const orgId = job.organizationId;
 
     const workDir = renderWorkDir(jobId);
     let claimed = false;
     let ownsWorkDir = false;
+    let completionOwned = false;
 
     try {
       // Take the single-winner marker BEFORE consuming the payload. A duplicate
@@ -859,7 +895,7 @@ export class VideoRenderService {
         this.logger.log(
           `Merge ${jobId} already claimed by another runner; skipping duplicate`,
         );
-        return;
+        return false;
       }
 
       // Atomic single-winner payload claim (see processVideoRender): a loser skips silently.
@@ -870,7 +906,7 @@ export class VideoRenderService {
           this.logger.log(
             `Merge ${jobId} already claimed by another runner; skipping duplicate`,
           );
-          return;
+          return false;
         }
         throw new Error(`No pending merge payload found for job ${jobId}`);
       }
@@ -909,11 +945,20 @@ export class VideoRenderService {
           trimStart: c.trimStart,
           trimEnd: c.trimEnd,
         }));
-        await mergeLocalFiles(inputs, input.transitions, workDir, outputPath);
+        // Same wall-clock budget as the container path (PodmanRenderService uses
+        // getRenderTimeoutMs when no override is passed). On timeout the deadline
+        // kills the in-flight ffmpeg/ffprobe children instead of letting a hung
+        // merge outlive its failed job (and the workdir cleanup that follows).
+        await runWithRenderDeadline(
+          (signal) =>
+            mergeLocalFiles(inputs, input.transitions, workDir, outputPath, signal),
+          getRenderTimeoutMs(),
+          'Local clip merge',
+        );
       }
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
@@ -921,15 +966,20 @@ export class VideoRenderService {
         undefined,
         input.folderId ?? undefined,
       );
-      if (!ok) {
+      if (completion === 'failed') {
         throw new Error('Lifecycle service failed to store merge artifact');
       }
+      completionOwned = completion === 'completed';
+      return completionOwned;
     } catch (err) {
       const error = this.renderFailure(jobId, err, 'merge');
+      const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
+      if (latest?.status === 'completed') return false;
       await this._aiSettings.updateMediaJob(orgId, jobId, {
         status: 'failed',
         error,
       });
+      return false;
     } finally {
       if (claimed) {
         // Only the winner releases the marker; a loser must never delete the

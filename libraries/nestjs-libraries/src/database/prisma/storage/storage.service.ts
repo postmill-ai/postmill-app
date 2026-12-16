@@ -7,7 +7,10 @@ import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.int
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
-import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  FileRepository,
+  mimeFromStoredFile,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
@@ -45,6 +48,24 @@ export type StorageConnectionOverrides = {
   bucket?: string;
   endpoint?: string;
   publicUrl?: string;
+};
+
+/**
+ * Everything needed to rebuild an adapter after the owning organization (and its
+ * StorageProviderConfig row) has been deleted. `credentials` stays encrypted.
+ * A `baseStorage` snapshot rebuilds the deployment's platform/base adapter for
+ * `organizationId` instead of using the config fields.
+ */
+export type StorageObjectSnapshot = {
+  organizationId: string;
+  baseStorage: boolean;
+  type: StorageProviderType;
+  version: string;
+  credentials: string | null;
+  region: string | null;
+  bucket: string | null;
+  endpoint: string | null;
+  publicUrl: string | null;
 };
 
 @Injectable()
@@ -632,6 +653,95 @@ export class StorageService {
     return this.#buildAdapter(config);
   }
 
+  #snapshotOfConfig(config: StorageConfigRow): StorageObjectSnapshot {
+    return {
+      organizationId: config.organizationId,
+      baseStorage: false,
+      type: config.type,
+      version: config.version ?? 'v1',
+      credentials: config.credentials,
+      region: config.region,
+      bucket: config.bucket,
+      endpoint: config.endpoint,
+      publicUrl: config.publicUrl,
+    };
+  }
+
+  #snapshotOfBase(orgId: string): StorageObjectSnapshot {
+    const platform = getPlatformStorageConfig();
+    return {
+      organizationId: orgId,
+      baseStorage: true,
+      type:
+        platform.provider === 's3'
+          ? StorageProviderType.S3
+          : StorageProviderType.LOCAL,
+      version: 'v1',
+      credentials: null,
+      region: null,
+      bucket: null,
+      endpoint: null,
+      publicUrl: null,
+    };
+  }
+
+  /**
+   * Snapshot the adapter that currently owns an org file/folder path. The
+   * folder chain is walked exactly like resolveAdapterForFolder so a mount-root
+   * provider is captured before erasure deletes both the folder and config rows.
+   */
+  async snapshotForFolder(
+    folderId: string | null | undefined,
+    orgId: string
+  ): Promise<StorageObjectSnapshot> {
+    const { configId } = await this.resolveAdapterForFolderWithConfigId(folderId, orgId);
+    if (!configId) return this.#snapshotOfBase(orgId);
+    const config = await this._storageRepository.findById(orgId, configId);
+    if (!config) {
+      throw new NotFoundException('Storage config not found');
+    }
+    return this.#snapshotOfConfig(config as StorageConfigRow);
+  }
+
+  async snapshotForConfig(providerId: string, orgId: string): Promise<StorageObjectSnapshot> {
+    const config = await this.#getOrgScopedConfig(providerId, orgId);
+    return this.#snapshotOfConfig(config);
+  }
+
+  snapshotForBase(orgId: string): StorageObjectSnapshot {
+    return this.#snapshotOfBase(orgId);
+  }
+
+  /**
+   * Remove one object using a previously captured snapshot. Used by the
+   * erasure path (before rows are torn down) and by the durable retry sweep
+   * (after the org and provider config no longer exist).
+   */
+  async removeObjectForSnapshot(
+    snapshot: StorageObjectSnapshot,
+    path: string
+  ): Promise<void> {
+    const adapter = snapshot.baseStorage
+      ? await this.getBaseAdapterForOrg(snapshot.organizationId)
+      : this.#buildAdapter({
+          id: '__snapshot__',
+          organizationId: snapshot.organizationId,
+          type: snapshot.type,
+          version: snapshot.version,
+          name: 'snapshot',
+          credentials: snapshot.credentials,
+          region: snapshot.region,
+          bucket: snapshot.bucket,
+          endpoint: snapshot.endpoint,
+          publicUrl: snapshot.publicUrl,
+          mounted: false,
+          quotaBytes: null,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+    await adapter.removeFile(path);
+  }
+
   async getBaseAdapterForOrg(orgId: string, createIfMissing = false): Promise<IStorageAdapter> {
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
@@ -704,10 +814,18 @@ export class StorageService {
 
   /**
    * Effective hosted-storage cap in bytes, or `null` when the org is
-   * unmetered: self-host deployments, and BYO-entitled plans with a mounted
-   * bucket.
+   * unmetered: self-host deployments, and writes destined for an entitled BYO
+   * provider.
+   *
+   * `configId` is the destination storage config resolved from the target
+   * folder (`null`/omitted for platform/root writes). The hosted meter is
+   * waived only for a write that actually lands in an entitled, org-owned BYO
+   * provider — never merely because some unrelated provider is mounted.
    */
-  async #hostedStorageCap(orgId: string): Promise<number | null> {
+  async #hostedStorageCap(
+    orgId: string,
+    configId?: string | null
+  ): Promise<number | null> {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
       return null;
@@ -727,14 +845,11 @@ export class StorageService {
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
 
-    // F2: a mounted BYO bucket waives the hosted storage meter only when the
-    // plan entitles the org to BYO storage — otherwise a STARTER/PRO org could
-    // mount its own bucket and stop being metered at all.
-    const mounted = await this.getMountedConfigs(orgId);
-    if (
-      plan.byo_storage &&
-      mounted.some((c) => c.type !== StorageProviderType.LOCAL)
-    ) {
+    // A BYO destination is not hosted: its bytes live in the org's own bucket
+    // and are bounded by that provider's optional quota instead. The waiver
+    // needs an entitled plan *and* a real org-owned non-LOCAL destination —
+    // mounting any bucket must not stop platform/root writes being metered.
+    if (await this.#isEntitledByoDestination(orgId, configId, plan.byo_storage)) {
       return null;
     }
 
@@ -764,9 +879,20 @@ export class StorageService {
     return this.assertWithinQuota(orgId, 1);
   }
 
-  // Enforce per-org local storage quota before a local write (#57).
-  async assertWithinQuota(orgId: string, incomingBytes: number) {
-    const capBytes = await this.#hostedStorageCap(orgId);
+  /**
+   * Enforce the per-org hosted storage quota before a platform write (#57).
+   *
+   * `configId` is the destination storage config resolved from the target
+   * folder (`null`/omitted for platform/root writes). The hosted meter is
+   * waived only for a write that actually lands in an entitled, org-owned BYO
+   * provider — never merely because some unrelated provider is mounted.
+   */
+  async assertWithinQuota(
+    orgId: string,
+    incomingBytes: number,
+    configId?: string | null
+  ) {
+    const capBytes = await this.#hostedStorageCap(orgId, configId);
     if (capBytes === null) {
       return;
     }
@@ -790,9 +916,10 @@ export class StorageService {
   async withHostedStorageQuota<T>(
     orgId: string,
     incomingBytes: number,
-    write: (tx?: Prisma.TransactionClient) => Promise<T>
+    write: (tx?: Prisma.TransactionClient) => Promise<T>,
+    configId?: string | null
   ): Promise<T> {
-    const capBytes = await this.#hostedStorageCap(orgId);
+    const capBytes = await this.#hostedStorageCap(orgId, configId);
     if (capBytes === null) {
       return write();
     }
@@ -834,6 +961,28 @@ export class StorageService {
     }
   }
 
+  /**
+   * True when `configId` identifies a non-LOCAL storage config owned by
+   * `orgId` and the plan entitles the org to BYO storage. Any write routed
+   * through that config lands in the org's own bucket, not hosted storage.
+   */
+  async #isEntitledByoDestination(
+    orgId: string,
+    configId: string | null | undefined,
+    byoEntitled: boolean
+  ): Promise<boolean> {
+    if (!byoEntitled || !configId) return false;
+    const config = (await this._storageRepository.findById(
+      orgId,
+      configId,
+    )) as StorageConfigRow | undefined;
+    return (
+      !!config &&
+      config.organizationId === orgId &&
+      config.type !== StorageProviderType.LOCAL
+    );
+  }
+
   // Platform-hosted storage has no config id and keeps the hosted quota in both
   // local and S3 modes. BYO providers use their own optional quota instead.
   async assertWithinProviderQuota(
@@ -843,7 +992,12 @@ export class StorageService {
     configId?: string | null
   ) {
     if (!configId || adapter.type === StorageProviderType.LOCAL) {
-      return this.assertWithinQuota(orgId, incomingBytes);
+      // LOCAL (and root/platform) writes are hosted writes: always metered.
+      return this.assertWithinQuota(
+        orgId,
+        incomingBytes,
+        adapter.type === StorageProviderType.LOCAL ? null : configId,
+      );
     }
 
     const config = (await this._storageRepository.findById(
@@ -950,7 +1104,12 @@ export class StorageService {
           target.id
         );
 
-        newPath = await targetAdapter.writeBuffer(buffer, media.type);
+        // `media.type` is a category ('document'), not a MIME. Carry the stored
+        // MIME or the extension so text documents survive the move to S3.
+        newPath = await targetAdapter.writeBuffer(
+          buffer,
+          mimeFromStoredFile(media)
+        );
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SubscriptionPanel } from './subscription.panel';
 
 const {
@@ -20,6 +20,7 @@ const {
     checkoutMode: 'embedded',
     manageUrl: null as string | null,
     pendingTier: null as string | null,
+    usage: null as any,
   },
   mockTranslations: {} as Record<string, string>,
   mockHasPermission: vi.fn(),
@@ -53,7 +54,7 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
     },
     isLoading: false,
   }),
-  useSubscriptionUsage: () => ({ data: { billingEnabled: true }, isLoading: false }),
+  useSubscriptionUsage: () => ({ data: mockState.usage ?? { billingEnabled: true }, isLoading: false }),
   refreshSubscriptionData: mockRefresh,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -82,6 +83,7 @@ beforeEach(() => {
   mockState.manageUrl = null;
   mockState.pendingTier = null;
   mockRefresh.mockResolvedValue([{ pendingTier: null }, undefined]);
+  mockState.usage = null;
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
@@ -314,5 +316,40 @@ describe('SubscriptionPanel pending downgrade undo', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to undo pending change', 'warning'));
     expect(mockToast).not.toHaveBeenCalledWith('Pending change cleared', 'success');
+  });
+});
+
+describe('SubscriptionPanel storage usage', () => {
+  it('shows hosted storage against the plan cap while a BYO bucket is mounted', () => {
+    mockState.usage = {
+      billingEnabled: true,
+      byoStorageActive: true,
+      limits: {
+        postsPerMonth: 100,
+        channels: 10,
+        teamMembers: 5,
+        storageGb: 20,
+        videoExports: 100,
+        competitors: 5,
+        webhooks: 5,
+        brandKits: 5,
+      },
+      usage: {
+        postsThisCycle: 0,
+        channels: 1,
+        teamMembers: 1,
+        storageBytes: 5 * 1024 ** 3,
+        videoExports: 0,
+        competitors: 0,
+        webhooks: 0,
+        brandKits: 0,
+      },
+    };
+
+    render(<SubscriptionPanel />);
+
+    const storageRow = screen.getByText('Storage').parentElement as HTMLElement;
+    expect(within(storageRow).getByText('5GB / 20GB')).toBeTruthy();
+    expect(within(storageRow).queryByText('Unlimited')).toBeNull();
   });
 });

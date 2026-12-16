@@ -2,6 +2,7 @@ import {
   PrismaRepository,
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma, StorageProviderType } from '@prisma/client';
@@ -67,6 +68,41 @@ const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 export function mimeFromName(name: string): string {
   const ext = extname(name).toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+/**
+ * Recover the best-known MIME for a stored file. Uploads persist the sniffed
+ * MIME in `metadata.mimeType`; older rows and generated media may only have the
+ * extension in `name`/`originalName`. Category values (`File.type`) are not
+ * MIMEs and must never be returned here.
+ */
+export function mimeFromStoredFile(file: {
+  name?: string | null;
+  originalName?: string | null;
+  metadata?: unknown;
+}): string | undefined {
+  const metadata =
+    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+      ? (file.metadata as Record<string, unknown>)
+      : {};
+  const stored =
+    typeof metadata.mimeType === 'string'
+      ? metadata.mimeType
+      : typeof metadata.mime === 'string'
+        ? metadata.mime
+        : undefined;
+  // Only a type the stored-artifact allowlist admits may become the
+  // destination's Content-Type hint: `name` is client-settable via bulk-save,
+  // so `x.svg` must not turn into an inline `image/svg+xml` object on R2.
+  if (stored && STORED_ARTIFACT_ALLOWED_MIME.has(stored)) {
+    return stored;
+  }
+  for (const candidate of [file.name, file.originalName]) {
+    if (!candidate) continue;
+    const mime = mimeFromName(candidate);
+    if (STORED_ARTIFACT_ALLOWED_MIME.has(mime)) return mime;
+  }
+  return undefined;
 }
 
 /** The bare category stored in `File.type`, derived from a full MIME type. */
@@ -310,6 +346,29 @@ export class FileRepository {
         type: true,
         folderId: true,
       },
+    });
+  }
+
+  // Crash-recovery lookup: generated media carries the owning AIMediaJob id in its
+  // metadata (`mediaJobId`), so a completion that stored its artifact but crashed
+  // before marking the job completed can reuse the File instead of re-rendering.
+  // `source` separates the primary artifact from its thumbnail.
+  findGeneratedMediaByJobId(
+    org: string,
+    mediaJobId: string,
+    source: string,
+  ) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: mediaJobId } },
+          { metadata: { path: ['source'], equals: source } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
     });
   }
 

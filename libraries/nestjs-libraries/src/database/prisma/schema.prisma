@@ -61,6 +61,7 @@ model Organization {
   brandHashtagSets    BrandHashtagSet[]
   aiPromptTemplates   AIPromptTemplate[]
   aiSpendLogs         AISpendLog[]     // only includes rows where organizationId IS NOT null (nullable FK means null-org rows are excluded from back-relation)
+  aiBudgetReservations AIBudgetReservation[]
   aiMediaJobs         AIMediaJob[]
   aiPromptLibraryItems AIPromptLibraryItem[]
   aiContentIndexes    AIContentIndex[]
@@ -1326,6 +1327,26 @@ model AISpendLog {
   @@index([organizationId, provider, scope, createdAt])
 }
 
+// In-flight budget admission leases. A row reserves a conservative slice of an
+// organization's remaining cap for the duration of one provider call, so
+// concurrent callers (on any instance) cannot all spend the same headroom.
+// `recordSpend` settles the lease when the real spend is written; abandoned
+// leases expire after AI_BUDGET_RESERVATION_TTL_MS.
+model AIBudgetReservation {
+  id             String   @id @default(cuid())
+  organizationId String
+  provider       String?
+  scope          String
+  amountUsd      Float
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, provider, expiresAt])
+  @@index([expiresAt])
+}
+
 // Per-org provider config (BYOK scaffold — v3.4.0 stub, v3.5 active, v3.6 full)
 model AIOrgProviderConfig {
   id                     String   @id @default(cuid())
@@ -1525,6 +1546,37 @@ model TemplateStoreSubmission {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, designId, createdAt])
   @@index([status, updatedAt])
+}
+
+// Durable cleanup record for a storage object whose removal failed during an
+// organization/account erasure (KAN-1168). Deliberately has NO foreign key to
+// Organization: the org row (and its StorageProviderConfig rows) are deleted as
+// soon as erasure succeeds, while this row must survive until the object is
+// actually gone. `credentials` is the same AES-GCM ciphertext stored on the
+// provider config, so the retention sweep can rebuild the adapter after erasure.
+// `baseStorage` rows use the deployment's platform/base adapter for
+// `organizationId` instead of the snapshot fields.
+model StorageCleanupTask {
+  id              String              @id @default(cuid())
+  organizationId  String
+  dedupeKey       String              @unique
+  path            String
+  baseStorage     Boolean             @default(false)
+  providerType    StorageProviderType
+  providerVersion String              @default("v1")
+  credentials     String?
+  region          String?
+  bucket          String?
+  endpoint        String?
+  publicUrl       String?
+  attempts        Int                 @default(0)
+  lastError       String?
+  nextAttemptAt   DateTime            @default(now())
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([organizationId])
+  @@index([nextAttemptAt])
 }
 
 model TemplateStoreRegistration {
