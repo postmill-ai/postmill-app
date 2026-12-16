@@ -74,6 +74,7 @@ export interface SocialPostResponse {
   postId: string;
   releaseURL: string;
   status: string;
+  settings?: Record<string, any>;
 }
 
 export interface SocialCommentAuthor {
@@ -93,12 +94,28 @@ export interface SocialCommentDTO {
   likeCount?: number;
   replyCount?: number;
   likedByMe?: boolean;
+  /**
+   * Provider-asserted ownership. Set when the provider can prove the comment
+   * was authored by the connected account even though the platform author id
+   * is not `Integration.internalId` (Discord stores the guild id there while
+   * its messages carry the bot's user id). Sync treats this as authoritative:
+   * own comments are never counted as unread, classified, or webhooked.
+   */
+  isOwn?: boolean;
   raw?: any;
 }
 
 export interface SocialCommentsResult {
   comments: SocialCommentDTO[];
   nextCursor?: string;
+  /**
+   * Set to `false` when the provider could not cover the whole comment thread
+   * (pagination, nesting depth, or request budget). The reconciler must then
+   * keep every stored comment instead of treating omitted ones as deleted.
+   * Omitted/`true` means the returned set is authoritative for deletion
+   * reconciliation.
+   */
+  complete?: boolean;
 }
 
 export interface SocialMentionResult {
@@ -127,7 +144,8 @@ export interface SocialAuthenticator {
     id: string,
     accessToken: string,
     name: string,
-    integration?: Integration
+    integration?: Integration,
+    clientInformation?: SocialClientInformation
   ): Promise<{ name: string }>;
   changeProfilePicture?(id: string, accessToken: string, url: string): Promise<{ url: string }>;
   missing?(id: string, accessToken: string): Promise<{ id: string; url: string }[]>;
@@ -155,8 +173,8 @@ export interface SocialMediaIntegration {
 
 export interface SocialCommentsIntegration {
   commentsCapabilities?: { read: boolean; reply: boolean; like: boolean };
-  fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentsResult>;
-  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
+  fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>): Promise<SocialCommentsResult>;
+  replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>): Promise<SocialCommentDTO>;
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;
 }
 
@@ -176,7 +194,7 @@ export interface SocialCapability extends SocialAuthenticator, SocialMediaIntegr
   oneTimeToken?: boolean;
   isBetweenSteps: boolean;
   externalUrl?(url: string): Promise<{ client_id: string; client_secret: string }>;
-  mention?(token: string, data: { query: string }, id: string, integration: any): Promise<SocialMentionResult[] | { none: true }>;
+  mention?(token: string, data: { query: string }, id: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialMentionResult[] | { none: true }>;
   mentionFormat?(idOrHandle: string, name: string): string;
   fetchPageInformation?(accessToken: string, data: any): Promise<SocialPageInformationResult>;
 }

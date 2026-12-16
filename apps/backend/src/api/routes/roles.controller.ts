@@ -19,13 +19,17 @@ import {
   AuthorizationActions,
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
-import { IsArray, IsOptional, IsString } from 'class-validator';
+import {
+  RESERVED_SYSTEM_ROLE_KEYS,
+  RolesService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import { IsArray, IsOptional, IsString, IsNotIn } from 'class-validator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
-class CreateRoleDto {
+export class CreateRoleDto {
   @IsString()
+  @IsNotIn([...RESERVED_SYSTEM_ROLE_KEYS], { message: 'Role key is reserved for system roles' })
   key!: string;
 
   @IsString()
@@ -40,7 +44,7 @@ class CreateRoleDto {
   permissionIds!: string[];
 }
 
-class UpdateRoleDto {
+export class UpdateRoleDto {
   @IsOptional()
   @IsString()
   name?: string;
@@ -94,6 +98,7 @@ export class RolesController {
     );
     return {
       role: effective?.role ?? null,
+      isSystem: effective?.isSystem ?? false,
       permissions: effective?.permissions ?? [],
       isSuperAdmin: !!user.isSuperAdmin,
     };

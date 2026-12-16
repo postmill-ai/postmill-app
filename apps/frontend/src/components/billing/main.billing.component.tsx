@@ -27,12 +27,14 @@ import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { FinishTrial } from '@postmill-ai/frontend/components/billing/finish.trial';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useDubClickId } from '@postmill-ai/frontend/components/layout/dubAnalytics';
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 type TierKey = PlanInterface['current'];
 
@@ -316,6 +318,9 @@ export const MainBillingComponent: FC<{
   const utm = useUtmUrl();
   const track = useTrack(user);
   const t = useT();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const queryParams = useSearchParams();
   const [finishTrial, setFinishTrial] = useState(
     !!queryParams.get('finishTrial')
@@ -334,8 +339,14 @@ export const MainBillingComponent: FC<{
   const [subscription, setSubscription] = useState<Subscription | undefined>(
     sub
   );
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume/portal is meaningless for them (KAN-936). Mirrors the
+  // Settings → Subscription panel fix (KAN-929).
+  const manualOrLifetime =
+    !!subscription &&
+    (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
-  const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
+  const canPurchase = canManageBilling && configReady && !managedByStore && (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
   const [period, setPeriod] = useState<'MONTHLY' | 'YEARLY'>(
@@ -615,7 +626,15 @@ export const MainBillingComponent: FC<{
         }
       />
 
-      {finishTrial && <FinishTrial close={() => setFinishTrial(false)} />}
+      {finishTrial && permissions.isResolved && canManageBilling && <FinishTrial close={() => setFinishTrial(false)} />}
+      {finishTrial && permissions.isResolved && !canManageBilling && (
+        <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[16px] text-[14px] text-textItemBlur">
+          {t(
+            'billing_finish_trial_manager_required',
+            'Only an owner or billing manager can finish the trial.'
+          )}
+        </div>
+      )}
       <div className="flex gap-[16px] [@media(max-width:1024px)]:flex-col [@media(max-width:1024px)]:text-center">
         {Object.entries(pricing).map(([name, values]) => (
           <div
@@ -634,8 +653,10 @@ export const MainBillingComponent: FC<{
               </div>
             </div>
             <div className="text-[14px] flex gap-[10px]">
-              {currentPackage === name.toUpperCase() &&
-              subscription?.cancelAt ? (
+              {canManageBilling &&
+              currentPackage === name.toUpperCase() &&
+              subscription?.cancelAt &&
+              !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
                   <div>
                     {can('periodEndCancel') ? (
@@ -676,7 +697,9 @@ export const MainBillingComponent: FC<{
                     : t('billing_purchase', 'Purchase')}
                 </Button>
               )}
-              {subscription &&
+              {permissions.isResolved &&
+                canManageBilling &&
+                subscription &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
                 can('proration') && (
@@ -691,7 +714,7 @@ export const MainBillingComponent: FC<{
         ))}
       </div>
       <BillingContact />
-      {managedByStore && (
+      {managedByStore && !manualOrLifetime && (
         <div className="text-center mt-[20px] text-textItemBlur">
           {subscription?.id
             ? t(
@@ -702,14 +725,14 @@ export const MainBillingComponent: FC<{
                 'billing_subscribe_in_app',
                 'Plans on this deployment are purchased in the mobile app. Open the app to subscribe.'
               )}{' '}
-          {manageUrl && subscription?.id && (
+          {canManageBilling && manageUrl && subscription?.id && (
             <a href={manageUrl} target="_blank" rel="noreferrer" className="underline">
               {t('billing_manage_in_store', 'Manage subscription')}
             </a>
           )}
         </div>
       )}
-      {!!subscription?.id && !managedByStore && (
+      {canManageBilling && !!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
           {can('portal') && (
             <Button onClick={updatePayment}>
@@ -730,15 +753,21 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
+      {manualOrLifetime && (
+        <div className="text-center mt-[20px] text-textItemBlur">
+          {t('billing_managed_by_admin', 'Managed by your administrator')}
+        </div>
+      )}
       {subscription?.cancelAt && (
         <div className="text-center">
           {t(
             'your_subscription_will_be_canceled_at',
             'Your subscription will be canceled at'
           )}{' '}
-          {newDayjs(subscription.cancelAt)
-            .local()
-            .format(t('billing_date_format', 'D MMM, YYYY'))}
+          {formatDateForLanguage(
+            newDayjs(subscription.cancelAt).local(),
+            t('billing_date_format', 'D MMM, YYYY')
+          )}
           <br />
           {t(
             'you_will_never_be_charged_again',

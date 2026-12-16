@@ -1221,6 +1221,93 @@ describe('AiDesignerConductorService pipeline execution', () => {
     );
   });
 
+  it('names the full workspace storage instead of generic missing-imagery notes', async () => {
+    const emitter = makeEmitter();
+    const plan = {
+      variantId: 'v1',
+      skill: 'meme',
+      concept: 'A scenic promo',
+      slots: [{ id: 'image', role: 'image', kind: 'image' }],
+      assetNeeds: [
+        { slotId: 'image', brief: 'mountain lake at dawn', prefer: 'generate' },
+      ],
+      palette: [],
+      typeScale: {},
+      background: { kind: 'solid' },
+    };
+    const service = {
+      getSessionForUser: vi.fn().mockResolvedValue({
+        id: SESSION_ID,
+        state: 'awaiting_plan',
+        mode: 'prompt',
+        brief: { intent: 'x', lastPlans: [plan] },
+        config: { channels: ['ig-post'], variants: 1 },
+        activeDesignIds: null,
+      }),
+      updateSession: vi.fn().mockResolvedValue(undefined),
+      appendMessage: vi.fn().mockResolvedValue({ id: 'msg-1' }),
+    };
+    const saver = {
+      saveDesign: vi.fn().mockImplementation((orgId, userId, variantId) =>
+        Promise.resolve({
+          designId: `design-${variantId}`,
+          variantId,
+          outputPreviews: [],
+        })
+      ),
+    };
+    const { conductor } = makeConductor({ service });
+    (conductor as any)._saver = saver;
+    (conductor as any)._dispatchAgent = vi.fn().mockImplementation((_, agentId) => {
+      if (agentId === 'asset') {
+        // The asset agent's pre-flight found no hosted-storage headroom and
+        // deliberately skipped every billable need.
+        return Promise.resolve({
+          content: JSON.stringify({
+            type: 'assets',
+            assets: {},
+            storageFull: true,
+          }),
+        });
+      }
+      if (agentId === 'copywriter') {
+        return Promise.resolve({
+          content: JSON.stringify({ type: 'copy', texts: {} }),
+        });
+      }
+      if (agentId === 'composer') {
+        return Promise.resolve({
+          content: JSON.stringify({ type: 'doc', doc: { layers: [] } }),
+        });
+      }
+      return Promise.resolve({ content: '{}' });
+    });
+    (conductor as any)._parseDesignDoc = vi.fn().mockReturnValue({ layers: [] });
+
+    await conductor.handleAcceptPlan(
+      SESSION_ID,
+      ctx,
+      'reply-1',
+      undefined,
+      false,
+      undefined,
+      emitter
+    );
+
+    const noteCalls = (service.appendMessage as ReturnType<typeof vi.fn>).mock.calls
+      .filter(
+        (call) =>
+          call[0].kind === 'markdown' && call[0].content.md.includes('Heads up')
+      );
+    expect(noteCalls).toHaveLength(1);
+    expect(noteCalls[0][0].content.md).toContain(
+      'the workspace storage is full'
+    );
+    expect(noteCalls[0][0].content.md).not.toContain(
+      'no imagery could be generated for'
+    );
+  });
+
   it('posts one umbrella note when the asset agent returns a non-assets payload', async () => {
     const emitter = makeEmitter();
     const plan = {
@@ -3907,6 +3994,8 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     regenAssets?: Record<string, any>;
     /** Assets the INITIAL compose resolves — the stock ids a regeneration excludes. */
     initialAssets?: Record<string, any>;
+    /** The asset agent skipped the regeneration because hosted storage is full. */
+    regenStorageFull?: boolean;
     doc?: any;
     plan?: any;
     /**
@@ -3976,6 +4065,15 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     const dispatchAgent = vi.fn().mockImplementation((_, agentId, payload) => {
       if (agentId === 'asset') {
         if (payload?.regenerate) {
+          if (opts.regenStorageFull) {
+            return Promise.resolve({
+              content: JSON.stringify({
+                type: 'assets',
+                assets: {},
+                storageFull: true,
+              }),
+            });
+          }
           return Promise.resolve({
             content: JSON.stringify({
               type: 'assets',
@@ -4504,6 +4602,33 @@ describe('AiDesignerConductorService regenerateAsset fixes', () => {
     expect(notes[0][0].content.md).toContain(
       "couldn't regenerate the hero image — the original may contain unwanted text"
     );
+  });
+
+  it('names full workspace storage instead of a generic line when a critic regeneration is skipped', async () => {
+    const emitter = makeEmitter();
+    const { conductor, saver, headsUpNotes } = makeRegenConductor({
+      primarySkipped: true,
+      criticFindings: (call) => (call === 2 ? [REGEN_FINDING] : []),
+      // The asset agent's pre-flight found no hosted-storage headroom, so it
+      // skipped the paid regeneration and every storage-writing need.
+      regenStorageFull: true,
+    });
+
+    await conductor.handleAcceptPlan(SESSION_ID, ctx, 'reply-1', undefined, false, undefined, emitter);
+
+    // The original imagery stays — nothing was generated or imported.
+    const finalDoc = saver.updateDesign.mock.calls.at(-1)![3];
+    for (const out of finalDoc.outputs) {
+      const hero = out.children.find((el: any) => el.originId === 'hero');
+      expect(hero.fileId).toBe('f-hero');
+      expect(hero.src).toBe('https://example.com/hero.png');
+    }
+    const md = headsUpNotes()
+      .map((call) => call[0].content.md)
+      .join('\n');
+    expect(md).toContain('the workspace storage is full');
+    expect(md).toContain('free up space or add more storage');
+    expect(md).not.toContain("couldn't regenerate the hero image");
   });
 
   const STOCK_ASSET = (stockId: string, fileId: string, url: string) => ({
@@ -6835,6 +6960,8 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     assets?: Record<string, unknown>;
     plan?: unknown;
     doc?: unknown;
+    /** The asset agent skipped the rendition because hosted storage is full. */
+    storageFull?: boolean;
   } = {}) => {
     const service = {
       getSessionForUser: vi.fn().mockResolvedValue({
@@ -6886,6 +7013,15 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     };
     const dispatchAgent = vi.fn().mockImplementation((_, agentId) => {
       if (agentId === 'asset') {
+        if (opts.storageFull) {
+          return Promise.resolve({
+            content: JSON.stringify({
+              type: 'assets',
+              assets: {},
+              storageFull: true,
+            }),
+          });
+        }
         return Promise.resolve({
           content: JSON.stringify({
             type: 'assets',
@@ -7008,6 +7144,33 @@ describe('AiDesignerConductorService background-imagery revise (PR C)', () => {
     expect(result).toBeNull();
     expect(saver.saveDesign).not.toHaveBeenCalled();
     expect(texts()).toContain(
+      "I couldn't create a new background image this time"
+    );
+  });
+
+  it('names full workspace storage instead of the generic background failure', async () => {
+    const { conductor, saver, texts } = makeReviseImageryConductor({
+      storageFull: true,
+    });
+
+    const result = await (conductor as any)._reviseDesign(
+      SESSION_ID,
+      ctx,
+      'design-v1',
+      {
+        instruction: 'change the background to a beach',
+        scope: 'shared',
+        kind: 'imagery',
+      },
+      makeEmitter(),
+      []
+    );
+
+    expect(result).toBeNull();
+    expect(saver.saveDesign).not.toHaveBeenCalled();
+    expect(texts()).toContain('the workspace storage is full');
+    expect(texts()).toContain('free up space or add more storage');
+    expect(texts()).not.toContain(
       "I couldn't create a new background image this time"
     );
   });
