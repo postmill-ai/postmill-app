@@ -1,6 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { renderWorkDir } from '../design-render/render-job-spec';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -16,6 +19,7 @@ vi.mock('./video-merge', () => ({
 
 import { ReplicateRunnerService } from './replicate-runner.service';
 import { ReplicateCatalogService } from './replicate-catalog.service';
+import { estimateBillableCost } from './replicate-cost';
 
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -36,6 +40,7 @@ describe('ReplicateRunnerService', () => {
   let mockOrgMediaProviderSettings: any;
   let mockFileService: any;
   let mockVideoRender: any;
+  let mockBudget: any;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -66,6 +71,13 @@ describe('ReplicateRunnerService', () => {
         getFileUrl: vi.fn().mockReturnValue('https://public.example.com/file.png'),
         readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
       }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: {
+          getFileUrl: vi.fn().mockReturnValue('https://public.example.com/file.png'),
+          readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+        },
+        configId: null,
+      }),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         getFileUrl: vi.fn().mockReturnValue('https://local.example.com/file.png'),
         readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
@@ -89,6 +101,12 @@ describe('ReplicateRunnerService', () => {
       enqueueMerge: vi.fn().mockResolvedValue({ jobId: 'merge-job-1' }),
     };
 
+    mockBudget = {
+      checkBudget: vi.fn().mockResolvedValue({ allowed: true, reservationId: 'res-1' }),
+      recordSpend: vi.fn().mockResolvedValue(undefined),
+      releaseReservation: vi.fn().mockResolvedValue(undefined),
+    };
+
     runner = new ReplicateRunnerService(
       mockCatalog as ReplicateCatalogService,
       mockAiSettings,
@@ -97,6 +115,7 @@ describe('ReplicateRunnerService', () => {
       mockOrgMediaProviderSettings,
       mockFileService,
       mockVideoRender,
+      mockBudget,
     );
   });
 
@@ -137,6 +156,108 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
+    it('records spend once the sync run succeeds', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+
+      await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.025 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith({
+        id: undefined,
+        scope: 'media',
+        organizationId: 'org1',
+        userId: 'user-1',
+        provider: 'replicate',
+        model: 'black-forest-labs/flux-dev',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.025,
+        reservationId: 'res-1',
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('reserves and records the media facade image default for an unpriced model', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+
+      await runner.runSync('org1', 'user-1', {
+        modelId: 'nightmareai/real-esrgan',
+        input: { image: 'https://rep/in.png' },
+        operation: 'image',
+      });
+
+      // Not in PRICE_MAP: admission falls back to the facade's image default so
+      // the run still consumes headroom instead of reserving zero.
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.04 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ costUsd: 0.04 }),
+      );
+    });
+
+    it('refuses a sync run before calling the provider when the budget is exhausted', async () => {
+      mockBudget.checkBudget.mockResolvedValue({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      const err = await runner
+        .runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        })
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(BudgetExceeded);
+      expect(err.message).toBe('org_budget_exceeded');
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('does not record spend when the provider rejects a sync run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-1', status: 'failed', error: 'NSFW' }),
+      );
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('NSFW');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
     it('does not consume platform credits for image generation (BYOK)', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -161,6 +282,14 @@ describe('ReplicateRunnerService', () => {
       expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
         expect.objectContaining({ creditType: 'ai_images' }),
       );
+      // The pending job can fail later, so its charge id must be job-keyed for
+      // the KAN-1549 reversal to find it.
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1' }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
     });
 
     it('resolves fileId inputs to public https URLs', async () => {
@@ -265,7 +394,117 @@ describe('ReplicateRunnerService', () => {
   });
 
   describe('runAsync', () => {
-    it('calls the community predictions URL with a version', async () => {
+    it('records spend and the job cost only after the provider accepts the run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+
+      await runner.runAsync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      const jobParams = mockLifecycle.createPendingJob.mock.calls[0][0];
+      expect(jobParams.costUsd).toBeUndefined();
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          organizationId: 'org1',
+          userId: 'user-1',
+          provider: 'replicate',
+          model: 'black-forest-labs/flux-dev',
+          scope: 'media',
+          costUsd: 0.025,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('reserves and records the media facade audio default for an unpriced model', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+
+      await runner.runAsync('org1', 'user-1', {
+        modelId: 'meta/musicgen',
+        input: { prompt: 'ambient' },
+        operation: 'audio',
+      });
+
+      expect(mockBudget.checkBudget).toHaveBeenCalledWith(
+        'media',
+        'org1',
+        'replicate',
+        { reservationUsd: 0.1 },
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ costUsd: 0.1 }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.1,
+      });
+    });
+
+    it('refuses an async run before creating a job when the budget is exhausted', async () => {
+      mockBudget.checkBudget.mockResolvedValue({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toBeInstanceOf(BudgetExceeded);
+
+      expect(mockLifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('leaves a rejected submission uncharged so a later reversal cannot credit it', async () => {
+      mockSafeFetch.mockRejectedValue(new Error('Insufficient credit'));
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('Insufficient credit');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('does not charge a prediction the provider reports as failed on submission', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-failed', status: 'failed', error: 'NSFW rejected' }),
+      );
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow('NSFW rejected');
+
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.failJob).toHaveBeenCalled();
+    });
+
+    it('calls the community predictions URL with the model-resolved version', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({ id: 'pred-2', status: 'starting' }),
       );
@@ -275,7 +514,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: 'v-community',
           input: { prompt: 'cat' },
           operation: 'video',
           folderId: 'folder-1',
@@ -288,7 +526,38 @@ describe('ReplicateRunnerService', () => {
       expect(url).toBe('https://api.replicate.com/v1/predictions');
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
       const body = JSON.parse(init.body as string);
-      expect(body.version).toBe('v-community');
+      expect(body.version).toBe('community-version');
+    });
+
+    it('KAN-1622: resolves the version from the allowlisted model instead of a caller-supplied hash', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-foreign', status: 'starting' }),
+      );
+      mockCatalog.getModel.mockResolvedValue({ versionId: 'musicgen-latest-version' });
+
+      // `as any` on purpose: the runner signature no longer accepts a versionId.
+      // This pins the runtime guard for legacy/untyped callers that still send one.
+      await runner.runAsync('org1', '', {
+        modelId: 'meta/musicgen',
+        versionId: 'foreign-expensive-model-hash',
+        input: { prompt: 'lofi' },
+        operation: 'audio',
+      } as any);
+
+      // The version that reaches Replicate must be the one the allowlisted
+      // model resolves to — never the caller's.
+      expect(mockCatalog.getModel).toHaveBeenCalledWith('meta', 'musicgen', 'org1');
+      const body = JSON.parse(mockSafeFetch.mock.calls[0][1].body as string);
+      expect(body.version).toBe('musicgen-latest-version');
+      expect(body.version).not.toBe('foreign-expensive-model-hash');
+
+      // …and the recorded job (model + estimate) must describe what ran.
+      const jobArg = mockLifecycle.createPendingJob.mock.calls[0][0];
+      expect(jobArg.model).toBe('meta/musicgen');
+      expect(jobArg.costUsd).toBeUndefined();
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: estimateBillableCost('meta/musicgen', { prompt: 'lofi' }, 'audio'),
+      });
     });
 
     it('truncates over-long riffusion prompts (77-token CLIP cap) before posting', async () => {
@@ -299,7 +568,6 @@ describe('ReplicateRunnerService', () => {
       const longPrompt = 'x'.repeat(400);
       await runner.runAsync('org1', '', {
         modelId: 'riffusion/riffusion',
-        versionId: 'v-riffusion',
         input: { prompt_a: longPrompt, prompt_b: 'short', denoising: 0.75 },
         operation: 'audio',
       });
@@ -375,7 +643,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'attacker/expensive-model',
-            versionId: 'v-x',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -400,7 +667,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'bytedance/seedance-1-pro',
-            versionId: 'v-1',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -453,7 +719,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: '8cf61ea-model-hash',
           input: { prompt: 'cat' },
           operation: 'video',
         },
@@ -465,11 +730,11 @@ describe('ReplicateRunnerService', () => {
       // so a model hash here made community-model jobs unresolvable.
       const arg = mockLifecycle.createPendingJob.mock.calls[0][0];
       expect(arg.version ?? 'v1').toBe('v1');
-      expect(arg.version).not.toBe('8cf61ea-model-hash');
 
-      // …while the model hash still reaches Replicate as the dispatch version.
+      // …while the model's own (server-resolved) version reaches Replicate as
+      // the dispatch version — never a version supplied with the request.
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
-      expect(JSON.parse(init.body as string).version).toBe('8cf61ea-model-hash');
+      expect(JSON.parse(init.body as string).version).toBe('community-version');
     });
   });
 
@@ -531,8 +796,11 @@ describe('ReplicateRunnerService', () => {
         folderId: 'folder-1',
         organizationId: 'org1',
       }));
-      mockStorage.resolveAdapterForFolder.mockResolvedValue({
-        getFileUrl: vi.fn((path: string) => `https://public.example.com/${path}`),
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          getFileUrl: vi.fn((path: string) => `https://public.example.com/${path}`),
+        },
+        configId: null,
       });
 
       await runVideo('google/veo-3.1', {
@@ -765,6 +1033,48 @@ describe('ReplicateRunnerService', () => {
           mime: 'video/mp4',
         },
       });
+    });
+  });
+
+  describe('runMerge', () => {
+    beforeEach(() => {
+      mockResolveClipsToFiles.mockReset();
+      mockResolveClipsToFiles.mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      fs.rmSync(renderWorkDir('job-1'), { recursive: true, force: true });
+    });
+
+    it('passes the File folder through so the clip reads from its own storage provider', async () => {
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-1' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-1')).resolves.toEqual({
+        path: 'uploads/file.png',
+        folderId: 'folder-1',
+        storageProviderId: null,
+      });
+    });
+
+    it('keeps org ownership checks when resolving a File', async () => {
+      mockFileService.getFileById.mockResolvedValue({
+        id: 'file-2',
+        path: 'uploads/other.png',
+        folderId: 'folder-2',
+        organizationId: 'org-other',
+      });
+
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-2' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-2')).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });

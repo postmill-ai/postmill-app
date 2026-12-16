@@ -3,11 +3,11 @@ import { SWRConfig } from 'swr';
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// KAN-2030 — the roles tab's readers are billing-gated (Read/TEAM_MEMBERS). A
-// 402 is already surfaced by LayoutContext.afterRequest, so re-requesting it
-// under the app-wide retry budget re-opens the payment dialog the user just
-// dismissed. The hooks must tag the response status and stop retrying a final
-// refusal, while keeping the retry for transient failures.
+// KAN-2030 — the roles tab's readers carry the Read/TEAM_MEMBERS policy. A
+// final 402/403 refusal is already surfaced by LayoutContext.afterRequest, so
+// re-requesting it under the app-wide retry budget re-opens the payment dialog
+// the user just dismissed. The hooks must tag the response status and stop
+// retrying a final refusal, while keeping the retry for transient failures.
 
 const mocks = vi.hoisted(() => ({ fetchFn: vi.fn() }));
 

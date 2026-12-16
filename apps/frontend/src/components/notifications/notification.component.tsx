@@ -14,7 +14,7 @@ import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/day
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
-import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
 
 dayjs.extend(relativeTime);
 dayjs.extend(localizedFormat);
@@ -28,15 +28,6 @@ export interface NotificationItem {
   metadata?: Record<string, any> | null;
   createdAt: string;
   readAt?: string | null;
-}
-
-function replaceLinks(text: string) {
-  const urlRegex =
-    /(\bhttps?:\/\/[-A-Z0-9+&@#/%?=~_|!:,.;]*[-A-Z0-9+&@#/%=~_|])/gi;
-  return text.replace(
-    urlRegex,
-    '<a class="cursor-pointer underline font-bold" target="_blank" href="$1">$1</a>'
-  );
 }
 
 export const NotificationRow: FC<{
@@ -73,10 +64,9 @@ export const NotificationRow: FC<{
               {notification.title}
             </div>
           )}
-          <SafeContent
-            className="text-[13px] text-textColor/90 wrap-break-word"
-            content={replaceLinks(notification.content)}
-          />
+          <div className="text-[13px] text-textColor/90 wrap-break-word">
+            {decodeEntities(notification.content)}
+          </div>
           {notification.link && (
             <a
               href={notification.link}

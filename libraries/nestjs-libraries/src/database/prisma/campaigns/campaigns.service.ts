@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  Optional,
+} from '@nestjs/common';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
@@ -16,10 +23,18 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { z } from 'zod';
+
+dayjs.extend(utc);
+
+// A client retrying POST /campaigns/:id/copy after an ambiguous failure repeats
+// its X-Idempotency-Key. Keep the accepted value bounded and store only a hash.
+const COPY_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 
 export const CampaignGoalSchema = z.object({
   metric: z.enum(CAMPAIGN_GOAL_METRICS),
@@ -46,6 +61,8 @@ export class CampaignsService {
     private _fileService: FileService,
     private _analyticsService: AnalyticsService,
     private _brandsService: BrandsService,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -69,8 +86,41 @@ export class CampaignsService {
     return ids.map((fid) => byId.get(fid)).filter(Boolean);
   }
 
+  // Internal copy-idempotency bookkeeping must never reach API clients.
+  private _publicCampaign<T extends Record<string, any>>(row: T) {
+    const {
+      copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
+      ...campaign
+    } = row;
+    return campaign as Omit<T, 'copyIdempotencyKey' | 'copyCompletedAt'>;
+  }
+
+  private static _copyFingerprint(sourceId: string, idempotencyKey: string) {
+    return createHash('sha256')
+      .update(`${sourceId}\u0000${idempotencyKey}`)
+      .digest('hex');
+  }
+
+  private static _copyInProgress() {
+    return new ConflictException({
+      statusCode: 409,
+      error: 'Conflict',
+      code: 'CAMPAIGN_COPY_IN_PROGRESS',
+      message:
+        'This campaign copy is still incomplete. Check your campaigns list before copying again.',
+    });
+  }
+
   private mapCampaign(row: any) {
-    const { posts, shareToken, shareEnabled, ...campaign } = row;
+    const {
+      posts,
+      shareToken,
+      shareEnabled,
+      copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
+      ...campaign
+    } = row;
     return {
       ...campaign,
       integrationIds: [
@@ -101,7 +151,13 @@ export class CampaignsService {
   async get(id: string, organizationId: string) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) return null;
-    const { shareToken, shareEnabled, ...safeCampaign } = campaign;
+    const {
+      shareToken,
+      shareEnabled,
+      copyIdempotencyKey: _copyIdempotencyKey,
+      copyCompletedAt: _copyCompletedAt,
+      ...safeCampaign
+    } = campaign;
     return safeCampaign;
   }
 
@@ -158,7 +214,9 @@ export class CampaignsService {
       );
     }
     this._validateDateOrder(params.startDate, params.endDate);
-    return this._campaignsRepository.create({ ...params, goals });
+    return this._publicCampaign(
+      await this._campaignsRepository.create({ ...params, goals })
+    );
   }
 
   async update(id: string, organizationId: string, data: {
@@ -193,11 +251,18 @@ export class CampaignsService {
       data.startDate === undefined ? campaign?.startDate : data.startDate,
       data.endDate === undefined ? campaign?.endDate : data.endDate,
     );
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(updated);
   }
 
-  remove(id: string, organizationId: string) {
-    return this._campaignsRepository.softDelete(id, organizationId);
+  async remove(id: string, organizationId: string) {
+    return this._publicCampaign(
+      await this._campaignsRepository.softDelete(id, organizationId)
+    );
   }
 
   countCreatedBy(organizationId: string, userId: string) {
@@ -231,8 +296,8 @@ export class CampaignsService {
     try {
       return await this._analyticsService.getOverview(
         { id: organizationId } as any,
-        dayjs(window.from).format('YYYY-MM-DD'),
-        dayjs(window.to).format('YYYY-MM-DD'),
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
         [],
         false,
         { campaignIds: [campaign.id] },
@@ -343,14 +408,29 @@ export class CampaignsService {
       const taggedItems = hasFollowerGoal
         ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
         : [];
+      const taggedIntegrationIds = taggedItems
+        .filter((item) => item.entityType === 'INTEGRATION')
+        .map((item) => item.entityId);
+      // Resolve tagged channels through the shared resolver so a soft-deleted
+      // channel drops out here exactly as it does on the dashboard and report.
+      const resolvedTaggedIntegrationIds = taggedIntegrationIds.length
+        ? await this._campaignItemResolver.resolveBatch(
+            organizationId,
+            'INTEGRATION',
+            taggedIntegrationIds,
+          )
+        : new Map<string, unknown>();
+      // A disconnected channel keeps its historical posts and analytics
+      // snapshots. The summary goal must only follow channels that are still
+      // connected, matching the dashboard/report channel set.
+      const livePostChannelIds = campaignPosts
+        .filter((post) => post.integration?.deletedAt == null)
+        .map((post) => post.integrationId)
+        .filter((id): id is string => typeof id === 'string');
       const integrationIds = [
         ...new Set([
-          ...campaignPosts
-            .map((post) => post.integrationId)
-            .filter((id): id is string => typeof id === 'string'),
-          ...taggedItems
-            .filter((item) => item.entityType === 'INTEGRATION')
-            .map((item) => item.entityId),
+          ...livePostChannelIds,
+          ...resolvedTaggedIntegrationIds.keys(),
         ]),
       ];
       const goalWindow = resolveCampaignGoalWindow(
@@ -387,9 +467,16 @@ export class CampaignsService {
     }));
   }
 
-  async getDashboard(id: string, organizationId: string) {
+  async getDashboard(
+    id: string,
+    organizationId: string,
+    user?: { id: string; isSuperAdmin?: boolean }
+  ) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
+    const canReadTeam = user
+      ? (await this._rolesService?.canReadTeam(organizationId, user.id, user.isSuperAdmin)) ?? false
+      : false;
 
     const [
       engagement,
@@ -445,7 +532,7 @@ export class CampaignsService {
     const names = userIds.length ? await this._usersService.getNamesByIds(userIds as string[]) : new Map<string, string>();
     const changelog = recentChangelog.map((l: any) => ({
       ...l,
-      user: l.userId ? { name: names.get(l.userId) || l.userId } : null,
+      user: l.userId ? { name: names.get(l.userId) ?? null } : null,
     }));
 
     // Channels the campaign actually uses = union of (a) channels its posts publish
@@ -525,11 +612,19 @@ export class CampaignsService {
 
     // Resolve the creator into a display object the header can link to.
     let createdBy:
-      | { id: string; name: string; email: string; avatarUrl: string | null }
+      | { id: string; name: string | null; email?: string; avatarUrl: string | null }
       | null = null;
     if (campaign.createdById) {
-      const profiles = await this._usersService.getPublicProfilesByIds([campaign.createdById]);
-      createdBy = profiles.get(campaign.createdById) || null;
+      const profiles = await this._usersService.getPublicProfilesByIds(
+        [campaign.createdById],
+        canReadTeam
+      );
+      const profile = profiles.get(campaign.createdById);
+      createdBy = profile
+        ? canReadTeam
+          ? profile
+          : { id: profile.id, name: profile.name, avatarUrl: profile.avatarUrl }
+        : null;
     }
 
     // NOTE: shareToken/shareEnabled are intentionally KEPT here — this is the authenticated,
@@ -537,7 +632,7 @@ export class CampaignsService {
     // know sharing is on across reloads). The PUBLIC report strips internals separately via
     // CampaignReportService.toPublicJson. Stripping them here broke share-state rehydration.
     return {
-      campaign: { ...campaign, createdBy },
+      campaign: { ...this._publicCampaign(campaign), createdBy },
       engagement,
       stateCounts,
       upcoming,
@@ -554,35 +649,90 @@ export class CampaignsService {
     id: string,
     organizationId: string,
     userId: string | undefined,
-    options: { name?: string; shiftDates?: boolean; resetSchedule?: boolean }
+    options: { name?: string; shiftDates?: boolean; resetSchedule?: boolean },
+    idempotencyKey?: string
   ) {
     const source = await this._campaignsRepository.findById(id, organizationId);
     if (!source) throw new NotFoundException('Campaign not found');
+
+    // KAN-2004: a copy commits before its response is delivered. If the response
+    // is lost the client retries and would otherwise create a second campaign.
+    // The caller sends a stable X-Idempotency-Key; scope it to the source
+    // campaign so the same key against a different source never replays the
+    // wrong campaign, and store only a hash.
+    const trimmedKey = idempotencyKey?.trim();
+    if (trimmedKey && trimmedKey.length > COPY_IDEMPOTENCY_KEY_MAX_LENGTH) {
+      throw new BadRequestException(
+        `Idempotency key must be at most ${COPY_IDEMPOTENCY_KEY_MAX_LENGTH} characters`
+      );
+    }
+    const fingerprint = trimmedKey
+      ? CampaignsService._copyFingerprint(id, trimmedKey)
+      : undefined;
+
+    if (fingerprint) {
+      const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+        organizationId,
+        fingerprint
+      );
+      if (existing) {
+        // A claim exists from the insert onward; only a fully copied campaign
+        // may be replayed as success. An interrupted first attempt leaves the
+        // claim without a completion timestamp.
+        if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
+        return this._publicCampaign(existing);
+      }
+    }
 
     const name = options.name || `${source.name} (Copy)`;
     const shiftMonths = options.shiftDates ? 1 : 0;
     const shiftDate = (d?: Date | null) =>
       d ? new Date(d.getFullYear(), d.getMonth() + shiftMonths, d.getDate()) : d;
 
-    const copy = await this._campaignsRepository.create({
-      organizationId,
-      name,
-      color: source.color,
-      description: source.description,
-      startDate: shiftDate(source.startDate),
-      endDate: shiftDate(source.endDate),
-      goals: source.goals,
-      createdById: userId,
-      brandId: source.brandId,
-      utmEnabled: source.utmEnabled,
-      client: source.client,
-      project: source.project,
-      tags: source.tags,
-    });
+    let copy: Awaited<ReturnType<CampaignsRepository['create']>>;
+    try {
+      copy = await this._campaignsRepository.create({
+        organizationId,
+        name,
+        color: source.color,
+        description: source.description,
+        startDate: shiftDate(source.startDate),
+        endDate: shiftDate(source.endDate),
+        goals: source.goals,
+        createdById: userId,
+        brandId: source.brandId,
+        utmEnabled: source.utmEnabled,
+        client: source.client,
+        project: source.project,
+        tags: source.tags,
+        copyIdempotencyKey: fingerprint,
+      });
+    } catch (err) {
+      // Two concurrent retries with the same key: the loser of the unique-index
+      // race replays the campaign the winner committed.
+      if (
+        fingerprint &&
+        (err as { code?: string })?.code === 'P2002'
+      ) {
+        const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+          organizationId,
+          fingerprint
+        );
+        if (existing) {
+          // The winner may still be copying tags/drafts; never hand back a
+          // partial campaign as if the copy were finished.
+          if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
+          return this._publicCampaign(existing);
+        }
+      }
+      throw err;
+    }
 
     await this._campaignTagService.copyTags(organizationId, id, copy.id, userId);
 
     const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
+    const draftIdsCopiedWithoutMedia = new Set<string>();
+    const draftIdsFailedToCopy = new Set<string>();
     for (const group of Object.values(sourceDrafts)) {
       for (const draft of group) {
         const dto = this._postsService.buildCreateDtoFromPost(draft);
@@ -596,12 +746,27 @@ export class CampaignsService {
                   (options.shiftDates ? 1 : 0),
                 new Date(draft.publishDate).getDate()
               ).toISOString();
+        let draftHadUnresolvedMedia = false;
         try {
-          const created = await this._postsService.createPost(organizationId, dto, 'WEB');
+          const created = await this._postsService.createPost(
+            organizationId,
+            dto,
+            'WEB',
+            undefined,
+            {
+              onUnresolvedMedia: () => {
+                draftHadUnresolvedMedia = true;
+              },
+            }
+          );
+          if (draftHadUnresolvedMedia && created.length) {
+            draftIdsCopiedWithoutMedia.add(draft.id);
+          }
           for (const c of created) {
             await this._postsService.setDraftPending(organizationId, c.postId);
           }
         } catch (err) {
+          draftIdsFailedToCopy.add(draft.id);
           this.logger.warn(
             `Failed to copy draft ${draft.id} (${draft.title || 'untitled'}) from campaign ${id}: ${
               err instanceof Error ? err.message : String(err)
@@ -611,6 +776,8 @@ export class CampaignsService {
       }
     }
 
+    const draftsCopiedWithoutMedia = draftIdsCopiedWithoutMedia.size;
+    const draftsFailedToCopy = draftIdsFailedToCopy.size;
     await this._audit.create({
       organizationId,
       userId,
@@ -618,25 +785,53 @@ export class CampaignsService {
       entity: 'campaign',
       entityId: copy.id,
       entityName: copy.name,
-      details: JSON.stringify({ sourceId: id, sourceName: source.name }),
+      details: JSON.stringify({
+        sourceId: id,
+        sourceName: source.name,
+        draftsCopiedWithoutMedia,
+        draftsFailedToCopy,
+      }),
     });
 
-    return copy;
+    // The copy is only replayable once every step has committed. If this update
+    // is lost the retry reports in-progress rather than a partial success. Only
+    // idempotent copies carry a claim, so only they need a completion marker.
+    if (fingerprint) {
+      await this._campaignsRepository.markCopyCompleted(copy.id, organizationId);
+    }
+
+    return {
+      ...copy,
+      draftsCopiedWithoutMedia,
+      draftIdsCopiedWithoutMedia: [...draftIdsCopiedWithoutMedia],
+      draftsFailedToCopy,
+      draftIdsFailedToCopy: [...draftIdsFailedToCopy],
+    };
   }
 
   async mintShareToken(id: string, organizationId: string) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const token = randomBytes(32).toString('hex');
-    return this._campaignsRepository.update(id, organizationId, {
-      shareToken: token,
-      shareEnabled: true,
-    });
+    // Enabling is idempotent: only mint when the campaign has no live link.
+    // The conditional write lets concurrent requests converge on one token, so
+    // every successful response carries the token that is actually persisted.
+    await this._campaignsRepository.enableShare(
+      id,
+      organizationId,
+      randomBytes(32).toString('hex'),
+    );
+    const shared = await this._campaignsRepository.findById(id, organizationId);
+    if (!shared) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(shared);
   }
 
   async disableShare(id: string, organizationId: string) {
-    return this._campaignsRepository.update(id, organizationId, { shareEnabled: false });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      shareEnabled: false,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(updated);
   }
 
   async findByShareToken(token: string) {

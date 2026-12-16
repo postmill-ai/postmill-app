@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function () {
@@ -15,6 +15,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationRepository } from './integration.repository';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
 describe('IntegrationRepository', () => {
   let repository: IntegrationRepository;
@@ -23,7 +24,10 @@ describe('IntegrationRepository', () => {
   let mockSocialComments: Record<string, ReturnType<typeof vi.fn>>;
   let mockPostAnalyticsSnapshots: Record<string, ReturnType<typeof vi.fn>>;
   let mockPlugs: Record<string, ReturnType<typeof vi.fn>>;
+  let mockAlertRules: Record<string, ReturnType<typeof vi.fn>>;
   let transactionRepo: { model: Record<string, ReturnType<typeof vi.fn>> };
+  let mockSubscription: Record<string, ReturnType<typeof vi.fn>>;
+  let mockQueryRaw: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -32,6 +36,7 @@ describe('IntegrationRepository', () => {
       findUnique: vi.fn().mockResolvedValue(null),
       findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
+      count: vi.fn().mockResolvedValue(0),
       update: vi.fn().mockResolvedValue({ id: 'int-1' }),
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
@@ -48,8 +53,16 @@ describe('IntegrationRepository', () => {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
+    mockSubscription = {
+      findFirst: vi.fn().mockResolvedValue(null),
+    };
+
     mockPlugs = {
       findFirst: vi.fn().mockResolvedValue(null),
+    };
+
+    mockAlertRules = {
+      deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     };
 
     const integrationRepo = new (PrismaRepository as any)();
@@ -64,15 +77,20 @@ describe('IntegrationRepository', () => {
     const mentionsRepo = new (PrismaRepository as any)();
     mentionsRepo.model = { mentions: {} };
 
+    mockQueryRaw = vi.fn().mockResolvedValue([]);
+    const tx = {
+      integration: mockIntegration,
+      post: mockPosts,
+      socialComment: mockSocialComments,
+      postAnalyticsSnapshot: mockPostAnalyticsSnapshots,
+      subscription: mockSubscription,
+      analyticsAlertRule: mockAlertRules,
+      $queryRaw: mockQueryRaw,
+    };
     transactionRepo = new (PrismaTransaction as any)();
     transactionRepo.model = {
-      $transaction: vi.fn(async (work: (tx: any) => unknown) =>
-        work({
-          integration: mockIntegration,
-          post: mockPosts,
-          socialComment: mockSocialComments,
-          postAnalyticsSnapshot: mockPostAnalyticsSnapshots,
-        })
+      $transaction: vi.fn(async (work: (client: typeof tx) => unknown) =>
+        work(tx)
       ),
     };
 
@@ -83,6 +101,10 @@ describe('IntegrationRepository', () => {
       mentionsRepo,
       transactionRepo as any
     );
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   });
 
   describe('updateIntegration', () => {
@@ -151,6 +173,7 @@ describe('IntegrationRepository', () => {
       expect(mockPosts.updateMany).not.toHaveBeenCalled();
       expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
       expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
+      expect(mockAlertRules.deleteMany).not.toHaveBeenCalled();
       expect(mockIntegration.update).toHaveBeenCalledTimes(1);
       expect(mockIntegration.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -178,6 +201,7 @@ describe('IntegrationRepository', () => {
       expect(mockPosts.updateMany).not.toHaveBeenCalled();
       expect(mockSocialComments.updateMany).not.toHaveBeenCalled();
       expect(mockPostAnalyticsSnapshots.updateMany).not.toHaveBeenCalled();
+      expect(mockAlertRules.deleteMany).not.toHaveBeenCalled();
     });
 
     it('runs the duplicate lookup and every write in one transaction', async () => {
@@ -246,6 +270,10 @@ describe('IntegrationRepository', () => {
           data: expect.objectContaining({ name: 'Revived', disabled: false }),
         })
       );
+      // The retired duplicate takes its channel-scoped alert rules with it.
+      expect(mockAlertRules.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', integrationId: 'existing-id' },
+      });
     });
 
     it('scopes the revival update by organizationId when no duplicate exists', async () => {
@@ -323,6 +351,21 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('updateIntegrationPicture', () => {
+    it('updates only the picture for the integration matching id and organizationId', async () => {
+      await repository.updateIntegrationPicture(
+        'org-1',
+        'int-1',
+        'https://app.example.com/uploads/org-1/pic.png'
+      );
+
+      expect(mockIntegration.update).toHaveBeenCalledWith({
+        where: { id: 'int-1', organizationId: 'org-1' },
+        data: { picture: 'https://app.example.com/uploads/org-1/pic.png' },
+      });
+    });
+  });
+
   describe('getPlugForOrg', () => {
     it('returns the plug scoped to the organization', async () => {
       await repository.getPlugForOrg('org-1', 'plug-1');
@@ -370,6 +413,76 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getProviderVersion', () => {
+    it("returns the row's pinned version", async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: null,
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'internal-1')
+      ).resolves.toBe('v2');
+      expect(mockIntegration.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_internalId: {
+            organizationId: 'org-1',
+            internalId: 'internal-1',
+          },
+        },
+        select: { providerVersion: true, deletedAt: true },
+      });
+    });
+
+    it('returns undefined when the channel does not exist', async () => {
+      mockIntegration.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.getProviderVersion('org-1', 'missing')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a soft-deleted channel (a reconnect is a new connect)', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'deleted')
+      ).resolves.toBeUndefined();
+    });
+  });
+
+  describe('deleteChannel', () => {
+    it('deletes the channel-scoped alert rules and soft-deletes the channel atomically', async () => {
+      await repository.deleteChannel('org-1', 'int-1');
+
+      expect(mockAlertRules.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', integrationId: 'int-1' },
+      });
+      expect(mockIntegration.update).toHaveBeenCalledWith({
+        where: { id: 'int-1', organizationId: 'org-1' },
+        data: { deletedAt: expect.any(Date) },
+      });
+      expect(transactionRepo.model.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('rolls the rule delete back when the channel update fails', async () => {
+      mockIntegration.update.mockRejectedValue(new Error('Channel not found'));
+
+      await expect(repository.deleteChannel('org-1', 'missing')).rejects.toThrow(
+        'Channel not found'
+      );
+      // The transaction callback owns both writes, so the delete is never
+      // committed without the soft-delete.
+      expect(mockAlertRules.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', integrationId: 'missing' },
+      });
+      expect(transactionRepo.model.$transaction).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('createOrUpdateIntegration — rootInternalId', () => {
     const connect = (rootInternalId?: string) =>
       repository.createOrUpdateIntegration(
@@ -394,6 +507,19 @@ describe('IntegrationRepository', () => {
       expect(create.internalId).toBe('internal-1');
       expect(create.rootInternalId).toBe('app-scoped-9');
       expect(update.rootInternalId).toBe('app-scoped-9');
+    });
+
+    it('clears the comment-sync pause on a user-initiated reconnect but not on a token refresh', async () => {
+      await connect();
+      expect(mockIntegration.upsert.mock.calls[0][0].update.commentsRefreshNeeded).toBe(false);
+
+      await repository.createOrUpdateIntegration(
+        undefined, false, 'org-1', 'Name', undefined, 'social', 'internal-1', 'slack',
+        'tok', '', 3600,
+      );
+      expect(mockIntegration.upsert.mock.calls[1][0].update).not.toHaveProperty(
+        'commentsRefreshNeeded'
+      );
     });
   });
 
@@ -492,6 +618,16 @@ describe('IntegrationRepository', () => {
         },
       });
     });
+
+    it('can include soft-deleted rows for legal data deletion', async () => {
+      await repository.findByMetaUser(['threads'], 'th-9', { includeDeleted: true });
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: { in: ['threads'] },
+          OR: [{ rootInternalId: 'th-9' }, { internalId: 'th-9' }],
+        },
+      });
+    });
   });
 
   describe('getPostingTimes', () => {
@@ -577,6 +713,180 @@ describe('IntegrationRepository', () => {
           data: { disabled: true },
         })
       );
+    });
+  });
+
+  describe('enableChannel quota admission (KAN-1111)', () => {
+    it('re-counts enabled channels under the org lock and refuses the last slot', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+      mockIntegration.count.mockResolvedValue(2);
+
+      await expect(
+        repository.enableChannel('org-1', 'int-1', 2)
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockIntegration.count).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', deletedAt: null, disabled: false },
+      });
+      expect(mockIntegration.update).not.toHaveBeenCalled();
+    });
+
+    it('enables the channel when an enabled slot remains', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+      mockIntegration.count.mockResolvedValue(1);
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.update).toHaveBeenCalledWith({
+        where: { id: 'int-1', organizationId: 'org-1' },
+        data: { disabled: false },
+      });
+    });
+
+    it('keeps re-enabling an already enabled channel idempotent at the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.findFirst.mockResolvedValue({ disabled: false });
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockIntegration.update).toHaveBeenCalled();
+    });
+
+    it('skips the cap and lock when billing is disabled', async () => {
+      mockIntegration.findFirst.mockResolvedValue({ disabled: true });
+
+      await repository.enableChannel('org-1', 'int-1', 2);
+
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('channel connect quota admission (KAN-1396)', () => {
+    const connect = (internalId = 'new-channel') =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'New channel',
+        undefined,
+        'social',
+        internalId,
+        'test',
+        'tok'
+      );
+
+    const subscription = (totalChannels = 2) => ({
+      subscriptionTier: 'STARTER',
+      totalChannels,
+      extraChannels: 0,
+      limitOverrides: null,
+      gracePeriodEnd: null,
+      deletedAt: null,
+    });
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('lets a new connect take the last free channel slot under the lock', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+
+      await connect();
+
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('refuses a connect that would exceed the effective channel cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(connect()).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('allows re-authenticating an already-counted channel at the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count.mockResolvedValue(2);
+
+      await connect();
+
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('lets a refreshNeeded channel reconnect while the org is at its cap', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ deletedAt: null });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await connect('expired-channel');
+
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('refuses a connect that revives a soft-deleted channel past the cap', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        deletedAt: new Date(),
+      });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(connect('revived-channel')).rejects.toBeInstanceOf(
+        QuotaExceededException
+      );
+    });
+
+    it('refuses a page save that revives a deleted channel past the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(3);
+
+      await expect(
+        repository.updateIntegration('int-1', {
+          organizationId: 'org-1',
+          internalId: 'revived-channel',
+          name: 'Revived',
+        })
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+    });
+
+    it('allows a page save of an already-counted channel at the cap', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count.mockResolvedValue(2);
+
+      await repository.updateIntegration('int-1', {
+        organizationId: 'org-1',
+        internalId: 'existing-channel',
+        name: 'Updated',
+      });
+
+      expect(mockIntegration.update).toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('skips the channel lock and count when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+
+      await connect();
+
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).toHaveBeenCalled();
     });
   });
 });

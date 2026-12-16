@@ -157,3 +157,18 @@ describe('genviral media adapter (studio videos envelope)', () => {
     expect(f3.status).toBe('failed');
   });
 });
+
+describe('genviral video orientation', () => {
+  it('maps the requested orientation to params.aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ ok: true, data: { video_id: 'gv-1' } }));
+    const adapter: any = genviralMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'gv-key', model: 'seedance-1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'gv-key', model: 'seedance-1', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).params.aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).params.aspect_ratio).toBe('16:9');
+  });
+});
