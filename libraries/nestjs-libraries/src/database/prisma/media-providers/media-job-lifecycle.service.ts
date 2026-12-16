@@ -13,6 +13,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import {
@@ -245,6 +246,7 @@ export class MediaJobLifecycleService {
     private _redis: RedisService,
     private _organizationService: OrganizationService,
     private _subscriptionService: SubscriptionService,
+    private _budget: BudgetService,
   ) {}
 
   // ── Job creation / provider-reference tracking ──
@@ -786,6 +788,7 @@ export class MediaJobLifecycleService {
       );
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
+        reverseSpend: false,
       });
       return 'failed';
     }
@@ -864,7 +867,7 @@ export class MediaJobLifecycleService {
       await this._deferJobForRetry(job, message);
       return false;
     }
-    await this.failJob(job, message, { notify: options?.notify });
+    await this.failJob(job, message, { notify: options?.notify, reverseSpend: false });
     // The sync studio path has a live HTTP request to answer. A storage-quota
     // refusal there must reach the caller as the same storage-specific 402
     // (the billing dialog), not collapse into `false` → a generic 500. Async
@@ -1032,7 +1035,7 @@ export class MediaJobLifecycleService {
   async failJob(
     job: AIMediaJob,
     error: string,
-    options?: { notify?: boolean; kind?: UpstreamErrorKind },
+    options?: { notify?: boolean; kind?: UpstreamErrorKind; reverseSpend?: boolean },
   ): Promise<void> {
     const attributedKind = options?.kind ?? upstreamKindFromText(error);
     const kind = attributedKind ?? 'unknown';
@@ -1052,6 +1055,11 @@ export class MediaJobLifecycleService {
       error: stored.slice(0, 1000),
       ...(this.providerJobRef(job) ? { artifactUrl: null } : {}),
     });
+    // An accepted job is charged when the provider takes the submission
+    // (KAN-1440). If it then fails or times out, no artifact was delivered, so
+    // give the spend back. Storage failures after provider completion pass
+    // reverseSpend:false — the provider did the work and keeps the charge.
+    if (options?.reverseSpend !== false) await this._reverseSpend(job);
     if (kind === 'quota') await this._notifyQuotaOwners(job);
     if (options?.notify === false) return;
     await this._notify(
@@ -1060,6 +1068,31 @@ export class MediaJobLifecycleService {
       `AI ${job.operation} failed`,
       `Your ${job.operation} generation with ${job.provider} failed: ${canonicalMessage.slice(0, 200)}`,
     );
+  }
+
+  // Compensate the charge recorded when the provider accepted this job. The
+  // charge row is the source of truth: the budget service only refunds it when
+  // `media-charge-<jobId>` exists, so failures from jobs that were never
+  // charged (Replicate Studio, HeyGen, caption/slide pipelines) leave the
+  // ledger untouched. The deterministic refund id makes this idempotent per
+  // job: a webhook replay or sweep re-run collides with the credit already
+  // written and is a no-op.
+  private async _reverseSpend(job: AIMediaJob): Promise<void> {
+    try {
+      const credited = await this._budget.creditSpend({
+        organizationId: job.organizationId,
+        chargeId: `media-charge-${job.id}`,
+        idempotencyKey: `media-refund-${job.id}`,
+      });
+      if (credited) {
+        this._logger.warn(`Reversed media spend for failed job ${job.id}`);
+      }
+    } catch (err) {
+      // A failed compensation must never prevent the terminal job state.
+      this._logger.warn(
+        `Failed to reverse media spend for job ${job.id}: ${(err as Error).message}`,
+      );
+    }
   }
 
   private async _notifyQuotaOwners(job: AIMediaJob): Promise<void> {

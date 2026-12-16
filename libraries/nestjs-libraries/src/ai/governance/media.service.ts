@@ -29,6 +29,7 @@ import {
   MediaProviderAdapter,
   MediaProviderCapabilities,
   MediaGenerationResult,
+  MediaJobSubmission,
 } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
 import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { MediaGenerateOptions, OutpaintMode } from '@postmill-ai/provider-kernel';
@@ -1225,6 +1226,7 @@ export class AiMediaService {
     model: string,
     orgId?: string,
     reservationId?: string,
+    chargeId?: string,
   ): Promise<number> {
     const usd = OPERATION_COST_USD[operation] ?? 0;
     const ledger = await this._getCostLedger();
@@ -1255,6 +1257,9 @@ export class AiMediaService {
     if (this._budget) {
       try {
         await this._budget.recordSpend({
+          // A tracked async job gets a deterministic charge id so the lifecycle
+          // can reverse exactly this charge (and only if the row exists).
+          ...(chargeId ? { id: chargeId } : {}),
           scope: 'media',
           organizationId: orgId,
           provider,
@@ -1552,19 +1557,11 @@ export class AiMediaService {
 
         // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
         if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost(
-            operation,
-            candidate.adapter.identifier,
-            candidate.adapter.identifier,
-            options.orgId,
-            reservationId,
-          );
           const job = await this._lifecycle.createPendingJob({
             organizationId: options.orgId,
             userId: options.userId,
             provider: candidate.adapter.identifier,
             operation,
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE[operation],
             version: candidate.version ?? 'v1',
             ...(appliedForCandidate !== null
@@ -1579,8 +1576,9 @@ export class AiMediaService {
             designTarget: options?.designTarget,
           });
 
+          let submission: MediaJobSubmission;
           try {
-            const submission = await method(prompt, {
+            submission = await method(prompt, {
               credentials: candidate.credentials,
               model: candidate.model,
               input: candidate.settings as MediaGenerateOptions['input'],
@@ -1589,27 +1587,37 @@ export class AiMediaService {
               webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
               ...generationOptions,
             });
-
-            if (submission.artifactUrl) {
-              // Synchronous provider — complete immediately (download + store + notify).
-              await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-              const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-              return {
-                artifact: finished?.artifactUrl || job.id,
-                orientationApplied,
-              };
-            }
-
-            await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-            return { artifact: job.id, orientationApplied };
           } catch (err) {
             lastError = err as Error;
             this._logger.warn(
               `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
             );
             await this._lifecycle.failJob(job, lastError.message, { notify: false });
+            continue;
           }
-          continue;
+
+          // The provider has accepted the submission — only now charge. Charging before
+          // the call debited every failed fallback candidate, and all-failed runs left the
+          // org paying for a job that produced nothing.
+          const costUsd = await this._chargeCost(
+            operation,
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            options.orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+
+          if (submission.artifactUrl) {
+            // Synchronous provider — complete immediately (download + store + notify).
+            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            return { artifact: finished?.artifactUrl || job.id, orientationApplied };
+          }
+
+          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          return { artifact: job.id, orientationApplied };
         }
 
         // Untracked path (no org context) — submit and return the provider's raw job id.
@@ -2433,23 +2441,26 @@ export class AiMediaService {
           scale: options?.scale,
         });
         if (options?.orgId && this._lifecycle) {
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            provider: candidate.adapter.identifier,
+            operation: 'video-upscale',
+            creditType: OPERATION_CREDIT_TYPE['video-upscale'],
+            version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
+          });
+          // Create the row first so the charge carries a job-derived ledger id
+          // that a later failure can reverse (KAN-1549).
           const costUsd = await this._chargeCost(
             'video-upscale',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
             options.orgId,
             reservationId,
+            `media-charge-${job.id}`,
           );
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
-            provider: candidate.adapter.identifier,
-            operation: 'video-upscale',
-            costUsd,
-            creditType: OPERATION_CREDIT_TYPE['video-upscale'],
-            version: candidate.version ?? 'v1',
-            designId: options?.designId,
-            designTarget: options?.designTarget,
-          });
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);
@@ -2508,23 +2519,24 @@ export class AiMediaService {
           input: candidate.settings as MediaGenerateOptions['input'],
         });
         if (options?.orgId && this._lifecycle) {
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            provider: candidate.adapter.identifier,
+            operation: 'video-bg',
+            creditType: OPERATION_CREDIT_TYPE['video-bg'],
+            version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
+          });
           const costUsd = await this._chargeCost(
             'video-bg',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
             options.orgId,
             reservationId,
+            `media-charge-${job.id}`,
           );
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
-            provider: candidate.adapter.identifier,
-            operation: 'video-bg',
-            costUsd,
-            creditType: OPERATION_CREDIT_TYPE['video-bg'],
-            version: candidate.version ?? 'v1',
-            designId: options?.designId,
-            designTarget: options?.designTarget,
-          });
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);

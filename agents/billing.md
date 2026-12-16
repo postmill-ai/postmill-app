@@ -337,6 +337,22 @@ super-admin branch to the billing path.
   `SentryReportFilter` treat it as an unexpected error (500 + Sentry issue). Any new media
   tool route on that controller inherits the mapping; do not wrap the admission call in the
   per-adapter `try` — it must fail the whole request, not fall through to the next provider.
+- **Media async jobs are charged only after the provider accepts the submission.**
+  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider, and
+  only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
+  candidate is failed without charging, so each fallback attempt cannot debit the org for
+  work the provider did not accept — and an all-failed run has zero net spend.
+- **Reverse async media spend when the accepted job fails or times out.**
+  `MediaJobLifecycleService.failJob` posts a compensating negative `AISpendLog` row
+  (`BudgetService.creditSpend`) for an accepted job that never produced an artifact.
+  Reversal is keyed to the job's charge row (`media-charge-<jobId>`): if no such row
+  exists — the job was never charged, or the ledger write failed — nothing is credited.
+  The refund row's deterministic id (`media-refund-<jobId>`) makes a webhook replay or
+  sweep re-run a no-op, so a job is reversed at most once. The refund is dated to the
+  charge (`createdAt` copied from `media-charge-<jobId>`), so it nets out inside the
+  same daily and monthly cap windows instead of freeing headroom on a later day. A
+  storage failure *after* the provider completed keeps the charge — the provider did
+  the work.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
