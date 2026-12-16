@@ -2088,6 +2088,22 @@ describe('AnalyticsActivity', () => {
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle).toContain('Launch day!');
     });
 
+    it('decodes HTML entities in the top-post hint', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-hi',
+          value: 800,
+          post: { content: '<p>Fish &amp; chips&nbsp;day &lt;3</p>' },
+        },
+      ]);
+      await activity.detectAnomalies('org-1');
+
+      expect(
+        notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle
+      ).toBe('Fish & chips\u00a0day <3');
+    });
+
     it('is a no-op (no throw) when there are no snapshots', async () => {
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue([]);
       await expect(activity.detectAnomalies('org-1')).resolves.toBeUndefined();
@@ -2671,6 +2687,30 @@ describe('AnalyticsActivity', () => {
         lastWeek: 50,
         changePct: 10,
       });
+    });
+
+    it('decodes HTML entities in the weekly top-post title', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+      const weekDate = new Date();
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-top',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 120,
+          date: weekDate,
+          post: { content: '<p>Fish &amp; chips&nbsp;day</p>' },
+        },
+      ]);
+      analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations.mockResolvedValue([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      expect(summary!.topPost!.title).toBe('Fish & chips\u00a0day');
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.topPostTitle).toBe('Fish & chips\u00a0day');
     });
 
     it('yields null changePct when last week has no data', async () => {
