@@ -9,6 +9,24 @@ vi.mock('../hooks/useChannelDetail', () => ({
   useChannelDetail: () => ({ data: undefined as any }),
 }));
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([name]) => name !== 'interpolation')
+      .reduce(
+        (text, [name, value]) =>
+          text.replaceAll(
+            `{{${name}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback
+      );
+  },
+}));
+
 const mockUseHealth = vi.hoisted(() => vi.fn());
 vi.mock('../hooks/useHealth', () => ({
   useHealth: () => mockUseHealth(),
@@ -185,6 +203,23 @@ describe('ChannelsTab', () => {
     expect(screen.queryByText('Slack')).toBeNull();
     expect(screen.getAllByText('LINE').length).toBeGreaterThan(0);
     expect(screen.queryByText('line')).toBeNull();
+  });
+
+  it('does not HTML-escape the channel name in the view label', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: sampleData.byChannel.map((channel) =>
+            channel.integrationId === 'i1' ? { ...channel, name: "Rick's Café" } : channel
+          ),
+        }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: "View Rick's Café" })).toBeTruthy();
   });
 
   it('does not open a non-capable channel through a focused deep link', () => {

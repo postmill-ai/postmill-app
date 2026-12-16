@@ -32,6 +32,7 @@ import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
+import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
 
 type TierKey = PlanInterface['current'];
 
@@ -256,8 +257,11 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
+        if (typeof body?.message === 'string' && body.message) {
+          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        }
         toaster.show(
-          body?.message || t('error_occurred', 'An error occurred. Please try again.'),
+          t('error_occurred', 'An error occurred. Please try again.'),
           'warning'
         );
         return;
@@ -330,6 +334,12 @@ export const MainBillingComponent: FC<{
   const [subscription, setSubscription] = useState<Subscription | undefined>(
     sub
   );
+  // Manual (admin-granted) and lifetime rows have no vendor subscription, so
+  // cancel/resume/portal is meaningless for them (KAN-936). Mirrors the
+  // Settings → Subscription panel fix (KAN-929).
+  const manualOrLifetime =
+    !!subscription &&
+    (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
   const canPurchase = configReady && !managedByStore && (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
@@ -383,7 +393,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
@@ -428,6 +438,7 @@ export const MainBillingComponent: FC<{
             modal.openModal({
               title: t('billing_before_you_cancel', 'Before you cancel'),
               withCloseButton: true,
+              onClose: () => res(false),
               classNames: {
                 modal: 'bg-transparent text-textColor',
               },
@@ -457,7 +468,7 @@ export const MainBillingComponent: FC<{
           const body = await res.json().catch(() => null);
           if (!res.ok || !body) {
             toast.show(
-              body?.message || t('cancel_failed', 'Failed to update cancellation'),
+              billingErrorMessage(t, body, 'cancel_failed', 'Failed to update cancellation'),
               'warning'
             );
             return;
@@ -524,7 +535,7 @@ export const MainBillingComponent: FC<{
       if (!res.ok) {
         setLoading(false);
         toast.show(
-          body?.message || t('change_plan_failed', 'Failed to change plan'),
+          billingErrorMessage(t, body, 'change_plan_failed', 'Failed to change plan'),
           'warning'
         );
         return;
@@ -599,7 +610,11 @@ export const MainBillingComponent: FC<{
           <div className="flex items-center gap-[16px]">
             <div>{t('monthly', 'MONTHLY')}</div>
             <div>
-              <Slider value={monthlyOrYearly} onChange={setMonthlyOrYearly} />
+              <Slider
+                value={monthlyOrYearly}
+                onChange={setMonthlyOrYearly}
+                ariaLabel={t('billing_yearly', 'Yearly')}
+              />
             </div>
             <div>{t('yearly', 'YEARLY')}</div>
           </div>
@@ -626,7 +641,8 @@ export const MainBillingComponent: FC<{
             </div>
             <div className="text-[14px] flex gap-[10px]">
               {currentPackage === name.toUpperCase() &&
-              subscription?.cancelAt ? (
+              subscription?.cancelAt &&
+              !manualOrLifetime ? (
                 <div className="gap-[3px] flex flex-col">
                   <div>
                     {can('periodEndCancel') ? (
@@ -700,7 +716,7 @@ export const MainBillingComponent: FC<{
           )}
         </div>
       )}
-      {!!subscription?.id && !managedByStore && (
+      {!!subscription?.id && !managedByStore && !manualOrLifetime && (
         <div className="flex justify-center mt-[20px] gap-[10px]">
           {can('portal') && (
             <Button onClick={updatePayment}>
@@ -719,6 +735,13 @@ export const MainBillingComponent: FC<{
               {t('cancel_subscription_1', 'Cancel subscription')}
             </Button>
           )}
+        </div>
+      )}
+      {!managedByStore &&
+        subscription?.provider === 'manual' &&
+        !subscription.isLifetime && (
+        <div className="text-center mt-[20px] text-textItemBlur">
+          {t('billing_managed_by_admin', 'Managed by your administrator')}
         </div>
       )}
       {subscription?.cancelAt && (

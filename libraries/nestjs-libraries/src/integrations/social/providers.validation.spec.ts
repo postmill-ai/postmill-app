@@ -67,6 +67,7 @@ import __m41 from '@postmill-ai/provider-sharkey';
 import __m42 from '@postmill-ai/provider-discourse';
 import __m43 from '@postmill-ai/provider-line';
 import __m44 from '@postmill-ai/provider-matrix';
+import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 
 // Minimal runtime context for creating the social bridge; only metadata getters
 // (`identifier`, `name`, `maxConcurrentJob`, etc.) are exercised here.
@@ -131,6 +132,20 @@ describe('Provider structural validation', () => {
       if (p.oneTimeToken !== undefined) expect(typeof p.oneTimeToken).toBe('boolean');
       if (p.externalUrl) expect(typeof p.externalUrl).toBe('function');
       if (p.customFields) expect(typeof p.customFields).toBe('function');
+    }
+  });
+
+  it('advertises the comments capability only where comments can be read', () => {
+    // `comments` in the capability matrix drives the channel "Replies" badge and
+    // the public catalog; the inbox gates on `commentsCapabilities.read`. When
+    // they disagree the UI advertises a comment surface the adapter never
+    // implements (KAN-952 Medium, KAN-956 Discourse).
+    for (const p of socialProviders) {
+      const capabilities = PROVIDER_CAPABILITIES[p.identifier];
+      if (!capabilities) continue;
+      expect(capabilities.comments, `${p.identifier} comments`).toBe(
+        p.commentsCapabilities?.read === true
+      );
     }
   });
 });

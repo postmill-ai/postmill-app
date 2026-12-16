@@ -3,7 +3,8 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { createHmac } from 'crypto';
 import { CalendarShareService } from './calendar-share.service';
 
-const postReference = () => createHmac('sha256', 'secret-token').update('post-1').digest('base64url');
+const referenceFor = (id: string) => createHmac('sha256', 'secret-token').update(id).digest('base64url');
+const postReference = () => referenceFor('post-1');
 
 const future = () => new Date(Date.now() + 86400000);
 const share = (overrides: Record<string, unknown> = {}) => ({
@@ -19,6 +20,7 @@ const share = (overrides: Record<string, unknown> = {}) => ({
   expiresAt: future(),
   campaign: null,
   brand: null,
+  organization: { pausedAt: null },
   ...overrides,
 });
 const post = (overrides: Record<string, unknown> = {}) => ({
@@ -29,6 +31,7 @@ const post = (overrides: Record<string, unknown> = {}) => ({
   publishDate: new Date('2026-12-10T12:00:00.000Z'),
   state: 'DRAFT',
   approvalStatus: 'pending',
+  pausedAt: null,
   clientApprovedBy: null,
   clientApprovedAt: null,
   clientChangesRequestedBy: null,
@@ -133,7 +136,7 @@ describe('CalendarShareService', () => {
     expect(Object.keys(result.posts[0]).sort()).toEqual([
       'approvalStatus', 'clientApprovedAt', 'clientApprovedBy', 'clientChangeNote',
       'clientChangesRequestedAt', 'clientChangesRequestedBy', 'content', 'media',
-      'platform', 'publishDate', 'reference', 'reviewable', 'state',
+      'paused', 'platform', 'publishDate', 'reference', 'reviewable', 'state',
     ]);
     expect(result.posts[0].content).toBe('<p>Hello <strong>client</strong></p>');
     expect(result.posts[0].media).toEqual([{ path: '/uploads/image.png', kind: 'image' }]);
@@ -178,6 +181,64 @@ describe('CalendarShareService', () => {
       postReference(),
     ]);
     expect(JSON.stringify(result)).not.toContain('intervalInDays');
+  });
+
+  it('marks only future recurring occurrences as scheduled', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'));
+      repository.listPublicPosts.mockResolvedValue([
+        post({
+          publishDate: new Date('2026-12-01T12:00:00.000Z'),
+          intervalInDays: 7,
+          state: 'PUBLISHED',
+          approvalStatus: null,
+        }),
+      ]);
+
+      const result = await service.getPublicCalendar(
+        'secret-token',
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-21T00:00:00.000Z',
+      );
+
+      expect(result.posts.map((item) => item.state)).toEqual([
+        'PUBLISHED',
+        'QUEUE',
+        'QUEUE',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['post', 'organization'])('keeps future public repeats paused by the %s', async (pausedBy) => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'));
+      repository.findActiveByToken.mockResolvedValue(share({
+        organization: { pausedAt: pausedBy === 'organization' ? new Date() : null },
+      }));
+      repository.listPublicPosts.mockResolvedValue([
+        post({
+          publishDate: new Date('2026-12-01T12:00:00.000Z'),
+          intervalInDays: 7,
+          state: 'PUBLISHED',
+          approvalStatus: null,
+          pausedAt: pausedBy === 'post' ? new Date() : null,
+        }),
+      ]);
+
+      const result = await service.getPublicCalendar(
+        'secret-token',
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-21T00:00:00.000Z',
+      );
+
+      expect(result.posts.map((item) => item.paused)).toEqual([false, true, true]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fails closed for missing links and deleted campaign targets', async () => {
@@ -275,6 +336,42 @@ describe('CalendarShareService', () => {
       entityName: 'Launch',
       details: JSON.stringify({ postId: 'post-1', clientName: 'Client' }),
     }));
+  });
+
+  it('resolves and approves a referenced post on a later pending-review page', async () => {
+    const firstPage = Array.from({ length: 1000 }, (_, index) => ({
+      id: `post-${index + 1}`,
+      campaignId: 'campaign-1',
+      campaign: { name: 'Launch' },
+    }));
+    repository.listPendingReviewPosts
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([
+        { id: 'post-1001', campaignId: 'campaign-1', campaign: { name: 'Launch' } },
+      ]);
+
+    await service.reviewPost('token', referenceFor('post-1001'), 'approve', 'Client');
+
+    expect(repository.listPendingReviewPosts).toHaveBeenCalledTimes(2);
+    expect(repository.listPendingReviewPosts.mock.calls[0][1]).toBeUndefined();
+    expect(repository.listPendingReviewPosts.mock.calls[1][1]).toBe('post-1000');
+    expect(repository.transitionReview.mock.calls[0][1]).toBe('post-1001');
+  });
+
+  it('exhausts every full page before rejecting an unknown reference', async () => {
+    repository.listPendingReviewPosts
+      .mockResolvedValueOnce(Array.from({ length: 1000 }, (_, index) => ({
+        id: `post-${index + 1}`,
+        campaignId: 'campaign-1',
+        campaign: { name: 'Launch' },
+      })))
+      .mockResolvedValueOnce([]);
+
+    await expect(
+      service.reviewPost('token', referenceFor('post-1001'), 'approve', 'Client'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(repository.listPendingReviewPosts).toHaveBeenCalledTimes(2);
+    expect(repository.transitionReview).not.toHaveBeenCalled();
   });
 
   it('does not write for an unknown reference or a lost concurrent transition', async () => {

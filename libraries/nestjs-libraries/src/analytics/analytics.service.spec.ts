@@ -46,6 +46,11 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getContentInsightPosts = mkMock();
       upsertChannelSnapshot = mkMock();
       listAnomalies = mkMock();
+      countPostSnapshotsBeforeFloor = (() => { const fn = vi.fn(); fn.mockResolvedValue(0); return fn; })();
+      findPostSnapshotsBefore = mkMock();
+      replaceRolledUpPostSnapshots = mkMock();
+      findChannelSnapshotsBefore = mkMock();
+      replaceRolledUpSnapshots = mkMock();
     },
   };
 });
@@ -80,6 +85,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink
   OrgShortLinkSettingsService: class MockOrgShortLinkSettingsService {
     getLinksForOrg = vi.fn();
     getAggregatedClicks = vi.fn();
+    getLatestClicksBefore = vi.fn().mockResolvedValue([]);
   },
 }));
 
@@ -115,6 +121,25 @@ import { AnalyticsExportService } from './analytics-export.service';
 
 // Helper: create local-midnight dates to avoid timezone offset in dayjs formatting
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day);
+
+// Vitest's thread pool inherits the host timezone when the worker is created, so
+// assigning process.env.TZ inside a spec cannot reproduce a west-of-UTC host.
+// Simulate Pacific (UTC-8) instead: dayjs reads a Date's local fields, so
+// shifting them by the offset makes a UTC-midnight Monday look like Sunday.
+const RealDate = Date;
+const PACIFIC_OFFSET_MS = 8 * 60 * 60 * 1000;
+const pacific = (ms: number) => new RealDate(ms - PACIFIC_OFFSET_MS);
+class PacificDate extends RealDate {
+  getFullYear() { return pacific(this.getTime()).getUTCFullYear(); }
+  getMonth() { return pacific(this.getTime()).getUTCMonth(); }
+  getDate() { return pacific(this.getTime()).getUTCDate(); }
+  getDay() { return pacific(this.getTime()).getUTCDay(); }
+  getHours() { return pacific(this.getTime()).getUTCHours(); }
+  getMinutes() { return pacific(this.getTime()).getUTCMinutes(); }
+  getSeconds() { return pacific(this.getTime()).getUTCSeconds(); }
+  getMilliseconds() { return pacific(this.getTime()).getUTCMilliseconds(); }
+  getTimezoneOffset() { return 8 * 60; }
+}
 
 describe('AnalyticsService', () => {
   let service: AnalyticsService;
@@ -775,6 +800,319 @@ describe('AnalyticsService', () => {
     });
   });
 
+  // ── UTC snapshot windows ──
+  // AnalyticsSnapshot.date / PostAnalyticsSnapshot.date are @db.Date (UTC
+  // calendar days), so the overview must query a UTC day window. Vitest worker
+  // threads ignore `process.env.TZ`, so simulate the host zone by giving Date
+  // local-time behaviour for the zone under test (the same idea as the Date
+  // getter spies in the AI budget spec): the native constructor and
+  // get/setHours then produce zoned midnights regardless of the CI host zone.
+  describe('UTC snapshot windows', () => {
+    const stubHostZone = (timeZone: string) => {
+      const RealDate = Date;
+      const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hour12: false,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const wallParts = (ms: number) => {
+        const values: Record<string, string> = {};
+        for (const part of formatter.formatToParts(ms)) {
+          if (part.type !== 'literal') values[part.type] = part.value;
+        }
+        return {
+          year: Number(values.year),
+          month: Number(values.month) - 1,
+          day: Number(values.day),
+          hour: Number(values.hour) % 24,
+          minute: Number(values.minute),
+          second: Number(values.second),
+        };
+      };
+      // Offset of `timeZone` at the given instant, in ms.
+      const zoneOffset = (ms: number) => {
+        const p = wallParts(ms);
+        return (
+          RealDate.UTC(p.year, p.month, p.day, p.hour, p.minute, p.second) -
+          Math.floor(ms / 1000) * 1000
+        );
+      };
+      // Resolve a wall-clock time in `timeZone` to an instant.
+      const fromWall = (
+        year: number,
+        month: number,
+        day: number,
+        hour = 0,
+        minute = 0,
+        second = 0,
+        ms = 0
+      ) => {
+        const guess = RealDate.UTC(
+          year,
+          month,
+          day,
+          hour,
+          minute,
+          second,
+          ms
+        );
+        return guess - zoneOffset(guess);
+      };
+
+      class HostDate extends RealDate {
+        constructor(...args: any[]) {
+          if (args.length === 0) {
+            super();
+          } else if (args.length === 1) {
+            super(args[0]);
+          } else {
+            const [
+              year,
+              month,
+              day = 1,
+              hour = 0,
+              minute = 0,
+              second = 0,
+              ms = 0,
+            ] = args as number[];
+            super(
+              fromWall(year, month, day, hour, minute, second, ms)
+            );
+          }
+        }
+
+        private wall() {
+          return wallParts(this.getTime());
+        }
+
+        getFullYear() {
+          return this.wall().year;
+        }
+
+        getMonth() {
+          return this.wall().month;
+        }
+
+        getDate() {
+          return this.wall().day;
+        }
+
+        getDay() {
+          const p = this.wall();
+          return new RealDate(
+            RealDate.UTC(p.year, p.month, p.day)
+          ).getUTCDay();
+        }
+
+        getHours() {
+          return this.wall().hour;
+        }
+
+        getMinutes() {
+          return this.wall().minute;
+        }
+
+        getSeconds() {
+          return this.wall().second;
+        }
+
+        getMilliseconds() {
+          return new RealDate(this.getTime()).getUTCMilliseconds();
+        }
+
+        getTimezoneOffset() {
+          return -zoneOffset(this.getTime()) / 60_000;
+        }
+
+        setHours(hours: number, minutes?: number, seconds?: number, ms?: number) {
+          const p = this.wall();
+          this.setTime(
+            fromWall(
+              p.year,
+              p.month,
+              p.day,
+              hours,
+              minutes ?? p.minute,
+              seconds ?? p.second,
+              ms ?? this.getMilliseconds()
+            )
+          );
+          return this.getTime();
+        }
+
+        setDate(day: number) {
+          const p = this.wall();
+          this.setTime(
+            fromWall(
+              p.year,
+              p.month,
+              day,
+              p.hour,
+              p.minute,
+              p.second,
+              this.getMilliseconds()
+            )
+          );
+          return this.getTime();
+        }
+      }
+
+      vi.stubGlobal('Date', HostDate);
+    };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'queries the current and previous windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        // Full coverage for both 30-day windows so no live fallback runs.
+        (analyticsRepository.checkCoverage as any).mockResolvedValue(
+          Array.from({ length: 31 }, () => ({ date: new Date() }))
+        );
+
+        await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-30',
+          ['i1'],
+          true
+        );
+
+        const calls = (analyticsRepository.getSnapshots as any).mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+
+        // Follower baselines read the @db.Date boundary too.
+        const baselineCalls = (
+          analyticsRepository.getLatestFollowerBaselines as any
+        ).mock.calls;
+        expect(baselineCalls).toHaveLength(2);
+        expect(baselineCalls[0][2].toISOString()).toBe(
+          '2026-06-01T00:00:00.000Z'
+        );
+        expect(baselineCalls[1][2].toISOString()).toBe(
+          '2026-05-02T00:00:00.000Z'
+        );
+      }
+    );
+
+    it('applies the same UTC window to campaign-scoped post snapshots', async () => {
+      stubHostZone('America/Los_Angeles');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+
+      await service.getOverview(
+        mockOrg as any,
+        '2026-06-01',
+        '2026-06-30',
+        [],
+        true,
+        { campaignIds: ['A'] }
+      );
+
+      const calls = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+        .mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+      expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+      expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+      expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+    });
+
+    it('reads the post-detail snapshot window as UTC days', async () => {
+      const now = new Date();
+      const todayUtc = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      );
+      stubHostZone('America/Los_Angeles');
+      (analyticsRepository.findPost as any).mockResolvedValue({
+        id: 'post1',
+        content: 'Hello world',
+        publishDate: d(2024, 1, 2),
+        integrationId: 'i1',
+        organizationId: 'org1',
+        deletedAt: null,
+        integration: {
+          id: 'i1',
+          name: 'Test Channel',
+          providerIdentifier: 'instagram',
+          picture: null,
+        },
+      });
+      (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue(
+        []
+      );
+      (postsService.checkPostAnalytics as any).mockResolvedValue([]);
+
+      await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+      const call = (analyticsRepository.getPostDetailSnapshots as any).mock
+        .calls[0];
+      expect(call[2].toISOString()).toBe(
+        new Date(todayUtc - 30 * 86_400_000).toISOString()
+      );
+      expect(call[3].toISOString()).toBe(
+        new Date(todayUtc + 86_400_000 - 1).toISOString()
+      );
+    });
+
+    it('reads the data-health coverage window as UTC days', async () => {
+      const now = new Date();
+      const todayUtc = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      );
+      stubHostZone('Asia/Tokyo');
+      (integrationService.getIntegrationsHealth as any).mockResolvedValue([
+        {
+          id: 'i1',
+          name: 'IG',
+          providerIdentifier: 'instagram',
+          providerVersion: 'v1',
+          picture: null,
+          refreshNeeded: false,
+          disabled: false,
+        },
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (analyticsRepository.getLastSnapshotDates as any).mockResolvedValue([]);
+      (analyticsRepository.getLastSyncedDates as any).mockResolvedValue([]);
+
+      await service.getDataHealth(mockOrg as any);
+
+      const coverage = (analyticsRepository.checkCoverage as any).mock.calls[0];
+      expect(coverage[2].toISOString()).toBe(
+        new Date(todayUtc - 6 * 86_400_000).toISOString()
+      );
+      expect(coverage[3].toISOString()).toBe(
+        new Date(todayUtc + 86_400_000 - 1).toISOString()
+      );
+      const synced = (analyticsRepository.getLastSyncedDates as any).mock
+        .calls[0];
+      expect(synced[2].toISOString()).toBe(
+        new Date(todayUtc - 6 * 86_400_000).toISOString()
+      );
+    });
+  });
+
   describe('getOverview (campaign scope, 1.3)', () => {
     const from = '2024-01-01';
     const to = '2024-01-03';
@@ -1208,6 +1546,39 @@ describe('AnalyticsService', () => {
     );
   });
 
+  describe('pruneAndRollupSnapshots (UTC ISO-week bucketing, KAN-815)', () => {
+    it('rolls a Monday snapshot into its own week in both rollups', async () => {
+      // 2026-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
+      // Sunday 16:00 local, so a local startOf('isoWeek') buckets it into the
+      // previous week (2026-11-30) instead of its own (2026-12-07).
+      const monday = new RealDate('2026-12-07T00:00:00.000Z');
+
+      (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValueOnce([
+        { postId: 'p1', integrationId: 'i1', metric: 'views', value: 42, date: monday },
+      ]);
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValueOnce([
+        { integrationId: 'i1', metric: 'impressions', value: 7, date: monday },
+      ]);
+
+      vi.stubGlobal('Date', PacificDate);
+      try {
+        await service.pruneAndRollupSnapshots('org1');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+
+      const postWeeklyRows = (analyticsRepository.replaceRolledUpPostSnapshots as any)
+        .mock.calls[0][3];
+      expect(postWeeklyRows).toHaveLength(1);
+      expect(postWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+
+      const channelWeeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
+        .mock.calls[0][2];
+      expect(channelWeeklyRows).toHaveLength(1);
+      expect(channelWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+    });
+  });
+
   describe('getPostDetail', () => {
     const mkPostDetail = (del: Date | null = null, content = 'Hello world') => ({
       id: 'post1', content, publishDate: d(2024, 1, 2),
@@ -1546,8 +1917,19 @@ describe('AnalyticsService', () => {
       ]);
       const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1']);
       expect(r.value).toBe(100);
+      expect(r.format).toBe('count');
       expect(r.byChannel).toHaveLength(1);
       expect(r.posts).toHaveLength(1);
+    });
+
+    it('returns the metric format so the drawer can render percent values', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.7, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+      const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'upvote_ratio', ['i1']);
+      expect(r.format).toBe('percent');
     });
 
     it('throws NotFoundException for unknown metric', async () => {
@@ -1574,6 +1956,18 @@ describe('AnalyticsService', () => {
       const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1', 'i2']);
       expect(r.value).toBe(300);
       expect(r.byChannel).toHaveLength(2);
+    });
+
+    it('averages percent metrics across channels instead of summing them', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+      const r = await service.getDayDetail(mockOrg as any, '2024-01-02', 'avg_view_percentage', ['i1', 'i2']);
+      expect(r.value).toBe(60);
+      expect(r.byChannel.map((c: any) => c.value)).toEqual([50, 70]);
     });
 
     it('includes integration info in posts', async () => {
@@ -1786,6 +2180,19 @@ describe('AnalyticsService', () => {
       const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1'], 'csv');
       expect(r.data).toContain(',,');
     });
+
+    it('exports averaged percent totals and sparkline values', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+      ]);
+      const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1', 'i2'], 'json');
+      const parsed = JSON.parse(r.data);
+      expect(parsed).toHaveLength(1);
+      expect(parsed[0]).toMatchObject({ metric: 'avg_view_percentage', total: 60, value: 60 });
+    });
   });
 
   // ── L5: Short-link pass-through methods ──
@@ -1813,7 +2220,7 @@ describe('AnalyticsService', () => {
   });
 
   describe('getShortLinks', () => {
-    it('aggregates clicks per link and returns enriched link rows', async () => {
+    it('uses the latest lifetime click level per link', async () => {
       const from = new Date('2024-01-01');
       const to = new Date('2024-01-07');
       (shortLinkSettingsService.getLinksForOrg as any).mockResolvedValue([
@@ -1821,8 +2228,8 @@ describe('AnalyticsService', () => {
         { id: 'l2', shortUrl: 'https://sh.rt/b', originalUrl: 'https://example.com/b', provider: 'bitly', createdAt: new Date('2024-01-02') },
       ]);
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
-        { shortLinkId: 'l1', clicks: 42, date: new Date('2024-01-03T12:00:00.000Z') },
-        { shortLinkId: 'l1', clicks: 8, date: new Date('2024-01-04T12:00:00.000Z') },
+        { shortLinkId: 'l1', clicks: 100, date: new Date('2024-01-03T12:00:00.000Z') },
+        { shortLinkId: 'l1', clicks: 120, date: new Date('2024-01-04T12:00:00.000Z') },
         { shortLinkId: 'l2', clicks: 7, date: new Date('2024-01-05T12:00:00.000Z') },
       ]);
 
@@ -1831,7 +2238,7 @@ describe('AnalyticsService', () => {
       expect(shortLinkSettingsService.getLinksForOrg).toHaveBeenCalledWith('org1');
       expect(shortLinkSettingsService.getAggregatedClicks).toHaveBeenCalledWith('org1', from, to);
       expect(result).toHaveLength(2);
-      expect(result[0].clicks).toBe(50);
+      expect(result[0].clicks).toBe(120);
       expect(result[1].clicks).toBe(7);
     });
 
@@ -1848,21 +2255,68 @@ describe('AnalyticsService', () => {
   });
 
   describe('getShortLinkTimeseries', () => {
-    it('aggregates clicks by date and returns a sorted daily series', async () => {
+    it('returns daily deltas from per-link lifetime levels and pre-window baselines', async () => {
       const from = new Date('2024-01-01');
       const to = new Date('2024-01-07');
       (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
-        { date: new Date('2024-01-01T12:00:00.000Z'), clicks: 10 },
-        { date: new Date('2024-01-01T12:00:00.000Z'), clicks: 5 },
-        { date: new Date('2024-01-02T12:00:00.000Z'), clicks: 15 },
+        { shortLinkId: 'l1', date: new Date('2024-01-01T12:00:00.000Z'), clicks: 100 },
+        { shortLinkId: 'l2', date: new Date('2024-01-01T12:00:00.000Z'), clicks: 5 },
+        { shortLinkId: 'l1', date: new Date('2024-01-02T12:00:00.000Z'), clicks: 120 },
+        { shortLinkId: 'l2', date: new Date('2024-01-02T12:00:00.000Z'), clicks: 15 },
+        { shortLinkId: 'l1', date: new Date('2024-01-03T12:00:00.000Z'), clicks: 110 },
+      ]);
+      (shortLinkSettingsService.getLatestClicksBefore as any).mockResolvedValue([
+        { shortLinkId: 'l1', clicks: 90 },
+        { shortLinkId: 'l2', clicks: 0 },
       ]);
 
       const result = await service.getShortLinkTimeseries('org1', from, to);
 
       expect(shortLinkSettingsService.getAggregatedClicks).toHaveBeenCalledWith('org1', from, to);
+      expect(shortLinkSettingsService.getLatestClicksBefore).toHaveBeenCalledWith('org1', from);
       expect(result).toEqual([
         { date: '2024-01-01', clicks: 15 },
-        { date: '2024-01-02', clicks: 15 },
+        { date: '2024-01-02', clicks: 30 },
+        { date: '2024-01-03', clicks: 0 },
+      ]);
+    });
+
+    it('does not attribute pre-window lifetime levels to older links after retention pruning', async () => {
+      const from = new Date('2024-01-01');
+      const to = new Date('2024-01-07');
+      (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 5000,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-01T12:00:00.000Z'),
+          clicks: 40,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'older',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 5012,
+          shortLink: { createdAt: new Date('2023-01-01T12:00:00.000Z') },
+        },
+        {
+          shortLinkId: 'newer',
+          date: new Date('2024-01-02T12:00:00.000Z'),
+          clicks: 45,
+          shortLink: { createdAt: new Date('2024-01-01T12:00:00.000Z') },
+        },
+      ]);
+      (shortLinkSettingsService.getLatestClicksBefore as any).mockResolvedValue([]);
+
+      const result = await service.getShortLinkTimeseries('org1', from, to);
+
+      expect(result).toEqual([
+        { date: '2024-01-01', clicks: 40 },
+        { date: '2024-01-02', clicks: 17 },
       ]);
     });
 
@@ -2280,6 +2734,60 @@ describe('AnalyticsService', () => {
       );
       expect(r.narrative).toBe('Your impressions grew.');
     });
+
+    it('scopes overview, content insights and anomalies to the selected channel', async () => {
+      aiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      aiModelProvider.generateText.mockResolvedValue('Scoped narrative.');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration2]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+      (analyticsRepository.getContentInsightPosts as any).mockResolvedValue([]);
+      (analyticsRepository.listAnomalies as any).mockResolvedValue([]);
+
+      await service.narrate(mockOrg as any, '2024-01-01', '2024-01-07', ['i2']);
+
+      expect(analyticsRepository.getSnapshots).toHaveBeenCalledWith(
+        'org1', ['i2'], expect.any(Date), expect.any(Date),
+      );
+      expect(analyticsRepository.getContentInsightPosts).toHaveBeenCalledWith(
+        'org1',
+        expect.any(Date),
+        expect.objectContaining({ integrationIds: ['i2'], campaignIds: undefined }),
+      );
+      expect(analyticsRepository.listAnomalies).toHaveBeenCalledWith(
+        'org1',
+        expect.objectContaining({
+          integrationIds: ['i2'],
+          from: expect.any(Date),
+          to: expect.any(Date),
+        }),
+      );
+      const prompt = aiModelProvider.generateText.mock.calls[0][1] as string;
+      expect(prompt).toContain('"integrations":["i2"]');
+    });
+
+    it('scopes content to the selected campaign and omits channel-level anomalies', async () => {
+      aiModelProvider.resolveConfigForScope.mockResolvedValue({ providerId: 'openai' });
+      aiModelProvider.generateText.mockResolvedValue('Campaign narrative.');
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getContentInsightPosts as any).mockResolvedValue([]);
+
+      const campaignId = '11111111-1111-4111-8111-111111111111';
+      await service.narrate(mockOrg as any, '2024-01-01', '2024-01-07', [], {
+        campaignIds: [campaignId],
+      });
+
+      expect(analyticsRepository.getContentInsightPosts).toHaveBeenCalledWith(
+        'org1',
+        expect.any(Date),
+        expect.objectContaining({ campaignIds: [campaignId] }),
+      );
+      // Anomalies have no campaign association, so they must not be presented
+      // as campaign activity.
+      expect(analyticsRepository.listAnomalies).not.toHaveBeenCalled();
+      const prompt = aiModelProvider.generateText.mock.calls[0][1] as string;
+      expect(prompt).toContain(campaignId);
+    });
   });
 
   // R2.5 — a provided alert-rule integrationId must belong to the org.
@@ -2338,5 +2846,35 @@ describe('AnalyticsService', () => {
       ).rejects.toThrow(BadRequestException);
       expect((analyticsRepository as any).updateAlertRule).not.toHaveBeenCalled();
     });
+
+    // KAN-1611 — alert rules only evaluate channel snapshots, so post-only
+    // metrics must be rejected instead of persisting a rule that never fires.
+    it.each(['upvote_ratio', 'unique_impressions'])(
+      'createAlertRule throws 400 for the post-only metric %s before persisting',
+      async (metric) => {
+        (analyticsRepository as any).createAlertRule = vi.fn();
+
+        await expect(
+          service.createAlertRule('org1', {
+            metric,
+            comparator: 'gte',
+            threshold: 0,
+          }),
+        ).rejects.toThrow(BadRequestException);
+        expect((analyticsRepository as any).createAlertRule).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['upvote_ratio', 'unique_impressions'])(
+      'updateAlertRule throws 400 for the post-only metric %s before touching the row',
+      async (metric) => {
+        (analyticsRepository as any).updateAlertRule = vi.fn();
+
+        await expect(
+          service.updateAlertRule('org1', 'r1', { metric }),
+        ).rejects.toThrow(BadRequestException);
+        expect((analyticsRepository as any).updateAlertRule).not.toHaveBeenCalled();
+      },
+    );
   });
 });

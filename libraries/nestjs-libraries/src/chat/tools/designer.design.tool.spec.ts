@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HttpException } from '@nestjs/common';
 import { DesignerDesignTool } from './designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 
 const makeImageDoc = () => ({
   mode: 'image' as const,
@@ -105,12 +106,17 @@ describe('DesignerDesignTool', () => {
         path: 'http://localhost/uploads/preview.png',
       }),
     };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
     tool = new DesignerDesignTool(
       designerDocService,
       designService as any,
       designRenderService as any,
-      storageService as any,
-      fileService as any
+      previewService
     );
   });
 
@@ -138,6 +144,17 @@ describe('DesignerDesignTool', () => {
       previewFileId: 'file-1',
       previewUrl: 'http://localhost/uploads/preview.png',
     });
+    // The preview must be stored as an internal artifact, never a visible
+    // Files-library upload.
+    expect(fileService.saveFile).toHaveBeenCalledWith(
+      'org-1',
+      expect.stringMatching(/^design-preview-\d+\.png$/),
+      'http://localhost/uploads/preview.png',
+      expect.stringMatching(/^design-preview-\d+\.png$/),
+      undefined,
+      Buffer.from('png').length,
+      { internal: 'design-preview' }
+    );
   });
 
   it('uses a template when templateId is provided', async () => {
@@ -219,6 +236,34 @@ describe('DesignerDesignTool', () => {
     const payload = designService.updateDesign.mock.calls[0][2];
     expect(payload.doc.outputs[0].children).toHaveLength(1);
     expect(payload.doc.outputs[0].children[0].text).toBe('Updated existing text');
+  });
+
+  it('uses the loaded revision when applying agent operations', async () => {
+    designService.getDesign.mockResolvedValue({
+      id: 'd3',
+      doc: makeImageDoc(),
+      updatedAt: new Date('2026-12-10T12:00:00.000Z'),
+    });
+    designService.updateDesign.mockResolvedValue({ id: 'd3' });
+
+    const t = tool.run();
+    await t.execute(
+      {
+        designId: 'd3',
+        ops: [{
+          op: 'updateElement',
+          outputIndex: 0,
+          elementId: 'el-1',
+          patch: { text: 'Updated existing text' },
+          scope: 'format-only',
+        }],
+      } as any,
+      makeContext() as any
+    );
+
+    expect(designService.updateDesign.mock.calls[0][2]).toMatchObject({
+      updatedAt: '2026-12-10T12:00:00.000Z',
+    });
   });
 
   it('creates a restore version before overwriting an existing design from a template', async () => {

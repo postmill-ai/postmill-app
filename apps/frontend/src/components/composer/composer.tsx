@@ -35,6 +35,75 @@ const useAutoSignatures = (isNewPost: boolean) => {
   );
 };
 
+// A group edit returns every channel's thread as a flat list: roots first,
+// then their children. Group by the thread root's integration so each channel
+// is seeded with its own content. Keying on the root id instead would split a
+// flat thread (the agent's manual composer supplies every post without a
+// parent) into one "channel" per post, and the toggle-style channel selector
+// would remove the same integration on the second add.
+const groupPostsByChannel = (posts: any[]) => {
+  const byId = new Map<string, any>((posts || []).map((post) => [post.id, post]));
+  const rootOf = (post: any): any => {
+    let current = post;
+    const seen = new Set<string>();
+    while (
+      current?.parentPostId &&
+      byId.has(current.parentPostId) &&
+      !seen.has(current.id)
+    ) {
+      seen.add(current.id);
+      current = byId.get(current.parentPostId);
+    }
+    return current;
+  };
+  const channels = new Map<string, { root: any; thread: any[] }>();
+  for (const post of posts || []) {
+    const root = rootOf(post);
+    const integrationId = root?.integration?.id || post?.integration?.id;
+    const key = integrationId || root?.id;
+    if (!key) {
+      continue;
+    }
+    let channel = channels.get(key);
+    if (!channel) {
+      channel = { root, thread: [] };
+      channels.set(key, channel);
+    }
+    channel.thread.push(post);
+  }
+  return [...channels.values()];
+};
+
+const parsePostSettings = (value: unknown, fallback: any) => {
+  if (value && typeof value === 'object') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+};
+
+const toInternalValue = (post: any) => ({
+  delay: post.delay,
+  content:
+    post.content.indexOf('<p>') > -1
+      ? post.content
+      : post.content
+          .split('\n')
+          .map((line: string) => `<p>${line}</p>`)
+          .join(''),
+  id: post.id,
+  key: makeId(10),
+  // @ts-ignore
+  media: post.image as any[],
+});
+
 // The single post-composer entry point. It unifies the two former thin wrappers
 // (route `PostComposer` + modal `AddEditModal`) into one component: a 3-layer
 // store initializer that renders `ManageModal`. Every surface that composes a
@@ -124,7 +193,46 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       }
     }
 
-    if (existingData.integration) {
+    // A disconnected stored channel is recovered as channel-less global
+    // content. Do not seed the other connected channels of its group, or the
+    // non-empty selection would skip the recovery save path.
+    const isDisconnectedRecovery =
+      !!existingData.integration &&
+      !(props.integrations || []).some(
+        (integration) => integration.id === existingData.integration
+      );
+    const loadedChannels = isDisconnectedRecovery
+      ? []
+      : groupPostsByChannel(existingData.posts || []).filter(
+          ({ root }) =>
+            root?.integration?.id &&
+            props.integrations?.some((i) => i.id === root.integration.id)
+        );
+
+    if (loadedChannels.length) {
+      for (const { root, thread } of loadedChannels) {
+        const integrationId = root.integration.id;
+        const integration = integrations.find((i) => i.id === integrationId);
+        if (!integration) {
+          continue;
+        }
+        addOrRemoveSelectedIntegration(
+          integration,
+          parsePostSettings(root.settings, existingData.settings)
+        );
+        addInternalValue(0, integrationId, thread.map(toInternalValue));
+      }
+      const focused = loadedChannels.some(
+        ({ root }) => root.integration.id === props.focusedChannel
+      )
+        ? props.focusedChannel
+        : existingData.integration;
+      if (focused) {
+        setCurrent(focused);
+      }
+    } else if (existingData.integration && !isDisconnectedRecovery) {
+      // Older payloads may not carry per-root integrations; keep the
+      // single-channel fallback for them.
       const integration = integrations.find(
         (i) => i.id === existingData.integration
       );
@@ -133,19 +241,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
         addInternalValue(
           0,
           existingData.integration,
-          existingData.posts.map((post) => ({
-            delay: post.delay,
-            content:
-              post.content.indexOf('<p>') > -1
-                ? post.content
-                : post.content
-                    .split('\n')
-                    .map((line) => `<p>${line}</p>`)
-                    .join(''),
-            id: post.id,
-            // @ts-ignore
-            media: post.image as any[],
-          }))
+          existingData.posts.map(toInternalValue)
         );
         setCurrent(existingData.integration);
       }
@@ -161,8 +257,10 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     }
   }, [
     integrations,
+    props.integrations,
     props.set?.posts,
     props.selectedChannels,
+    props.focusedChannel,
     existingData.integration,
     existingData.posts,
     existingData.settings,
@@ -254,7 +352,9 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       .filter((s) => s.picture?.id)
       .map((s) => ({ id: s.picture.id, path: s.picture.path }));
 
-    addGlobalValue(0, [{ content, id: makeId(10), media, delay: 0 }]);
+    addGlobalValue(0, [
+      { content, id: makeId(10), key: makeId(10), media, delay: 0 },
+    ]);
 
     matching.forEach((s) =>
       fetch(`/signatures/${s.id}/track-usage`, { method: 'POST' }).catch(
@@ -306,11 +406,13 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .map((line: string) => `<p>${line}</p>`)
                       .join(''),
               id: makeId(10),
+              key: makeId(10),
               media: p.image || [],
             }))
           : props.set?.posts?.length
           ? props.set.posts[0].value.map((p: any) => ({
               id: makeId(10),
+              key: makeId(10),
               content:
                 p.content.indexOf('<p>') > -1
                   ? p.content
@@ -334,6 +436,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .map((line: string) => `<p>${line}</p>`)
                       .join(''),
               id: post.id,
+              key: makeId(10),
               media: post.image as unknown as any[],
               delay: post.delay,
             }))
@@ -341,6 +444,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
               {
                 content: '',
                 id: makeId(10),
+                key: makeId(10),
                 media: [],
               },
             ]

@@ -281,8 +281,7 @@ stored — only its SHA-256 hash (`Session.tokenHash`). `POST /auth/refresh` rot
 every use; **reuse of an already-rotated token revokes the session** (theft detection). Logout
 revokes all of the user's sessions. Users see an active-device list (user agent, IP, last used)
 with per-session revoke under Profile → Security (`GET /user/sessions`,
-`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). The JWT access token above
-is unchanged.
+`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token.
 
 ## Sentry scrubbing
 
@@ -336,7 +335,9 @@ carries every tenant secret in the archive, so it is locked down:
   active member holding the system `owner` or `admin` role. Custom roles cannot export or import, a
   platform super admin without such a membership is rejected, and each owner sees only the jobs they
   created. An admin-run import never grants an imported member a role the admin could not assign
-  through the normal invite flow; such roles are skipped and listed on the completed job.
+  through the normal invite flow; such roles are skipped and listed on the completed job. An
+  admin-run import also fails, with nothing written, if any archive custom role grants a permission
+  the admin does not hold (platform super admins excepted).
 - **Encrypted archive.** Each export gets a random archive key. Secret fields (channel tokens,
   provider credentials, storage, AI, media, short-link, VPN, comms and content-pack credentials)
   are decrypted from the database and sealed inside the archive with AES-256-GCM, and the manifest

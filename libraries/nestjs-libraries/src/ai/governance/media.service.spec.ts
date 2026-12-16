@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -8,19 +8,26 @@ import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
 
 const mockImageModelGenerate = vi.fn().mockResolvedValue('https://cdn.example.com/image.png');
+const mockImageModelGenerateWithMetadata = vi.fn().mockResolvedValue({
+  image: 'https://cdn.example.com/image.png',
+  providerId: 'openai',
+  modelId: 'dall-e-3',
+});
 const mockImageModel = vi.fn().mockResolvedValue({
   generate: mockImageModelGenerate,
+  generateWithMetadata: mockImageModelGenerateWithMetadata,
 });
 const mockGenerateTextWithModel = vi.fn().mockResolvedValue('{"x":0.5,"y":0.5}');
+const mockResolveConfigForScope = vi.fn().mockResolvedValue({
+  providerId: 'openai',
+  modelId: 'dall-e-3',
+});
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/ai-model.provider', () => ({
   AIModelProvider: class MockProvider {
     imageModel = mockImageModel;
     generateTextWithModel = mockGenerateTextWithModel;
-    resolveConfigForScope = vi.fn().mockResolvedValue({
-      providerId: 'openai',
-      modelId: 'dall-e-3',
-    });
+    resolveConfigForScope = mockResolveConfigForScope;
   },
 }));
 
@@ -135,6 +142,8 @@ function setup(
   defaultsResolution?: { resolve: ReturnType<typeof vi.fn> },
   budget = new (BudgetService as never)(),
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
+  fileService?: { saveFile: ReturnType<typeof vi.fn> },
+  notification?: { notify: ReturnType<typeof vi.fn> },
 ): TestSetup & { service: AiMediaService; budget: BudgetService } {
   const map = new Map(adapters.map((a) => [a.identifier, a]));
   const enabled = (enabledIdentifiers ?? adapters.map((a) => a.identifier)).map((identifier) => ({
@@ -177,6 +186,9 @@ function setup(
     undefined as never,
     budget,
     storage as never,
+    fileService as never,
+    undefined as never,
+    notification as never,
   );
 
   return { service, resolution, orgSettings, lifecycle, budget };
@@ -196,7 +208,15 @@ describe('AiMediaService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockImageModelGenerate.mockResolvedValue('https://cdn.example.com/image.png');
-    mockImageModel.mockResolvedValue({ generate: mockImageModelGenerate });
+    mockImageModelGenerateWithMetadata.mockResolvedValue({
+      image: 'https://cdn.example.com/image.png',
+      providerId: 'openai',
+      modelId: 'dall-e-3',
+    });
+    mockImageModel.mockResolvedValue({
+      generate: mockImageModelGenerate,
+      generateWithMetadata: mockImageModelGenerateWithMetadata,
+    });
     mockGenerateTextWithModel.mockResolvedValue('{"x":0.5,"y":0.5}');
     mockGetSettings.mockResolvedValue(null);
     mockCreateMediaJob.mockResolvedValue({ id: 'job-1' });
@@ -215,22 +235,22 @@ describe('AiMediaService', () => {
     it('passes size option through to the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { size: '512x512' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '512x512' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '512x512' });
     });
 
     it('maps the aspect hint to a gpt-image size on the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { aspect: 'wide' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '1536x1024' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '1536x1024' });
 
       await service.generateImage('a cat', { aspect: 'tall' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '1024x1536' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '1024x1536' });
     });
 
     it('lets an explicit size win over the aspect hint on the facade model', async () => {
       const service = bareService();
       await service.generateImage('a cat', { size: '512x512', aspect: 'wide' });
-      expect(mockImageModelGenerate).toHaveBeenCalledWith('a cat', { size: '512x512' });
+      expect(mockImageModelGenerateWithMetadata).toHaveBeenCalledWith('a cat', { size: '512x512' });
     });
 
     it('records a media job with cost + creditType when orgId is provided', async () => {
@@ -257,6 +277,52 @@ describe('AiMediaService', () => {
       const service = bareService();
       await service.generateImage('a cat');
       expect(mockCreateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('attributes the job, cost ledger and provenance to the provider that actually served a fallback image', async () => {
+      // The facade selected the configured image fallback (the org's active
+      // provider is text-only). Re-resolving the active config here would
+      // label the fallback artifact as the active provider — the bug this
+      // covers — so the service must use the generation metadata instead.
+      mockResolveConfigForScope.mockResolvedValueOnce({
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-20250514',
+      });
+      mockImageModelGenerateWithMetadata.mockResolvedValueOnce({
+        image: 'https://cdn.example.com/fallback.png',
+        providerId: 'openai',
+        modelId: 'gpt-image-1',
+      });
+      mockGetSettings.mockResolvedValue({
+        ragSettings: {
+          provenance: {
+            enabled: true,
+            signingKey: { source: { kind: 'pem-inline', privateKey: 'k', certificate: 'c' }, algorithm: 'es256' },
+          },
+        },
+      });
+
+      const service = bareService();
+      await service.generateImage('a cat', { orgId: 'org-123', userId: 'user-1' });
+
+      expect(mockResolveConfigForScope).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'openai',
+          artifactUrl: 'https://cdn.example.com/fallback.png',
+        }),
+      );
+      expect(mockCharge).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'openai', modelId: 'gpt-image-1' }),
+      );
+      expect(mockSign).toHaveBeenCalledWith(
+        'https://cdn.example.com/fallback.png',
+        expect.objectContaining({
+          assertions: expect.arrayContaining([
+            expect.objectContaining({ kind: 'c2pa.model', providerId: 'openai', modelId: 'gpt-image-1' }),
+          ]),
+        }),
+      );
     });
 
     it('records media generation spend in the AI budget ledger when orgId is provided', async () => {
@@ -300,7 +366,7 @@ describe('AiMediaService', () => {
     });
 
     it('passes through the model error when generate fails', async () => {
-      mockImageModelGenerate.mockRejectedValueOnce(new Error('API rate limit exceeded'));
+      mockImageModelGenerateWithMetadata.mockRejectedValueOnce(new Error('API rate limit exceeded'));
       const service = bareService();
       await expect(service.generateImage('a cat')).rejects.toThrow('API rate limit exceeded');
     });
@@ -619,6 +685,86 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('textToSpeechAndSave', () => {
+    const storage = () => ({
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+        writeBuffer: vi.fn().mockResolvedValue('/uploads/voiceover.mp3'),
+      }),
+    });
+    const fileService = () => ({
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      }),
+    });
+
+    it('records a persistent in-app notification pointing at Files after saving the audio', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+
+      expect(result).toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+      expect(notification.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'Voiceover ready',
+          message: 'Your generated voiceover is ready in Files.',
+          link: '/files',
+          metadata: {
+            fileId: 'file-1',
+            path: '/uploads/voiceover.mp3',
+            operation: 'tts',
+          },
+          channels: { email: false, push: false, inApp: true },
+        }),
+      );
+    });
+
+    it('still returns the saved file when the notification fails', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = {
+        notify: vi.fn().mockRejectedValue(new Error('notification store down')),
+      };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+    });
+  });
+
   describe('listVoices default resolution', () => {
     it('uses the configured default provider before fallback providers', async () => {
       const openai = makeAdapter('openai', { tts: true }, {
@@ -758,7 +904,7 @@ describe('AiMediaService', () => {
       await expect(service.speechToText(Buffer.from('audio'))).rejects.toThrow(CapabilityNotAvailable);
     });
 
-    it('transcribes via an STT-capable adapter and stores the transcript document (§11.1)', async () => {
+    it('transcribes via an STT-capable adapter and links the job to the stored transcript (§11.1)', async () => {
       const adapter = makeAdapter('deepgram', { stt: true }, {
         speechToText: vi.fn().mockResolvedValue('the transcript'),
       });
@@ -772,8 +918,14 @@ describe('AiMediaService', () => {
         provider: 'deepgram',
         text: 'the transcript',
       });
+      // The completed queue row must reference the stored document, or its Copy /
+      // To composer actions fetch nothing and warn "Could not load transcript".
       expect(mockCreateMediaJob).toHaveBeenCalledWith(
-        expect.objectContaining({ provider: 'deepgram', operation: 'stt' }),
+        expect.objectContaining({
+          provider: 'deepgram',
+          operation: 'stt',
+          artifactUrl: '/uploads/t.txt',
+        }),
       );
     });
 
@@ -786,6 +938,53 @@ describe('AiMediaService', () => {
 
       const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
       expect(result).toBe('text');
+      // No document to point at: the row is persisted artifact-less and the queue
+      // hides the transcript actions for it.
+      expect(mockCreateMediaJob.mock.calls[0][0].artifactUrl).toBeUndefined();
+    });
+
+    it('does not retry another provider or store a duplicate transcript when the job row write fails', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('first transcript'),
+      });
+      const openai = makeAdapter('openai', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('second transcript'),
+      });
+      const { service, lifecycle } = setup([deepgram, openai]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      // The provider already produced (and charged for) the text: a failed
+      // history write is non-fatal, so the first result is returned unchanged.
+      expect(result).toBe('first transcript');
+      expect(deepgram.speechToText).toHaveBeenCalledTimes(1);
+      expect(openai.speechToText).not.toHaveBeenCalled();
+      expect(lifecycle.storeTranscript).toHaveBeenCalledTimes(1);
+      expect(mockCreateMediaJob).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns the transcript when the job row write fails and no fallback provider exists', async () => {
+      const deepgram = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('only transcript'),
+      });
+      const { service } = setup([deepgram]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toBe('only transcript');
+    });
+
+    it('surfaces the real provider failure instead of claiming STT is unavailable', async () => {
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockRejectedValue(new Error('deepgram rejected the credentials')),
+      });
+      const { service } = setup([adapter]);
+
+      await expect(
+        service.speechToText(Buffer.from('audio'), { orgId: 'org-1' }),
+      ).rejects.toThrow('deepgram rejected the credentials');
     });
   });
 
@@ -926,6 +1125,7 @@ describe('AiMediaService', () => {
       const saveFile = vi.fn().mockResolvedValue({ id: 'image-file', path: '/uploads/org/image.png', name: 'image.png' });
       (service as any)._storageService = {
         getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+        assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       };
       (service as any)._fileService = { saveFile };
       return { writeBuffer, saveFile };
@@ -986,11 +1186,93 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('saveUrlToFile storage accounting', () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+
+    function configureStorage(service: AiMediaService) {
+      const events: string[] = [];
+      const assertWithinQuota = vi.fn().mockImplementation(async () => {
+        events.push('quota');
+      });
+      const writeBuffer = vi.fn().mockImplementation(async () => {
+        events.push('write');
+        return '/uploads/org/image.png';
+      });
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockImplementation(async () => {
+        events.push('save');
+        return { id: 'image-file', path: '/uploads/org/image.png', name: 'generated-1.png' };
+      });
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+        assertWithinQuota,
+      };
+      (service as any)._fileService = { saveFile };
+      return { events, assertWithinQuota, writeBuffer, removeFile, saveFile };
+    }
+
+    it('checks the quota against the image bytes before writing and records the size', async () => {
+      const service = bareService();
+      const { events, assertWithinQuota, writeBuffer, saveFile } = configureStorage(service);
+
+      await expect(
+        service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
+      ).resolves.toEqual({ id: 'image-file', path: '/uploads/org/image.png', name: 'generated-1.png' });
+
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', png.length);
+      expect(writeBuffer).toHaveBeenCalledWith(png, 'image/png');
+      expect(saveFile.mock.calls[0][5]).toBe(png.length);
+      expect(events).toEqual(['quota', 'write', 'save']);
+    });
+
+    it('rejects an over-quota image before writing anything', async () => {
+      const service = bareService();
+      const { assertWithinQuota, writeBuffer, saveFile } = configureStorage(service);
+      assertWithinQuota.mockRejectedValue(
+        new HttpException('Hosted storage limit reached', 402),
+      );
+
+      await expect(
+        service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
+      ).rejects.toThrow('Hosted storage limit reached');
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the written object when the file row fails to save', async () => {
+      const service = bareService();
+      const { removeFile, saveFile } = configureStorage(service);
+      const saveError = new Error('db down');
+      saveFile.mockRejectedValue(saveError);
+
+      await expect(
+        service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
+      ).rejects.toBe(saveError);
+      expect(removeFile).toHaveBeenCalledWith('/uploads/org/image.png');
+    });
+
+    it('rethrows the save error even when orphan cleanup fails', async () => {
+      const service = bareService();
+      const { removeFile, saveFile } = configureStorage(service);
+      const saveError = new Error('db down');
+      saveFile.mockRejectedValue(saveError);
+      removeFile.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
+      ).rejects.toBe(saveError);
+    });
+  });
+
   describe('image-edit inputs arriving as data URIs (persist hop)', () => {
     const tinyPngDataUri = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')}`;
     const mintedUrl = 'https://uploads.example.com/uploads/org-1/2026/10/21/abc.png';
     const storageWith = (writeBuffer: ReturnType<typeof vi.fn>) => ({
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
 
     it('persists a data-URI input and hands the provider the minted upload URL', async () => {

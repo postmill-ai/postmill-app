@@ -29,4 +29,101 @@ describe('runsToHtml escaping', () => {
     const html = runsToHtml([{ text: 'a\nb' } as unknown as TextRun], el);
     expect(html).toContain('a<br>b');
   });
+
+  it('drops a crafted run fill instead of injecting markup into the style attribute', () => {
+    const html = runsToHtml(
+      [
+        {
+          text: 'run',
+          fill: 'red"><img src=x onerror=alert(1)>',
+        } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('onerror');
+    expect(html).not.toContain('&quot;');
+    expect(html).toBe('run');
+  });
+
+  it('drops a crafted run font family instead of injecting an event handler', () => {
+    const html = runsToHtml(
+      [
+        {
+          text: 'run',
+          fontFamily: 'Arial" onmouseover="alert(1)',
+        } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).not.toContain('onmouseover');
+    expect(html).not.toContain('&quot;');
+    expect(html).toBe('run');
+  });
+
+  it('drops a font family that tries to add a CSS declaration', () => {
+    const html = runsToHtml(
+      [
+        {
+          text: 'run',
+          fontFamily: 'Arial; background-image:url(https://example.test/x)',
+        } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).toBe('run');
+  });
+
+  it('escapes every surviving style value as a second line of defence', () => {
+    const html = runsToHtml(
+      [{ text: 'run', fill: 'red' } as unknown as TextRun],
+      el
+    );
+    expect(html).toContain('style="color:red"');
+  });
+
+  it('keeps non-ASCII and punctuated custom font families', () => {
+    const html = runsToHtml(
+      [
+        { text: 'a', fontFamily: '思源黑体' } as unknown as TextRun,
+        { text: 'b', fontFamily: 'Noto Sans 日本語' } as unknown as TextRun,
+        { text: 'c', fontFamily: 'Brand (Display)' } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).toContain('思源黑体');
+    expect(html).toContain('Noto Sans 日本語');
+    expect(html).toContain('Brand (Display)');
+    expect(html).not.toContain('<img');
+    expect(html).not.toContain('onerror');
+  });
+
+  it('keeps valid functional, named, and catalog font values', () => {
+    const html = runsToHtml(
+      [
+        {
+          text: 'a',
+          fill: 'rgba(10, 20, 30, 0.5)',
+          fontFamily: 'Helvetica Neue',
+        } as unknown as TextRun,
+        {
+          text: 'b',
+          fill: '#ff0000',
+          fontFamily: 'Playfair Display',
+        } as unknown as TextRun,
+        {
+          text: 'c',
+          fill: 'currentColor',
+          fontFamily: 'system-ui',
+        } as unknown as TextRun,
+      ],
+      el
+    );
+    expect(html).toContain('color:rgba(10, 20, 30, 0.5)');
+    expect(html).toContain('font-family:Helvetica Neue');
+    expect(html).toContain('color:#ff0000');
+    expect(html).toContain('font-family:Playfair Display');
+    expect(html).toContain('color:currentColor');
+    expect(html).toContain('font-family:system-ui');
+  });
 });

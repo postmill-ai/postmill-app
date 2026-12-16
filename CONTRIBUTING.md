@@ -74,16 +74,21 @@ name so stale local tags can't fire a workflow.
 
 1. Add a `## [X.Y.Z] - YYYY-MM-DD` section to `CHANGELOG.md` and set `version.txt` to `vX.Y.Z`; merge.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z`. `build-containers.yml` refuses a tag that doesn't
-   match `version.txt`, pushes `ghcr.io/postmill-ai/postmill-app:vX.Y.Z` and `:latest`, smoke-tests
-   the image, and creates the release with the digest and a `docker save` tarball attached.
+   match `version.txt`, builds and smoke-tests the image locally, then pushes
+   `ghcr.io/postmill-ai/postmill-app:vX.Y.Z` and `:latest` only after those checks pass, and creates
+   the release with the digest and a `docker save` tarball attached. A failed build or smoke test
+   leaves the previously published tags untouched.
 3. Verify: `gh release view vX.Y.Z` and `docker pull ghcr.io/postmill-ai/postmill-app:vX.Y.Z`.
 
 **SDK release** (`@postmill-ai/postmill-sdk`, versioned independently):
 
 1. Bump `version` in `apps/sdk/package.json` and the version line in `docs/developer-docs/sdk.md`; merge.
-2. Optional rehearsal: Actions → *Publish SDK* → *Run workflow* with `dry_run` on.
-3. `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`. `publish-sdk.yml` gates the tag against
-   `package.json`, publishes to npm with provenance and to GitHub Packages, and creates the release.
+2. Optional rehearsal: Actions → *Publish SDK* → *Run workflow* with `dry_run` on. A non-dry-run
+   manual run is only accepted once `sdk-vX.Y.Z` exists on origin and points at the run's HEAD; start
+   it from the tag (or its commit) so the published code matches the tag.
+3. `git tag sdk-vX.Y.Z && git push origin sdk-vX.Y.Z`. `publish-sdk.yml` requires the remote tag to
+   match `package.json` and the checked-out commit, publishes to npm with provenance and to GitHub
+   Packages, and creates the release.
 
 **One-time setup** (must be in place before the first run of each workflow):
 

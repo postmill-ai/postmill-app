@@ -26,8 +26,25 @@ const I18N_CONFIG_PATH = path.join(REPO_ROOT, 'i18n.json');
 const load = (locale: string): Record<string, string> =>
   JSON.parse(fs.readFileSync(path.join(LOCALES_DIR, locale, 'translation.json'), 'utf8'));
 
-const placeholders = (value: string): string[] =>
-  [...new Set((value.match(/\{\{\s*[\w.]+\s*\}\}/g) || []).map((p) => p.replace(/\s+/g, '')))].sort();
+// KAN-1958 moved the en token of setup_brand_remove_colour to American spelling,
+// but the translated catalogs still interpolate {{colour}} and are intentionally
+// left unchanged. The call site passes both names, so treat them as equivalent for
+// this key only; every other key keeps strict placeholder parity.
+const PLACEHOLDER_ALIASES: Record<string, Record<string, string>> = {
+  setup_brand_remove_colour: { colour: 'color' },
+};
+
+const placeholders = (value: string, key?: string): string[] => {
+  const aliases = (key && PLACEHOLDER_ALIASES[key]) || {};
+  return [
+    ...new Set(
+      (value.match(/\{\{\s*[\w.]+\s*\}\}/g) || []).map((p) => {
+        const name = p.replace(/[{}\s]/g, '');
+        return `{{${aliases[name] ?? name}}}`;
+      })
+    ),
+  ].sort();
+};
 
 // JSON.parse silently keeps the last value when a key appears twice, which is how
 // two parallel translation PRs can each "pass" while one translation disappears.
@@ -120,6 +137,32 @@ describe('i18n guard', () => {
     }
   });
 
+  it('has every notification category label used by the notification preferences panel', () => {
+    const panel = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../../apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx'
+      ),
+      'utf8'
+    );
+    const used = [
+      ...new Set(
+        [...panel.matchAll(/'(notification_cat_[a-z_]+)'/g)].map((match) => match[1])
+      ),
+    ];
+    expect(used.length).toBeGreaterThan(0);
+
+    const en = load('en');
+    for (const key of used) {
+      expect(en[key], `en ${key}`).toBeTruthy();
+      for (const locale of UI_LOCALES) {
+        const catalog = load(locale);
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(catalog[key], `${locale} ${key} is translated`).not.toBe(en[key]);
+      }
+    }
+  });
+
   it('keeps dayjs date-format values made of dayjs tokens, not translated letters', () => {
     // A translator once localized the tokens themselves (JJJJ, AAAA, ГГГГ) and left
     // literal words unescaped ("D de MMMM" — dayjs reads the d as a weekday).
@@ -151,6 +194,35 @@ describe('i18n guard', () => {
     ).toEqual([]);
   });
 
+  // KAN-994: AiErrorDisplay picked its key from a map indexed by the error
+  // type, so the extractor saw no literal and these three keys were absent
+  // from every catalog without CI noticing. The component now calls t() with
+  // each literal; keep the extractor covering them.
+  it('collects the AI error display keys', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining([
+        'ai_budget_exceeded_message',
+        'ai_guardrail_violation_message',
+        'ai_capability_not_available_message',
+      ])
+    );
+  });
+
+  it('translates the AI error display messages in every UI locale', () => {
+    const en = load('en');
+    for (const locale of UI_LOCALES) {
+      const o = load(locale);
+      for (const key of [
+        'ai_budget_exceeded_message',
+        'ai_guardrail_violation_message',
+        'ai_capability_not_available_message',
+      ]) {
+        expect(o[key], `${locale} ${key}`).toBeTruthy();
+        expect(o[key], `${locale} ${key} must not fall back to English`).not.toBe(en[key]);
+      }
+    }
+  });
+
   it('every UI locale preserves the en placeholders of used keys', () => {
     const en = load('en');
     for (const locale of UI_LOCALES) {
@@ -158,12 +230,22 @@ describe('i18n guard', () => {
       const bad = usedKeys
         .filter((key) => key in en && key in o)
         .filter(
-          (key) => placeholders(en[key]).join('|') !== placeholders(o[key]).join('|')
+          (key) =>
+            placeholders(en[key], key).join('|') !== placeholders(o[key], key).join('|')
         );
       expect(
-        bad.map((key) => `${key} [${placeholders(en[key])}] vs [${placeholders(o[key])}]`),
+        bad.map(
+          (key) =>
+            `${key} [${placeholders(en[key], key)}] vs [${placeholders(o[key], key)}]`
+        ),
         `${locale}: placeholders must match en so interpolation does not drop values`
       ).toEqual([]);
     }
+  });
+
+  it('collects the Content Tools tab label keys', () => {
+    expect(usedKeys).toEqual(
+      expect.arrayContaining(['ai_tool_repurpose', 'ai_tool_translate', 'ai_tool_ab_variants'])
+    );
   });
 });

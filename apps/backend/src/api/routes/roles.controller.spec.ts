@@ -1,15 +1,16 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException } from '@nestjs/common';
+import { HttpException, ValidationPipe } from '@nestjs/common';
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service',
   () => ({
+    RESERVED_SYSTEM_ROLE_KEYS: ['owner', 'admin', 'editor', 'member', 'viewer'],
     RolesService: class {},
   })
 );
 
-import { RolesController } from './roles.controller';
+import { CreateRoleDto, RolesController, UpdateRoleDto } from './roles.controller';
 
 const org = { id: 'org-1' } as never;
 
@@ -46,6 +47,7 @@ describe('RolesController', () => {
     it('returns the resolved role and permission set', async () => {
       service.getEffectivePermissions.mockResolvedValue({
         role: 'admin',
+        isSystem: true,
         permissions: ['settings:read', 'settings:update'],
       });
 
@@ -60,6 +62,7 @@ describe('RolesController', () => {
       );
       expect(result).toEqual({
         role: 'admin',
+        isSystem: true,
         permissions: ['settings:read', 'settings:update'],
         isSuperAdmin: false,
       });
@@ -75,6 +78,7 @@ describe('RolesController', () => {
 
       expect(result).toEqual({
         role: null,
+        isSystem: false,
         permissions: [],
         isSuperAdmin: false,
       });
@@ -89,6 +93,41 @@ describe('RolesController', () => {
       } as never);
 
       expect(result.isSuperAdmin).toBe(true);
+    });
+  });
+
+  describe('reserved role keys', () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    });
+
+    const validateBody = (method: 'create' | 'update', body: Record<string, unknown>) =>
+      pipe.transform(body, {
+        type: 'body',
+        metatype: method === 'create' ? CreateRoleDto : UpdateRoleDto,
+      });
+
+    it('rejects create with key admin with a 400', async () => {
+      await expect(validateBody('create', {
+        key: 'admin',
+        name: 'Custom',
+        permissionIds: ['p1'],
+      })).rejects.toMatchObject({
+        status: 400,
+        response: { message: ['Role key is reserved for system roles'] },
+      });
+    });
+
+    it('rejects update with a key as an unknown property', async () => {
+      await expect(validateBody('update', {
+        key: 'admin',
+        name: 'Custom',
+      })).rejects.toMatchObject({
+        status: 400,
+        response: { message: ['property key should not exist'] },
+      });
     });
   });
 
@@ -116,31 +155,37 @@ describe('RolesController', () => {
       expect(await controller.get(org, 'r1')).toEqual({ id: 'r1' });
     });
 
-    it('creates a custom role', async () => {
+    it('creates a custom role, passing the acting user through', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.createRole.mockResolvedValue({ id: 'r2' });
       const body = {
         key: 'custom',
         name: 'Custom',
         permissionIds: ['p1'],
       };
-      expect(await controller.create(org, body as never)).toEqual({
+      expect(await controller.create(org, user, body as never)).toEqual({
         id: 'r2',
       });
-      expect(service.createRole).toHaveBeenCalledWith('org-1', body);
+      expect(service.createRole).toHaveBeenCalledWith('org-1', user, body);
     });
 
     it('404s when updating an unknown role', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.updateRole.mockResolvedValue(null);
       await expect(
-        controller.update(org, 'missing', { name: 'x' } as never)
+        controller.update(org, user, 'missing', { name: 'x' } as never)
       ).rejects.toThrow(HttpException);
     });
 
-    it('updates a custom role', async () => {
+    it('updates a custom role, passing the acting user through', async () => {
+      const user = { id: 'user-1', isSuperAdmin: false } as never;
       service.updateRole.mockResolvedValue({ id: 'r2', name: 'x' });
       expect(
-        await controller.update(org, 'r2', { name: 'x' } as never)
+        await controller.update(org, user, 'r2', { name: 'x' } as never)
       ).toEqual({ id: 'r2', name: 'x' });
+      expect(service.updateRole).toHaveBeenCalledWith('org-1', user, 'r2', {
+        name: 'x',
+      });
     });
 
     it('404s when deleting an unknown role', async () => {

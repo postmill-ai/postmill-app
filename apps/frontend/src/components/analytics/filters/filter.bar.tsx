@@ -11,6 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { DatePicker } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -111,6 +112,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   exportSlot,
 }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const [open, setOpen] = useState(false);
   const [win, setWin] = useState<WindowMode>(() => inferWindow(from, to));
   const [customOpen, setCustomOpen] = useState(false);
@@ -163,10 +165,13 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ ...rangeFor(mode, newDayjs()), compare });
   }, [win, compare, onRangeChange]);
 
-  const displayText = useMemo(() => formatAnalyticsRange(from, to), [from, to]);
+  const displayText = useMemo(
+    () => formatAnalyticsRange(from, to, language),
+    [from, to, language]
+  );
   const previousDisplayText = useMemo(
-    () => formatPreviousAnalyticsRange(from, to),
-    [from, to]
+    () => formatPreviousAnalyticsRange(from, to, language),
+    [from, to, language]
   );
 
   // --- Applied filters (chips) ----------------------------------------------
@@ -407,7 +412,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
                   onRangeChange({ from, to, compare: e.target.checked })
                 }
               />
-              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary" />
+              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
               {t('compare_previous', 'Compare to previous period')}
             </label>
           </Section>

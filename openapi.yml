@@ -354,10 +354,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -1395,33 +1391,39 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: Optional id of an existing channel to reconnect. Omit it for a fresh connection.
           schema:
             type: string
         - name: externalUrl
-          required: true
+          required: false
           in: query
+          description: Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.
           schema:
             type: string
         - name: redirectUrl
-          required: true
+          required: false
           in: query
+          description: Optional return URL after the OAuth flow.
           schema:
             type: string
         - name: onboarding
-          required: true
+          required: false
           in: query
+          description: Set to "true" to start the connect flow from onboarding.
           schema:
             type: string
         - name: config
-          required: true
+          required: false
           in: query
+          description: Optional id of the channel credential set to connect with.
           schema:
             type: string
         - name: campaign
-          required: true
+          required: false
           in: query
+          description: Optional campaign id to scope the connect flow to.
           schema:
             type: string
       responses:
@@ -2388,6 +2390,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -3041,7 +3049,13 @@ paths:
         - Posts
     post:
       operationId: PostsController_createPost
-      parameters: []
+      parameters:
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first create's result is replayed for 24h instead of creating another post group.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -3418,6 +3432,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ChangePostDateDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/{id}/status:
+    put:
+      operationId: PostsController_changePostStatus
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostStatusDto"
       responses:
         "200":
           description: ""
@@ -4455,6 +4489,12 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Files
   /files/{id}/usage:
@@ -4880,6 +4920,21 @@ paths:
     post:
       operationId: NotificationsController_markAllAsRead
       parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
+  /notifications/designer-export-complete:
+    post:
+      operationId: NotificationsController_designerExportComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesignerExportCompleteDto"
       responses:
         "201":
           description: ""
@@ -6115,6 +6170,12 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestStorageConnectionDto"
       responses:
         "201":
           description: ""
@@ -7586,6 +7647,12 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Brands
     post:
@@ -10041,10 +10108,10 @@ paths:
     post:
       operationId: PublicIntegrationsController_createPost
       parameters:
-        - name: Idempotency-Key
+        - name: idempotency-key
+          required: false
           in: header
           description: Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.
-          required: false
           schema:
             type: string
       requestBody:
@@ -10135,8 +10202,9 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: "Optional id of an existing channel to reconnect. Omit it for a fresh connection: no reconnect state is created, and a fresh connection never runs the reconnect flow."
           schema:
             type: string
         - name: version
@@ -10880,6 +10948,12 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -11336,7 +11410,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11344,6 +11417,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11401,7 +11475,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11409,6 +11482,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11460,8 +11534,6 @@ components:
       properties:
         refreshToken:
           type: string
-      required:
-        - refreshToken
     ConnectIntegrationDto:
       type: object
       properties:
@@ -12210,7 +12282,8 @@ components:
           description: Whether to shorten links in the content.
         inter:
           type: number
-          description: Repeat interval in days, if recurring.
+          minimum: 0
+          description: Repeat interval in whole days, if recurring. 0 means no repeat.
         date:
           type: string
           description: Publish date (ISO 8601). Optional only for drafts.
@@ -12547,6 +12620,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PostMetadataTagDto"
+    ChangePostStatusDto:
+      type: object
+      properties:
+        status:
+          enum:
+            - draft
+            - schedule
+          type: string
+          description: New status for the post.
+      required:
+        - status
     BulkCreatePostRowDto:
       type: object
       properties:
@@ -13340,6 +13424,15 @@ components:
       required:
         - provider
         - payload
+    DesignerExportCompleteDto:
+      type: object
+      properties:
+        count:
+          type: number
+          minimum: 1
+          maximum: 1000
+      required:
+        - count
     ChannelTogglesDto:
       type: object
       properties:
@@ -13409,6 +13502,12 @@ components:
           type: string
         message:
           type: string
+        type:
+          type: string
+          enum:
+            - info
+            - warning
+            - announcement
         targetUserIds:
           maxItems: 1000
           type: array
@@ -13768,6 +13867,26 @@ components:
     UpdateStorageConfigDto:
       type: object
       properties: {}
+    TestStorageConnectionDto:
+      type: object
+      properties:
+        credentials:
+          type: object
+          description: Values typed into the edit form. Blank/absent keys fall back to the stored credentials.
+          additionalProperties:
+            type: string
+        region:
+          type: string
+          description: Unsaved region override
+        bucket:
+          type: string
+          description: Unsaved bucket override
+        endpoint:
+          type: string
+          description: Unsaved endpoint override
+        publicUrl:
+          type: string
+          description: Unsaved public URL override
     MigrateStorageDto:
       type: object
       properties: {}
@@ -14142,6 +14261,8 @@ components:
           nullable: true
         isUserNamed:
           type: boolean
+        updatedAt:
+          type: string
     RegenPreviewsDto:
       type: object
       properties:
@@ -14325,6 +14446,10 @@ components:
           type: string
         sourceDesignName:
           type: string
+          maxLength: 200
+        idempotencyKey:
+          type: string
+          minLength: 1
           maxLength: 200
       required:
         - composition
@@ -14797,7 +14922,6 @@ components:
           minimum: 0
         data:
           type: string
-          format: base64
           minLength: 0
           maxLength: 12582912
       required:
@@ -14909,6 +15033,10 @@ components:
       type: object
       properties:
         type:
+          enum:
+            - text-to-video
+            - image-to-video
+            - video-to-video
           type: string
           description: Video generator identifier.
         output:
@@ -14923,17 +15051,6 @@ components:
       required:
         - type
         - output
-    ChangePostStatusDto:
-      type: object
-      properties:
-        status:
-          enum:
-            - draft
-            - schedule
-          type: string
-          description: New status for the post.
-      required:
-        - status
     TriggerIntegrationToolDto:
       type: object
       properties:
@@ -14956,7 +15073,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes
@@ -14989,11 +15105,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:
@@ -15026,7 +15137,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes
@@ -15059,11 +15169,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:

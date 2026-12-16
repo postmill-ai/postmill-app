@@ -4,12 +4,14 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   NotFoundException,
   Param,
   Post,
   Put,
   Query,
   Res,
+  StreamableFile,
 } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
 import { Response } from 'express';
@@ -17,7 +19,7 @@ import dayjs from 'dayjs';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiTags } from '@nestjs/swagger';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -237,12 +239,23 @@ export class CampaignsController {
     @Query('format') format: 'json' | 'csv' | 'pdf' = 'json',
     @Res({ passthrough: true }) res: Response,
   ) {
-    return this._reportService.dispatchReport(id, org.id, format, res);
+    const report = await this._reportService.dispatchReport(id, org.id, format, res);
+    if (format === 'pdf') {
+      // A raw Buffer returned through the Express adapter's object branch is
+      // JSON-serialized (`{ type: 'Buffer', data: [...] }`) even though the
+      // Content-Type is application/pdf. StreamableFile takes the adapter's
+      // binary path, so the response body is the actual PDF bytes.
+      return new StreamableFile(report, {
+        type: 'application/pdf',
+        disposition: `attachment; filename="campaign-${id}.pdf"`,
+      });
+    }
+    return report;
   }
 
   @Post('/:id/copy')
   @RequirePermission('posts', 'create')
-  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @CheckPolicies([AuthorizationActions.Create, Sections.CAMPAIGNS])
   async copy(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -264,11 +277,18 @@ export class CampaignsController {
   @Post('/:id/drafts')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.',
+  })
   async createDraft(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Param('id') id: string,
     @Body() body: CreatePostDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
   ) {
     return this._postsService.validateAndCreatePost(
       org.id,
@@ -276,6 +296,8 @@ export class CampaignsController {
       'WEB',
       false,
       user.id,
+      idempotencyKey,
+      'campaign-drafts',
     );
   }
 
@@ -313,7 +335,9 @@ export class CampaignsController {
 
   @Post('/:id/promote')
   @RequirePermission('posts', 'update')
-  @CheckPolicies([AuthorizationActions.Update, Sections.POSTS_PER_MONTH])
+  // Promotion moves approved drafts into the scheduled queue, so it consumes
+  // post allowance: Create is the only POSTS_PER_MONTH action the cap blocks.
+  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async promoteDrafts(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,

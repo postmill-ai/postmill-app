@@ -30,6 +30,7 @@ const browserTimezoneAbbr = (date: dayjs.Dayjs) =>
     .find((part) => part.type === 'timeZoneName')?.value || '';
 
 const stateLabel = (post: PublicCalendarPost) => {
+  if (post.state === 'QUEUE' && post.paused) return 'paused';
   if (post.state === 'DRAFT') {
     return post.approvalStatus === 'rejected'
       ? 'changes_requested'
@@ -52,6 +53,7 @@ const PublicPostCard: React.FC<{
     in_review: t('in_review', 'In review'),
     changes_requested: t('changes_requested', 'Changes requested'),
     approved: t('approved', 'Approved'),
+    paused: t('paused', 'Paused'),
     queue: t('scheduled', 'Scheduled'),
     published: t('published', 'Published'),
     error: t('failed', 'Failed'),
@@ -277,7 +279,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
               )}
 
               {selectedPost.clientApprovedAt && (
-                <div className="rounded-[8px] bg-positive/10 p-[12px] text-[12px] text-positive" role="status">
+                <div className="rounded-[8px] bg-(--positive)/10 p-[12px] text-[12px] text-(--positive)" role="status">
                   {t('approved_by_on', 'Approved by {{name}} on {{date}}.', {
                     name: selectedPost.clientApprovedBy || t('client', 'Client'),
                     date: formatCalendarShareDate(selectedPost.clientApprovedAt),
@@ -335,7 +337,7 @@ export const PublicCalendar: React.FC<{ token: string }> = ({ token }) => {
                   </div>
                 </div>
               )}
-              {actionMessage && <p className="text-[12px] text-positive" role="status">{actionMessage}</p>}
+              {actionMessage && <p className="text-[12px] text-(--positive)" role="status">{actionMessage}</p>}
               {actionError && <p className="text-[12px] text-dangerText" role="alert">{actionError}</p>}
             </div>
           )}

@@ -2,12 +2,14 @@
 
 import { FC, useCallback, useState } from 'react';
 import { ChannelDetailResponse, SeriesPoint } from '../utils';
+import { formatAnalyticsDate } from '../date-range';
 import { AreaChart } from '../charts/area.chart';
 import { useChannelMetric } from '../hooks/useChannelMetric';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { RefreshButton } from '../kit/refresh-button';
+import { ErrorState } from '../kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface ChannelDetailPanelProps {
@@ -19,8 +21,10 @@ interface ChannelDetailPanelProps {
     picture: string;
   };
   data?: ChannelDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
   from: string;
   to: string;
   compare: boolean;
@@ -29,8 +33,10 @@ interface ChannelDetailPanelProps {
 export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
   channel,
   data,
+  error,
   open,
   onClose,
+  onRetry,
   from,
   to,
   compare,
@@ -39,7 +45,12 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
   const [drillMetric, setDrillMetric] = useState<string | null>(null);
   const drillKpi = data?.kpis.find((kpi) => kpi.metric === drillMetric);
 
-  const { data: metricData, isLoading: metricLoading } = useChannelMetric({
+  const {
+    data: metricData,
+    error: metricError,
+    isLoading: metricLoading,
+    mutate: retryMetric,
+  } = useChannelMetric({
     integrationId: drillMetric ? channel.integrationId : '',
     metric: drillMetric || '',
     from,
@@ -80,7 +91,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
               <RefreshButton integrationId={channel.integrationId} />
             )}
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className="p-[6px] hover:bg-boxHover rounded-[6px] transition-colors shrink-0"
             >
               <svg
@@ -101,7 +112,12 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
         </div>
 
         <div className="p-[20px] space-y-[20px]">
-          {!data && (
+          {!data && !drillMetric && (error ? (
+            <ErrorState
+              title={t('channel_detail_fetch_failed', 'Failed to fetch channel detail')}
+              onRetry={onRetry}
+            />
+          ) : (
             <div className="animate-pulse space-y-[12px]">
               {[1, 2, 3].map((i) => (
                 <div
@@ -110,7 +126,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                 />
               ))}
             </div>
-          )}
+          ))}
 
           {drillMetric && metricData && drillKpi ? (
             <div>
@@ -262,7 +278,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                           className="flex items-center justify-between px-[8px] py-[6px] bg-newBgColorInner rounded-[6px]"
                         >
                           <span className="text-[12px] text-newTableText">
-                            {day.date}
+                            {formatAnalyticsDate(day.date)}
                           </span>
                           <span className="text-[13px] font-medium tabular-nums">
                             {new Intl.NumberFormat().format(
@@ -276,7 +292,7 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
                 )}
             </div>
           ) : (
-            data?.kpis?.map((kpi, i) => {
+            !drillMetric && data?.kpis?.map((kpi, i) => {
               const displayValue = (() => {
                 if (kpi.format === 'percent')
                   return kpi.total.toFixed(1) + '%';
@@ -363,7 +379,14 @@ export const ChannelDetailPanel: FC<ChannelDetailPanelProps> = ({
             })
           )}
 
-          {drillMetric && !metricData && metricLoading && (
+          {drillMetric && !metricData && metricError && (
+            <ErrorState
+              title={t('channel_metric_fetch_failed', 'Failed to fetch channel metric')}
+              onRetry={() => retryMetric()}
+            />
+          )}
+
+          {drillMetric && !metricData && !metricError && metricLoading && (
             <div className="animate-pulse space-y-[12px]">
               <div className="h-[24px] bg-newTableHeader rounded-[6px] w-[120px]" />
               <div className="h-[100px] bg-newTableHeader rounded-[10px]" />

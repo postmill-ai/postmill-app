@@ -1,5 +1,8 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 import { ChangelogPanel } from './changelog-panel';
 
 const mockT = (_key: string, fallback: string, params?: Record<string, any>) =>
@@ -33,5 +36,51 @@ describe('ChangelogPanel', () => {
 
     expect(screen.getByText("O'Brien & Co added this campaign to Spring/Summer")).toBeTruthy();
     expect(screen.queryByText(/&amp;|&#39;|&#x2F;/)).toBeNull();
+  });
+
+  it('renders relative activity dates in the selected UI language', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-02T03:09:05Z'));
+
+    try {
+      render(<ChangelogPanel logs={[log({})]} />);
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
+  });
+});
+
+describe('ChangelogPanel full date localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The tooltip must not depend on the global Dayjs locale, which the app only
+    // sets when the calendar has been visited.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders the tooltip date in the selected UI language', () => {
+    render(<ChangelogPanel logs={[log({ createdAt: '2026-03-07T12:00:00Z' })]} />);
+
+    expect(screen.getByTitle(/7\. März 2026/)).toBeTruthy();
+    expect(screen.queryByTitle(/Mar 7, 2026/)).toBeNull();
+    expect(dayjs.locale()).toBe('en');
   });
 });

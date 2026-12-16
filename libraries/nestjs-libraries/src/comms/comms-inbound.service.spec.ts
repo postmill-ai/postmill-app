@@ -7,6 +7,7 @@ const EVENT: CommsInboundEvent = {
   identifier: 'telegram',
   externalUserId: '777',
   externalChannelId: '777',
+  isDirectMessage: true,
   text: 'hello agent',
   messageId: '777:1',
 };
@@ -101,6 +102,28 @@ describe('CommsInboundService', () => {
       );
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
+
+    it('does not store a shared channel id when a claim arrives from a channel mention', async () => {
+      linkService.claimCode.mockResolvedValue({ id: 'link-1', userId: 'user-1' });
+      const result = await service.process({
+        ...EVENT,
+        identifier: 'slack',
+        externalChannelId: 'C0CHANNEL',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+        text: 'link abcd2345',
+      });
+
+      expect(result.handled).toBe('claimed');
+      expect(linkService.claimCode).toHaveBeenCalledWith(
+        'cfg-1',
+        'abcd2345',
+        expect.objectContaining({ externalChannelId: undefined }),
+      );
+      expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ replyToMessageId: '111.222' }),
+      );
+    });
   });
 
   describe('agent turns', () => {
@@ -185,6 +208,32 @@ describe('CommsInboundService', () => {
       });
       await service.process(EVENT);
       expect(links.setExternalChannelId).toHaveBeenCalledWith('link-1', '777');
+    });
+
+    it('does not re-point the link from a channel @mention, and replies in-thread', async () => {
+      links.getByExternalUser.mockResolvedValue({
+        id: 'link-1',
+        userId: 'user-1',
+        agentChatEnabled: true,
+        externalChannelId: 'D0DM',
+      });
+      const result = await service.process({
+        ...EVENT,
+        identifier: 'slack',
+        externalChannelId: 'C0CHANNEL',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+        text: '<@UBOT> schedule a post',
+      });
+
+      expect(result.handled).toBe('agent_reply');
+      expect(links.setExternalChannelId).not.toHaveBeenCalled();
+      expect(adapter.sendDirectMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          externalChannelId: 'C0CHANNEL',
+          replyToMessageId: '111.222',
+        }),
+      );
     });
   });
 
@@ -338,8 +387,8 @@ describe('CommsInboundService', () => {
     });
   });
 
-  describe('pollConfig (matrix)', () => {
-    it('polls from the stored cursor, persists the new one, filters non-messages', async () => {
+  describe('pollConfig / commitSyncCursor (matrix)', () => {
+    it('polls from the stored cursor, returns the new one, and filters non-messages', async () => {
       adapter.pollInbound.mockResolvedValue({
         messages: [
           { kind: 'message', externalUserId: '@a:hs', text: 'hi', messageId: '$1' },
@@ -349,14 +398,26 @@ describe('CommsInboundService', () => {
       });
       const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
       expect(adapter.pollInbound).toHaveBeenCalledWith('s-1');
-      expect(configs.updateSyncCursor).toHaveBeenCalledWith('cfg-1', 's-2');
+      expect(configs.updateSyncCursor).not.toHaveBeenCalled();
       expect(result.messages).toHaveLength(1);
+      expect(result.nextCursor).toBe('s-2');
+    });
+
+    it('returns no nextCursor when the cursor did not advance', async () => {
+      adapter.pollInbound.mockResolvedValue({ messages: [], nextCursor: 's-1' });
+      const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
+      expect(result).toEqual({ messages: [], nextCursor: undefined });
+    });
+
+    it('commits the cursor scoped to the organization', async () => {
+      await service.commitSyncCursor('org-1', 'cfg-1', 's-2');
+      expect(configs.updateSyncCursor).toHaveBeenCalledWith('cfg-1', 's-2', 'org-1');
     });
 
     it('refuses a config from another org', async () => {
       configs.getById.mockResolvedValue({ id: 'cfg-1', organizationId: 'other-org' });
       const result = await service.pollConfig('org-1', 'cfg-1', 'matrix');
-      expect(result.messages).toEqual([]);
+      expect(result).toEqual({ messages: [], nextCursor: undefined });
       expect(adapter.pollInbound).not.toHaveBeenCalled();
     });
   });

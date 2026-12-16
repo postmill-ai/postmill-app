@@ -564,6 +564,61 @@ describe('MultiFileComponent carousel media', () => {
     ]);
   });
 
+  it('does not attach a canceled stock import when its request completes', async () => {
+    let resolveImport!: (response: unknown) => void;
+    mocks.fetch.mockImplementation(() => new Promise((resolve) => { resolveImport = resolve; }));
+    const initial = [{ id: 'photo-1', path: '/uploads/photo-1.png' }];
+    renderComponent(true, initial);
+    const options = mocks.pickerOptions.findLast((option) => option.multiple);
+    let confirmation!: Promise<string[]>;
+    act(() => {
+      confirmation = options.onConfirm([{
+        source: 'stock',
+        url: 'https://stock.example/photo.png',
+        name: 'Stock photo',
+        type: 'photo',
+        stockSource: 'unsplash',
+      }]);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel import' }));
+    expect(screen.queryByTitle('Importing…')).toBeNull();
+
+    await act(async () => {
+      resolveImport({ ok: true, json: async () => ({ id: 'imported', path: '/uploads/imported.png' }) });
+      expect(await confirmation).toEqual([]);
+    });
+    expect(mocks.latestValue).toEqual(initial);
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('Importing…')).toBeNull();
+  });
+
+  it('does not toast when a canceled stock import rejects', async () => {
+    let rejectImport!: (error: Error) => void;
+    mocks.fetch.mockImplementation(() => new Promise((_, reject) => { rejectImport = reject; }));
+    renderComponent(true, [{ id: 'photo-1', path: '/uploads/photo-1.png' }]);
+    const options = mocks.pickerOptions.findLast((option) => option.multiple);
+    let confirmation!: Promise<string[]>;
+    act(() => {
+      confirmation = options.onConfirm([{
+        source: 'stock',
+        url: 'https://stock.example/photo.png',
+        name: 'Stock photo',
+        type: 'photo',
+        stockSource: 'unsplash',
+      }]);
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel import' }));
+    await act(async () => {
+      rejectImport(new Error('Request failed after cancellation'));
+      expect(await confirmation).toEqual([]);
+    });
+
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('Importing…')).toBeNull();
+  });
+
   it('keeps pending stock imports visible and appends the imported media when complete', async () => {
     let resolveImport!: (response: unknown) => void;
     mocks.fetch.mockImplementation(() => new Promise((resolve) => { resolveImport = resolve; }));

@@ -208,7 +208,20 @@ export const Autopost: FC = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
 
-  const list = useCallback(async () => (await fetch('/autopost')).json(), [fetch]);
+  const list = useCallback(async () => {
+    const res = await fetch('/autopost');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx. A
+    // refused read (500, 403) used to become SWR data, and `[...data]` in the
+    // filter memo threw on the error envelope instead of showing the list's own
+    // error state.
+    if (!res.ok) {
+      throw Object.assign(
+        new Error(t('failed_loading_autopost', 'Failed to load auto post rules')),
+        { status: res.status }
+      );
+    }
+    return res.json();
+  }, [fetch, t]);
   const { data, mutate, isLoading, error } = useSWR('autopost', list);
 
   const filtered = useMemo(() => {
@@ -234,19 +247,40 @@ export const Autopost: FC = () => {
 
   const deleteRule = useCallback((rule: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_autopost', 'Are you sure you want to delete this autopost rule?'))) {
-      await fetch(`/autopost/${rule.id}`, { method: 'DELETE' });
-      mutate();
+      const res = await fetch(`/autopost/${rule.id}`, { method: 'DELETE' });
+      // A refused delete (RBAC 403, 500) used to toast "Autopost rule deleted"
+      // while the rule stayed in the list. Only claim success on a 2xx.
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as any));
+        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+        toaster.show(
+          message || t('autopost_delete_failed', 'Could not delete the autopost rule'),
+          'warning'
+        );
+        return;
+      }
+      await mutate();
       toaster.show(t('autopost_deleted', 'Autopost rule deleted'), 'success');
     }
   }, [fetch, mutate, toaster, t]);
 
   const toggleActive = useCallback((rule: any) => async (ac: 'on' | 'off') => {
-    await fetch(`/autopost/${rule.id}/active`, {
+    const res = await fetch(`/autopost/${rule.id}/active`, {
       method: 'POST',
       body: JSON.stringify({ active: ac === 'on' }),
     });
-    mutate();
-  }, [fetch, mutate]);
+    // The slider is driven by the refetched row, so a refused toggle snapped
+    // back with no explanation. Refetch either way and surface the refusal.
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({} as any));
+      const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+      toaster.show(
+        message || t('autopost_toggle_failed', 'Could not change the autopost rule'),
+        'warning'
+      );
+    }
+    await mutate();
+  }, [fetch, mutate, toaster, t]);
 
   return (
     <div className="flex flex-col">
@@ -336,6 +370,7 @@ export const Autopost: FC = () => {
                       value={r.active ? 'on' : 'off'}
                       onChange={toggleActive(r)}
                       fill
+                      ariaLabel={`${t('autopost', 'Autopost')}: ${r.title}`}
                     />
                   </div>
                   <div className="text-[12px] text-newTableText">

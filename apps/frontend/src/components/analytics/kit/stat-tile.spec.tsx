@@ -155,6 +155,21 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(screen.getByText('12.3K')).toBeTruthy();
     expect(screen.getByText('Not reported by X')).toBeTruthy();
   });
+
+  it('renders a 0–100 pin click rate without scaling it again', () => {
+    render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          metric: 'pin_click_rate',
+          label: 'Pin click rate',
+          format: 'percent',
+          total: 15,
+        }}
+      />
+    );
+    expect(screen.getByText('15.0%')).toBeTruthy();
+  });
 });
 
 describe('StatTile value sizing', () => {

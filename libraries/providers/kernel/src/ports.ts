@@ -37,3 +37,17 @@ export interface TelemetryCallRecord {
 export interface TelemetryPort {
   recordCall(record: TelemetryCallRecord): void;
 }
+
+/**
+ * Minimal Redis surface providers may use for cross-replica state (e.g. the
+ * Mailgun webhook replay-token claim). Deliberately not the full ioredis API so
+ * provider packages stay decoupled from the backend client.
+ */
+export interface RedisPort {
+  set(
+    key: string,
+    value: string,
+    ...args: Array<string | number>
+  ): Promise<unknown>;
+  del(...keys: string[]): Promise<unknown>;
+}

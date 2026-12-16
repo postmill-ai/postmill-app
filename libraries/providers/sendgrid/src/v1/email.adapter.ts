@@ -11,6 +11,24 @@ import {
   ProviderModule,
 } from '@postmill-ai/provider-kernel';
 
+/**
+ * Node lowercases incoming request header names, while SendGrid's header
+ * constants are mixed-case. Compare case-insensitively so verification works
+ * with real `req.headers` objects as well as plain fixtures.
+ */
+function getHeader(
+  headers: Record<string, string | undefined>,
+  name: string,
+): string | undefined {
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export class SendGridAdapter implements EmailCapability {
   readonly name = 'sendgrid';
   readonly capabilities: EmailAdapterCapabilities = {
@@ -53,8 +71,11 @@ export class SendGridAdapter implements EmailCapability {
     try {
       const eventWebhook = new EventWebhook();
       const publicKey = eventWebhook.convertPublicKeyToECDSA(process.env.EMAIL_WEBHOOK_SECRET || '');
-      const signature = headers[EventWebhookHeader.SIGNATURE()] || '';
-      const timestamp = headers[EventWebhookHeader.TIMESTAMP()] || '';
+      const signature = getHeader(headers, EventWebhookHeader.SIGNATURE());
+      const timestamp = getHeader(headers, EventWebhookHeader.TIMESTAMP());
+      if (!signature || !timestamp) {
+        return false;
+      }
       return eventWebhook.verifySignature(publicKey, rawBody.toString(), signature, timestamp);
     } catch {
       return false;
@@ -71,12 +92,21 @@ export class SendGridAdapter implements EmailCapability {
       open: 'opened',
       click: 'clicked',
     };
-    return events.map((e) => ({
-      providerMessageId: e.sg_message_id?.split('.')[0],
-      recipient: e.email,
-      status: statusMap[e.event] || 'delivered',
-      occurredAt: new Date((e.timestamp as number) * 1000),
-    }));
+    // Only events with an explicit EmailStatus are returned. SendGrid's
+    // `processed` (accepted for delivery), `deferred` (temporary rejection),
+    // `unsubscribe` and unrecognized event types must not be reported as
+    // deliveries — the log service would otherwise set deliveredAt and
+    // corrupt delivery metrics.
+    return events.flatMap((e) => {
+      const status = statusMap[e.event];
+      if (!status) return [];
+      return [{
+        providerMessageId: e.sg_message_id?.split('.')[0],
+        recipient: e.email,
+        status,
+        occurredAt: new Date((e.timestamp as number) * 1000),
+      }];
+    });
   }
 }
 

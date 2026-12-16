@@ -6,6 +6,7 @@ import { DailyBrief } from './daily.brief';
 const push = vi.fn();
 const mockShow = vi.fn();
 const mockGenerate = vi.fn();
+const mockMutate = vi.fn();
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -33,6 +34,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
   EmptyState: ({ title }: { title?: string }) => <div>{title}</div>,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -103,6 +110,23 @@ describe('DailyBrief', () => {
     await waitFor(() => {
       expect(mockGenerate).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('shows a retryable error instead of Loading after an initial failure', () => {
+    mockBriefHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load brief'),
+      isLoading: false,
+      generate: mockGenerate,
+      mutate: mockMutate,
+    });
+
+    render(<DailyBrief open />);
+
+    expect(screen.queryByText('Loading…')).toBeNull();
+    expect(screen.getAllByText('Failed to load brief').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
   });
 
   it('shows 429 budget message when generate fails with 429', () => {

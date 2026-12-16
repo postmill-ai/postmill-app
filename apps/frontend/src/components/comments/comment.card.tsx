@@ -3,12 +3,16 @@
 import { FC, useCallback, useState } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { TeamMemberItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 dayjs.extend(relativeTime);
 
@@ -25,6 +29,10 @@ export interface InboxComment {
   isOwn: boolean;
   likeCount?: number;
   likedByMe?: boolean;
+  /** Provider supports liking comments (`commentsCapabilities.like`). */
+  canLike?: boolean;
+  /** Provider supports replying to comments (`commentsCapabilities.reply`). */
+  canReply?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
@@ -112,9 +120,14 @@ export const CommentCard: FC<CommentCardProps> = ({
 }) => {
   const t = useT();
   const fetch = useFetch();
+  const { show: showToast } = useToaster();
   const modal = useModals();
+  const { data: brands } = useBrands();
   const postId = comment.post?.id;
   const integration = comment.post?.integration;
+  const brandTimezone = brands?.find(
+    (brand) => brand.id === comment.post?.brandId
+  )?.timezone || undefined;
 
   // A stable callback identity matters here: an inline ref is detached and
   // re-attached on every render, so scrollIntoView would re-fire (smooth
@@ -142,10 +155,10 @@ export const CommentCard: FC<CommentCardProps> = ({
       classNames: {
         modal: 'w-[100%] max-w-[1100px] text-textColor',
       },
-      children: <PostDetailModal postId={postId} />,
+      children: <PostDetailModal postId={postId} timezone={brandTimezone} />,
       size: '80%',
     });
-  }, [modal, postId]);
+  }, [modal, postId, brandTimezone]);
 
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -198,11 +211,13 @@ export const CommentCard: FC<CommentCardProps> = ({
       const json = await res.json().catch(() => null);
       if (json && typeof json.likeCount === 'number') setLikeCount(json.likeCount);
     } catch {
-      // revert
+      // Revert the optimistic update, then surface the failure — providers
+      // rethrow reaction errors, so a silent revert leaves users guessing.
       setLiked(!next);
       setLikeCount((c) => Math.max(0, c + (next ? -1 : 1)));
+      showToast(t('like_failed', "Couldn't update like — please try again"), 'warning');
     }
-  }, [fetch, postId, comment.id, liked]);
+  }, [fetch, postId, comment.id, liked, showToast, t]);
 
   const assign = useCallback(
     async (assigneeId: string | null) => {
@@ -277,7 +292,10 @@ export const CommentCard: FC<CommentCardProps> = ({
               }`}
               title={t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
             />
-            {dayjs(comment.platformCreatedAt).fromNow()}
+            {dayjsForLanguage(
+              comment.platformCreatedAt,
+              i18next.resolvedLanguage
+            ).fromNow()}
           </span>
         </div>
 
@@ -289,7 +307,7 @@ export const CommentCard: FC<CommentCardProps> = ({
             {comment.handledBy?.profile?.name ||
               comment.handledBy?.email ||
               t('comment_inbox.a_teammate', 'a teammate')}{' '}
-            · {dayjs(comment.handledAt).fromNow()}
+            · {dayjsForLanguage(comment.handledAt, i18next.resolvedLanguage).fromNow()}
           </p>
         )}
 
@@ -318,7 +336,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && postId && (
+          {enableLike && comment.canLike !== false && postId && (
             <button
               type="button"
               onClick={toggleLike}
@@ -332,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && postId && (
+          {enableReply && comment.canReply !== false && postId && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -383,7 +401,7 @@ export const CommentCard: FC<CommentCardProps> = ({
           </div>
         )}
 
-        {replying && postId && integration && (
+        {replying && comment.canReply !== false && postId && integration && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}

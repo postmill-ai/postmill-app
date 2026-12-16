@@ -51,6 +51,11 @@ const DEFAULT_CHUNK_OVERLAP = 100;
 const MAX_CHUNKS = 2000;
 const BACKFILL_BATCH_SIZE = 20;
 const SEARCH_DEFAULT_LIMIT = 5;
+// A failed external-store probe is cached only for this window. After it
+// elapses the next resolution re-probes, so a recovered store is picked up
+// without a restart or a settings change (an admin backfill re-probes
+// immediately — see backfill()).
+const EXTERNAL_PROBE_RETRY_MS = 30_000;
 
 interface RagHit {
   text: string;
@@ -399,6 +404,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private _externalAdapter: VectorStoreAdapter | null = null;
   private _externalKey: string | null = null;
   private _externalProbed: boolean | null = null;
+  private _externalProbeRetryAt = 0;
 
   // Build the configured remote adapter, or null when its required settings are
   // missing. Returns null for the built-in pgvector default.
@@ -464,6 +470,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       this._externalAdapter = this._buildExternalAdapter(rag);
       this._externalKey = signature;
       this._externalProbed = null;
+      this._externalProbeRetryAt = 0;
     }
 
     if (!this._externalAdapter) {
@@ -471,17 +478,34 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      if (this._externalProbed === null) {
+      const retryDue =
+        this._externalProbed === false && Date.now() >= this._externalProbeRetryAt;
+      if (this._externalProbed === null || retryDue) {
         this._externalProbed = await this._externalAdapter.probe();
+        // Cache a healthy store until the settings change, but only cache a
+        // failure for a bounded window so recovery does not require a restart.
+        this._externalProbeRetryAt = this._externalProbed
+          ? 0
+          : Date.now() + EXTERNAL_PROBE_RETRY_MS;
       }
       if (this._externalProbed) {
         return { kind: 'external', adapter: this._externalAdapter };
       }
       this._logger.warn(`${rag.vectorStore} selected but unreachable — falling back to pgvector/text`);
     } catch (err) {
+      this._externalProbed = false;
+      this._externalProbeRetryAt = Date.now() + EXTERNAL_PROBE_RETRY_MS;
       this._logger.warn(`${rag.vectorStore} store resolution failed: ` + (err as Error).message);
     }
     return { kind: 'local', adapter: this._pgVectorAdapter };
+  }
+
+  // An admin-triggered backfill is the recovery path for an external store that
+  // was unreachable during an earlier run: forget the cached failure so the next
+  // resolution probes the configured store again.
+  private _resetExternalProbe(): void {
+    this._externalProbed = null;
+    this._externalProbeRetryAt = 0;
   }
 
   // §3.6 — BM25 (Okapi) arm fused with the vector arm via reciprocal-rank fusion
@@ -655,6 +679,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       await this._brands.getBrandStrict(organizationId, brandProfileId);
     }
 
+    // Re-probe the configured external store: an admin rerun is the recovery
+    // path after an outage, and the previous run may have cached a failure.
+    this._resetExternalProbe();
+
     let indexed = 0;
 
     const posts = await this._aiRagRepository.findPostsForBackfill(organizationId, brandProfileId);
@@ -665,7 +693,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [post.title, post.description, post.content].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'post', post.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts (${indexed} indexed)`,
+      );
     }
 
     if (brandProfileId) return { indexed };
@@ -680,7 +710,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [m.alt, m.name, m.originalName].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'media', m.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media (${indexed} indexed)`,
+      );
     }
 
     return { indexed };

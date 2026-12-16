@@ -153,6 +153,8 @@ export type InngestEvents = {
       identifier: string;
       externalUserId: string;
       externalChannelId?: string;
+      isDirectMessage?: boolean;
+      replyToMessageId?: string;
       text: string;
       messageId?: string;
     };

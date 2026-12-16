@@ -54,6 +54,40 @@ describe('shared video text style controls', () => {
     });
   });
 
+  it('keeps the authored ramp when the active Gradient segment is clicked again', () => {
+    const set = vi.fn();
+    render(
+      <FillSection
+        element={{
+          fill: '#112233',
+          fillGradient: {
+            type: 'linear',
+            angle: 45,
+            stops: [
+              { offset: 0, color: '#112233' },
+              { offset: 0.4, color: '#44FF00' },
+              { offset: 1, color: '#FFFFFF' },
+            ],
+          },
+        }}
+        set={set}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }));
+
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the active Solid segment is clicked again', () => {
+    const set = vi.fn();
+    render(<FillSection element={{ fill: '#112233' }} set={set} />);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Solid' }));
+
+    expect(set).not.toHaveBeenCalled();
+  });
+
   it('writes gradient drifts silently and commits once on release', () => {
     const set = vi.fn();
     const onCommit = vi.fn();

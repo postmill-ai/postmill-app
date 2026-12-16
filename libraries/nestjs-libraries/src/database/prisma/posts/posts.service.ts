@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   forwardRef,
   HttpException,
   HttpStatus,
@@ -18,10 +19,11 @@ import { sanitizeProviderSettings } from '@postmill-ai/nestjs-libraries/dtos/pos
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto, BulkCreatePostRowDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
 import dayjs from 'dayjs';
-import { randomInt } from 'crypto';
+import { createHash, randomInt } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
+import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
@@ -45,6 +47,7 @@ import timezone from 'dayjs/plugin/timezone';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ShortLinkService } from '@postmill-ai/nestjs-libraries/short-linking/short.link.service';
+import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import {
   minifyPostsList,
@@ -67,8 +70,17 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasPostableMediaExtension,
+  POSTABLE_MEDIA_EXTENSIONS,
+} from '@postmill-ai/helpers/upload-limits.client';
 import { stripLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
+import {
+  isHttpMediaUrl,
+  resolveUploadPath,
+  toPublicUploadUrl,
+} from '@postmill-ai/helpers/utils/media.path';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
@@ -78,6 +90,23 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 type PostWithConditionals = Post & {
   integration?: Integration;
   childrenPost: Post[];
+};
+
+// Post-creation idempotency: one composer submit that is retried after an
+// ambiguous 502/504 must not mint a second group (or publish twice). The
+// completed response is replayed for the same route+org+key for a bounded day.
+const CREATE_IDEMPOTENCY_TTL_SECONDS = 86400;
+// An in-flight claim is held for a short time so a process that dies mid-create
+// (or a restart) does not block the key for the full completed-response TTL.
+const CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS = 900;
+const CREATE_IDEMPOTENCY_MAX_KEY_LENGTH = 200;
+
+type CreateIdempotencyRoute = 'posts' | 'campaign-drafts';
+
+type CreateIdempotencyRecord = {
+  status: 'pending' | 'completed';
+  fingerprint: string;
+  result?: any[];
 };
 
 export interface FindFreeDateTimeOptions {
@@ -131,6 +160,7 @@ export class PostsService {
     private _auditService: AuditService,
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
+    private _brandsService: BrandsService,
   ) {}
 
   private _assertNotImported(post?: Pick<Post, 'creationMethod'> | null) {
@@ -546,8 +576,12 @@ export class PostsService {
     ];
   }
 
-  async getPosts(orgId: string, query: GetPostsDto) {
-    return this._postRepository.getPosts(orgId, query);
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    options: { complete?: boolean } = {},
+  ) {
+    return this._postRepository.getPosts(orgId, query, undefined, options);
   }
 
   async getPostsMinified(orgId: string, query: GetPostsDto, userId?: string) {
@@ -575,7 +609,87 @@ export class PostsService {
     return this._postRepository.setGroupColor(orgId, group, color);
   }
 
+  /**
+   * Resolve a client-supplied media item to an owned File row or an absolute
+   * http(s) URL. A path that does not resolve to the caller's organization is
+   * rejected — never read a filesystem path straight from the request body.
+   */
+  private async _resolveOwnedMedia(orgId: string, item: any) {
+    const rawPath = typeof item?.path === 'string' ? item.path : '';
+    const fileId = typeof item?.id === 'string' ? item.id : '';
+
+    if (fileId) {
+      const file = await this._fileService.getFileById(orgId, fileId);
+      if (file?.path) {
+        return this._mediaFromFile(item, file);
+      }
+    }
+
+    // External media is fetched through safeFetch by readOrFetch; it never
+    // touches this server's disk. When an id was supplied but did not resolve,
+    // a URL on this deployment's own storage is still rejected: otherwise an id
+    // from another organization could reference its upload by public URL.
+    if (isHttpMediaUrl(rawPath)) {
+      if (fileId) {
+        const ownStorageUrl = await this._isOwnStorageMediaUrl(orgId, rawPath);
+        if (ownStorageUrl) {
+          const file = await this._fileService.getFileByPath(orgId, rawPath);
+          if (file?.path) {
+            return this._mediaFromFile(item, file);
+          }
+          throw this._mediaNotOwnedError();
+        }
+      }
+      return { ...item, path: rawPath, url: rawPath };
+    }
+
+    if (rawPath) {
+      const file = await this._fileService.getFileByPath(orgId, rawPath);
+      if (file?.path) {
+        return this._mediaFromFile(item, file);
+      }
+    }
+
+    throw this._mediaNotOwnedError();
+  }
+
+  private async _isOwnStorageMediaUrl(orgId: string, url: string) {
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    if (frontendUrl && url.startsWith(`${frontendUrl}/uploads/`)) {
+      return true;
+    }
+    try {
+      const prefixes =
+        (await this._storageService?.getOrgStoragePublicPrefixes?.(orgId)) || [];
+      return prefixes.some((prefix) => url.startsWith(prefix));
+    } catch {
+      return false;
+    }
+  }
+
+  private _mediaNotOwnedError() {
+    return new BadRequestException(
+      'Media must be an uploaded file in this organization or an absolute http(s) URL'
+    );
+  }
+
+  private _mediaFromFile(item: any, file: any) {
+    return {
+      ...item,
+      id: file.id || item?.id,
+      path: file.path,
+      ...(file.thumbnail && !item?.thumbnail
+        ? { thumbnail: file.thumbnail }
+        : {}),
+      ...(file.alt && !item?.alt ? { alt: file.alt } : {}),
+    };
+  }
+
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false, orgId: string) {
+    // This runs on stored posts (getPost, publish, public API, agent tools), so
+    // it must not re-check ownership: a File row deleted after scheduling would
+    // otherwise make the post impossible to open. Writes are gated by
+    // createPost; every local read below is still confined by resolveUploadPath.
     try {
       let imageUpdateNeeded = false;
       const getImageList = await Promise.all(
@@ -592,20 +706,12 @@ export class PostsService {
           )
         )
           .map((m) => {
+            const remote = isHttpMediaUrl(m.path);
             return {
               ...m,
-              url:
-                m.path.indexOf('http') === -1
-                  ? process.env.FRONTEND_URL +
-                    '/' +
-                    process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY +
-                    m.path
-                  : m.path,
+              url: remote ? m.path : toPublicUploadUrl(m.path),
               type: 'image',
-              path:
-                m.path.indexOf('http') === -1
-                  ? process.env.UPLOAD_DIRECTORY + m.path
-                  : m.path,
+              path: remote ? m.path : resolveUploadPath(m.path),
             };
           })
           .map(async (m) => {
@@ -638,21 +744,17 @@ export class PostsService {
                   })
                 : { path: '', originalname: '' };
 
+              if (!path) {
+                return m;
+              }
+
+              const remote = isHttpMediaUrl(path);
               return {
                 ...m,
                 name: originalname,
-                url:
-                  path.indexOf('http') === -1
-                    ? process.env.FRONTEND_URL +
-                      '/' +
-                      process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY +
-                      path
-                    : path,
+                url: remote ? path : toPublicUploadUrl(path),
                 type: 'image',
-                path:
-                  path.indexOf('http') === -1
-                    ? process.env.UPLOAD_DIRECTORY + path
-                    : path,
+                path: remote ? path : resolveUploadPath(path),
               };
             }
 
@@ -818,6 +920,10 @@ export class PostsService {
     const posts = this._stripIntegrationSecrets(
       await this.getPostsRecursively(id, true, orgId, true)
     );
+    if (!posts.length) {
+      throw new NotFoundException('Post not found');
+    }
+
     const list = {
       group: posts?.[0]?.group,
       posts: await Promise.all(
@@ -1080,24 +1186,26 @@ export class PostsService {
       return;
     }
 
-    await inngest.send({ name: 'post/cancel', data: { postId } });
     const { repeatGeneration } =
       await this._postRepository.startRepeatGeneration(postId, orgId);
-    await inngest.send({
-      name: 'post/publish',
-      data: {
-        postId,
-        organizationId: orgId,
-        taskQueue,
-        maxConcurrentJob,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
-        repeatGeneration,
+    await inngest.send([
+      { name: 'post/cancel', data: { postId } },
+      {
+        name: 'post/publish',
+        data: {
+          postId,
+          organizationId: orgId,
+          taskQueue,
+          maxConcurrentJob,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+          repeatGeneration,
+        },
+        id: `post_${postId}_resume_${uuidv4()}`,
       },
-      id: `post_${postId}_resume_${uuidv4()}`,
-    });
+    ]);
   }
 
   private static _inngestDisabledWarned = false;
@@ -1325,7 +1433,7 @@ export class PostsService {
         const trailing = url.match(/[).,]+$/)?.[0] || '';
         const core = trailing ? url.slice(0, -trailing.length) : url;
         if (core.includes('utm_campaign')) return url;
-        if (shortLinkDomain && shortLinkDomain !== 'empty' && core.includes(shortLinkDomain)) {
+        if (shortLinkDomain && shortLinkDomain !== 'empty' && isShortLinkUrl(core, shortLinkDomain)) {
           return url;
         }
         const sep = core.includes('?') ? '&' : '?';
@@ -1349,15 +1457,44 @@ export class PostsService {
       const existingPostCount = existingPostIds.length
         ? await this._postRepository.countExistingPostsByIds(orgId, existingPostIds)
         : 0;
-      await this._enforcePostsBudget(
+      await this.enforcePostsBudget(
         orgId,
         body.posts.length - existingPostCount,
       );
     }
+    if (body.campaignId) {
+      const campaign = await this._campaignsRepository.findById(
+        body.campaignId,
+        orgId
+      );
+      if (!campaign) {
+        throw new NotFoundException('Campaign not found');
+      }
+    }
+    if (body.brandId) {
+      await this._brandsService.getBrandOwnedStrict(orgId, body.brandId);
+    }
 
-    const postList = [];
+    const prepared: { post: (typeof body.posts)[number]; channellessDraft: boolean }[] = [];
     for (const post of body.posts) {
       const channellessDraft = body.type === 'draft' && !post.integration?.id;
+
+      // Every media item must resolve to a File row in this organization, or
+      // be an absolute http(s) URL. Persist the stored File path — never the
+      // client-supplied path — so a crafted `../` value can never reach a
+      // filesystem read at publish time.
+      if (post.value) {
+        post.value = await Promise.all(
+          post.value.map(async (value) => ({
+            ...value,
+            image: await Promise.all(
+              (value.image || []).map((item) =>
+                this._resolveOwnedMedia(orgId, item)
+              )
+            ),
+          }))
+        );
+      }
       const providerIdentifier = (post.settings as any)?.__type;
       const provider = channellessDraft
         ? undefined
@@ -1391,18 +1528,73 @@ export class PostsService {
         content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
       }));
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
+      prepared.push({ post, channellessDraft });
+    }
+
+    const persistDate =
+      body.type === 'now'
+        ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00')
+        : body.date;
+
+    // A group edit submits one body per channel. Persisting each body on its
+    // own mints a separate group and reconciles (soft-deletes) the old group
+    // after the first body, dropping every channel that has not been written
+    // yet. Keep each group's bodies together so the save is one atomic write.
+    const bodiesByGroup = new Map<string, (typeof body.posts)[number][]>();
+    for (const { post } of prepared) {
+      if (!post.group) {
+        continue;
+      }
+      const list = bodiesByGroup.get(post.group) || [];
+      list.push(post);
+      bodiesByGroup.set(post.group, list);
+    }
+
+    const resultsByGroup = new Map<string, any[][]>();
+    for (const [group, posts] of bodiesByGroup) {
+      if (posts.length < 2) {
+        continue;
+      }
+      const { results } = await this._postRepository.createOrUpdatePostGroup(
         body.type,
         orgId,
-        body.type === 'now' ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00') : body.date,
-        post,
+        persistDate,
+        posts,
         body.tags,
         creationMethod,
         body.inter,
         body.campaignId,
         body.brandId,
-        createdById,
+        createdById
       );
+      resultsByGroup.set(group, results);
+    }
+
+    const resultIndexByGroup = new Map<string, number>();
+    const postList = [];
+    for (const { post, channellessDraft } of prepared) {
+      let posts: any[];
+      const groupedResults = post.group
+        ? resultsByGroup.get(post.group)
+        : undefined;
+      if (post.group && groupedResults) {
+        const index = resultIndexByGroup.get(post.group) || 0;
+        posts = groupedResults[index] || [];
+        resultIndexByGroup.set(post.group, index + 1);
+      } else {
+        ({ posts } = await this._postRepository.createOrUpdatePost(
+          body.type,
+          orgId,
+          persistDate,
+          post,
+          body.tags,
+          creationMethod,
+          body.inter,
+          body.campaignId,
+          body.brandId,
+          createdById
+        ));
+      }
 
       if (!posts?.length) {
         return [] as any[];
@@ -1437,7 +1629,126 @@ export class PostsService {
     return postList;
   }
 
+  /**
+   * Create a post from a client payload. `idempotencyKey` (the
+   * `x-idempotency-key` header) is optional: when present, a retry of the same
+   * submit returns the first call's result instead of creating another group.
+   */
   async validateAndCreatePost(
+    orgId: string,
+    rawBody: any,
+    creationMethod: CreationMethod,
+    replaceDraft = false,
+    createdById?: string,
+    idempotencyKey?: string,
+    idempotencyRoute: CreateIdempotencyRoute = 'posts',
+  ): Promise<any[]> {
+    if (!idempotencyKey) {
+      return this._validateAndCreatePost(
+        orgId,
+        rawBody,
+        creationMethod,
+        replaceDraft,
+        createdById
+      );
+    }
+
+    return this._withCreateIdempotency(idempotencyRoute, orgId, idempotencyKey, rawBody, () =>
+      this._validateAndCreatePost(
+        orgId,
+        rawBody,
+        creationMethod,
+        replaceDraft,
+        createdById
+      )
+    );
+  }
+
+  /**
+   * Redis-backed replay guard for post-creation routes. The first request claims
+   * the route-scoped key with a `pending` record (short TTL, so a crashed create
+   * stays retryable), then stores the completed result for the full TTL; a
+   * concurrent duplicate gets 409 and a later retry gets the stored result. The
+   * key is released when the create throws, so a definite failure stays
+   * retryable. Redis outages fail open rather than blocking creation.
+   */
+  private async _withCreateIdempotency(
+    route: CreateIdempotencyRoute,
+    orgId: string,
+    idempotencyKey: string,
+    rawBody: any,
+    create: () => Promise<any[]>
+  ): Promise<any[]> {
+    if (idempotencyKey.length > CREATE_IDEMPOTENCY_MAX_KEY_LENGTH) {
+      throw new BadRequestException('Idempotency key is too long');
+    }
+
+    const key = `idem:${route}:${orgId}:${idempotencyKey}`;
+    // Bind the key to the payload: reusing it for a different submit must not
+    // replay an unrelated group.
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(rawBody ?? null))
+      .digest('hex');
+
+    let claimed = true;
+    try {
+      claimed =
+        (await ioRedis.set(
+          key,
+          JSON.stringify({ status: 'pending', fingerprint }),
+          'EX',
+          CREATE_IDEMPOTENCY_PENDING_TTL_SECONDS,
+          'NX'
+        )) === 'OK';
+    } catch {
+      claimed = true; // Redis down → fail open
+    }
+
+    if (!claimed) {
+      let existing: CreateIdempotencyRecord | null = null;
+      try {
+        existing = JSON.parse((await ioRedis.get(key)) || 'null');
+      } catch {
+        existing = null;
+      }
+      if (existing?.fingerprint && existing.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'This idempotency key was already used for a different post'
+        );
+      }
+      if (existing?.status === 'completed' && existing.result) {
+        return existing.result;
+      }
+      throw new ConflictException('This post is already being created');
+    }
+
+    let completed = false;
+    try {
+      const result = await create();
+      completed = true;
+      try {
+        await ioRedis.set(
+          key,
+          JSON.stringify({ status: 'completed', fingerprint, result }),
+          'EX',
+          CREATE_IDEMPOTENCY_TTL_SECONDS
+        );
+      } catch {
+        // best-effort — the create succeeded; only the replay is lost
+      }
+      return result;
+    } finally {
+      if (!completed) {
+        try {
+          await ioRedis.del(key);
+        } catch {
+          // best-effort — a stale pending key expires at the TTL
+        }
+      }
+    }
+  }
+
+  private async _validateAndCreatePost(
     orgId: string,
     rawBody: any,
     creationMethod: CreationMethod,
@@ -1759,6 +2070,15 @@ export class PostsService {
     this._assertNotImported(getPostById);
 
     if (
+      getPostById.state === State.PUBLISHED ||
+      getPostById.state === State.PUBLISHING
+    ) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
+
+    if (
       status === 'schedule' &&
       (!getPostById.publishDate || !getPostById.integration)
     ) {
@@ -1776,7 +2096,12 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    await this._postRepository.changeState(id, state, orgId);
+    const changed = await this._postRepository.changePostStatus(id, state, orgId);
+    if (!changed) {
+      throw new BadRequestException(
+        'Only draft, queued, or failed posts can change status'
+      );
+    }
 
     try {
       await this.startWorkflow(
@@ -1800,11 +2125,35 @@ export class PostsService {
 
   async getCampaignDrafts(orgId: string, campaignId: string) {
     const drafts = await this._postRepository.getCampaignDrafts(campaignId, orgId);
-    const grouped: Record<string, typeof drafts> = {};
+
+    // The repository returns the whole thread so copy can preserve follow-ups.
+    // Rebuild the parentPostId chain into nested children and expose only the
+    // roots here — the campaign drafts list treats one root as one draft.
+    const childrenByParent = new Map<string, typeof drafts>();
+    const roots: typeof drafts = [];
     for (const draft of drafts) {
-      const key = draft.group || 'Uncategorized';
+      if (!draft.parentPostId) {
+        roots.push(draft);
+        continue;
+      }
+      const siblings = childrenByParent.get(draft.parentPostId);
+      if (siblings) {
+        siblings.push(draft);
+      } else {
+        childrenByParent.set(draft.parentPostId, [draft]);
+      }
+    }
+
+    const withThread = (draft: (typeof drafts)[number]): any => ({
+      ...draft,
+      childrenPost: (childrenByParent.get(draft.id) || []).map(withThread),
+    });
+
+    const grouped: Record<string, typeof drafts> = {};
+    for (const root of roots) {
+      const key = root.group || 'Uncategorized';
       if (!grouped[key]) grouped[key] = [];
-      grouped[key].push(draft);
+      grouped[key].push(withThread(root));
     }
     return grouped;
   }
@@ -1924,7 +2273,7 @@ export class PostsService {
         post.campaignId === campaignId &&
         post.approvalStatus === 'approved'
     ).length;
-    await this._enforcePostsBudget(orgId, eligibleCount);
+    await this.enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
     for (const id of postIds) {
@@ -1963,25 +2312,22 @@ export class PostsService {
     // Post.settings and Post.image are JSON strings in the DB — parse them
     // before handing them back to createOrUpdatePost, which stringifies again.
     const settings = this._parsePostJson(post.settings, {});
-    const image = this._parsePostJson(post.image, []);
-    const values = [
-      {
-        content: post.content || '',
-        image,
-        delay: post.delay || 0,
-      },
-    ];
+    const values: Array<{ content: string; image: any; delay: number }> = [];
 
-    // Preserve direct thread children if they were loaded (best-effort).
-    if (Array.isArray(post.childrenPost)) {
-      for (const child of post.childrenPost) {
-        values.push({
-          content: child.content || '',
-          image: this._parsePostJson(child.image, []),
-          delay: child.delay || 0,
-        });
+    // Flatten the whole parentPostId chain. createOrUpdatePost recreates the
+    // thread by chaining one row per value, so every follow-up must be present
+    // in order or the clone silently truncates.
+    const appendValues = (threadPost: any) => {
+      values.push({
+        content: threadPost.content || '',
+        image: this._parsePostJson(threadPost.image, []),
+        delay: threadPost.delay || 0,
+      });
+      for (const child of threadPost.childrenPost || []) {
+        appendValues(child);
       }
-    }
+    };
+    appendValues(post);
 
     return {
       type: 'draft',
@@ -2482,7 +2828,7 @@ export class PostsService {
    * fires once per request, so a large batch would otherwise blow past the cap.
    * No-op when billing is disabled (no payment provider configured).
    */
-  private async _enforcePostsBudget(orgId: string, requestedCount: number) {
+  async enforcePostsBudget(orgId: string, requestedCount: number) {
     if (!billingEnabled() || requestedCount <= 0) {
       return;
     }
@@ -2544,7 +2890,7 @@ export class PostsService {
       (sum, r) => sum + (r.channels?.length || 0),
       0
     );
-    await this._enforcePostsBudget(orgId, requestedCount);
+    await this.enforcePostsBudget(orgId, requestedCount);
 
     const integrations = await this._integrationService.getIntegrationsList(orgId);
     const activeIntegrations = integrations.filter((f) => !f.disabled && !f.deletedAt);
@@ -2556,7 +2902,7 @@ export class PostsService {
       const postIds: string[] = [];
 
       // Reject scheduling in the past — a past date publishes immediately.
-      if (row.scheduleAt && dayjs(row.scheduleAt).isBefore(dayjs())) {
+      if (row.scheduleAt && dayjs.utc(row.scheduleAt).isBefore(dayjs.utc())) {
         results.push({
           index: i,
           success: false,
@@ -2637,11 +2983,18 @@ export class PostsService {
     return { rows: results };
   }
 
+  /** Supported bulk-import media types, shared with the composer and API. */
+  private _unsupportedBulkMediaMessage(): string {
+    return `media_url must point to a supported image or video (${POSTABLE_MEDIA_EXTENSIONS.join(
+      ', ',
+    )})`;
+  }
+
   /**
    * Download a bulk-import `media_url` into the org's media library via the
    * shared `FileService.importFromUrl` path (safeFetch, 512 MB cap, MIME
-   * allow-list, storage quota). Posts take images/video only, so an imported
-   * audio file is removed again and rejected.
+   * allow-list, storage quota). Posts take only the provider-supported
+   * image/video subset, so anything else is removed again and rejected.
    */
   private async _importBulkMedia(
     orgId: string,
@@ -2662,9 +3015,14 @@ export class PostsService {
         `Could not import media_url: ${this._errorText(err)}`,
       );
     }
-    if (file.type !== 'image' && file.type !== 'video') {
+    // The upload pipe rewrites the stored filename to the sniffed extension,
+    // so this also catches a `.png` URL whose bytes are a `.mov`/audio file.
+    if (
+      (file.type !== 'image' && file.type !== 'video') ||
+      !hasPostableMediaExtension(file.path)
+    ) {
       await this._fileService.deleteFile(orgId, file.id).catch(() => undefined);
-      throw new BadRequestException('media_url must point to an image or video');
+      throw new BadRequestException(this._unsupportedBulkMediaMessage());
     }
     return { id: file.id, path: file.path };
   }

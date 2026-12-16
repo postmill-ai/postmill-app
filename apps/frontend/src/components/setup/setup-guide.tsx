@@ -84,7 +84,7 @@ export function SetupGuideButton() {
       secondary
       onClick={isOpen ? closeGuide : openGuide}
       aria-expanded={isOpen}
-      aria-controls="setup-guide-panel"
+      aria-controls={isOpen ? 'setup-guide-panel' : undefined}
       className="h-[36px] px-[12px] text-[13px] shrink-0"
       innerClassName="gap-[7px]"
     >

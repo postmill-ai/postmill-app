@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR, { useSWRConfig } from 'swr';
@@ -114,13 +114,16 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<RagSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
 
   const [backfilling, setBackfilling] = useState(false);
 
   useEffect(() => {
     if (status && !knowledgeEnabled) {
+      searchSeq.current += 1;
       setShowAddContent(false);
       setSearchResults(null);
+      setSearching(false);
     }
   }, [status, knowledgeEnabled]);
 
@@ -250,6 +253,8 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       setSearchResults(null);
       await refreshKnowledge();
       toaster.show(t('knowledge_enabled', 'Knowledge enabled for this organization'), 'success');
+    } catch {
+      toaster.show(t('failed_to_enable_knowledge', 'Failed to enable Knowledge'), 'warning');
     } finally {
       setEnabling(false);
     }
@@ -302,6 +307,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
 
   const handleSearch = useCallback(async () => {
     if (!searchQuery.trim() || !knowledgeEnabled) return;
+    const requestId = ++searchSeq.current;
     setSearching(true);
     setSearchResults(null);
     try {
@@ -309,17 +315,21 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         method: 'POST',
         body: JSON.stringify({ query: searchQuery.trim(), limit: 10, brandId }),
       });
+      if (requestId !== searchSeq.current) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (requestId !== searchSeq.current) return;
         toaster.show(err.message || t('search_failed', 'Search failed'), 'warning');
         return;
       }
       const data = await res.json();
+      if (requestId !== searchSeq.current) return;
       setSearchResults(data.results || []);
     } catch {
+      if (requestId !== searchSeq.current) return;
       toaster.show(t('search_failed', 'Search failed'), 'warning');
     } finally {
-      setSearching(false);
+      if (requestId === searchSeq.current) setSearching(false);
     }
   }, [brandId, searchQuery, knowledgeEnabled, fetch, toaster, t]);
 
@@ -406,7 +416,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             </span>
             <span className="text-[14px] font-semibold">
               {knowledgeEnabled ? (
-                <span className="text-positive">{t('enabled', 'Enabled')}</span>
+                <span className="text-(--positive)">{t('enabled', 'Enabled')}</span>
               ) : (
                 <span className="text-newTableText">{t('disabled', 'Disabled')}</span>
               )}

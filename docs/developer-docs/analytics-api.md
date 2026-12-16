@@ -10,13 +10,13 @@ Three credential types reach the same routes:
 
 | Credential | Presented as | Gates | Throttle |
 |------------|--------------|-------|----------|
-| API key (`pm_live_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
-| OAuth token (`pos_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
+| API key (`pm_live_`) | `Authorization` header | No RBAC gate; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
+| OAuth token (`pos_`) | `Authorization` header | No RBAC gate; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
 | Dashboard session cookie | Cookie | RBAC + entitlement enforced; `x-csrf-token` required on mutations | App-route limits |
 
 - **Cookie-authenticated reads** are org routes. `/narrate` additionally requires the `analytics:read` RBAC permission.
 - **Cookie-authenticated mutating routes** (`POST /public/v1/analytics/share`, `DELETE /public/v1/analytics/share`, `POST /public/v1/analytics/alert-rules`, `PUT/DELETE /public/v1/analytics/alert-rules/:id`, `POST /public/v1/analytics/anomalies/:id/dismiss`, `POST /public/v1/analytics/refresh/:integrationId`, and all `/public/v1/analytics/watchlist*` writes) require the `analytics:update` RBAC permission and the `x-csrf-token` header.
-- **API-key/OAuth callers** get throttled, ungated read parity (the pre-existing public posture). The RBAC permissions listed in the tables below apply to cookie-authenticated callers only.
+- **API-key/OAuth callers** get throttled, ungated read parity (the pre-existing public posture). The RBAC permissions listed in the tables below apply to cookie-authenticated callers only. The read parity does not waive entitlement policies on mutations (for example, `POST /public/v1/analytics/watchlist` still enforces the competitors limit).
 - **Public read route** (`/public/analytics-report/:token`) is unauthenticated and token-gated.
 
 ## Date validation
@@ -139,7 +139,7 @@ Rule body:
 | Field | Type | Notes |
 |-------|------|-------|
 | `integrationId` | string? | cuid; omit for "all channels". |
-| `metric` | string | Must be a known metric. |
+| `metric` | string | Must be a channel-level metric. Post-only metrics (`score`, `upvote_ratio`, `favorites`, `reactions`, `outbound_clicks`, `unique_impressions`) are rejected with 400 because rules are evaluated against channel snapshots only. |
 | `comparator` | string | `gte`, `lte`, or `change_pct`. |
 | `threshold` | number | 0 to 1,000,000,000. |
 | `direction` | string? | `up` or `down`; required for `change_pct`. |
@@ -196,11 +196,11 @@ Analytics are collected by the Inngest `analytics-collection` cron function (`ap
 Anomaly detection (`AnalyticsActivity.detectAnomalies`):
 
 1. Loads ~35 days of channel snapshots.
-2. Per `(integration, metric)` series, tests the latest day against a trailing 28-day baseline (mean/σ).
+2. Per `(integration, metric)` series, tests the newest complete day (yesterday, or an older provider-lagged day whose snapshot was written since the start of yesterday) against a trailing 28-day baseline (mean/σ). A persisted last point that never gets a newer snapshot is **stale** and is not re-tested.
 3. Flow metrics test the raw value; stock metrics are day-over-day differenced first.
 4. A point fires when both the z-test (`|z| ≥ ANALYTICS_ANOMALY_Z`) and an absolute per-kind floor pass.
-5. Fired points are persisted idempotently on `(integrationId, metric, date)`.
-6. Notifications are cooldown-deduped (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) and capped at **3 per org per day**, dispatched via `NotificationService.notifyAnalyticsAnomaly`.
+5. Fired points are persisted idempotently on `(integrationId, metric, date)`. Side effects dispatch only for rows this sweep actually inserted — a duplicate key is a no-op.
+6. Webhooks and in-app notifications are cooldown-deduped by **delivery time** (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) so an old metric date cannot re-open the window; in-app notifications are additionally capped at **3 per org per day** and dispatched via `NotificationService.notifyAnalyticsAnomaly`.
 7. Detection never throws; a failure logs and returns without failing the sweep.
 
 ### Backfill on connect

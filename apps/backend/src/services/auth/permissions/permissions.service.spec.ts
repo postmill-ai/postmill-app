@@ -75,6 +75,7 @@ function buildService(overrides: Record<string, unknown> = {}) {
   };
   const aiSettingsRepository = {
     countInFlightVideoExports: vi.fn().mockResolvedValue(0),
+    getMediaJobByIdempotencyKey: vi.fn().mockResolvedValue(null),
     ...((overrides.aiSettingsRepository as any) || {}),
   };
 
@@ -298,6 +299,30 @@ describe('PermissionsService — subscription matrix', () => {
       postsService.countPostsFromDay.mockResolvedValue(limit);
       expect(await can(service, Sections.POSTS_PER_MONTH)).toBe(false);
     });
+
+    it('keeps reads, edits, and deletions available at the post cap', async () => {
+      const { service, subscriptionService, postsService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('PRO')
+      );
+      postsService.countPostsFromDay.mockResolvedValue(
+        pricing.PRO.posts_per_month
+      );
+
+      expect(
+        await can(service, Sections.POSTS_PER_MONTH, AuthorizationActions.Create)
+      ).toBe(false);
+      for (const action of [
+        AuthorizationActions.Read,
+        AuthorizationActions.Update,
+        AuthorizationActions.Delete,
+      ]) {
+        expect(
+          await can(service, Sections.POSTS_PER_MONTH, action),
+          `${action} should remain available at the post cap`
+        ).toBe(true);
+      }
+    });
   });
 
   describe('TEAM_MEMBERS', () => {
@@ -496,6 +521,40 @@ describe('PermissionsService — subscription matrix', () => {
       expect(
         aiSettingsRepository.countInFlightVideoExports
       ).toHaveBeenCalledWith(orgId, expect.any(Date));
+    });
+
+    it('allows an existing keyed render to replay at the cap without admitting a new key', async () => {
+      const { service, subscriptionService, aiSettingsRepository } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('STARTER')
+      );
+      subscriptionService.getCreditsFrom.mockResolvedValue(15);
+      aiSettingsRepository.getMediaJobByIdempotencyKey.mockImplementation(
+        async (_orgId: string, key: string) => key === 'existing-attempt' ? {
+          provider: 'chromium-ffmpeg',
+          operation: 'video',
+          creditType: 'video_export',
+        } : null
+      );
+      const checkWithKey = (key: string) => service.check(
+        orgId,
+        new Date(),
+        'ADMIN',
+        [[AuthorizationActions.Create, Sections.VIDEO_EXPORTS]],
+        undefined,
+        key
+      );
+
+      expect(abilityCan(
+        await checkWithKey('existing-attempt'),
+        AuthorizationActions.Create,
+        Sections.VIDEO_EXPORTS
+      )).toBe(true);
+      expect(abilityCan(
+        await checkWithKey('new-attempt'),
+        AuthorizationActions.Create,
+        Sections.VIDEO_EXPORTS
+      )).toBe(false);
     });
 
     it('admits the next render once the in-flight job reaches a terminal state', async () => {

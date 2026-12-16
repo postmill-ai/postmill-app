@@ -20,8 +20,11 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('dayjs', () => {
   const fromNow = vi.fn(() => '2 days ago');
-  const dayjsMock = vi.fn(() => ({ fromNow })) as any;
+  const instance = { fromNow, locale: vi.fn() } as any;
+  instance.locale.mockReturnValue(instance);
+  const dayjsMock = vi.fn(() => instance) as any;
   dayjsMock.extend = vi.fn();
+  dayjsMock.locale = vi.fn();
   return { default: dayjsMock };
 });
 
@@ -198,6 +201,35 @@ describe('CommentThread', () => {
     expect(screen.getByText('Top level')).toBeTruthy();
   });
 
+  it("renders a direct reply whose parent is the post's release id at top level", () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('c1', {
+            parentPlatformCommentId: 'r1',
+            platformCommentId: 'pc-c1',
+            content: 'Direct reply',
+          }),
+          buildComment('c2', {
+            parentPlatformCommentId: 'pc-c1',
+            platformCommentId: 'pc-c2',
+            content: 'Nested reply',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Direct reply')).toBeTruthy();
+    expect(screen.getByText('Nested reply')).toBeTruthy();
+  });
+
   it('renders child comments below their parents', () => {
     stubSwr({
       data: {
@@ -280,6 +312,42 @@ describe('CommentThread', () => {
       />
     );
     expect(screen.getByText('J')).toBeTruthy();
+  });
+
+  it('hides the like button when the provider does not support likes', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canLike: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
+  it('hides the reply action when the provider does not support replies', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canReply: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Reply')).toBeNull();
   });
 
   it('like button triggers POST to like endpoint', async () => {

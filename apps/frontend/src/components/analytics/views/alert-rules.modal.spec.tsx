@@ -172,6 +172,24 @@ describe('AlertRulesModal', () => {
     );
   });
 
+  it('offers only channel-level metrics in the alert-rule selector', () => {
+    stub({ data: [] });
+    const { container } = render(<AlertRulesModal />);
+    const options = Array.from(selects(container)[0].options).map((o) => o.value);
+    expect(options).toContain('followers');
+    expect(options).toContain('likes');
+    for (const metric of [
+      'unique_impressions',
+      'reactions',
+      'outbound_clicks',
+      'favorites',
+      'score',
+      'upvote_ratio',
+    ]) {
+      expect(options).not.toContain(metric);
+    }
+  });
+
   it('renders a saved threshold rule as a sentence without a separate direction', () => {
     stub({ data: [RULE] });
     render(<AlertRulesModal />);
@@ -383,6 +401,77 @@ describe('AlertRulesModal', () => {
     fireEvent.click(screen.getByText('Add'));
     await waitFor(() =>
       expect(mockToasterShow).toHaveBeenCalledWith('Failed to save alert rule', 'warning')
+    );
+  });
+
+  it('flags a legacy post-only rule and blocks saving until its metric is replaced', async () => {
+    stub({ data: [{ ...RULE, metric: 'upvote_ratio' }] });
+    mockUpdate.mockResolvedValue(undefined);
+    const { container } = render(<AlertRulesModal />);
+
+    expect(screen.getByText(/Post-only metric — this rule never fires/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Edit'));
+    expect(screen.getByText(/only recorded for individual posts/)).toBeTruthy();
+
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(selects(container)[0].value).toBe('upvote_ratio');
+
+    fireEvent.change(selects(container)[0], { target: { value: 'likes' } });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate.mock.calls[0][0]).toBe('r1');
+    expect(mockUpdate.mock.calls[0][1].metric).toBe('likes');
+  });
+
+  it('blocks re-enabling a legacy post-only rule and opens the correction form', () => {
+    stub({ data: [{ ...RULE, metric: 'upvote_ratio', enabled: false }] });
+    render(<AlertRulesModal />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(screen.getByText('Edit rule')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Choose a channel-level metric');
+    expect(mockToasterShow).toHaveBeenCalledWith(
+      'Choose a channel-level metric. Post-only metrics are never evaluated by alert rules.',
+      'warning'
+    );
+  });
+
+  it('disables a legacy post-only rule from the edit notice', async () => {
+    stub({ data: [{ ...RULE, metric: 'upvote_ratio' }] });
+    mockUpdate.mockResolvedValue(undefined);
+    render(<AlertRulesModal />);
+
+    fireEvent.click(screen.getByText('Edit'));
+    fireEvent.click(screen.getByText('Disable rule'));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith('r1', { enabled: false })
+    );
+    expect(mockToasterShow).toHaveBeenCalledWith('Alert rule disabled', 'success');
+    expect(screen.getByText('New rule')).toBeTruthy();
+  });
+
+  it('surfaces the server validation message when a save is rejected', async () => {
+    stub({ data: [] });
+    mockCreate.mockRejectedValue(
+      Object.assign(new Error('Failed to create alert rule'), {
+        messageKey: 'alert_rule_create_failed',
+        detail: 'metric must be a channel-level metric; one of: followers',
+      })
+    );
+    render(<AlertRulesModal />);
+
+    fireEvent.click(screen.getByText('Add'));
+    await waitFor(() =>
+      expect(mockToasterShow).toHaveBeenCalledWith(
+        'metric must be a channel-level metric; one of: followers',
+        'warning'
+      )
+    );
+    expect(screen.getByRole('alert').textContent).toContain(
+      'metric must be a channel-level metric'
     );
   });
 });

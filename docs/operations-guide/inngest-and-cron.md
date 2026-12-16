@@ -79,8 +79,8 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 
 | Function | Trigger | Purpose |
 |----------|---------|---------|
-| `analytics-sync-org` | `analytics/sync-org` | Per-org channel/post snapshots, rollup/prune, anomaly detection, watched-account probes, short-link snapshots, weekly summary |
-| `analytics-sync-integration` | `analytics/sync-integration` | Per-integration channel snapshot |
+| `analytics-sync-org` | `analytics/sync-org` | Per-org channel/post snapshots, rollup/prune, anomaly detection, watched-account probes, short-link snapshots, weekly summary. Invokes one `analytics-sync-integration` per channel and joins on all of them before any channel-dependent read |
+| `analytics-sync-integration` | `analytics/sync-integration` | Per-integration channel snapshot (normally invoked by `analytics-sync-org`; the event trigger remains for manual/legacy runs) |
 | `comments-sync-org` | `comments/sync-org` | Per-org comment sync, best-effort sentiment/priority classification, webhook dispatch, pruning, notifications |
 | `post-publish-<queue>` | `post/publish` | Publish a post to one or more channels, including first comment, plugs, repeats, and webhooks. One function is generated per provider task queue |
 | `autopost-process` | `autopost/process` | Recurring autopost schedules; re-enqueues itself every hour |
@@ -142,6 +142,8 @@ A successful empty provider response is authoritative and can reconcile on-platf
 | `BLANK_DESIGN_RETENTION_DAYS` | 1 day | Content-free canvases that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows) soft-deleted |
 | `AI_DESIGNER_SESSION_RETENTION_DAYS` | 90 days | AI Designer chat sessions hard-deleted |
 | `IP_RETENTION_DAYS` | 90 days | `User`/`Session` IP and user agent nulled |
+
+Retention values may be fractional (for example `0.5` = 12 hours) and are honored as written. A value that is not positive and finite, or that is too small to produce a cutoff before the current time, is rejected in favor of the documented default so recently deleted data is never purged immediately.
 
 ### Campaign tags
 
@@ -205,7 +207,7 @@ The weekly agent digest (`agent-digest` → `agent/digest-org`) is **disabled by
 Behaviour:
 
 - The main cron fans out one `agent/digest-org` event per organisation.
-- The per-org handler (`concurrency: 2`) runs only if at least one organisation member has enabled the **Agent briefs** notification category in Settings → Notifications.
+- The per-org handler (`concurrency: 2`) runs only if at least one active organisation member (activated account, membership not disabled) has **Agent briefs** enabled: either the notification category in Settings → Notifications, or ticked under **Send these notifications** on a linked chat-app member in Settings → Comms.
 - The run is skipped if the organisation's AI budget is exhausted.
 - The agent runs in **headless, read-only mode** (`access.mode: 'headless'`): it can only call analytics/comments/read tools and cannot schedule posts or create media jobs.
 - A finished digest creates a thread and sends an in-app notification linking to `/agents/<threadId>`.

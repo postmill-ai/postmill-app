@@ -58,6 +58,24 @@ describe('DelayComponent', () => {
     useLaunchStore.getState().reset();
   });
 
+  it('tints the trigger only while a delay is active', () => {
+    const { rerender } = render(
+      <DelayComponent currentIndex={1} currentDelay={5} />,
+    );
+    const activeTrigger = screen.getByRole('button', {
+      name: 'Comment delayed by 5 min',
+    });
+    expect(activeTrigger.className).toContain('bg-btnPrimary/15');
+    expect(activeTrigger.className).not.toContain('bg-transparent');
+
+    rerender(<DelayComponent currentIndex={1} currentDelay={0} />);
+    const inactiveTrigger = screen.getByRole('button', {
+      name: 'Delay comment',
+    });
+    expect(inactiveTrigger.className).toContain('bg-transparent');
+    expect(inactiveTrigger.className).not.toContain('bg-btnPrimary/15');
+  });
+
   it('shows the active preset, row chip, and estimated posting time', () => {
     render(<DelayComponent currentIndex={1} currentDelay={5} />);
 

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { TelegramProvider } from './social.adapter';
 
 describe('TelegramProvider.analytics', () => {
@@ -82,6 +83,217 @@ describe('TelegramProvider.getBotId', () => {
     const result = await provider.getBotId({ word: 'ab12' });
 
     expect(result).toEqual({ chatId: -1001234567890 });
+  });
+
+  it("detaches a stale comms webhook on the org's channel bot and retries", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi
+      .fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce([
+        {
+          update_id: 100,
+          channel_post: {
+            message_id: 7,
+            text: '/connect ab12',
+            chat: { id: -1001234567890, type: 'channel' },
+          },
+        },
+      ]);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = makeProvider({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/tok',
+      })),
+      getMe: vi.fn(async () => ({ id: 42 })),
+      getChatMember: vi.fn(async () => ({
+        status: 'administrator',
+        can_delete_messages: true,
+      })),
+      deleteMessage: vi.fn(async () => true),
+      sendMessage: vi.fn(async () => ({ message_id: 8 })),
+    });
+    (provider as any).resolveBotToken = vi.fn(() => 'channel-bot');
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    const result = await provider.getBotId(
+      { word: 'ab12' },
+      { organizationId: 'org-1' } as any,
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
+    );
+
+    expect(deleteWebHook).toHaveBeenCalledTimes(1);
+    expect(getUpdates).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ chatId: -1001234567890 });
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = makeProvider({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    });
+    (provider as any).resolveBotToken = vi.fn(() => 'shared-bot');
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.getBotId(
+        { word: 'ab12' },
+        { organizationId: 'org-a' } as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TelegramProvider.fetchComments', () => {
+  it("detaches a stale comms webhook on the org's channel bot and still returns comments", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi
+      .fn()
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce([
+        {
+          update_id: 20,
+          message: {
+            message_id: 10,
+            text: 'nice post',
+            date: 1700000000,
+            reply_to_message: { message_id: 7 },
+            from: { id: 55, first_name: 'Ada' },
+            chat: { id: -1001234567890 },
+          },
+        },
+      ]);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/tok',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    const result = await provider.fetchComments(
+      'chan',
+      'chat-id',
+      '7',
+      undefined,
+      {} as any,
+      { client_id: 'channel-bot', commsWebhookToken: 'tok' } as any
+    );
+
+    expect(deleteWebHook).toHaveBeenCalledTimes(1);
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('10');
+    expect(result.nextCursor).toBe('21');
+  });
+
+  it("never detaches another org's comms webhook on a shared bot", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/org-b-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'shared-bot', commsWebhookToken: 'org-a-token' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a BYO bot's own webhook alone and surfaces the getUpdates conflict", async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://bots.example.org/my-own-app',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'byo-bot' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a Postmill comms webhook alone when the org has no comms config', async () => {
+    const conflict = new Error(
+      "ETELEGRAM: 409 Conflict: can't use getUpdates method while webhook is active"
+    );
+    const getUpdates = vi.fn().mockRejectedValue(conflict);
+    const deleteWebHook = vi.fn(async () => true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({
+      getUpdates,
+      deleteWebHook,
+      getWebHookInfo: vi.fn(async () => ({
+        url: 'https://api.example.com/webhooks/comms/telegram/some-token',
+      })),
+    }));
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      provider.fetchComments(
+        'chan',
+        'chat-id',
+        '7',
+        undefined,
+        {} as any,
+        { client_id: 'channel-bot' } as any
+      )
+    ).rejects.toThrow(/webhook is active/);
+    expect(deleteWebHook).not.toHaveBeenCalled();
+    expect(getUpdates).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -248,6 +460,124 @@ describe('TelegramProvider.authenticate', () => {
 });
 
 
+describe('TelegramProvider.post media groups', () => {
+  const media = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      path: `https://cdn.example.com/${index}.jpg`,
+    }));
+
+  it('records every message id created by one album, including multiple groups', async () => {
+    const firstGroup = Array.from({ length: 10 }, (_, index) => ({
+      message_id: 101 + index,
+    }));
+    const secondGroup = [{ message_id: 111 }, { message_id: 112 }];
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValueOnce(firstGroup)
+      .mockResolvedValueOnce(secondGroup);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const result = await provider.post(
+      'chan',
+      '-1001',
+      [{ id: 'p1', message: 'album', media: media(12) } as any],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMediaGroup).toHaveBeenCalledTimes(2);
+    expect(result[0].postId).toBe(
+      [...firstGroup, ...secondGroup].map((message) => message.message_id).join(',')
+    );
+    expect(result[0].releaseURL).toBe('https://t.me/chan/101');
+  });
+
+  it('replies to the first message of a compound parent id and records every reply message', async () => {
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValue([{ message_id: 201 }, { message_id: 202 }]);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const result = await provider.comment(
+      'chan',
+      '101,102',
+      undefined,
+      '-1001',
+      [{ id: 'c1', message: 'reply', media: media(2) } as any],
+      {} as any,
+      { client_id: 'bot-token' } as any
+    );
+
+    expect(sendMediaGroup).toHaveBeenCalledWith(
+      '-1001',
+      expect.any(Array),
+      { reply_to_message_id: 101 }
+    );
+    expect(result[0].postId).toBe('201,202');
+    expect(result[0].releaseURL).toBe('https://t.me/chan/201');
+  });
+
+  it('deletes every message in a compound release id', async () => {
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '101, 102,103' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(deleteMessage.mock.calls.map((call) => call[1])).toEqual([101, 102, 103]);
+    expect(result).toEqual({ status: 'deleted' });
+  });
+
+  it('reports already_deleted only when every message is already gone', async () => {
+    const deleteMessage = vi
+      .fn()
+      .mockRejectedValue(
+        new Error('ETELEGRAM: 400 Bad Request: message to delete not found')
+      );
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    const result = await provider.deletePost(
+      'chat',
+      '-100123',
+      { id: 'post-1', releaseId: '101,102' },
+      {} as any,
+      { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+    );
+
+    expect(deleteMessage).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ status: 'already_deleted' });
+  });
+
+  it('fails the deletion when any album message cannot be removed', async () => {
+    const deleteMessage = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('ETELEGRAM: 400 Bad Request: not enough rights'));
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ deleteMessage }));
+
+    await expect(
+      provider.deletePost(
+        'chat',
+        '-100123',
+        { id: 'post-1', releaseId: '101,102' },
+        {} as any,
+        { client_id: 'bot-token', client_secret: '', instanceUrl: '' }
+      )
+    ).rejects.toThrow('not enough rights');
+  });
+});
+
 describe('TelegramProvider.deletePost', () => {
   it('deletes the message from the connected chat', async () => {
     const deleteMessage = vi.fn().mockResolvedValue(true);
@@ -280,5 +610,113 @@ describe('TelegramProvider.deletePost', () => {
     );
 
     expect(result).toEqual({ status: 'already_deleted' });
+  });
+});
+
+describe('TelegramProvider.fetchComments', () => {
+  it('treats a direct reply to the post as top-level (no parent)', async () => {
+    const provider = new TelegramProvider();
+    const bot = {
+      getUpdates: vi.fn(async () => [
+        {
+          update_id: 10,
+          message: {
+            message_id: 101,
+            text: 'direct reply',
+            date: 1700000000,
+            from: { id: 5, first_name: 'Ada', username: 'ada' },
+            reply_to_message: { message_id: 42 },
+          },
+        },
+        {
+          update_id: 11,
+          message: {
+            message_id: 102,
+            text: 'reply to the post again',
+            date: 1700000001,
+            from: { id: 6, first_name: 'Linus' },
+            reply_to_message: { message_id: 42 },
+          },
+        },
+      ]),
+    };
+    (provider as any).createBot = vi.fn(() => bot);
+
+    const result = await provider.fetchComments(
+      'chat-id',
+      'chat-id',
+      '42',
+      undefined,
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+    expect(result.comments).toHaveLength(2);
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+  });
+});
+
+describe('TelegramProvider.post — media groups', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const installPorts = () => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: vi.fn() as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: vi.fn(async () => {}),
+      sharp: undefined as any,
+      readOrFetch: vi.fn(async () => Buffer.from('')),
+      safeFetch: vi.fn() as any,
+    } as any);
+  };
+
+  it('does not republish the first media group when the second fails', async () => {
+    installPorts();
+    const sendMediaGroup = vi
+      .fn()
+      .mockResolvedValueOnce([{ message_id: 11 }])
+      .mockRejectedValueOnce(new Error('Telegram timed out'));
+
+    const provider = new TelegramProvider();
+    (provider as any).createBot = vi.fn(() => ({ sendMediaGroup }));
+
+    const error = await provider
+      .post(
+        'chan',
+        '-1001',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            media: Array.from({ length: 11 }, (_, i) => ({
+              id: `m${i}`,
+              path: `https://cdn.example.com/${i}.jpg`,
+            })),
+          } as any,
+        ],
+        {} as any,
+        { client_id: 'bot-token' } as any
+      )
+      .catch((err) => err);
+
+    // Two groups: the first is sent once, the second is never retried.
+    expect(sendMediaGroup).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
   });
 });

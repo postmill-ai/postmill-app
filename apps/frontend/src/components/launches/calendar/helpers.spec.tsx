@@ -9,17 +9,19 @@ dayjs.extend(utc);
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openModal: vi.fn(),
+  push: vi.fn(),
   composerProps: undefined as any,
   calendar: {
     integrations: [],
     posts: [] as any[],
     allPosts: [] as any[],
     reloadCalendarView: vi.fn(),
+    timezone: 'UTC',
   },
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -168,6 +170,17 @@ describe('usePostActions duplicate date', () => {
     expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
   });
 
+  it('passes the calendar timezone to the post detail modal', () => {
+    const { result } = renderHook(() => usePostActions());
+
+    result.current.openPostDetail(sourcePost)({
+      stopPropagation: vi.fn(),
+    } as any);
+
+    const call = mocks.openModal.mock.calls.at(-1)!;
+    expect(call[0].children.props.timezone).toBe('UTC');
+  });
+
   it('keeps next-free-slot behavior when duplicating a recurring occurrence', async () => {
     const { result } = renderHook(() => usePostActions());
 
@@ -183,5 +196,17 @@ describe('usePostActions duplicate date', () => {
 
     expect(mocks.composerProps.date.toISOString()).toBe('2030-02-03T11:00:00.000Z');
     expect(mocks.fetch).toHaveBeenCalledWith('/posts/find-slot');
+  });
+});
+
+describe('usePostActions edit', () => {
+  it('includes the selected post ID in the edit route', async () => {
+    const { result } = renderHook(() => usePostActions());
+
+    await result.current.editPost(sourcePost, false)();
+
+    expect(mocks.push).toHaveBeenCalledWith(
+      '/posts/post/group-1?timezone=UTC&postId=post-1'
+    );
   });
 });

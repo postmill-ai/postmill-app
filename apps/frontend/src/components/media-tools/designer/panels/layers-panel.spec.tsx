@@ -58,6 +58,23 @@ describe('LayersPanel', () => {
     expect(row(group.id).className).toContain('border-dashed');
   });
 
+  it('marks linked layers on the first page', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element('page-1-link'));
+    render(<LayersPanel store={store} />);
+
+    expect(document.querySelector('[data-tooltip-content="Linked"]')).toBeTruthy();
+  });
+
+  it('does not mark layers on a later page as linked', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement(element('page-2-link'));
+    render(<LayersPanel store={store} />);
+
+    expect(document.querySelector('[data-tooltip-content="Linked"]')).toBeNull();
+  });
+
   it('replaces a broken real thumbnail with an SVG type fallback', () => {
     const store = createDesignerStore();
     store.getState().addElement(element('image', {
@@ -144,6 +161,24 @@ describe('LayersPanel', () => {
     fireEvent.click(mask);
     expect(store.getState().maskTargetId).toBe('two');
     expect(mask.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('does not dirty or add history when committing an unchanged layer name', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(element('one', { name: 'One' }));
+    store.getState().markSaved();
+    const before = store.getState();
+    render(<LayersPanel store={store} />);
+
+    fireEvent.doubleClick(row('one'));
+    const rename = row('one').querySelector('input')!;
+    fireEvent.change(rename, { target: { value: '  One  ' } });
+    fireEvent.keyDown(rename, { key: 'Enter' });
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('preserves drag/drop reordering for unlocked rows', () => {

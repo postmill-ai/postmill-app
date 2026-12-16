@@ -92,6 +92,9 @@ export class TelegramCommsAdapter implements CommsCapability {
         externalChannelId: chatId,
         text: message.text,
         messageId: `${chatId}:${message.message_id}`,
+        // Only a private chat is a DM; a group chat id must never become a
+        // notification channel.
+        isDirectMessage: message.chat.type === 'private',
       },
     ];
   }
@@ -102,6 +105,13 @@ export class TelegramCommsAdapter implements CommsCapability {
       secret_token: secret,
       allowed_updates: ['message'],
     });
+  }
+
+  // Self-heal a legacy row whose bot is also a posting-channel bot: remove the
+  // comms webhook so the channel's getUpdates can resume. Comms stops receiving
+  // inbound until the org reconnects with a dedicated bot.
+  async unregisterWebhook(): Promise<void> {
+    await this._api('deleteWebhook');
   }
 
   async testConnection() {
@@ -146,7 +156,7 @@ export const telegramCommsModule: ProviderModule<any, any> = {
         type: 'password',
         required: true,
         placeholder: '123456789:AA…',
-        help: 'Create a bot with @BotFather and paste its token.',
+        help: 'Create a dedicated bot with @BotFather and paste its token — use a different bot from the one that posts to your channels.',
       },
     ],
     capabilities: CAPABILITIES,
@@ -155,12 +165,12 @@ export const telegramCommsModule: ProviderModule<any, any> = {
     portalUrl: 'https://t.me/BotFather',
     portalLabel: 'Telegram @BotFather',
     setupSteps: [
-      'Message @BotFather in Telegram and create a bot with /newbot.',
+      'Message @BotFather in Telegram and create a dedicated bot for chat with /newbot — do not reuse the bot that posts to your channels.',
       'Copy the bot token BotFather gives you into the field below.',
       'Save — Postmill registers the webhook automatically.',
     ],
     setupNotes:
-      'The webhook is registered automatically when you save. One Postmill organization per bot — pointing a second organization at the same bot re-routes its messages.',
+      'Use a dedicated chat bot. The channel posting bot stays on polling for channel connect and comment sync, and Telegram cannot serve both a webhook and polling on one bot. One Postmill organization per bot — pointing a second organization at the same bot re-routes its messages.',
   },
   create: (ctx) => new TelegramCommsAdapter(ctx),
 };

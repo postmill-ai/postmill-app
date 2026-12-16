@@ -58,7 +58,7 @@ Import alias: `@postmill-ai/react/*` → `libraries/react-shared-libraries/src/*
 | `CustomSelect` | `@postmill-ai/react/form/custom.select` | `options: {value, label, icon?}[]`; stores the whole `{value,label}` object in RHF (`form.setValue`). **Requires FormProvider** — calls `form.watch`/`form.setValue` unconditionally; `disableForm` is declared but not implemented. |
 | `Checkbox` | `@postmill-ai/react/form/checkbox` | `variant?: 'default' \| 'hollow'`, `label`, `disableForm`, `disabled`, synthetic `onChange({target:{name,value}})`. Renders `role="checkbox"` with `aria-checked`, a tab stop, Space/Enter toggling and a clickable, `aria-labelledby`-associated label. |
 | `Textarea` | `@postmill-ai/react/form/textarea` | `label`, `name`, `disableForm`. |
-| `Slider` | `@postmill-ai/react/form/slider` | Boolean toggle: `value: 'on'\|'off'`, `fill`, `onChange`. Not RHF-bound. |
+| `Slider` | `@postmill-ai/react/form/slider` | Boolean toggle: `value: 'on'\|'off'`, `fill`, `onChange`. Not RHF-bound. Renders `role="switch"` with `aria-checked`, is Tab-focusable and toggles on Space/Enter; pass `ariaLabel` (or `ariaLabelledby`) so the switch has an accessible name. Also supports `disabled`, `ariaBusy`, `className`. |
 | `ColorPicker` | `@postmill-ai/react/form/color.picker` | react-colorful `HexColorPicker`; `name`, `label`, `enabled`, `canBeCancelled`. |
 
 ### Tab bars and chip strips
@@ -132,8 +132,13 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   that imports the batch itself (the AI Designer does). SVG stock assets are rasterized client-side
   and uploaded through `/files/upload-simple` instead of sending active SVG markup to `/files/import`;
   raster assets still use `/files/import`. Premium content-pack items always use `/files/import` with
-  `downloadLocation` (the licensed asset is minted server-side); a licensed SVG download is rendered
-  to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  `downloadLocation` set to the provider **asset id** (the licensed asset is minted server-side);
+  forward the stock browser kind (`stockType`: photo/vector/video/sticker/icon/audio) so the backend
+  resolves the right pack capability. A licensed SVG download is rendered to PNG server-side
+  (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  The same contract holds on the server: the AI Designer asset agent mints content-pack results by
+  asset id, and `stockSearch` hands the chat agent `id` + `source` (never a preview URL) for
+  `uploadFromUrlTool` to mint by id.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
 - Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`
@@ -142,7 +147,7 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   rejected action or a string array of only the successfully used file IDs for partial batches. Listing,
   selection highlighting, and previews never count; outbound drags record only after the target accepts
   the insert/replace.
-- Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline.
+- Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline. Content-pack items are minted through `useImportStockMedia` before insertion (and before "Open in Designer" navigates) so the canvas/timeline only ever receives the licensed file, never the preview URL.
 - Designer media pickers may enable outbound metadata drags through `onMediaDragStart`. My Files grid/list and stock tiles emit the same validated payload with `copyMove` negotiation; the picker remains mounted and becomes pointer-transparent only in a macrotask after `dragstart`, so Chromium does not cancel the origin before the canvas can highlight and accept a target. A cancelled drag restores the picker, an accepted copy drop closes it, and drag never also fires click selection. While that outbound gesture routes to the canvas, the transparent picker cannot also be an in-dialog folder target; ordinary folder organization and standalone `/files` drag-to-folder are unchanged.
 
 Name collisions to be aware of:
@@ -195,7 +200,7 @@ openModal({
 - A11y and chrome are built in: `role="dialog"` + `aria-modal`, `aria-labelledby` from `title`, focus trap (Tab cycles, focus restored on close), body scroll-lock, backdrop blur of `.blurMe` elements.
 - `useHasOpenModals()` — true while any modal is open (e.g. to hide the mobile nav).
 - `showModalEmitter(params)` — open a modal from non-React contexts (emitter).
-- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove?, approveDanger? })` → `Promise<boolean>` (resolves `false` on dismiss). Cancel/No is always secondary; set `approveDanger: true` for destructive approvals. `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Note `areYouSure` forwards `approveDanger` but does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
+- **Confirm dialogs**: `const decision = useDecisionModal(); const ok = await decision.open({ title?, description?, approveLabel?, cancelLabel?, onlyApprove?, approveDanger? })` → `Promise<boolean>` (resolves `false` on dismiss). Cancel/No is always secondary; set `approveDanger: true` for destructive approvals. `areYouSure({...})` is the same thing callable outside React via `decisionModalEmitter` (handled by `<DecisionEverywhere/>`). Every close route — approve, cancel, Escape, header close, backdrop — settles the promise the caller awaits; never gate a pending action on a decision that can be dismissed. Note `areYouSure` forwards `approveDanger` but does **not** forward `onlyApprove` — for an OK-only dialog use the hook.
 - **Text input (the `prompt()` replacement)**: `const prompt = usePromptModal(); const value = await prompt.open({ title?, label?, placeholder?, initialValue?, approveLabel?, cancelLabel? })` → `Promise<string | null>`. Resolves the **trimmed** value on submit and **`null`** when cancelled or dismissed — the `null` vs `''` distinction is load-bearing (callers use it to tell "aborted" from "submitted empty", e.g. clearing a link vs. leaving it alone).
 - **Native `alert`/`confirm`/`prompt` are banned and lint-enforced** — `no-alert` + `no-restricted-globals` in the frontend block of `eslint.config.mjs`. They block the event loop, ignore theme tokens, can't be translated, can't be focus-trapped alongside stacked modals, and are auto-dismissed by Playwright in `e2e/`.
 

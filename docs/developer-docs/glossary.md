@@ -38,7 +38,7 @@ The post scheduling interface at `/posts`. A grid/calendar view where users crea
 The Inngest `post-publish` function that executes post publishing. It handles: preflight validation, media upload, post creation per channel, optional first comment, and state management (draft → publishing → published / failed).
 
 **First Comment**
-An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent (records `firstCommentPostedAt` so retries cannot double-post). Gated on `providerCapabilities.firstComment`.
+An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent per occurrence (records `firstCommentPostedAt` and `firstCommentOccurrenceDate` so retries of the same occurrence cannot double-post, while a recurring post comments on every occurrence). Gated on `providerCapabilities.firstComment`.
 
 **Preflight**
 Pre-publish validation that checks content limits, media formats, poll option validity, provider capability constraints, and platform-specific requirements. Runs client-side in the composer and server-side in the workflow before any publish attempt.

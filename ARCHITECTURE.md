@@ -61,7 +61,7 @@ PNPM monorepo; workspaces driven by `pnpm --filter`. **pnpm only — never npm/y
 | `libraries/helpers` | Shared isomorphic utilities: `useFetch` (`src/utils/custom.fetch.tsx`), `AuthService` JWT helpers, `ConfigurationChecker`. |
 | `libraries/react-shared-libraries` | Shared React components/hooks (canonical `Button`, `Input`), i18n (`useT`). |
 | `libraries/providers` | Unified provider framework: `kernel/` + ~150 provider packages, one directory per provider id. |
-| `tools/` | Repo-owned tooling, **not a workspace**: `tools/db` (migration/backfill helpers, incl. two CI schema gates) and `tools/codegen` (generators whose output is committed and drift-gated). |
+| `tools/` | Repo-owned tooling, **not a workspace**: `tools/db` (migration/backfill helpers, incl. two CI schema gates), `tools/codegen` (generators whose output is committed and drift-gated), and `tools/stripe` (operator reconciliation tools). |
 | `docker/` | All Docker artifacts except the three pinned at the root — `Dockerfile` (the published image), `docker-compose.yaml` (its directory sets the Compose project name, hence the volume prefix), and `.dockerignore` (read from the build-context root). |
 | `e2e/` | Playwright suite, auth setup, and seed data. |
 | `agents/` | Agent-facing how-to docs (see §11). |
@@ -106,7 +106,10 @@ Deep tour of the libraries: `agents/libraries.md`.
    (`apps/backend/src/cors.config.ts`); keep the list there, not inline in `main.ts`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
    5 seconds → force remaining HTTP connections → `app.close()` (then Redis/Prisma).
-7. Socket.IO `IoAdapter` on the same HTTP server (`/collaboration`, `/ai-designer` namespaces).
+7. Socket.IO `IoAdapter` on the same HTTP server (`/ai-designer` namespace; its Engine.IO
+   handshake is at `/socket.io/`, or `<backend path>/socket.io/` behind a path-prefixed proxy).
+   Collaboration is a separate plain `ws` server on that HTTP server at the `/collaboration`
+   HTTP path — not a Socket.IO namespace.
 8. `await startMcp(app)` — MCP server (`@postmill-ai/nestjs-libraries/chat/start.mcp`).
 9. Global `ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true })`
    — unknown DTO fields are rejected; declare new optional fields on the DTO.
@@ -122,14 +125,15 @@ Deep tour of the libraries: `agents/libraries.md`.
 13. Global filters, in registration order: `SubscriptionExceptionFilter` →
     `PostValidationExceptionFilter` → `HttpExceptionFilter`
     (`@postmill-ai/nestjs-libraries/services/exception.filter`). Additional `APP_FILTER`s from
-    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
-    `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
+    `AppModule`: Sentry `FILTER`, `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`,
+    `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
     runs **before** listen; fatal-missing secrets exit non-zero in production or under
     `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
-    `CollaborationGateway.initialize(server, jwtAuthFn)`.
+    `CollaborationGateway.initialize(server)` (socket auth resolves through
+    `AuthContextResolver`, the same as HTTP).
 
 ### Per-request pipeline
 
@@ -269,7 +273,8 @@ nulls orphaned `vpnSelection` rows (`org-vpn-config.service.ts`).
 
 ```
 Inngest cron analytics-collection (TZ=UTC 0 2 * * *; apps/backend/src/inngest/functions/analytics-collection.ts)
-  → fan-out event analytics/sync-org (concurrency 5) → analytics-sync-integration (10)
+  → fan-out event analytics/sync-org (concurrency 5) → per-channel analytics-sync-integration (10)
+    invoked in parallel and joined before dependent reads (anomalies, prune, snapshot_complete)
   → AnalyticsActivity                              (libraries/nestjs-libraries/src/inngest/activities/analytics.activity.ts;
                                                     daily snapshots, webhook analytics.snapshot_complete)
   → rollup/retention                               (RetentionActivity; ANALYTICS_POST_RETENTION_DAYS default 90)
@@ -335,6 +340,10 @@ Function table and per-function detail: `agents/jobs.md`.
   owner/admin/editor/member/viewer; `isSystem` = seeded, non-deletable) joined to
   `Permission` through `AppRolePermission`. Gating: `@RequirePermission(resource, action)`
   + `OrgRbacGuard` (403); the billing gate is separate (`@CheckPolicies` + `PoliciesGuard`, 402).
+  Boot-time `RbacSeeder` serializes across replicas with a PostgreSQL transaction-scoped
+  advisory lock, and a partial unique index on `(key)` for NULL-org system roles (migration
+  `20261212000000_reconcile_system_roles`) prevents duplicate templates; that migration also
+  folds any legacy duplicates onto one canonical role and re-points their memberships.
 - **Permission catalog:** seeded by
   `libraries/nestjs-libraries/src/database/seeds/rbac-seeder.ts` — **18 resources × 5
   actions = 90 permissions**. Resources (exact): `posts`, `media`, `channels`, `analytics`,
@@ -349,9 +358,13 @@ Function table and per-function detail: `agents/jobs.md`.
   `tokenHash`, never the raw token); refresh rotates `tokenHash`; presenting a rotated-out
   hash revokes the live session (reuse detection); logout sets `revokedAt`.
   Access token: JWT HS256, verification pins `algorithms: ['HS256']`
-  (`libraries/helpers/src/auth/auth.service.ts`), new tokens carry `exp` with sliding
-  renewal and session-auth verify sites require `exp` (exp-less session tokens are
-  rejected). `/user/sessions` lists active devices.
+  (`libraries/helpers/src/auth/auth.service.ts`), new browser tokens carry `exp` and
+  the backing session ID (`sid`). HTTP auth-context resolution and collaboration
+  authentication share the same revoked/expired/missing/wrong-user session check.
+  Sliding renewal preserves `sid` and extends the session when either the JWT or
+  session enters the seven-day renewal window; refresh-token rotation also extends
+  the session. Legacy unbound tokens expire at their existing `exp` without sliding
+  renewal, and exp-less session tokens are rejected. `/user/sessions` lists active devices.
 - **Platform auth providers:** `AuthProviderConfig` stores platform-wide login-provider
   configs (encrypted at rest), managed by a **separate administration app** (distinct repo).
   This repo only reads them: `AuthProviderManager`

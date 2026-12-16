@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(utc);
 
@@ -48,7 +49,8 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _storageService: StorageService,
-    private _auditService: AuditService
+    private _auditService: AuditService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
 
   // Best-effort audit (B4): a logging failure must never break the channel action.
@@ -209,7 +211,7 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const uploadedPicture = picture
@@ -307,6 +309,10 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  hasActiveIntegration(org: string) {
+    return this._integrationRepository.hasActiveIntegration(org);
+  }
+
   getIntegrationsHealth(org: string) {
     return this._integrationRepository.getIntegrationsHealth(org);
   }
@@ -322,6 +328,10 @@ export class IntegrationService {
 
   getIntegrationById(org: string, id: string) {
     return this._integrationRepository.getIntegrationById(org, id);
+  }
+
+  existsByInternalId(org: string, internalId: string) {
+    return this._integrationRepository.existsByInternalId(org, internalId);
   }
 
   getIntegrationsByIds(org: string, ids: string[]) {
@@ -720,6 +730,15 @@ export class IntegrationService {
     );
   }
 
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
+
   async processInternalPlug(
     data: {
       post: string;
@@ -749,7 +768,8 @@ export class IntegrationService {
 
     const getAllInternalPlugs = (
       await this._integrationManager.getInternalPlugs(
-        getIntegration.providerIdentifier
+        getIntegration.providerIdentifier,
+        data.orgId
       )
     ).internalPlugs.find((p: any) => p.identifier === data.plugName);
 
@@ -771,12 +791,14 @@ export class IntegrationService {
       data.orgId
     );
 
-    // @ts-ignore
-    await getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
-      getIntegration,
-      originalIntegration,
-      data.post,
-      data.information
+    await this._runWithChannelEgress(getIntegration, () =>
+      // @ts-ignore
+      getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
+        getIntegration,
+        originalIntegration,
+        data.post,
+        data.information
+      )
     );
 
     return;
@@ -809,14 +831,18 @@ export class IntegrationService {
       getPlugById.integration.organizationId
     );
 
-    // @ts-ignore
-    const process = await integration[getPlugById.plugFunction](
+    const process = await this._runWithChannelEgress(
       getPlugById.integration,
-      data.postId,
-      JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
-        all[current.name] = current.value;
-        return all;
-      }, {})
+      () =>
+        // @ts-ignore
+        integration[getPlugById.plugFunction](
+          getPlugById.integration,
+          data.postId,
+          JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
+            all[current.name] = current.value;
+            return all;
+          }, {})
+        )
     );
 
     if (process) {

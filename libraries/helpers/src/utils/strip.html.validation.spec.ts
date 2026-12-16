@@ -295,6 +295,40 @@ describe('stripHtmlValidation', () => {
     ).toBe('https://example.com\n#sale\n@postmill');
   });
 
+  it('preserves hard line breaks inside normal-editor list items', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>see<br>sale</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- see\nsale');
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>see<br>sale<br />again</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- see\nsale\nagain');
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p><strong>see<br>sale</strong></p></li><li><p><u>a<br>b</u></p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- 𝘀𝗲𝗲\n𝘀𝗮𝗹𝗲\n- a̲\nb̲');
+  });
+
+  it('does not join list-item tokens across hard line breaks', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>https://example.com<br>#sale<br>@postmill</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- https://example.com\n#sale\n@postmill');
+  });
+
   it('does not change hard-break handling in other editor modes', () => {
     const input = '<p>see<br>sale</p>';
     expect(stripHtmlValidation('markdown', input).trim()).toBe('seesale');

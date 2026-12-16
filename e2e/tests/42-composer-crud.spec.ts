@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
 import { openComposer, selectFirstChannel } from './lib/composer';
+import { classifyPostCheckEndpoint } from './lib/post-check-endpoint';
 
 /**
  * Composer CRUD walkthrough (one sequential test, never hard-fails).
@@ -49,9 +50,8 @@ test('composer CRUD lifecycle', async ({ page }) => {
   // Capture the validation/preflight bodies + statuses directly off the wire.
   const captured: Record<string, { status: number; body: string }> = {};
   const onResp = async (res: any) => {
-    const u = res.url();
-    if (/\/(?:api\/)?posts\/(valid|preflight)/.test(u)) {
-      const key = u.includes('/api/posts/valid') ? 'valid' : 'preflight';
+    const key = classifyPostCheckEndpoint(res.url());
+    if (key) {
       let body = '';
       try {
         body = (await res.text()).slice(0, 300);

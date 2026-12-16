@@ -835,7 +835,9 @@ html[dir='rtl'] [dir='ltr'] {
    the hover highlight) so the whole row remains its native click target, and a
    pointer-events-none label is overlaid beside the icon. `data-nested="true"`
    is for children wrapped in a positioning `<div className="relative">` (the AI
-   buttons), where the clickable box is one level deeper. */
+   buttons), where the clickable box is one level deeper. `.tb-menu-surface`
+   opts a button out of the transparent row fill so its own themed background
+   (the Content Tools and AI Search triggers, KAN-1932) remains visible. */
 .tb-menu-item {
   position: relative;
   width: 100%;
@@ -854,9 +856,12 @@ html[dir='rtl'] [dir='ltr'] {
   gap: 10px !important;
   padding-left: 10px !important;
   padding-right: 10px !important;
-  background: transparent !important;
   border-radius: 6px !important;
   cursor: pointer;
+}
+.tb-menu-item:not([data-nested='true']) > *:first-child,
+.tb-menu-item[data-nested='true'] > *:first-child > *:first-child:not(.tb-menu-surface) {
+  background: transparent !important;
 }
 /* The wrapped buttons carry their own pill label (`iconBreak:hidden` — visible
    only on wide viewports). Inside a menu row the MenuItem overlay label is the

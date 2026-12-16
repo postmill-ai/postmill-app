@@ -55,6 +55,19 @@ describe('siliconflow media adapter (sync image + async video)', () => {
     expect(out.image).toBe('https://cdn.sf/img.png');
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.sf/img.png' }] }));
+    const adapter: any = siliconflowMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'sf-key',
+        model: 'black-forest-labs/FLUX.1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('SiliconFlow does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key, a video without a model, and unsupported avatar generation', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = siliconflowMediaModule.create(ctx as any);

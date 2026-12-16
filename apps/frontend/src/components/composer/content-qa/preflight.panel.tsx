@@ -314,7 +314,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
                 </span>
               )}
               {ready > 0 && (
-                <span className="rounded-full bg-positive/10 text-positive px-[8px] py-[3px]">
+                <span className="rounded-full bg-(--positive)/10 text-(--positive) px-[8px] py-[3px]">
                   {t(
                     'before_post_accounts_ready',
                     '{{count}} accounts ready',
@@ -334,7 +334,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
           className="h-[30px]! px-[10px]! text-[12px]!"
           onClick={onToggle}
           aria-expanded={expanded}
-          aria-controls={contentId}
+          aria-controls={expanded ? contentId : undefined}
         >
           {expanded
             ? t('before_post_hide', 'Hide')
@@ -368,7 +368,7 @@ export const PreflightPanel: FC<PreflightPanelProps> = ({
             </div>
           )}
           {groups.length === 0 && (
-            <p className="text-[13px] text-positive">
+            <p className="text-[13px] text-(--positive)">
               {t(
                 'before_post_ready_message',
                 'Your post is ready for every selected platform.',

@@ -38,6 +38,7 @@ const h = vi.hoisted(() => ({
   getAllValues: [] as any[],
   toasterShow: vi.fn(),
   closeAll: vi.fn(),
+  closeCurrent: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
   copilotChatProps: vi.fn(),
@@ -130,6 +131,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({
     openModal: (...a: any[]) => h.openModal(...a),
     closeAll: (...a: any[]) => h.closeAll(...a),
+    closeCurrent: (...a: any[]) => h.closeCurrent(...a),
   }),
 }));
 
@@ -153,9 +155,11 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: vi.fn(async () => true),
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => ({
-  makeId: () => 'grp-generated',
-}));
+vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => {
+  // Unique per call so a test can tell a reused group id from a re-minted one.
+  let i = 0;
+  return { makeId: (n: number) => `gen-${n}-${++i}` };
+});
 
 // ShowAllProviders exposes getAllValues through its ref — the composer reads it.
 vi.mock(
@@ -307,12 +311,41 @@ const renderModal = (overrides: Partial<any> = {}) =>
     />
   );
 
+// jsdom's global shim always reports `matches: false` (tall viewport). Tests for
+// the folded laptop checklist install a short-desktop match instead.
+const SHORT_DESKTOP_QUERY = '(max-height: 800px) and (min-width: 1024px)';
+const mockShortDesktopViewport = () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === SHORT_DESKTOP_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+  return () => {
+    if (original) {
+      Object.defineProperty(window, 'matchMedia', original);
+    } else {
+      delete (window as any).matchMedia;
+    }
+  };
+};
+
 const scheduleButton = () => screen.getByTestId('composer-primary-action');
 
 describe('ManageModal', () => {
   beforeEach(() => {
     h.toasterShow = vi.fn();
     h.closeAll = vi.fn();
+    h.closeCurrent = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.copilotChatProps = vi.fn();
@@ -691,6 +724,61 @@ describe('ManageModal', () => {
     });
   });
 
+  it('saves a mixed group edit from the healthy channel under a fresh group', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-detached',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+          integration: { id: 'channel-1' },
+        },
+        {
+          id: 'post-detached-reply',
+          parentPostId: 'post-detached',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+        },
+        {
+          id: 'post-connected',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+          integration: { id: 'int1' },
+        },
+        {
+          id: 'post-connected-reply',
+          parentPostId: 'post-connected',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // Moving the submitted connected channel to a fresh group leaves the
+    // detached channel's live rows in the old group untouched instead of
+    // reconciling (soft-deleting) them.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
+  });
+
   it('saves a disconnected-post recovery as a fresh channel-less draft', async () => {
     h.existing = {
       group: 'group-1',
@@ -934,6 +1022,80 @@ describe('ManageModal', () => {
     // Modal stays open (never closed) and the button is re-enabled.
     expect(h.closeAll).not.toHaveBeenCalled();
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  // KAN-656 — a retry after an ambiguous failure must reuse the submit's key
+  // and the same payload (the server binds the key to the payload fingerprint).
+  it('KAN-656: retries a failed submit with the same x-idempotency-key and body', async () => {
+    // A future date keeps the payload stable across the two attempts (an
+    // untouched expired date is snapped forward on each submit).
+    h.state.date = dayjs().add(1, 'day');
+    let fail = true;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts') {
+        return fail
+          ? res(false, 502, { message: 'bad gateway' })
+          : res(true, 200, {});
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+
+    fail = false;
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(2));
+
+    const calls = (h.fetchImpl as any).mock.calls.filter(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const keys = calls.map((c: any[]) => c[1]?.headers?.['x-idempotency-key']);
+    const bodies = calls.map((c: any[]) => JSON.parse(c[1].body));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1].posts[0].group).toBe(bodies[0].posts[0].group);
+  });
+
+  // KAN-656 — a 409 means the key already belongs to a create; retrying it
+  // would loop, so ask for a refresh and leave the submit locked.
+  it('KAN-656: handles a 409 by asking for a refresh and keeping the submit locked', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts')
+        return res(false, 409, { message: 'This post is already being created' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'This post is already being created',
+      'warning'
+    );
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true)
+    );
   });
 
   // 3.8 — double-submit window before setLoading(true).
@@ -1233,6 +1395,72 @@ describe('ManageModal', () => {
       expect.objectContaining({ type: 'schedule' }),
       { background: true, signal: expect.any(AbortSignal) }
     );
+  });
+
+  it('starts with the inline checklist folded on short laptop viewports', () => {
+    const restoreViewport = mockShortDesktopViewport();
+    h.preflightData = PASSING_PREFLIGHT;
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+    } finally {
+      restoreViewport();
+    }
+  });
+
+  it('expands a folded inline checklist when a Schedule attempt is blocked', async () => {
+    const restoreViewport = mockShortDesktopViewport();
+    const blocking = {
+      passed: false,
+      results: [
+        {
+          integrationId: 'int1',
+          identifier: 'x-provider',
+          name: 'Account name',
+          platform: 'X',
+          valid: false,
+          warnings: [],
+          blocks: ['Title is required'],
+          findings: [
+            {
+              code: 'invalid_settings',
+              severity: 'block',
+              integrationId: 'int1',
+              providerIdentifier: 'x-provider',
+              field: 'title',
+              params: { platform: 'X' },
+            },
+          ],
+        },
+      ],
+      blocking: [] as any[],
+    };
+    blocking.blocking = [blocking.results[0]];
+    h.preflightData = blocking;
+    h.runPreflightImpl = vi.fn(async () => blocking);
+
+    try {
+      renderModal();
+      expect(
+        screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+      ).toBe('false');
+
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      await waitFor(() =>
+        expect(
+          screen.getByTestId('preflight-panel').getAttribute('data-expanded')
+        ).toBe('true')
+      );
+      expect(postCalls()).toBe(0);
+    } finally {
+      restoreViewport();
+    }
   });
 
   it('keeps a blocking Schedule attempt in the expanded inline panel and routes its fix action', async () => {
@@ -1921,4 +2149,62 @@ describe('ManageModal', () => {
     expect(settingsPanel.className).not.toContain('hidden');
   });
 
+  const saveComposerTemplate = async () => {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More save options', exact: true })
+    );
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Save as Template', exact: true })
+    );
+    await waitFor(() => expect(h.openModal).toHaveBeenCalled());
+
+    const modal = h.openModal.mock.calls.at(-1)![0];
+    render(
+      typeof modal.children === 'function'
+        ? modal.children(vi.fn())
+        : modal.children
+    );
+
+    fireEvent.change(
+      screen.getByPlaceholderText('e.g. Product launch boilerplate'),
+      { target: { value: 'Weekly template' } }
+    );
+    fireEvent.submit(
+      screen
+        .getByPlaceholderText('e.g. Product launch boilerplate')
+        .closest('form')!
+    );
+
+    await waitFor(() =>
+      expect(
+        (h.fetchImpl as any).mock.calls.some(
+          (call: any[]) => call[0] === '/sets'
+        )
+      ).toBe(true)
+    );
+    const setCall = (h.fetchImpl as any).mock.calls.find(
+      (call: any[]) => call[0] === '/sets'
+    );
+    return JSON.parse(JSON.parse(setCall[1].body).content);
+  };
+
+  // Regression (KAN-833): the composer's Save as Template omitted the repeat
+  // interval, so a template saved from a repeating post could never restore it
+  // when applied or opened (KAN-803).
+  it('saves the composer repeat interval in the template content', async () => {
+    h.state.repeater = 7;
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content.inter).toBe(7);
+  });
+
+  it('omits the repeat interval from the template when there is no repeat', async () => {
+    renderModal();
+
+    const content = await saveComposerTemplate();
+
+    expect(content).not.toHaveProperty('inter');
+  });
 });

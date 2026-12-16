@@ -1,38 +1,17 @@
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  '#39': "'",
-  '#x27': "'",
-  '#x2F': '/',
-  '#47': '/',
-};
+import { decodeHTMLStrict } from 'entities';
 
 /**
- * Decode the common HTML entities that social platforms emit in comment bodies
- * (Reddit returns markdown with `&gt;`/`&amp;` encoded; Mastodon emits entities
- * inside its HTML). Not a full entity table — just the ones that actually show up.
+ * Decode every named HTML entity plus decimal and hex numeric references that
+ * social platforms emit in comment bodies (Reddit returns markdown with
+ * `&gt;`/`&amp;` encoded; WordPress/Mastodon emit entities inside their HTML).
+ *
+ * Strict mode only decodes semicolon-terminated references, matching the
+ * previous regex. It is a single pass, so a typed `&amp;lt;script&amp;gt;`
+ * becomes the literal text `&lt;script&gt;` and is never re-decoded into markup.
  */
 export function decodeHtmlEntities(input: string | null | undefined): string {
   if (!input) return '';
-  return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body: string) => {
-    if (body[0] === '#') {
-      const isHex = body[1] === 'x' || body[1] === 'X';
-      const code = parseInt(isHex ? body.slice(2) : body.slice(1), isHex ? 16 : 10);
-      if (Number.isFinite(code)) {
-        try {
-          return String.fromCodePoint(code);
-        } catch {
-          return match;
-        }
-      }
-      return match;
-    }
-    return NAMED_ENTITIES[body] ?? match;
-  });
+  return decodeHTMLStrict(input);
 }
 
 /**

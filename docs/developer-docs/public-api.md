@@ -43,9 +43,9 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request, so RBAC and billing gates still apply. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request. Billing entitlements are enforced on public mutations — `POST /public/v1/posts` requires the plan's API entitlement and remaining monthly post allowance — while the analytics read surface keeps its documented ungated header-credential parity. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`.
 
 ## Rate limiting
 
@@ -59,6 +59,8 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 `GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
 
+A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
+
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
@@ -66,7 +68,7 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Idempotency
 
-Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first response instead of re-running the mutation. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
+Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first successful response instead of re-running the mutation; a failed response (4xx/5xx) is not stored, so a retry with the same key runs again. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
 
 - `POST /public/v1/posts`
 - `POST /public/v1/upload`
@@ -75,7 +77,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-If Redis is unavailable the header is ignored and the request proceeds normally. A concurrent duplicate returns `409`.
+Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running returns `409`, including after the client disconnected from the first request. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally. On `POST /public/v1/posts`, keys longer than 200 characters return `400`.
 
 ## Posts
 
@@ -94,7 +96,7 @@ Base: `/public/v1`
 
 Creating or scheduling a post validates that every referenced channel is connected and does not need reauthentication. Drafts are allowed on disabled channels so they can be reconnected before promotion.
 
-`POST /public/v1/posts` is gated on `api:create` and `posts_per_month:create` billing policies.
+`POST /public/v1/posts` and `PUT /public/v1/posts/:id/status` are gated on `api:create` and `posts_per_month:create` billing policies, and `GET /public/v1/social/:integration` on `api:create` and `channel:create` (a `?refresh=` of an existing channel is not counted), for every credential type, including API keys and OAuth tokens. A denied policy returns `402`.
 
 ## Media
 
@@ -108,11 +110,12 @@ Base: `/public/v1`
 | GET | `/public/v1/generate-video/:id` | Poll an async video generation job |
 | POST | `/public/v1/video/function` | Call a provider tool, currently only `loadVoices` |
 
-`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
+`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Any other `type` value is rejected with `400` before a provider is invoked. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
 
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
+- `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
 
 ## Integrations
 
@@ -123,9 +126,9 @@ Base: `/public/v1`
 | GET | `/public/v1/integrations` | List connected integrations |
 | DELETE | `/public/v1/integrations/:id` | Delete a channel integration |
 | GET | `/public/v1/integration-settings/:id` | Get integration rules, max length, settings schema, tools |
-| GET | `/public/v1/social/:integration` | Get OAuth authorization URL for a provider |
+| GET | `/public/v1/social/:integration` | Start a channel connection: the OAuth URL, or the connect state for direct providers |
 | POST | `/public/v1/integration-trigger/:id` | Trigger a dynamic provider tool |
-| GET | `/public/v1/is-connected` | Check whether the org has any active integration |
+| GET | `/public/v1/is-connected` | Check whether the org has at least one active integration (not deleted, not disabled, finished connecting, and not needing reauthentication) |
 
 `GET /public/v1/social/:integration` requires an explicit provider version:
 
@@ -134,11 +137,13 @@ Base: `/public/v1`
 - A bare id without a version is rejected.
 - An unknown or retired version returns `404` or `410`.
 
+Direct-credential providers (for example Bluesky) have no developer app, so this endpoint doesn't need org or environment app credentials for them. For these providers `url` is not a link: it is the connect `state`, which the dashboard's credential form submits with the account credentials. A provider that needs app credentials and has none returns `409` with `reason: "not_configured"`.
+
 ## Analytics
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC gate, entitlements waived on reads but enforced on mutations such as `POST /public/v1/analytics/watchlist`) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -328,7 +333,7 @@ Used during OAuth callbacks and public provider-page connection.
 Common status codes:
 
 - `400` — Validation error, missing fields, or malformed dates.
-- `401` — Missing or invalid API key/OAuth token, or no active subscription.
+- `401` — Missing or invalid API key/OAuth token, or no live subscription.
 - `403` — Insufficient OAuth scope or RBAC permission.
 - `404` — Unknown resource.
 - `409` — Idempotency conflict.

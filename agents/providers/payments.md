@@ -52,7 +52,7 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `checkoutMode: native` | `verifyPurchase` | `/billing/embedded`, `/subscribe`, `/change-plan` etc. → 400 `PAYMENTS_UNSUPPORTED` |
 | `portal` | `manageUrl(customerRef, returnUrl)` — vendor portal or the store's subscription page | `/billing/portal` → 400; `GET /billing/config` returns `manageUrl: null` |
 | `proration` | `previewProration` | `/billing/prorate` → `{ price: 0 }` |
-| `addons` | `upsertAddon`, `cancelAddon`, `listAddonQuantities` | `/billing/addons` → 400 |
+| `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | `/billing/addons` → 400 |
 | `refunds` | `refund` | `/billing/refund-charges` → 400 |
 | `chargesHistory` | `listCharges` | `/billing/charges` → `[]` |
 | `promoCodes` | `checkDiscount`, `applyDiscount` | `/billing/check-discount` → `offerCoupon: false` |
@@ -61,25 +61,50 @@ fails the module when a flag is true and its method is missing, or a family is m
 | `planChange` | `changePlan`, optionally `commitPendingTier` | `/billing/change-plan` → 400 |
 | `periodEndCancel` | (semantics of `setCancelAtPeriodEnd`) | the adapter cancels at the vendor **now** and returns the period end as `cancelAt`; the orchestrator keeps the row and the `payments-expire-canceled` cron tears it down after `cancelAt` (+1 day slack) |
 
+`verifyPaymentMethod` returns `false` **only** for a definitive rejection (a decline, or a request
+the vendor will never accept for this payment method); the adapter must already have detached the
+card and cancelled the vendor subscription. Transient vendor/network failures must **throw**:
+`applyEvent` lets the error escape, `handleWebhook` answers 500 without recording the event, and the
+vendor's redelivery retries the activation. Never acknowledge a transient failure as an invalid
+card — that permanently drops a legitimate trial.
+
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
 entering grace — without it the vendor's word is final), `pullSubscription(providerRef)` (poll
 fallback for vendors whose webhooks lag the checkout redirect), `commitPendingTier`.
+
+Store notifications are historical snapshots, and a vendor may replay one after a newer failure.
+Apple therefore derives a `DID_RENEW`'s `subscriptionStatus` (and its `subscription.updated`) from
+the live subscription-status API, falling back to the signed transaction expiry when that lookup
+returns no state (`null`). Never label a renewal `active` from the payload alone: doing so clears an
+open dunning grace window and restores the paid tier without payment.
 
 ## Normalized events
 
 | Event | Carries | Orchestrator does |
 |---|---|---|
 | `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
-| `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?` | `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing` |
-| `subscription.canceled` | — | `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
+| `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | Base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; add-on failures only send the `budget` notification and never change organization grace or tier |
+| `subscription.canceled` | — | `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
 | `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities` |
 | `subscription.renewal_upcoming` | `kind` (`trial_end`/`renewal`), exact or normalized-fallback `amountCents`/`currency`, `chargeDate`, tier/period, optional provider subscription ref | Sends a transactional owner-only email through `NotificationService`; trial reminders at 3 days and yearly renewals at 7 days, no ordinary monthly reminders. Billing-off, cancelled, deleted, manual/lifetime, and duplicate per-charge claims no-op. |
 
 `NormalizedSubscriptionState` also carries optional `trialEndsAt`, `currentPeriodEnd`, `upcomingAmountCents`, and `upcomingCurrency`. Stripe maps `customer.subscription.trial_will_end` plus `invoice.upcoming` (with invoice preview for the trial amount); PayPal, Apple, and Google expose schedule/price state for the daily `payments-renewal-reminders` fallback. The fallback refreshes live state before sending and reconciles null or elapsed schedules on existing rows.
 
+PayPal's `BILLING.SUBSCRIPTION.RE-ACTIVATED` (a suspended subscription restored) normalizes to
+`subscription.updated`, **not** `subscription.activated`: it is dunning recovery for the org's
+already-bound subscription ref, so it clears that ref's grace marker. It carries no `orgIdHint`, so
+a re-activation for a different subscription id resolves to no org and leaves the original
+subscription's state untouched. Because it clears the marker, the adapter reads the **live**
+subscription rather than trusting the payload: a late `RE-ACTIVATED` delivered after a newer
+suspension reports `past_due`, so it is not treated as a recovery.
+
 `WebhookReceipt.events: []` means "nothing to apply" (still recorded); `ackBody` is returned
-verbatim to the vendor (Pub/Sub, challenge handshakes).
+verbatim to the vendor (Pub/Sub, challenge handshakes). A signature only proves vendor origin,
+not subscription ownership: invoice objects carry no `service` metadata, so the Stripe adapter
+retrieves the invoice's subscription and returns `skipRecord` for every invoice whose
+subscription is not `postmill`-tagged. A foreign app's invoice on a shared Stripe customer must
+never clear grace, open dunning, track a purchase, or apply a pending tier.
 
 ## Env keys
 
@@ -119,7 +144,7 @@ return URL to `/billing/check/:id?ref=`.
 ## HTTP surface
 
 - `GET /billing/config` — `{ enabled, defaultProvider, providers[{providerId, displayName, checkoutMode, publicKey?}], org: { provider, checkoutMode, capabilities, manageUrl } | null }`. The billing UI branches on this; no secret ever appears.
-- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org that already has a row → in-place upgrade (`{id}` / `{portal}` / `{url}`).
+- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org whose row is billed by the resolved provider and has a bound customer ref → in-place upgrade (`{id}` / `{portal}` / `{url}`); a manual (admin-granted) row, or one without a bound customer, starts a new checkout.
 - `GET /billing/check/:id?ref=` — 2 = landed, 1 = abandoned, 0 = keep polling; `ref` lets `pullSubscription` reconcile before the webhook.
 - `POST /billing/native/verify { provider, payload }` (`billing:manage`) — store purchase handover.
 - `POST /payments/webhooks/:provider`; `POST /stripe` (deprecated alias).
@@ -142,6 +167,10 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Record the ledger row **after** a successful apply; a thrown error must stay retryable.
+- Native `verifyPurchase` derives entitlement state from the vendor's **current** transaction
+  (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
+  replayed older receipt must not restore a tier, period, expiry, or pending schedule the store
+  has since changed.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename.
 - `Subscription.cancelAt` is informational for `periodEndCancel: true` providers; only the

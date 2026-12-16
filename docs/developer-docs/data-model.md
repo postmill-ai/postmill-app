@@ -168,7 +168,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 |---|---|---|
 | `OAuthApp` | OAuth 2.0 application registration (client credentials, redirect URL) | FK → `Organization`, `File` (picture) |
 | `OAuthAuthorization` | OAuth authorization grant — PKCE, scopes, encrypted tokens, expiry, revocation | FK → `OAuthApp`, `User`, `Organization` |
-| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid` |
+| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid`; deployment-wide singleton via the fixed `singletonKey` (nullable for rows that predate it) |
 | `FederationGrant` | Postmill ID ("Sign in with Postmill") grant — hashed one-time code + PKCE S256 challenge, nonce, scopes, exact redirect URI, hashed `posf_` access token, expiry, revocation | FK → `User`, `Organization` (cascade); unique on `(userId, organizationId)` |
 
 ---
@@ -235,7 +235,7 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 | `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)`; indexed on `(provider, providerMessageId)`, `sentAt`, `status`, `(campaignId, status)` |
 | `MigrationLedger` | Internal migration bookkeeping | Unique on `key` |
 | `InngestFunctionRun` | Latest run timing/status per Inngest cron function for `/health` | Unique on `functionId` |
-| `OrgPortabilityJob` | Owner/admin organization export/import job (`kind` = `export`/`import`, export owner-only) — status (`uploading`/`validating`/`ready`/`pending`/`processing`/`completed`/`failed`/`expired`), JSON `progress`, private `spoolPath`, `archiveSha256`, deployment-encrypted temporary `archiveKeyCiphertext`, `expiresAt`. Processed by the `org-portability-export` / `org-portability-import` Inngest functions; `org-portability-expiry` purges expired archives | FK → `Organization`, `User` (`ownerId`), both cascade; unique on `(organizationId, archiveSha256)`; indexed on `(status, expiresAt)` |
+| `OrgPortabilityJob` | Owner/admin organization export/import job (`kind` = `export`/`import`, export owner-only) — status (`uploading`/`validating`/`ready`/`pending`/`processing`/`completed`/`failed`/`expired`), JSON `progress`, private `spoolPath`, `archiveSha256`, deployment-encrypted temporary `archiveKeyCiphertext`, `expiresAt`. Processed by the `org-portability-export` / `org-portability-import` Inngest functions; `org-portability-expiry` purges expired archives and sweeps unreferenced spool files. Organization and owner deletion also remove their spooled archives | FK → `Organization`, `User` (`ownerId`), both cascade; unique on `(organizationId, archiveSha256)`; indexed on `(status, expiresAt)` |
 
 ---
 

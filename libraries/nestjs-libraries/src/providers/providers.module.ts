@@ -4,9 +4,11 @@ import {
   EncryptionPort,
   SafeFetchPort,
   LoggerPort,
+  RedisPort,
   TelemetryPort,
 } from '@postmill-ai/provider-kernel';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { TelemetryService } from '@postmill-ai/nestjs-libraries/ai/governance/telemetry.service';
 import { RuntimeContextFactory } from './runtime-context.factory';
@@ -95,6 +97,7 @@ export function createProviderKernel(
         fetch: adaptSafeFetch(),
         logger: adaptLogger(logger),
         telemetry: adaptTelemetry(telemetry),
+        redis: ioRedis as unknown as RedisPort,
       }),
       inject: [EncryptionService, Logger, TelemetryService],
     },

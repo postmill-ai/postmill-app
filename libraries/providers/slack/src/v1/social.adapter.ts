@@ -1,10 +1,12 @@
 import {
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   ClientInformation,
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -14,8 +16,24 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { SlackDto } from '@postmill-ai/provider-kernel';
 import { Tool, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Slack reports these as HTTP 200 with `ok: false`, so SocialAbstract.fetch
+// never sees them as auth failures. Nothing was posted in either case.
+const SLACK_AUTH_ERRORS = [
+  'invalid_auth',
+  'not_authed',
+  'token_revoked',
+  'token_expired',
+  'account_inactive',
+];
+const SLACK_RATE_LIMIT_ERRORS = ['ratelimited', 'rate_limited'];
+// Slack returns 100 conversations per page; this is a hard stop so a
+// pathological cursor chain can never loop forever.
+const SLACK_CHANNELS_MAX_PAGES = 100;
+
 export class SlackProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 3; // Slack has moderate API limits
   identifier = 'slack';
@@ -31,6 +49,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     'chat:write.customize',
   ];
   dto = SlackDto;
+  private readonly logger = new Logger(SlackProvider.name);
 
   // Beginner-friendly setup metadata for the per-tenant "Add channel" form.
   // The default callback URL is computed by the catalog
@@ -130,6 +149,34 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private _assertSlackOk(
+    json: { ok?: boolean; error?: string } | undefined,
+    action: string
+  ): void {
+    // Slack reports API-level failures as HTTP 200 with `ok: false`, so
+    // SocialAbstract.fetch never classifies them. Treating those as success
+    // leaves a post marked PUBLISHED with no release id. Nothing was posted in
+    // any of these branches, so a retried rate-limit attempt cannot double-post.
+    if (json?.ok !== false) {
+      return;
+    }
+    const code = json.error || 'unknown_error';
+    const message = `Slack ${action} failed: ${code}`;
+    const detail = JSON.stringify({ error: code });
+    if (SLACK_AUTH_ERRORS.includes(code)) {
+      // The publish pipeline refreshes the token, or flags the channel for
+      // reconnect when the refresh fails.
+      throw new RefreshToken('slack', detail, {} as BodyInit, message);
+    }
+    if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+      // Retryable. A plain Error counts toward the circuit breaker in
+      // PostActivity.postSocial.
+      throw new Error(message);
+    }
+    // Permanent rejection: non-retriable and must not trip the breaker.
+    throw new BadBody('slack', detail, {} as BodyInit, message);
+  }
+
   async refreshToken(refreshToken: string): Promise<AuthTokenDetails> {
     return {
       refreshToken: '',
@@ -207,22 +254,39 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     dataSchema: [],
   })
   async channels(accessToken: string, params: any, id: string) {
-    const list = await (
-      await this.fetch(
-        `https://slack.com/api/conversations.list?types=public_channel,private_channel`,
-        {
+    const channels: { id: string; name: string }[] = [];
+    let cursor: string | undefined;
+    let page = 0;
+
+    do {
+      let url = `https://slack.com/api/conversations.list?types=public_channel,private_channel&limit=100`;
+      if (cursor) {
+        url += `&cursor=${encodeURIComponent(cursor)}`;
+      }
+
+      const list = await (
+        await this.fetch(url, {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
-        }
-      )
-    ).json();
+        })
+      ).json();
 
-    return list.channels.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-    }));
+      this._assertSlackOk(list, 'channels');
+
+      for (const channel of list.channels || []) {
+        channels.push({
+          id: channel.id,
+          name: channel.name,
+        });
+      }
+
+      cursor = list.response_metadata?.next_cursor || undefined;
+      page++;
+    } while (cursor && page < SLACK_CHANNELS_MAX_PAGES);
+
+    return channels;
   }
 
   async deletePost(
@@ -247,7 +311,24 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         if (result.error === 'message_not_found') {
           throw new SocialNotFoundError('Slack message not found');
         }
-        throw new Error('Slack deletion failed');
+        const code = result.error || 'unknown_error';
+        const message = `Slack deletion failed: ${code}`;
+        const detail = JSON.stringify({ error: code });
+        if (SLACK_RATE_LIMIT_ERRORS.includes(code)) {
+          // Deletion runs inside the request, so nothing retries a plain Error.
+          // A 429 BadBody is reported as rate_limited ("retry later"), the same
+          // result as an HTTP 429 from SocialAbstract.fetch.
+          throw new BadBody(
+            'slack',
+            detail,
+            {} as BodyInit,
+            message,
+            429
+          );
+        }
+        // Reuse the publish/comment classification so an auth failure gets the
+        // same refresh + reconnect_required outcome everywhere in the provider.
+        this._assertSlackOk({ ok: false, error: code }, 'deletion');
       }
     });
   }
@@ -274,7 +355,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     });
 
     // Post the main message
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -304,19 +385,32 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'post');
+    const { ts, channel: responseChannel } = posted;
 
-    // Get permalink for the message
-    const { permalink } = await (
-      await this.fetch(
-        `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      )
-    ).json();
+    // Get permalink for the message. The message is already posted, so this
+    // lookup is best-effort: a failure must not escape as a retriable error
+    // (Inngest would re-run chat.postMessage and duplicate the message).
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        )
+      ).json());
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL.
+      this.logger.warn(
+        'Slack posted a message, but its permalink could not be read'
+      );
+      permalink = '';
+    }
 
     return [
       {
@@ -341,7 +435,7 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
     const threadTs = lastCommentId || postId;
 
     // Post the threaded reply
-    const { ts, channel: responseChannel } = await (
+    const posted = await (
       await this.fetch(`https://slack.com/api/chat.postMessage`, {
         method: 'POST',
         headers: {
@@ -372,19 +466,31 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         }),
       })
     ).json();
+    this._assertSlackOk(posted, 'comment');
+    const { ts, channel: responseChannel } = posted;
 
-    // Get permalink for the comment
-    const { permalink } = await (
-      await this.fetch(
-        `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
-      )
-    ).json();
+    // Get permalink for the comment. The reply is already posted, so this
+    // lookup is best-effort and must not become a retriable error.
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://slack.com/api/chat.getPermalink?channel=${responseChannel}&message_ts=${ts}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          }
+        )
+      ).json());
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL.
+      this.logger.warn(
+        'Slack posted a reply, but its permalink could not be read'
+      );
+      permalink = '';
+    }
 
     return [
       {
@@ -426,11 +532,18 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
       }
       const messages = json?.messages || [];
 
+      // Slack threads are one level deep, so a message belongs to the polled
+      // post only when its `thread_ts` is that post's `ts`. If Slack returns the
+      // root or sibling replies for a reply's `ts`, they are dropped here.
       const comments: SocialCommentDTO[] = messages
-        .filter((m: any) => m.ts !== postId)
+        .filter((m: any) => m.ts !== postId && m.thread_ts === postId)
         .map((msg: any) => ({
           platformCommentId: msg.ts,
-          parentPlatformCommentId: postId,
+          // Slack threads are flat: every message here replies to the post, and
+          // replies to a reply still hang off the same thread root. A direct
+          // reply has no parent comment, so leave this unset — otherwise the
+          // thread view files it under the post id, which is never rendered.
+          parentPlatformCommentId: undefined,
           author: {
             id: msg.user || msg.bot_id || '',
             name: msg.username || msg.bot_id || '',
@@ -498,18 +611,6 @@ export class SlackProvider extends SocialAbstract implements SocialProvider {
         createdAt: new Date().toISOString(),
       };
     }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
   }
 
   async changeProfilePicture(id: string, accessToken: string, url: string) {

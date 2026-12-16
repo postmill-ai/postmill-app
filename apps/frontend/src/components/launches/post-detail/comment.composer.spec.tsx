@@ -16,7 +16,10 @@ vi.mock('@postmill-ai/frontend/components/comments/saved-replies', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback || key,
+    t: (key: string, fallback?: string, options?: Record<string, unknown>) =>
+      (fallback || key).replace(/\{\{(\w+)\}\}/g, (_, name: string) =>
+        String(options?.[name] ?? '')
+      ),
   }),
 }));
 
@@ -68,6 +71,63 @@ describe('CommentComposer', () => {
       });
     });
   });
+
+  it('shows the localized rate-limit notice for a throttled AI draft', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: async () => ({
+        statusCode: 429,
+        message: 'ThrottlerException: Too Many Requests',
+      }),
+    });
+    render(<CommentComposer {...defaultProps} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('✨ Draft with AI'));
+    });
+
+    await vi.waitFor(() => {
+      expect(screen.queryByText(/ThrottlerException/)).toBeNull();
+      expect(
+        screen.getByText('Too many requests. Please slow down and try again in a moment.')
+      ).toBeTruthy();
+    });
+  });
+
+  it.each([
+    [
+      422,
+      {
+        message:
+          'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+      },
+      'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+    ],
+    [
+      429,
+      { error: 'BudgetExceeded', message: 'org_budget_exceeded' },
+      'AI budget exceeded — contact your admin to increase limits.',
+    ],
+  ])(
+    'renders the deliberate %i AI draft error',
+    async (status, body, expected) => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        status,
+        json: async () => body,
+      });
+      render(<CommentComposer {...defaultProps} />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('✨ Draft with AI'));
+      });
+
+      await vi.waitFor(() => {
+        expect(screen.getByText(expected)).toBeTruthy();
+      });
+    }
+  );
 
   it('shows "Replying as {integrationName}" text', () => {
     render(<CommentComposer {...defaultProps} integrationName="Twitter" />);

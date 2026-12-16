@@ -3,6 +3,7 @@
 import { detectFocalPoint } from './reflow';
 import { probeImageNaturalSize } from './elements';
 import type { DesignerElement } from './designer.store';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   backgroundRemovalPatch,
@@ -15,6 +16,7 @@ import {
   uploadBackgroundRemovalMask,
 } from './background-removal-mask';
 import { stickerPatch, type StickerSettings } from './sticker-preset';
+import { readErrorMessage as readSharedErrorMessage } from './read-error-message';
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
@@ -40,15 +42,25 @@ const getSrc = (store: StoreApi, elementId: string): string | undefined =>
 // Shared by the inspector AI Tools and the Tools menu so the implementation
 // lives in exactly one place (D-10).
 
+// Nest's ThrottlerGuard body. The shared response handler already shows the
+// user-facing rate-limit notice; echoing this framework string replaces that
+// notice with untranslated internals.
+const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
+
 // Failure envelopes carry the reason under `message` (502 provider-upstream)
 // or `error` (409 capability) — surface it in the toast instead of a bare "Failed".
+// Delegate envelope parsing to the shared reader, but normalise a throttled
+// response here as well so the Designer's local callers never replace the
+// localized 429 notice with Nest's framework text.
 export const readErrorMessage = async (res: Response, fallback: string): Promise<string> => {
-  try {
-    const body = await res.json();
-    return body?.message || body?.error || fallback;
-  } catch {
-    return fallback;
+  const reason = await readSharedErrorMessage(res, fallback);
+  if (res.status === 429 && THROTTLER_REASON.test(reason)) {
+    return i18next.t(
+      'rate_limited',
+      'Too many requests. Please slow down and try again in a moment.'
+    );
   }
+  return reason;
 };
 
 export interface StaticBackgroundRemovalCandidate {

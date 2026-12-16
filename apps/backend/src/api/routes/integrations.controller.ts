@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -9,6 +10,7 @@ import {
   Post,
   Put,
   Query,
+  UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
@@ -24,7 +26,7 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -43,7 +45,7 @@ import { MoltbookRegisterDto } from '@postmill-ai/nestjs-libraries/dtos/integrat
 import { MoltbookStatusQueryDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-status-query.dto';
 
 
-import { TelegramProvider } from '@postmill-ai/provider-telegram';
+import { isTelegramWebhookConflict, TelegramProvider } from '@postmill-ai/provider-telegram';
 import { MoltbookProvider } from '@postmill-ai/provider-moltbook';
 import { setCredentials } from '@postmill-ai/nestjs-libraries/integrations/credentials';
 import {
@@ -53,6 +55,7 @@ import {
 
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -102,8 +105,11 @@ export class IntegrationsController {
   }
 
   @Get('/:identifier/internal-plugs')
-  async getInternalPlugs(@Param('identifier') identifier: string) {
-    return this._integrationManager.getInternalPlugs(identifier);
+  async getInternalPlugs(
+    @Param('identifier') identifier: string,
+    @GetOrgFromRequest() org: Organization
+  ) {
+    return this._integrationManager.getInternalPlugs(identifier, org.id);
   }
 
   @Get('/list')
@@ -160,7 +166,8 @@ export class IntegrationsController {
       ? await manager.changeNickname(
           integration.internalId,
           integration.token,
-          body.name
+          body.name,
+          integration
         )
       : { name: '' };
 
@@ -175,15 +182,48 @@ export class IntegrationsController {
   }
 
   @Get('/social/:integration')
+  @UseGuards(ChannelOAuthGuard)
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
+  @ApiQuery({
+    name: 'refresh',
+    required: false,
+    description:
+      'Optional id of an existing channel to reconnect. Omit it for a fresh connection.',
+  })
+  @ApiQuery({
+    name: 'externalUrl',
+    required: false,
+    description:
+      'Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.',
+  })
+  @ApiQuery({
+    name: 'redirectUrl',
+    required: false,
+    description: 'Optional return URL after the OAuth flow.',
+  })
+  @ApiQuery({
+    name: 'onboarding',
+    required: false,
+    description: 'Set to "true" to start the connect flow from onboarding.',
+  })
+  @ApiQuery({
+    name: 'config',
+    required: false,
+    description: 'Optional id of the channel credential set to connect with.',
+  })
+  @ApiQuery({
+    name: 'campaign',
+    required: false,
+    description: 'Optional campaign id to scope the connect flow to.',
+  })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refresh: string,
-    @Query('externalUrl') externalUrl: string,
-    @Query('redirectUrl') redirectUrl: string,
-    @Query('onboarding') onboarding: string,
-    @Query('config') config: string,
-    @Query('campaign') campaign: string,
+    @Query('refresh') refresh: string | undefined,
+    @Query('externalUrl') externalUrl: string | undefined,
+    @Query('redirectUrl') redirectUrl: string | undefined,
+    @Query('onboarding') onboarding: string | undefined,
+    @Query('config') config: string | undefined,
+    @Query('campaign') campaign: string | undefined,
     @GetOrgFromRequest() org: Organization
   ) {
     if (
@@ -197,7 +237,27 @@ export class IntegrationsController {
     const integrationProvider =
       await this._integrationManager.getSocialIntegration(integration, org.id);
 
-    if (integrationProvider.externalUrl && !externalUrl) {
+    // A reconnect (`refresh=<channel id>`) targets a channel that already has
+    // its instance URL stored, encrypted, on `Integration.customInstanceDetails`.
+    // Callers like the Dashboard/Analytics Reconnect buttons only know the row
+    // id, not the user-chosen host, so resolve it here rather than requiring an
+    // `externalUrl` the UI cannot supply. The row is org-scoped by the lookup,
+    // and only its own provider's stored details are trusted.
+    let resolvedExternalUrl = externalUrl;
+    if (integrationProvider.externalUrl && !resolvedExternalUrl && refresh) {
+      const existing = await this._integrationService.getIntegrationById(
+        org.id,
+        refresh
+      );
+      if (existing?.providerIdentifier === integration) {
+        const stored = this._integrationManager.mergeExternalInstanceDetails<{
+          instanceUrl?: string;
+        }>(existing, {});
+        resolvedExternalUrl = stored?.instanceUrl;
+      }
+    }
+
+    if (integrationProvider.externalUrl && !resolvedExternalUrl) {
       throw new Error('Missing external url');
     }
 
@@ -216,12 +276,14 @@ export class IntegrationsController {
         ? await this._integrationManager.requireClientInformation(
             integration,
             org.id,
-            config || undefined
+            config || undefined,
+            !refresh
           )
         : await this._integrationManager.getClientInformation(
             integration,
             org.id,
-            config || undefined
+            config || undefined,
+            !refresh
           );
 
       // Campaign-scoped connect/invite: verify ownership before trusting the id.
@@ -238,7 +300,7 @@ export class IntegrationsController {
       // bypasses this try/catch entirely (observed as a bare 500 on an invalid
       // externalUrl).
       return await this._integrationManager.generateAuthUrl(integration, org.id, clientInformation, {
-        externalUrl,
+        externalUrl: resolvedExternalUrl,
         configId: config || undefined,
         refresh,
         onboarding: onboarding === 'true',
@@ -409,12 +471,23 @@ export class IntegrationsController {
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg),
+        provider.getBotId(query, boundOrg, info ?? undefined),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);
       return { ...updates, ...(me ? { bot: me } : {}) };
     } catch (err) {
+      // A webhook on the bot (another workspace/deployment's comms route, or a
+      // BYO app) is not ours to detach: stop the poll loop with a visible 409
+      // so the connect dialog can tell the user to use a separate bot instead
+      // of polling forever with no feedback.
+      if (isTelegramWebhookConflict(err)) {
+        throw new ConflictException({
+          code: 'telegram_webhook_conflict',
+          message:
+            'This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.',
+        });
+      }
       // Telegram bot not configured for this org (no org token and no platform
       // env app) or a transient getUpdates error. The frontend polls this while
       // waiting for the user's /connect message, so a 500 here just spams

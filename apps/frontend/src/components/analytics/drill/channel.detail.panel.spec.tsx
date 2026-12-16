@@ -179,6 +179,25 @@ describe('ChannelDetailPanel', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('resets the inner drill when the header X closes and reopens the drawer', () => {
+    const onClose = vi.fn();
+    stubMetric({ data: metricData });
+    const { rerender } = render(
+      <ChannelDetailPanel {...baseProps} data={data} onClose={onClose} />
+    );
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+    expect(screen.getByText('Back to Twitter')).toBeTruthy();
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(dialog.querySelector('button') as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    rerender(<ChannelDetailPanel {...baseProps} data={data} onClose={onClose} open={false} />);
+    rerender(<ChannelDetailPanel {...baseProps} data={data} onClose={onClose} open />);
+
+    expect(screen.queryByText('Back to Twitter')).toBeNull();
+    expect(screen.getByText('12,345')).toBeTruthy();
+  });
+
   it('drills into a metric on KPI click and renders the metric detail', () => {
     stubMetric({ data: metricData });
     render(<ChannelDetailPanel {...baseProps} data={data} />);
@@ -192,6 +211,11 @@ describe('ChannelDetailPanel', () => {
     expect(screen.getByText('Metric top post')).toBeTruthy();
     expect(screen.getByText(/321/)).toBeTruthy();
     expect(screen.getByText('By Day')).toBeTruthy();
+    // By Day rows use the app date style, never raw ISO dates.
+    expect(screen.getByText('Jan 1, 2026')).toBeTruthy();
+    expect(screen.getByText('Jan 2, 2026')).toBeTruthy();
+    expect(screen.queryByText('2026-01-01')).toBeNull();
+    expect(screen.queryByText('2026-01-02')).toBeNull();
   });
 
   it('renders KPI metadata when the metric response has no top posts', () => {
@@ -258,5 +282,33 @@ describe('ChannelDetailPanel', () => {
     const dialog = screen.getByRole('dialog');
     // A second animate-pulse block appears for the loading drill.
     expect(dialog.querySelectorAll('.animate-pulse').length).toBeGreaterThan(0);
+  });
+
+  it('shows channel detail failure with retry instead of a permanent skeleton', () => {
+    const onRetry = vi.fn();
+    render(
+      <ChannelDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch channel detail')).toBeTruthy();
+    expect(screen.getByRole('dialog').querySelector('.animate-pulse')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed metric drill open and offers retry', () => {
+    const retry = vi.fn();
+    stubMetric({ error: new Error('boom'), mutate: retry });
+    render(<ChannelDetailPanel {...baseProps} data={data} />);
+    fireEvent.click(screen.getByLabelText('View Impressions details'));
+
+    expect(screen.getByText('Failed to fetch channel metric')).toBeTruthy();
+    expect(screen.queryByText('12,345')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 });

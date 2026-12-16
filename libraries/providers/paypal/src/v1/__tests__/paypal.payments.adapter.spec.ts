@@ -265,6 +265,41 @@ describe('webhooks', () => {
     expect((await deliver({ id: 'E5', event_type: 'BILLING.SUBSCRIPTION.CREATED', resource: sub() })).events).toEqual([]);
   });
 
+  it('RE-ACTIVATED is a recovery update (not a fresh activation), resolved by ref alone', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub() }));
+    const reactivated = await deliver({ id: 'E1b', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() });
+    expect(reactivated).toEqual({
+      eventId: 'E1b',
+      eventType: 'BILLING.SUBSCRIPTION.RE-ACTIVATED',
+      events: [
+        {
+          type: 'subscription.updated',
+          customerRef: 'I-ABC',
+          state: expect.objectContaining({
+            tier: 'PRO',
+            period: 'MONTHLY',
+            status: 'active',
+            identifier: 'uid-1',
+            providerSubscriptionRef: 'I-ABC',
+          }),
+        },
+      ],
+    });
+    expect(reactivated.events[0]).not.toHaveProperty('orgIdHint');
+  });
+
+  it('RE-ACTIVATED reads the LIVE subscription: a late delivery after a new suspension is not a recovery', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'SUSPENDED' }) }));
+    const late = await deliver({ id: 'E1c', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub({ status: 'ACTIVE' }) });
+    expect(late.events).toEqual([
+      expect.objectContaining({ type: 'subscription.updated', customerRef: 'I-ABC', state: expect.objectContaining({ status: 'past_due' }) }),
+    ]);
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ status: 503, body: {} }));
+    await expect(deliver({ id: 'E1d', event_type: 'BILLING.SUBSCRIPTION.RE-ACTIVATED', resource: sub() })).rejects.toThrow(/503/);
+  });
+
   it('CANCELLED reads the LIVE subscription (never the payload) for the paid-through date', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
     // Payload omits billing_info entirely; the live GET says the user is paid through 2030.
@@ -318,5 +353,66 @@ describe('charges + refunds', () => {
     f.routes.set('POST /v1/payments/sale/T-FOREIGN/refund', () => ({ body: {} }));
     expect(await adapter.refund('I-ABC', ['T1', 'T2', 'T-FOREIGN'])).toEqual({ refunded: ['T1'], failed: ['T2', 'T-FOREIGN'] });
     expect(f.calls.some((c) => c.url.includes('/T-FOREIGN/refund'))).toBe(false);
+  });
+
+  it('reports the provider refunded amount for full and partial refunds', async () => {
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ start_time: '2026-01-01T00:00:00Z' }) }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC/transactions', () => ({
+      body: {
+        transactions: [
+          { id: 'T1', status: 'COMPLETED', time: '2026-02-01T00:00:00Z', amount_with_breakdown: { gross_amount: { value: '29.00', currency_code: 'USD' } } },
+          { id: 'T2', status: 'REFUNDED', time: '2026-02-02T00:00:00Z', amount_with_breakdown: { gross_amount: { value: '29.00', currency_code: 'USD' } } },
+          { id: 'T3', status: 'PARTIALLY_REFUNDED', time: '2026-02-03T00:00:00Z', amount_with_breakdown: { gross_amount: { value: '29.00', currency_code: 'USD' } } },
+          { id: 'T4', status: 'PARTIALLY_REFUNDED', time: '2026-02-04T00:00:00Z', amount_with_breakdown: { gross_amount: { value: '29.00', currency_code: 'USD' } } },
+          { id: 'T5', status: 'DECLINED', time: '2026-02-05T00:00:00Z' },
+        ],
+      },
+    }));
+    // T3 is a sale; its payment owns two partial refunds — plus a refund for a
+    // sibling sale and a pending refund that must both be ignored.
+    f.routes.set('GET /v1/payments/sale/T3', () => ({ body: { parent_payment: 'PAY-3' } }));
+    f.routes.set('GET /v1/payments/payment/PAY-3', () => ({
+      body: {
+        transactions: [
+          {
+            related_resources: [
+              { refund: { state: 'completed', amount: { total: '10.00', currency: 'USD' }, sale_id: 'T3' } },
+              { refund: { state: 'completed', amount: { total: '5.00', currency: 'USD' }, sale_id: 'T3' } },
+              { refund: { state: 'completed', amount: { total: '3.00', currency: 'USD' }, sale_id: 'T-OTHER' } },
+              { refund: { state: 'pending', amount: { total: '2.00', currency: 'USD' }, sale_id: 'T3' } },
+            ],
+          },
+        ],
+      },
+    }));
+    // T4 is a capture; the sale lookup misses and the capture path resolves it.
+    f.routes.set('GET /v1/payments/sale/T4', () => ({ status: 404, body: {} }));
+    f.routes.set('GET /v1/payments/capture/T4', () => ({ body: { parent_payment: 'PAY-4' } }));
+    f.routes.set('GET /v1/payments/payment/PAY-4', () => ({
+      body: { transactions: [{ related_resources: [{ refund: { state: 'completed', amount: { total: '7.25', currency: 'USD' } } }] }] },
+    }));
+
+    expect((await adapter.listCharges('I-ABC')).map(({ id, refunded, amountRefundedCents }) => ({ id, refunded, amountRefundedCents }))).toEqual([
+      { id: 'T1', refunded: false, amountRefundedCents: 0 },
+      { id: 'T2', refunded: true, amountRefundedCents: 2900 },
+      { id: 'T3', refunded: true, amountRefundedCents: 1500 },
+      { id: 'T4', refunded: true, amountRefundedCents: 725 },
+    ]);
+    expect(f.calls.some((c) => c.method === 'GET' && c.url.endsWith('/v1/payments/sale/T2'))).toBe(false);
+  });
+
+  it('fails the history on a non-404 refund lookup error instead of guessing an amount', async () => {
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ start_time: '2026-01-01T00:00:00Z' }) }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC/transactions', () => ({
+      body: {
+        transactions: [
+          { id: 'T3', status: 'PARTIALLY_REFUNDED', time: '2026-02-03T00:00:00Z', amount_with_breakdown: { gross_amount: { value: '29.00', currency_code: 'USD' } } },
+        ],
+      },
+    }));
+    f.routes.set('GET /v1/payments/sale/T3', () => ({ status: 503, body: {} }));
+
+    await expect(adapter.listCharges('I-ABC')).rejects.toThrow('503');
+    expect(f.calls.some((c) => c.method === 'GET' && c.url.endsWith('/v1/payments/capture/T3'))).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import EventEmitter from 'events';
+import { setCredentials } from '@postmill-ai/provider-kernel';
 
 vi.mock('sharp', () => ({ default: vi.fn(function() {
   return {
@@ -316,6 +317,12 @@ describe('discord deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ id: 'nested-msg-123' })));
     const r = await provider.comment('guild-123', 'post-msg-456', 'thread-123', 'tok', [{ id: 'c2', message: 'Nested', settings: { channel: 'ch-1' }, media: [] }], {} as any);
+    // The message-started thread's id is the post id; follow-ups must not go to
+    // the parent channel from settings.
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/channels/post-msg-456/messages',
+      expect.anything()
+    );
     expect(r[0].postId).toBe('nested-msg-123');
   });
 
@@ -328,10 +335,33 @@ describe('discord deep', () => {
     expect(r[0].postId).toBe('comment-media-123');
   });
 
-  it('changeNickname patches nickname', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue(resp({}));
-    const r = await provider.changeNickname('guild-123', 'tok', 'New Nick');
+  it('changeNickname authenticates with the org bot token and accepts a 204 response', async () => {
+    const json = vi.fn().mockRejectedValue(new SyntaxError('Unexpected end of JSON input'));
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 204,
+      ok: true,
+      json,
+      text: vi.fn().mockResolvedValue(''),
+      headers: new Map(),
+    } as any);
+    const integration = { organizationId: 'org-1' } as any;
+    setCredentials('org-1', 'discord', { token: 'org-bot-token' });
+
+    const r = await provider.changeNickname('guild-123', 'tok', 'New Nick', integration);
+
     expect(r.name).toBe('New Nick');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-123/members/@me',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({
+          Authorization: 'Bot org-bot-token',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ nick: 'New Nick' }),
+      })
+    );
+    expect(json).not.toHaveBeenCalled();
   });
 
   it('mention searches roles and members', async () => {
@@ -807,7 +837,7 @@ describe('vk deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { video_id: 'vid-123', upload_url: 'https://upload.vk.com/video' } }))) // video.save
       .mockImplementationOnce(() => Promise.resolve(resp({}))) // media download
-      .mockImplementationOnce(() => Promise.resolve(resp({}))) // upload to VK
+      .mockImplementationOnce(() => Promise.resolve(resp({ video_id: 'vid-123' }))) // upload to VK
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { post_id: 789 } }))); // wall.post
     const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'With video', settings: {}, media: [{ path: 'https://ex.com/vid.mp4' }] }]);
     expect(r[0].postId).toBe('789');
@@ -819,6 +849,26 @@ describe('vk deep', () => {
     const r = await provider.comment('123', 'post-456', undefined, 'tok', [{ id: 'c1', message: 'Nice post!', settings: {}, media: [] }], {} as any);
     expect(r).toHaveLength(1);
     expect(r[0].postId).toBe('999');
+    expect(String((globalThis.fetch as any).mock.calls[0][1].body)).not.toContain('reply_to_comment');
+  });
+
+  it('comment with lastCommentId replies to the previous comment', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ response: { comment_id: 1000 } })));
+    const r = await provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c2', message: 'Nested', settings: {}, media: [] }], {} as any);
+    expect(r[0].postId).toBe('1000');
+    const body = String((globalThis.fetch as any).mock.calls[0][1].body);
+    expect(body).toContain('reply_to_comment');
+    expect(body).toContain('999');
+  });
+
+  it('comment fails instead of storing "undefined" when VK rejects the reply', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ error: { error_code: 100, error_msg: 'One of the parameters specified was missing or invalid' } })));
+    await expect(
+      provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c3', message: 'Nested', settings: {}, media: [] }], {} as any)
+    ).rejects.toThrow('VK rejected the comment');
+    expect((globalThis.fetch as any).mock.calls).toHaveLength(1);
   });
 
   it('comment with media uploads then replies', async () => {

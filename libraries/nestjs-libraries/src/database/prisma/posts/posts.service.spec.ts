@@ -1,4 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'crypto';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  realpathSync,
+} from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { Logger, NotFoundException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository', () => ({
@@ -50,6 +60,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: { get: vi.fn(), set: vi.fn(), del: vi.fn() },
 }));
 
+vi.mock('@sentry/nestjs', () => ({
+  metrics: { count: vi.fn() },
+}));
+
 vi.mock('sharp', () => ({
   default: vi.fn().mockReturnValue({
     jpeg: vi.fn().mockReturnValue({
@@ -77,6 +91,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator', () 
 
 import { PostsService } from './posts.service';
 import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repository';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
 import {
@@ -351,7 +366,12 @@ describe('PostsService.updateMedia', () => {
   let service: PostsService;
   let storageServiceMock: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> };
   let postRepositoryMock: { updateImages: ReturnType<typeof vi.fn> };
+  let fileServiceMock: {
+    getFileById: ReturnType<typeof vi.fn>;
+    getFileByPath: ReturnType<typeof vi.fn>;
+  };
   let mockAdapter: { uploadFile: ReturnType<typeof vi.fn> };
+  let uploadRoot: string;
 
   const pngImageItem = (overrides: Record<string, any> = {}) => ({
     path: '/local/images/test.png',
@@ -361,6 +381,14 @@ describe('PostsService.updateMedia', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
+
+    uploadRoot = realpathSync(
+      mkdtempSync(join(tmpdir(), 'postmill-posts-media-'))
+    );
+    mkdirSync(join(uploadRoot, 'local', 'images'), { recursive: true });
+    mkdirSync(join(uploadRoot, 'uploads'), { recursive: true });
+    writeFileSync(join(uploadRoot, 'local', 'images', 'test.png'), 'png');
+    writeFileSync(join(uploadRoot, 'uploads', 'test.jpg'), 'jpg');
 
     mockAdapter = {
       uploadFile: vi.fn().mockResolvedValue({
@@ -377,7 +405,12 @@ describe('PostsService.updateMedia', () => {
       updateImages: vi.fn().mockResolvedValue(undefined),
     };
 
-    process.env.UPLOAD_DIRECTORY = '/uploads';
+    fileServiceMock = {
+      getFileById: vi.fn().mockResolvedValue(null),
+      getFileByPath: vi.fn().mockResolvedValue(null),
+    };
+
+    process.env.UPLOAD_DIRECTORY = uploadRoot;
     process.env.FRONTEND_URL = 'http://localhost:4200';
     process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY = 'static';
 
@@ -389,7 +422,7 @@ describe('PostsService.updateMedia', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      fileServiceMock as any,
       {} as any,
       {} as any,
       {} as any,
@@ -402,9 +435,14 @@ describe('PostsService.updateMedia', () => {
     delete process.env.UPLOAD_DIRECTORY;
     delete process.env.FRONTEND_URL;
     delete process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY;
+    rmSync(uploadRoot, { recursive: true, force: true });
   });
 
   it('calls getLocalAdapterForOrg when orgId is provided and convertToJPEG is true for a PNG image', async () => {
+    fileServiceMock.getFileByPath.mockResolvedValue({
+      id: 'file-1',
+      path: '/local/images/test.png',
+    });
     const imagesList = [pngImageItem()];
 
     await service.updateMedia('post-123', imagesList, true, 'org-42');
@@ -415,11 +453,91 @@ describe('PostsService.updateMedia', () => {
   });
 
   it('does not call getLocalAdapterForOrg when convertToJPEG is false', async () => {
+    fileServiceMock.getFileByPath.mockResolvedValue({
+      id: 'file-1',
+      path: '/local/images/test.png',
+    });
     const imagesList = [pngImageItem()];
 
     await service.updateMedia('post-123', imagesList, false, 'org-42');
 
     expect(storageServiceMock.getLocalAdapterForOrg).not.toHaveBeenCalled();
+  });
+
+  it('never reads a stored traversal path', async () => {
+    const imagesList = [{ id: 'file-1', path: '/../../etc/passwd.png' }];
+
+    const result = await service.updateMedia(
+      'post-123',
+      imagesList,
+      true,
+      'org-42'
+    );
+
+    expect(readOrFetch).not.toHaveBeenCalled();
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(postRepositoryMock.updateImages).not.toHaveBeenCalled();
+    expect(result).toBe(imagesList);
+  });
+
+  it('keeps a stored own-storage item whose File row is gone', async () => {
+    fileServiceMock.getFileById.mockResolvedValue(null);
+    fileServiceMock.getFileByPath.mockResolvedValue(null);
+    const imagesList = [
+      { id: 'gone', path: 'http://localhost:4200/uploads/org/a.png' },
+    ];
+
+    const result = await service.updateMedia(
+      'post-123',
+      imagesList,
+      false,
+      'org-42'
+    );
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject(imagesList[0]);
+    expect(result[0].path).toBe('http://localhost:4200/uploads/org/a.png');
+  });
+
+  it('does not re-convert an item already converted to JPEG', async () => {
+    writeFileSync(join(uploadRoot, 'local', 'images', 'test.jpeg'), 'jpeg');
+    fileServiceMock.getFileById.mockResolvedValue({
+      id: 'file-1',
+      path: join(uploadRoot, 'local', 'images', 'test.png'),
+    });
+    vi.mocked(hasExtension).mockImplementation(
+      (path, ...extensions) =>
+        !!path &&
+        extensions.some((extension) =>
+          path.toLowerCase().endsWith(`.${extension.replace(/^\./, '')}`)
+        )
+    );
+
+    const result = await service.updateMedia(
+      'post-123',
+      [{ id: 'file-1', path: '/local/images/test.jpeg' }],
+      true,
+      'org-42'
+    );
+
+    expect(mockAdapter.uploadFile).not.toHaveBeenCalled();
+    expect(result[0].path).toBe(
+      join(uploadRoot, 'local', 'images', 'test.jpeg')
+    );
+  });
+
+  it('accepts an absolute http(s) URL even without a Media row', async () => {
+    const result = await service.updateMedia(
+      'post-123',
+      [{ id: 'external', path: 'https://cdn.example.com/a.png' }],
+      false,
+      'org-42'
+    );
+
+    expect(result[0]).toMatchObject({
+      path: 'https://cdn.example.com/a.png',
+      url: 'https://cdn.example.com/a.png',
+    });
   });
 });
 
@@ -684,14 +802,16 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getPostRootsByGroup: vi.fn(),
+    getCampaignDrafts: vi.fn().mockResolvedValue([]),
     getTags: vi.fn().mockResolvedValue([]),
     hasPublishedPostForUpdate: vi.fn().mockResolvedValue(false),
     updatePostMetadata: vi.fn().mockResolvedValue({ group: 'group-1', channels: 1 }),
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
+    changePostStatus: vi.fn().mockResolvedValue(1),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
-    createOrUpdatePost: vi.fn(),
+    createOrUpdatePostGroup: vi.fn(),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
     getScheduledPostDates: vi.fn().mockResolvedValue([]),
@@ -699,14 +819,18 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getAvailablePostingDates: vi.fn().mockResolvedValue([]),
     retryPost: vi.fn().mockResolvedValue({}),
     startRepeatGeneration: vi.fn().mockResolvedValue({ repeatGeneration: 1 }),
+    createOrUpdatePost: vi.fn().mockResolvedValue({
+      posts: [{ id: 'post-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+    }),
     ...overrides.postRepository,
   };
   const integrationManager = {
     getSocialIntegration: vi.fn(),
     getSocialIntegrationUnchecked: vi.fn().mockReturnValue({ maxConcurrentJob: 1 }),
     getSocialProviderName: vi.fn().mockReturnValue('X'),
+    ...overrides.integrationManager,
   };
-  const ragService = { enqueueIndexJob: vi.fn() };
+  const ragService = { enqueueIndexJob: vi.fn(), ...overrides.ragService };
   const integrationService = {
     getIntegrationsList: vi.fn().mockResolvedValue([]),
     findFreeDateTime: vi.fn().mockResolvedValue([]),
@@ -725,6 +849,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     create: vi.fn().mockResolvedValue(undefined),
     ...overrides.auditService,
   };
+  const brandsService = {
+    getBrandOwnedStrict: vi.fn().mockResolvedValue({ id: 'brand-1' }),
+    ...overrides.brandsService,
+  };
   const subscriptionService = {
     getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
     getOrganizationCreatedAt: vi.fn().mockResolvedValue(new Date()),
@@ -733,6 +861,8 @@ function makePostsService(overrides: Record<string, any> = {}) {
   const fileService = {
     importFromUrl: vi.fn(),
     deleteFile: vi.fn().mockResolvedValue(undefined),
+    getFileById: vi.fn().mockResolvedValue(null),
+    getFileByPath: vi.fn().mockResolvedValue(null),
     ...overrides.fileService,
   };
 
@@ -750,9 +880,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     campaignsRepository as any, // _campaignsRepository
     auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
+    brandsService as any, // _brandsService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService };
 }
 
 describe('connected channel provider resolution', () => {
@@ -917,6 +1048,114 @@ describe('connected channel provider resolution', () => {
       postRepository.createOrUpdatePost.mock.calls[0][2]
     );
   });
+
+  it('persists every body of an edited group in one batch', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockResolvedValue(provider());
+    postRepository.createOrUpdatePostGroup.mockResolvedValue({
+      results: [
+        [{ id: 'post-a', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+        [{ id: 'post-b', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+      ],
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+    const result = await service.createPost(
+      'org-1',
+      {
+        type: 'schedule',
+        date: '2099-01-01T10:00:00',
+        shortLink: false,
+        tags: [],
+        posts: [
+          {
+            integration: { id: 'int-1' },
+            group: 'group-1',
+            settings: { __type: 'x' },
+            value: [{ content: 'First channel', image: [], delay: 0 }],
+          },
+          {
+            integration: { id: 'int-2' },
+            group: 'group-1',
+            settings: { __type: 'x' },
+            value: [{ content: 'Second channel', image: [], delay: 0 }],
+          },
+        ],
+      } as any,
+      'WEB'
+    );
+
+    expect(postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
+    expect(postRepository.createOrUpdatePostGroup.mock.calls[0][3]).toEqual([
+      expect.objectContaining({ group: 'group-1', integration: { id: 'int-1' } }),
+      expect.objectContaining({ group: 'group-1', integration: { id: 'int-2' } }),
+    ]);
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(result).toEqual([
+      { postId: 'post-a', integration: 'int-1' },
+      { postId: 'post-b', integration: 'int-2' },
+    ]);
+  });
+});
+
+describe('post relation ownership', () => {
+  const body = (relations: Record<string, string> = {}, channels = 1) => ({
+    type: 'draft',
+    shortLink: false,
+    tags: [],
+    ...relations,
+    posts: Array.from({ length: channels }, () => ({
+      settings: {},
+      value: [{ content: 'Draft text', image: [] }],
+    })),
+  }) as any;
+
+  const createdPost = {
+    posts: [{ id: 'draft-1', state: 'DRAFT', integration: null }],
+  };
+
+  it('rejects a missing or foreign campaign before writing', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue(null);
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ campaignId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Campaign not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing or foreign brand before writing', async () => {
+    const { service, postRepository, brandsService } = makePostsService();
+    brandsService.getBrandOwnedStrict.mockRejectedValue(
+      new NotFoundException('Brand not found')
+    );
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost('org-1', body({ brandId: 'foreign' }), 'WEB')
+    ).rejects.toMatchObject({ status: 404, message: 'Brand not found' });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('validates same-org relations once for a multi-channel request', async () => {
+    const { service, postRepository, campaignsRepository, brandsService } = makePostsService();
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', utmEnabled: false });
+    postRepository.createOrUpdatePost.mockResolvedValue(createdPost);
+
+    await expect(
+      service.createPost(
+        'org-1',
+        body({ campaignId: 'campaign-1', brandId: 'brand-1' }, 2),
+        'WEB'
+      )
+    ).resolves.toHaveLength(2);
+    expect(campaignsRepository.findById).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.findById).toHaveBeenCalledWith('campaign-1', 'org-1');
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledTimes(1);
+    expect(brandsService.getBrandOwnedStrict).toHaveBeenCalledWith('org-1', 'brand-1');
+  });
 });
 
 describe('internal post comments', () => {
@@ -943,10 +1182,127 @@ describe('internal post comments', () => {
   });
 });
 
+describe('createPost — media ownership', () => {
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+  });
+
+  const body = (image: any[]) => ({
+    date: '2030-01-01T00:00:00.000Z',
+    order: 'order-1',
+    shortLink: false,
+    type: 'draft',
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        group: 'group-1',
+        settings: { __type: 'x' },
+        value: [{ id: 'value-1', content: 'hello', delay: 0, image }],
+      },
+    ],
+  });
+
+  it('rejects media that does not resolve to an owned File row', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+
+    await expect(
+      service.createPost(
+        'org-1',
+        body([{ id: 'other-org-file', path: '/../../etc/passwd.png' }]) as any,
+        'WEB'
+      )
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it("rejects another organization's media id", async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    const savedFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+
+    try {
+      await expect(
+        service.createPost(
+          'org-1',
+          body([
+            {
+              id: 'other-org-file',
+              path: 'https://app.example.com/uploads/other-org/a.png',
+            },
+          ]) as any,
+          'WEB'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(fileService.getFileByPath).toHaveBeenCalledWith(
+        'org-1',
+        'https://app.example.com/uploads/other-org/a.png'
+      );
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    } finally {
+      if (savedFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = savedFrontendUrl;
+    }
+  });
+
+  it('persists the stored path of an owned File row, not the client path', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue({
+      id: 'file-1',
+      path: 'https://cdn.example.com/uploads/a.png',
+    });
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'file-1', path: '/../../etc/passwd.png' }]) as any,
+      'WEB'
+    );
+
+    const stored = postRepository.createOrUpdatePost.mock.calls[0][3] as any;
+    expect(stored.value[0].image[0]).toMatchObject({
+      id: 'file-1',
+      path: 'https://cdn.example.com/uploads/a.png',
+    });
+  });
+
+  it('keeps an absolute http(s) URL without requiring a File row', async () => {
+    const { service, postRepository, fileService } = makePostsService();
+    fileService.getFileById.mockResolvedValue(null);
+    fileService.getFileByPath.mockResolvedValue(null);
+    vi.spyOn(service as any, 'startWorkflow').mockResolvedValue(undefined);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'external', path: 'https://cdn.example.com/a.png' }]) as any,
+      'WEB'
+    );
+
+    const stored = postRepository.createOrUpdatePost.mock.calls[0][3] as any;
+    expect(stored.value[0].image[0].path).toBe('https://cdn.example.com/a.png');
+  });
+});
+
 describe('0.5 — strip decrypted integration secrets from HTTP reads', () => {
   beforeEach(() => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
+  });
+
+  it('getPost returns 404 when the org-scoped root does not exist', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPost.mockResolvedValue(null);
+
+    await expect(service.getPost('org-1', 'missing')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
   });
 
   it('getPost result has no token/refreshToken on integration', async () => {
@@ -1152,6 +1508,51 @@ describe('draft completeness guards', () => {
     expect(body.date).toBeUndefined();
     expect(body.posts[0].integration).toBeUndefined();
   });
+
+  it('flattens every nested follow-up in order with content, media and delay', () => {
+    const { service } = makePostsService();
+    const body = service.buildCreateDtoFromPost({
+      content: 'Root message',
+      image: '[{"id":"media-root","path":"root.png"}]',
+      delay: 0,
+      settings: '{}',
+      integration: { id: 'channel-1' },
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      childrenPost: [
+        {
+          content: 'Second message',
+          image: '[{"id":"media-2","path":"second.png"}]',
+          delay: 5,
+          childrenPost: [
+            {
+              content: 'Third message',
+              image: '[]',
+              delay: 10,
+              childrenPost: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(body.posts[0].value).toEqual([
+      {
+        content: 'Root message',
+        image: [{ id: 'media-root', path: 'root.png' }],
+        delay: 0,
+      },
+      {
+        content: 'Second message',
+        image: [{ id: 'media-2', path: 'second.png' }],
+        delay: 5,
+      },
+      {
+        content: 'Third message',
+        image: [],
+        delay: 10,
+      },
+    ]);
+  });
 });
 
 describe('1.2 — changePostStatus approval gate', () => {
@@ -1159,6 +1560,46 @@ describe('1.2 — changePostStatus approval gate', () => {
     vi.mocked(isInngestEnabled).mockReturnValue(true);
     vi.clearAllMocks();
     vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  it.each([
+    ['PUBLISHED', 'schedule'],
+    ['PUBLISHED', 'draft'],
+    ['PUBLISHING', 'schedule'],
+    ['PUBLISHING', 'draft'],
+  ] as const)('rejects moving a %s post to %s', async (state, status) => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state,
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', status)).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when the source state changes before the atomic update', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      publishDate: new Date('2030-01-01T00:00:00.000Z'),
+      integration: { providerIdentifier: 'x' },
+    });
+    postRepository.changePostStatus.mockResolvedValue(0);
+    const startSpy = vi.spyOn(service, 'startWorkflow');
+
+    await expect(service.changePostStatus('org-1', 'p1', 'schedule')).rejects.toThrow(
+      'Only draft, queued, or failed posts can change status'
+    );
+    expect(startSpy).not.toHaveBeenCalled();
   });
 
   it('rejects promoting a pending campaign draft to schedule', async () => {
@@ -1191,8 +1632,7 @@ describe('1.2 — changePostStatus approval gate', () => {
       id: 'p1',
       state: 'QUEUE',
     });
-    // 4.4a — org id is now threaded through the publish-path mutators
-    expect(postRepository.changeState).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith('p1', 'QUEUE', 'org-1');
   });
 
   it('logs and resolves when restarting the workflow fails', async () => {
@@ -1386,6 +1826,12 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       postRepository: {
         ...base.postRepository,
         countExistingPostsByIds: vi.fn().mockResolvedValue(2),
+        createOrUpdatePostGroup: vi.fn().mockResolvedValue({
+          results: [
+            [{ id: 'post-int-1', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+            [{ id: 'post-int-2', state: 'QUEUE', integration: { providerVersion: 'v1' } }],
+          ],
+        }),
       },
     });
     allowChannelCreation(ctx);
@@ -1405,7 +1851,8 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
       'org-1',
       ['existing-1', 'existing-2'],
     );
-    expect(ctx.postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+    expect(ctx.postRepository.createOrUpdatePostGroup).toHaveBeenCalledTimes(1);
+    expect(ctx.postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
   it('rejects an over-budget promotion before promoting any draft', async () => {
@@ -1604,6 +2051,50 @@ describe('bulkCreate — per-provider validation + media_url import', () => {
     expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
   });
 
+  it('accepts a zone-less future scheduleAt on a positive-offset host', async () => {
+    // Pin a positive-offset host zone: in a UTC process dayjs and dayjs.utc
+    // parse a zone-less string to the same instant, so only a moved zone
+    // exercises the bug. The threads pool ignores a runtime `process.env.TZ`
+    // change (V8 only re-reads the zone on the main thread), so emulate an
+    // Asia/Tokyo host by making the multi-argument Date constructor read
+    // wall-clock components as UTC+9. `dayjs.utc` goes through Date.UTC and is
+    // unaffected.
+    const RealDate = Date;
+    const tokyoOffsetMs = 9 * 60 * 60 * 1000;
+    class TokyoHostDate extends RealDate {
+      constructor(...args: any[]) {
+        if (args.length >= 2) {
+          const [year, month, day = 1, hour = 0, minute = 0, second = 0, ms = 0] = args;
+          super(
+            RealDate.UTC(year, month, day, hour, minute, second, ms) - tokyoOffsetMs
+          );
+        } else if (args.length === 1) {
+          super(args[0] as any);
+        } else {
+          super();
+        }
+      }
+    }
+
+    vi.stubGlobal('Date', TokyoHostDate);
+    try {
+      const { service, createSpy } = setup();
+      // Bulk import documents zone-less times as UTC. Two hours from now in UTC
+      // is still in the future, but a positive-offset host parses it as nine
+      // hours earlier local wall time and would reject the row as past.
+      const scheduleAt = dayjs.utc().add(2, 'hour').format('YYYY-MM-DDTHH:mm:00');
+
+      const { rows } = await service.bulkCreate('org-1', {
+        rows: [{ content: 'hello', channels: ['int-1'], scheduleAt }],
+      } as any);
+
+      expect(rows[0]).toMatchObject({ success: true, postId: 'post-1' });
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('imports media_url into the org media library and attaches it to the post', async () => {
     const importFromUrl = vi
       .fn()
@@ -1684,6 +2175,86 @@ describe('bulkCreate — per-provider validation + media_url import', () => {
     expect(rows[0].error).toMatch(/image or video/);
   });
 
+  it.each([
+    ['https://example.com/clip.mov', 'https://cdn.example/clip.mov', 'video'],
+    ['https://example.com/clip.webm', 'https://cdn.example/clip.webm', 'video'],
+    ['https://example.com/image.avif', 'https://cdn.example/image.avif', 'image'],
+    ['https://example.com/cover.tiff', 'https://cdn.example/cover.tiff', 'image'],
+  ])(
+    'rejects the non-postable media_url %s with a row error and removes the import',
+    async (mediaUrl, storedPath, type) => {
+      const importFromUrl = vi
+        .fn()
+        .mockResolvedValue({ id: 'file-3', path: storedPath, type });
+      const deleteFile = vi.fn().mockResolvedValue(undefined);
+      const { service, createSpy } = setup({ importFromUrl, deleteFile });
+
+      const { rows } = await service.bulkCreate('org-1', {
+        rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl }],
+      } as any);
+
+      expect(deleteFile).toHaveBeenCalledWith('org-1', 'file-3');
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(rows[0].success).toBe(false);
+      expect(rows[0].error).toMatch(/supported image or video/);
+      expect(rows[0].error).toContain('mp4');
+    },
+  );
+
+  it.each([
+    ['https://example.com/CLIP.MP4', 'https://cdn.example/CLIP.MP4'],
+    ['https://example.com/PHOTO.JPG', 'https://cdn.example/PHOTO.JPG'],
+  ])('accepts the postable media_url %s case-insensitively', async (mediaUrl, storedPath) => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-4', path: storedPath, type: 'image' });
+    const { service, createSpy } = setup({ importFromUrl });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl }],
+    } as any);
+
+    expect(importFromUrl).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ url: mediaUrl }),
+    );
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(rows[0].success).toBe(true);
+  });
+
+  it('accepts a media_url without a file extension when the stored file is postable', async () => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-6', path: 'https://cdn.example/uploads/abc.jpg', type: 'image' });
+    const { service, createSpy } = setup({ importFromUrl });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [
+        { content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl: 'https://images.example.com/photo?id=42' },
+      ],
+    } as any);
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(rows[0].success).toBe(true);
+  });
+
+  it('rejects an imported file whose sniffed stored extension is not postable', async () => {
+    const importFromUrl = vi
+      .fn()
+      .mockResolvedValue({ id: 'file-5', path: 'https://cdn.example/mislabeled.mov', type: 'video' });
+    const deleteFile = vi.fn().mockResolvedValue(undefined);
+    const { service, createSpy } = setup({ importFromUrl, deleteFile });
+
+    const { rows } = await service.bulkCreate('org-1', {
+      rows: [{ content: 'a', channels: ['int-1'], scheduleAt: FUTURE, mediaUrl: 'https://example.com/mislabeled.png' }],
+    } as any);
+
+    expect(deleteFile).toHaveBeenCalledWith('org-1', 'file-5');
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(rows[0].success).toBe(false);
+    expect(rows[0].error).toMatch(/supported image or video/);
+  });
+
   it('removes the imported media when every channel in the row fails validation', async () => {
     const importFromUrl = vi
       .fn()
@@ -1744,6 +2315,26 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     // Raw URL tagged; trailing '.' preserved outside the query string.
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
   });
+
+  it('applies UTM when the short domain appears only in a long URL query', async () => {
+    const { service } = makePostsService({
+      shortLinkService: {
+        shouldShortlink: vi.fn().mockResolvedValue({ ask: false, domain: 'short.io' }),
+      },
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+    const url = 'https://example.com/redirect?target=https://short.io/example';
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      [`Read ${url}`], 'camp-1', 'org-1', 'x',
+    );
+
+    expect(out).toBe(
+      `Read ${url}&utm_campaign=my-campaign&utm_source=x&utm_medium=social`,
+    );
+  });
 });
 
 describe('1.7 — reject scheduling in the past', () => {
@@ -1764,6 +2355,283 @@ describe('1.7 — reject scheduling in the past', () => {
     await expect(
       service.validateAndCreatePost('org-1', { type: 'schedule', date: past }, 'WEB' as any),
     ).rejects.toThrow('Cannot schedule a post in the past');
+  });
+});
+
+describe('post creation idempotency', () => {
+  const FUTURE = '2999-01-01T00:00:00.000Z';
+  const body = () => ({
+    type: 'schedule',
+    date: FUTURE,
+    shortLink: false,
+    tags: [],
+    posts: [
+      {
+        integration: { id: 'int-1' },
+        settings: { __type: 'x' },
+        value: [{ content: 'hello', image: [] }],
+      },
+    ],
+  });
+
+  let store: Map<string, string>;
+
+  /**
+   * Minimal NX/EX Redis: SET with NX only succeeds for an absent key; the
+   * implementation stores the raw string so GET replays the completed record.
+   */
+  function fakeRedis() {
+    store = new Map();
+    vi.mocked(ioRedis.set).mockImplementation((async (
+      key: string,
+      value: string,
+      ...args: any[]
+    ) => {
+      if (args.includes('NX') && store.has(key)) return null;
+      store.set(key, value);
+      return 'OK';
+    }) as any);
+    vi.mocked(ioRedis.get).mockImplementation((async (key: string) =>
+      store.get(key) ?? null) as any);
+    vi.mocked(ioRedis.del).mockImplementation((async (key: string) =>
+      store.delete(key) ? 1 : 0) as any);
+  }
+
+  function setup() {
+    const ctx = makePostsService({
+      postRepository: {
+        createOrUpdatePost: vi.fn().mockResolvedValue({
+          posts: [
+            {
+              id: 'post-1',
+              state: 'QUEUE',
+              integration: {
+                id: 'int-1',
+                providerIdentifier: 'x',
+                providerVersion: 'v1',
+              },
+            },
+          ],
+        }),
+      },
+      integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({}),
+      },
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ id: 'campaign-1', utmEnabled: false }),
+      },
+    });
+    vi.spyOn(ctx.service, 'mapTypeToPost').mockImplementation(async (b: any) => b);
+    vi.spyOn(ctx.service, 'validatePosts').mockResolvedValue([] as any);
+    const startSpy = vi
+      .spyOn(ctx.service, 'startWorkflow')
+      .mockResolvedValue(undefined);
+    return { ...ctx, startSpy };
+  }
+
+  beforeEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.clearAllMocks();
+    fakeRedis();
+  });
+
+  afterEach(() => {
+    vi.mocked(ioRedis.set).mockReset();
+    vi.mocked(ioRedis.get).mockReset();
+    vi.mocked(ioRedis.del).mockReset();
+  });
+
+  it('replays the first result for a repeated key without creating or starting the workflow again', async () => {
+    const { service, postRepository, startSpy } = setup();
+
+    const first = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+    const second = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    expect(first).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(second).toEqual(first);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses a short TTL for the in-flight claim and the full TTL for the completed result', async () => {
+    const { service } = setup();
+
+    await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'user-1',
+      'key-1'
+    );
+
+    const setCalls = vi.mocked(ioRedis.set).mock.calls;
+    // A crashed create must stop blocking the key after 15 minutes, not 24h.
+    expect(setCalls[0].slice(2)).toEqual(['EX', 900, 'NX']);
+    expect(setCalls[1].slice(2)).toEqual(['EX', 86400]);
+  });
+
+  it('scopes the key to the organization', async () => {
+    const { service, postRepository } = setup();
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-2', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects reusing a key for a different payload', async () => {
+    const { service, postRepository } = setup();
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost(
+        'org-1',
+        { ...body(), date: '2999-02-01T00:00:00.000Z' },
+        'WEB' as any,
+        false,
+        'u',
+        'key-1'
+      )
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects the same key when only the generated group id changed', async () => {
+    const { service, postRepository } = setup();
+    const first = body();
+    const retried = body();
+    (retried.posts[0] as any).group = 'a-different-generated-group';
+
+    await service.validateAndCreatePost('org-1', first, 'WEB' as any, false, 'u', 'key-1');
+
+    await expect(
+      service.validateAndCreatePost('org-1', retried, 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('different post');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the key when the create fails so the retry can run', async () => {
+    const { service, postRepository } = setup();
+    postRepository.createOrUpdatePost.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toThrow('db down');
+
+    const result = await service.validateAndCreatePost(
+      'org-1',
+      body(),
+      'WEB' as any,
+      false,
+      'u',
+      'key-1'
+    );
+    expect(result).toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns 409 while the first request is still in flight', async () => {
+    const { service } = setup();
+    // A concurrent first request has claimed the key but not completed yet.
+    store.set(
+      'idem:posts:org-1:key-1',
+      JSON.stringify({
+        status: 'pending',
+        fingerprint: createHash('sha256')
+          .update(JSON.stringify(body()))
+          .digest('hex'),
+      })
+    );
+
+    await expect(
+      service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1')
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('fails open when Redis is unavailable', async () => {
+    const { service, postRepository } = setup();
+    vi.mocked(ioRedis.set).mockRejectedValue(new Error('redis down'));
+
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+    await service.validateAndCreatePost('org-1', body(), 'WEB' as any, false, 'u', 'key-1');
+
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(2);
+  });
+
+  describe('KAN-735 — campaign drafts', () => {
+    const draftBody = () => ({ ...body(), type: 'draft', campaignId: 'campaign-1' });
+    const createDraft = (
+      service: PostsService,
+      rawBody = draftBody(),
+      idempotencyKey = 'key-1'
+    ) =>
+      service.validateAndCreatePost(
+        'org-1',
+        rawBody,
+        'WEB' as any,
+        false,
+        'user-1',
+        idempotencyKey,
+        'campaign-drafts'
+      );
+
+    it('replays the first draft for a repeated key without creating again', async () => {
+      const { service, postRepository } = setup();
+
+      const first = await createDraft(service);
+      const second = await createDraft(service);
+
+      expect(second).toEqual(first);
+      expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+      expect(ioRedis.set).toHaveBeenCalledWith(
+        'idem:campaign-drafts:org-1:key-1',
+        expect.stringContaining('"status":"pending"'),
+        'EX',
+        900,
+        'NX'
+      );
+    });
+
+    it('rejects reusing a campaign-draft key for a different body', async () => {
+      const { service, postRepository } = setup();
+      await createDraft(service);
+
+      await expect(
+        createDraft(service, { ...draftBody(), date: '2999-02-01T00:00:00.000Z' })
+      ).rejects.toMatchObject({ status: 409 });
+      expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 409 while the same campaign draft is still being created', async () => {
+      const { service, postRepository } = setup();
+      store.set(
+        'idem:campaign-drafts:org-1:key-1',
+        JSON.stringify({
+          status: 'pending',
+          fingerprint: createHash('sha256')
+            .update(JSON.stringify(draftBody()))
+            .digest('hex'),
+        })
+      );
+
+      await expect(createDraft(service)).rejects.toMatchObject({ status: 409 });
+      expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -1953,21 +2821,25 @@ describe('4.1b — changeDate guards', () => {
 
     await service.startRepeatWorkflow('x', 'p1', 'org-1', scheduledAt, 'v1');
 
-    expect(inngest.send).toHaveBeenNthCalledWith(2, {
-      name: 'post/publish',
-      data: {
-        postId: 'p1',
-        organizationId: 'org-1',
-        taskQueue: 'x',
-        maxConcurrentJob: 1,
-        postNow: true,
-        repeat: true,
-        scheduledAt,
-        occurrenceDate: scheduledAt,
-        repeatGeneration: 1,
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'p1' } },
+      {
+        name: 'post/publish',
+        data: {
+          postId: 'p1',
+          organizationId: 'org-1',
+          taskQueue: 'x',
+          maxConcurrentJob: 1,
+          postNow: true,
+          repeat: true,
+          scheduledAt,
+          occurrenceDate: scheduledAt,
+          repeatGeneration: 1,
+        },
+        id: expect.stringMatching(/^post_p1_resume_/),
       },
-      id: expect.stringMatching(/^post_p1_resume_/),
-    });
+    ]);
   });
 
   it('allows a draft drop to assign a date without a channel or publish event', async () => {
@@ -2585,6 +3457,59 @@ describe('getPostsByGroup', () => {
       picture: 'picture.png',
       profile: 'profile',
     });
+  });
+});
+
+describe('getCampaignDrafts', () => {
+  it('rebuilds nested draft threads and exposes only each thread root', async () => {
+    const { service, postRepository } = makePostsService();
+    postRepository.getCampaignDrafts.mockResolvedValue([
+      {
+        id: 'root-1',
+        parentPostId: null,
+        group: 'group-1',
+        content: 'Root',
+        image: '[]',
+        delay: 0,
+      },
+      {
+        id: 'child-1',
+        parentPostId: 'root-1',
+        group: 'group-1',
+        content: 'Second',
+        image: '[]',
+        delay: 5,
+      },
+      {
+        id: 'child-2',
+        parentPostId: 'child-1',
+        group: 'group-1',
+        content: 'Third',
+        image: '[]',
+        delay: 10,
+      },
+      {
+        id: 'root-2',
+        parentPostId: null,
+        group: 'group-2',
+        content: 'Other draft',
+        image: '[]',
+        delay: 0,
+      },
+    ]);
+
+    const result = await service.getCampaignDrafts('org-1', 'campaign-1');
+
+    expect(Object.keys(result)).toEqual(['group-1', 'group-2']);
+    expect(result['group-1']).toHaveLength(1);
+    expect(result['group-1'][0].id).toBe('root-1');
+    expect(result['group-1'][0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-1',
+    ]);
+    expect(result['group-1'][0].childrenPost[0].childrenPost.map((post: any) => post.id)).toEqual([
+      'child-2',
+    ]);
+    expect(result['group-2'].map((post: any) => post.id)).toEqual(['root-2']);
   });
 });
 

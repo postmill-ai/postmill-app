@@ -5,8 +5,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { parseOrg, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { DesignerDocStrictSchema } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
@@ -21,8 +20,7 @@ export class DesignerDesignTool implements AgentToolInterface {
     private _designerDocService: DesignerDocService,
     private _designService: DesignService,
     private _designRenderService: DesignRenderService,
-    private _storageService: StorageService,
-    private _fileService: FileService,
+    private _designPreviewService: DesignPreviewService,
   ) {}
 
   run() {
@@ -82,6 +80,7 @@ Prefer the generateImageTool first if you only need a single image; use this too
           if (inputData.designId && existing && !inputData.templateId && !inputData.doc && !inputData.ops?.length) {
             const design = await this._designService.updateDesign(org.id, inputData.designId, {
               ...(inputData.name !== undefined ? { name: inputData.name } : {}),
+              ...(existing.updatedAt ? { updatedAt: new Date(existing.updatedAt).toISOString() } : {}),
             });
             return { designId: design.id, previewFileId: null, previewUrl: null };
           }
@@ -119,10 +118,9 @@ Prefer the generateImageTool first if you only need a single image; use this too
           let previewUrl: string | null = null;
           if (doc.mode === 'image') {
             const buffer = await this._designRenderService.renderPage(doc, 0, { orgId: org.id });
-            const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
-            const path = await adapter.writeBuffer(buffer, 'image/png');
-            const fileName = `design-preview-${Date.now()}.png`;
-            const file = await this._fileService.saveFile(org.id, fileName, path, fileName);
+            // Persist through DesignPreviewService so the preview carries the
+            // internal marker that keeps it out of the user's Files library.
+            const file = await this._designPreviewService.savePreview(org.id, buffer);
             previewFileId = file.id;
             previewUrl = file.path;
           }
@@ -135,6 +133,7 @@ Prefer the generateImageTool first if you only need a single image; use this too
               previewDataUrl: existing?.previewDataUrl ?? undefined,
             });
             const updatePayload: any = { doc, width, height };
+            if (existing?.updatedAt) updatePayload.updatedAt = new Date(existing.updatedAt).toISOString();
             if (inputData.name !== undefined) updatePayload.name = inputData.name;
             if (previewFileId != null) updatePayload.previewFileId = previewFileId;
             design = await this._designService.updateDesign(org.id, inputData.designId, updatePayload);

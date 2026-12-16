@@ -495,7 +495,7 @@ describe('LayoutComponent header', () => {
     expect(menuItems.length).toBe(5);
   });
 
-  it('R5: hides the Settings menu item for members lacking settings:read', () => {
+  it('R5: keeps the Settings menu item for members without org permissions', () => {
     mockPermissions.hasPermission = () => false;
     mockPermissions.isOwner = false;
     mockPermissions.isAdmin = false;
@@ -514,9 +514,9 @@ describe('LayoutComponent header', () => {
     const settingsLink = menuItems.find(
       (l) => l.getAttribute('href') === '/settings'
     );
-    expect(settingsLink).toBeUndefined();
-    // Profile, Language, Documentation, Logout (Settings hidden).
-    expect(menuItems.length).toBe(4);
+    // Approved Apps is self-scoped, so Settings stays reachable for every member.
+    expect(settingsLink).toBeDefined();
+    expect(menuItems.length).toBe(5);
   });
 
   it('R5: keeps Settings visible while permissions load (no flash)', () => {
@@ -540,7 +540,30 @@ describe('LayoutComponent header', () => {
     expect(settingsLink).toBeDefined();
   });
 
-  it('pressing Escape closes the avatar menu (U9)', () => {
+  it('pressing Escape closes the create menu and restores trigger focus', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    const createButton = screen.getByRole('button', { name: 'Create new' });
+    fireEvent.click(createButton);
+    expect(createButton.getAttribute('aria-expanded')).toBe('true');
+
+    // Keyboard-open the menu and move focus inside it. Escape unmounts the focused
+    // row, so focus must return to the trigger instead of falling to <body>.
+    const newPost = screen.getByRole('menuitem', { name: 'New post' });
+    newPost.focus();
+    expect(document.activeElement).toBe(newPost);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(createButton.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(createButton);
+  });
+
+  it('pressing Escape closes the avatar menu and restores trigger focus (U9)', () => {
     render(
       <LayoutComponent>
         <div>Child Content</div>
@@ -551,8 +574,14 @@ describe('LayoutComponent header', () => {
     fireEvent.click(avatarButton);
     expect(avatarButton.getAttribute('aria-expanded')).toBe('true');
 
+    const profileItem = screen.getByRole('menuitem', { name: 'Profile' });
+    profileItem.focus();
+    expect(document.activeElement).toBe(profileItem);
+
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(avatarButton.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(avatarButton);
   });
 });
 

@@ -11,8 +11,16 @@ import {
   INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH,
   instagramOAuthErrorDetail,
 } from './instagram-base';
-import { setSocialFetchPorts, SocialFetchPorts } from '../social-base';
+import {
+  SocialFetchPorts,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '../social-base';
 import { Integration } from '@prisma/client';
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -32,7 +40,7 @@ function setupPorts(
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: fetchMock as any,
     RefreshTokenError: class extends Error {},
-    BadBodyError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
     timer: vi.fn(async () => {}),
     sharp: undefined as any,
     readOrFetch: vi.fn(async () => Buffer.from('')),
@@ -50,6 +58,20 @@ describe('InstagramProvider', () => {
   afterEach(() => {
     // Reset ports between tests so later specs get a clean mock.
     setSocialFetchPorts({} as SocialFetchPorts);
+  });
+
+  describe('comment likes', () => {
+    it('advertises read and reply but not like', () => {
+      expect(provider.commentsCapabilities).toEqual({
+        read: true,
+        reply: true,
+        like: false,
+      });
+    });
+
+    it('does not expose a likeComment method that would call a non-existent edge', () => {
+      expect((provider as any).likeComment).toBeUndefined();
+    });
   });
 
   describe('POLL-02 — single-media upload IN_PROGRESS polling cap', () => {
@@ -80,6 +102,162 @@ describe('InstagramProvider', () => {
         (url as string).includes('fields=status_code')
       );
       expect(statusPolls.length).toBe(INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS);
+    });
+  });
+
+  describe('KAN-886 — throttled lookup after media_publish', () => {
+    it('returns the published media id when the permalink lookup times out', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media_publish')) {
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('fields=permalink')) {
+          throw Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+          });
+        }
+        return jsonResponse({ id: 'MEDIA_1' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const postDetails = [
+        {
+          id: 'post1',
+          message: 'hello',
+          settings: {},
+          media: [{ path: 'https://cdn.example.com/image.jpg' }],
+        },
+      ] as any;
+
+      const responses = await provider.post(
+        'igId',
+        'access___user',
+        postDetails,
+        {} as Integration
+      );
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      expect(publishCalls).toHaveLength(1);
+      expect(responses[0]).toMatchObject({
+        id: 'post1',
+        postId: 'PUBLISHED_1',
+        releaseURL: '',
+        status: 'success',
+      });
+    });
+  });
+
+  describe('KAN-886 — multiple stories in one post()', () => {
+    const storyPostDetails = [
+      {
+        id: 'post1',
+        message: 'hello',
+        settings: { post_type: 'story' },
+        media: [
+          { path: 'https://cdn.example.com/one.jpg' },
+          { path: 'https://cdn.example.com/two.jpg' },
+        ],
+      },
+    ] as any;
+
+    function storyFetchMock() {
+      let container = 0;
+      return vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          const creationId = new URL(url).searchParams.get('creation_id');
+          if (creationId === 'CONTAINER_2') {
+            return jsonResponse(
+              {
+                error: {
+                  code: 4,
+                  message: 'Application request limit reached',
+                },
+              },
+              400
+            );
+          }
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse({ permalink: 'https://instagram.com/p/1' });
+        }
+        return jsonResponse({});
+      });
+    }
+
+    it('does not retry a later story when its media_publish is throttled', async () => {
+      const undiciFetch = storyFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const error = await provider
+        .post('igId', 'access___user', storyPostDetails, {} as Integration)
+        .catch((err) => err);
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      // Story 1 published once; story 2's four attempts are the only retries.
+      expect(
+        publishCalls.filter(([url]) => String(url).includes('CONTAINER_1'))
+      ).toHaveLength(1);
+      expect(
+        publishCalls.filter(([url]) => String(url).includes('CONTAINER_2'))
+      ).toHaveLength(4);
+      expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    });
+
+    it('keeps a throttle on the first story retriable', async () => {
+      let container = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          return jsonResponse(
+            {
+              error: {
+                code: 4,
+                message: 'Application request limit reached',
+              },
+            },
+            400
+          );
+        }
+        if (url.includes('fields=permalink')) {
+          return jsonResponse({ permalink: 'https://instagram.com/p/1' });
+        }
+        return jsonResponse({});
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const error = await provider
+        .post('igId', 'access___user', storyPostDetails, {} as Integration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      const secondPublish = undiciFetch.mock.calls.filter(
+        ([url]) =>
+          String(url).includes('/media_publish') &&
+          String(url).includes('CONTAINER_2')
+      );
+      expect(secondPublish).toHaveLength(0);
     });
   });
 
@@ -238,6 +416,50 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('comment() — thread follow-ups', () => {
+    const comment = (lastCommentId?: string) =>
+      provider.comment(
+        'igId',
+        'POST_1',
+        lastCommentId,
+        'access___user',
+        [{ id: 'local-1', message: 'follow-up', settings: {} } as any],
+        {} as Integration
+      );
+
+    it('starts a comment on the post for the first follow-up', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/comments?')) {
+          return jsonResponse({ id: 'COMMENT_1' });
+        }
+        return jsonResponse({ permalink: 'https://www.instagram.com/p/abc/' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const [response] = await comment();
+
+      expect(undiciFetch.mock.calls[0][0]).toContain('/POST_1/comments?message=');
+      expect(response.postId).toBe('COMMENT_1');
+    });
+
+    it('replies to the previous comment when lastCommentId is set', async () => {
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/replies?')) {
+          return jsonResponse({ id: 'COMMENT_2' });
+        }
+        return jsonResponse({ permalink: 'https://www.instagram.com/p/abc/' });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const [response] = await comment('COMMENT_1');
+
+      expect(undiciFetch.mock.calls[0][0]).toContain(
+        '/COMMENT_1/replies?message='
+      );
+      expect(response.postId).toBe('COMMENT_2');
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 
@@ -286,6 +508,21 @@ describe('InstagramProvider', () => {
   });
 
   describe('handleErrors — OAuth token-exchange errors', () => {
+    it('maps any Graph code-190 OAuthException body to refresh-token', () => {
+      const body = JSON.stringify({
+        error: {
+          code: 190,
+          type: 'OAuthException',
+          message: 'Invalid OAuth access token - Cannot parse access token',
+        },
+      });
+      expect(provider.handleErrors(body, 400)).toEqual({
+        type: 'refresh-token',
+        value:
+          'Your Instagram access token is invalid or has expired, please re-authenticate',
+      });
+    });
+
     it('maps an invalid/used authorization code to a retry-promptly message', () => {
       const body = JSON.stringify({
         error_type: 'OAuthException',
@@ -340,6 +577,61 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-908 — permalink read after a successful story publish', () => {
+    it('returns the published story id when the last story permalink times out', async () => {
+      let container = 0;
+      let publish = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('/media?')) {
+          container += 1;
+          return jsonResponse({ id: `CONTAINER_${container}` });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          publish += 1;
+          return jsonResponse({ id: `PUBLISHED_${publish}` });
+        }
+        if (url.includes('fields=permalink')) {
+          throw Object.assign(new Error('The operation was aborted'), {
+            name: 'AbortError',
+          });
+        }
+        return jsonResponse({});
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const responses = await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: { post_type: 'story' },
+            media: [
+              { path: 'https://cdn.example.com/one.jpg' },
+              { path: 'https://cdn.example.com/two.jpg' },
+            ],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const publishCalls = undiciFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/media_publish')
+      );
+      expect(publishCalls).toHaveLength(2);
+      expect(responses[0]).toMatchObject({
+        id: 'post1',
+        postId: 'PUBLISHED_2',
+        releaseURL: '',
+        status: 'success',
+      });
+    });
+  });
+
   describe('instagramOAuthErrorDetail', () => {
     it('surfaces structured Meta error details instead of Unknown Error', () => {
       const body = JSON.stringify({
@@ -360,6 +652,94 @@ describe('InstagramProvider', () => {
       expect(instagramOAuthErrorDetail(body)).toBe(
         'OAuth failed for access_token=[redacted] and client_secret=[redacted]'
       );
+    });
+  });
+
+  describe('fetchComments — authoritative empty only for a real data array', () => {
+    const integration = {} as Integration;
+
+    // Captures every constructor argument so the assertions can see the
+    // user-facing message the real BadBodyError keeps.
+    class CapturingBadBodyError extends Error {
+      constructor(
+        public identifier: string,
+        public json: string,
+        public body: unknown,
+        message = ''
+      ) {
+        super(message);
+        this.name = 'BadBodyError';
+      }
+    }
+
+    const setPorts = (
+      undiciFetch: (url: string, init?: RequestInit) => Promise<Response>
+    ) => {
+      const ports = setupPorts(undiciFetch);
+      ports.BadBodyError = CapturingBadBodyError as any;
+      setSocialFetchPorts(ports);
+    };
+
+    const fetchComments = () =>
+      provider.fetchComments('ig-1', 'access___user', 'media-1', undefined, integration);
+
+    it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ error: { message: 'Invalid OAuth access token.', code: 190 } })
+      );
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toBe('Invalid OAuth access token.');
+      expect(err.json).toContain('"code":190');
+    });
+
+    it('throws when a 2xx body carries no data array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ paging: { cursors: {} } }));
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/malformed response/i);
+    });
+
+    it('throws when data is present but is not an array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: { id: 'not-an-array' } }));
+      setPorts(undiciFetch);
+
+      const err = await fetchComments().catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/malformed response/i);
+    });
+
+    it('returns no comments for a successful authoritative empty data array', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: [], paging: {} }));
+      setPorts(undiciFetch);
+
+      const result = await fetchComments();
+
+      expect(result.comments).toEqual([]);
+      expect(result.nextCursor).toBeUndefined();
+    });
+
+    it('returns comments and the next cursor from a successful page', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({
+          data: [{ id: 'comment-1', from: { id: 'user-9' } }],
+          paging: { cursors: { after: 'cursor-2' } },
+        })
+      );
+      setPorts(undiciFetch);
+
+      const result = await fetchComments();
+
+      expect(result.comments).toHaveLength(1);
+      expect(result.comments[0].platformCommentId).toBe('comment-1');
+      expect(result.nextCursor).toBe('cursor-2');
     });
   });
 });

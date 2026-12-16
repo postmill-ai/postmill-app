@@ -7,17 +7,20 @@ import {
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import { OrganizationRepository } from './organization.repository';
 
+const makeRepository = (prisma: PrismaService) =>
+  new OrganizationRepository(
+    new PrismaRepository<'organization'>(prisma),
+    new PrismaRepository<'userOrganization'>(prisma),
+    new PrismaRepository<'user'>(prisma),
+    new PrismaRepository<'storageProviderConfig'>(prisma),
+    new PrismaRepository<'appRole'>(prisma),
+    new PrismaTransaction(prisma)
+  );
+
 describe('OrganizationRepository invite acceptance (integration)', () => {
   it('allows concurrent retries by one user without duplicating membership', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
-    const repository = new OrganizationRepository(
-      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
-      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
-      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
-      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
-      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
-      new PrismaTransaction(prisma as unknown as PrismaService),
-    );
+    const repository = makeRepository(prisma as unknown as PrismaService);
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const organizationId = `invite-org-${suffix}`;
     const userId = `invite-user-${suffix}`;
@@ -56,6 +59,139 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       await prisma.user.delete({ where: { id: userId } }).catch(() => undefined);
       await prisma.appRole.delete({ where: { id: roleId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
+  it('allows only one account to consume an invite across join and registration races', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new OrganizationRepository(
+      new PrismaRepository<'organization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'user'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'storageProviderConfig'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'appRole'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `invite-race-org-${suffix}`;
+    const firstUserId = `invite-race-user-1-${suffix}`;
+    const secondUserId = `invite-race-user-2-${suffix}`;
+    const roleId = `invite-race-role-${suffix}`;
+    const joinInviteId = `join-race-${suffix}`;
+    const registrationInviteId = `registration-race-${suffix}`;
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Invite race org' } });
+      await prisma.user.createMany({
+        data: [
+          { id: firstUserId, email: `${firstUserId}@example.com`, providerName: 'LOCAL' },
+          { id: secondUserId, email: `${secondUserId}@example.com`, providerName: 'LOCAL' },
+        ],
+      });
+      await prisma.appRole.create({
+        data: { id: roleId, key: 'member', name: 'Member', isSystem: true },
+      });
+
+      const joins = await Promise.all([
+        repository.addUserToOrg(firstUserId, joinInviteId, organizationId, 'USER'),
+        repository.addUserToOrg(secondUserId, joinInviteId, organizationId, 'USER'),
+      ]);
+
+      expect(joins.filter(Boolean)).toHaveLength(1);
+      expect(joins.filter((result) => result === false)).toHaveLength(1);
+      expect(await prisma.userOrganization.count({ where: { organizationId } })).toBe(1);
+      expect(await prisma.user.count({ where: { inviteId: joinInviteId } })).toBe(1);
+
+      const registrationBody = {
+        company: 'Unused personal org',
+        password: 'secret123',
+        provider: 'LOCAL' as const,
+      };
+      const registrations = await Promise.allSettled([
+        repository.createInvitedUser(
+          { ...registrationBody, email: `registration-1-${suffix}@example.com` },
+          false,
+          'ip',
+          'ua',
+          { orgId: organizationId, role: 'USER', id: registrationInviteId },
+        ),
+        repository.createInvitedUser(
+          { ...registrationBody, email: `registration-2-${suffix}@example.com` },
+          false,
+          'ip',
+          'ua',
+          { orgId: organizationId, role: 'USER', id: registrationInviteId },
+        ),
+      ]);
+
+      expect(registrations.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(registrations.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      expect(await prisma.user.count({ where: { inviteId: registrationInviteId } })).toBe(1);
+      expect(await prisma.userOrganization.count({ where: { organizationId } })).toBe(2);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.user.deleteMany({
+        where: { inviteId: { in: [joinInviteId, registrationInviteId] } },
+      }).catch(() => undefined);
+      await prisma.user.deleteMany({
+        where: { id: { in: [firstUserId, secondUserId] } },
+      }).catch(() => undefined);
+      await prisma.appRole.delete({ where: { id: roleId } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('OrganizationRepository createTeamUser email case (integration)', () => {
+  it('409s on a case variant of an existing address and stores new addresses lowercased', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma as unknown as PrismaService);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `case-org-${suffix}`;
+    const domain = `case-${suffix}.example.com`;
+    const existingEmail = `bob@${domain}`;
+    // `_` is a single-character LIKE wildcard; unescaped it would match `bob@`.
+    const wildcardEmail = `b_b@${domain}`;
+    const newEmail = `alice@${domain}`;
+
+    try {
+      await prisma.organization.create({ data: { id: organizationId, name: 'Case test org' } });
+      await prisma.user.create({
+        data: { email: existingEmail, providerName: 'LOCAL' },
+      });
+
+      await expect(
+        repository.createTeamUser(organizationId, existingEmail.toUpperCase(), 'secret123', 'member')
+      ).rejects.toMatchObject({ status: 409 });
+      expect(
+        await prisma.user.count({
+          where: { email: { equals: existingEmail, mode: 'insensitive' } },
+        })
+      ).toBe(1);
+
+      // A literal underscore must not be treated as a wildcard and 409 against `bob@`.
+      await expect(
+        repository.createTeamUser(organizationId, wildcardEmail, 'secret123', 'member')
+      ).resolves.toMatchObject({ email: wildcardEmail });
+
+      const created = await repository.createTeamUser(
+        organizationId,
+        `  ${newEmail.toUpperCase()}  `,
+        'secret123',
+        'member'
+      );
+      expect(created.email).toBe(newEmail);
+      expect(
+        await prisma.user.count({ where: { email: { equals: newEmail } } })
+      ).toBe(1);
+    } finally {
+      await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
+      await prisma.user
+        .deleteMany({
+          where: { email: { in: [existingEmail, wildcardEmail, newEmail] } },
+        })
+        .catch(() => undefined);
       await prisma.$disconnect();
     }
   });

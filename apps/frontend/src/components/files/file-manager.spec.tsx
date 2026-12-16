@@ -6,8 +6,9 @@ import { SWRConfig } from 'swr';
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 let mockPermissionAllowed = true;
+let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
-const navigation = { pathname: '/files' };
+const navigation = { pathname: '/files', search: '' };
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -21,7 +22,8 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     isResolved: true,
-    hasPermission: () => mockPermissionAllowed,
+    hasPermission: (resource: string, action: string) =>
+      mockPermissionOverrides?.[`${resource}:${action}`] ?? mockPermissionAllowed,
   }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
@@ -36,6 +38,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),
   usePathname: () => navigation.pathname,
+  useSearchParams: () => new URLSearchParams(navigation.search),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
@@ -60,6 +63,22 @@ const FOLDERS = [
       { id: 'd1a', name: 'Logos', color: null, parentId: 'd1', children: [], _count: { files: 2, children: 0 } },
     ],
     _count: { files: 5, children: 1 },
+  },
+];
+
+// Folder creation does not enforce sibling-name uniqueness, so two folders can
+// share a name. A name-only path always resolves to the first of them.
+const SAME_NAMED_SIBLINGS = [
+  {
+    id: 'dup-parent',
+    name: 'Campaigns',
+    color: null,
+    parentId: null,
+    children: [
+      { id: 'dup-a', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 1, children: 0 } },
+      { id: 'dup-b', name: 'Launch', color: null, parentId: 'dup-parent', children: [], _count: { files: 2, children: 0 } },
+    ],
+    _count: { files: 0, children: 2 },
   },
 ];
 
@@ -102,9 +121,16 @@ beforeEach(() => {
   mockFetch.mockReset();
   mockReplace.mockReset();
   mockPermissionAllowed = true;
+  mockPermissionOverrides = null;
   mockPushState.mockClear();
+  // The real router notifies Next's router from `pushState`; mirror the part the
+  // manager reads — the pathname — so a folder switch re-renders like production.
+  mockPushState.mockImplementation((_state, _title, url) => {
+    navigation.pathname = String(url);
+  });
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
+  navigation.search = '';
   respondWith();
 });
 afterEach(cleanup);
@@ -216,11 +242,18 @@ describe('FileManager sidebar', () => {
     renderManager();
     await waitFor(() => expect(screen.getByText('Hide folders')).toBeTruthy());
 
-    fireEvent.click(screen.getByText('Hide folders'));
+    const toggle = screen
+      .getByText('Hide folders')
+      .closest('button') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-controls')).toBe('files-folder-sidebar');
+    expect(document.getElementById('files-folder-sidebar')).not.toBeNull();
+
+    fireEvent.click(toggle);
 
     await waitFor(() => expect(screen.getByText('Show folders')).toBeTruthy());
     expect(localStorage.getItem('files:sidebar')).toBe('collapsed');
     expect(document.getElementById('files-folder-sidebar')).toBeNull();
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
   });
 
   it('starts collapsed when the stored preference says so', async () => {
@@ -396,6 +429,31 @@ describe('FileManager URL sync', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  it('pushes an id segment when a sibling name is ambiguous', async () => {
+    respondWith({ folders: SAME_NAMED_SIBLINGS });
+    navigation.pathname = '/files/Campaigns';
+    renderManager({ urlSync: true });
+
+    const tiles = await screen.findAllByLabelText('Open folder Launch');
+    fireEvent.click(tiles[1]);
+
+    await waitFor(() =>
+      expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Campaigns/dup-b')
+    );
+  });
+
+  it('opens the second of two same-named siblings from its path', async () => {
+    respondWith({ folders: SAME_NAMED_SIBLINGS });
+    navigation.pathname = '/files/Campaigns/dup-b';
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=dup-b'));
+    const trail = await screen.findByLabelText('Folder path');
+    expect(trail.textContent).toContain('Campaigns');
+    expect(trail.textContent).toContain('Launch');
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
   it('falls back to the root when the path no longer resolves', async () => {
     navigation.pathname = '/files/Deleted%20folder';
     renderManager({ urlSync: true });
@@ -413,6 +471,78 @@ describe('FileManager URL sync', () => {
     await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
     expect(mockPushState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileManager ?highlight= deep link', () => {
+  const FOLDER_FILE = {
+    ...FILES[0],
+    id: 'f9',
+    name: 'agent.png',
+    originalName: 'agent.png',
+    path: '/uploads/f9.png',
+    folderId: 'd1',
+  };
+
+  const respondForHighlight = (matches: unknown[]) => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: matches }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      if (url.includes('folderId=d1')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ results: [FOLDER_FILE], pages: 1 }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: [FILES[0]], pages: 1 }) });
+    });
+  };
+
+  it('opens the file’s folder and marks the file selected', async () => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE]);
+    renderManager({ urlSync: true });
+
+    // Resolved through the existing org-scoped lookup…
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f9'));
+    // …then the folder that holds the file is opened…
+    await waitFor(() =>
+      expect(mockPushState).toHaveBeenCalledWith(null, '', '/files/Brand%20assets')
+    );
+    // …and the tile is selected once that folder's listing paints.
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f9"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+  });
+
+  it('ignores an unknown or foreign id and stays at the root', async () => {
+    navigation.search = '?highlight=foreign';
+    respondForHighlight([]);
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=foreign')
+    );
+    // The root listing still renders, with no navigation and no selection.
+    expect(await screen.findByText('alpha.png')).toBeTruthy();
+    expect(mockPushState).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-file-id="f9"]')).toBeNull();
+  });
+
+  it('ignores the parameter in picker hosts that do not own the address bar', async () => {
+    navigation.search = '?highlight=f9';
+    respondForHighlight([FOLDER_FILE]);
+    renderManager({ standalone: false, sidebarMode: 'drawer' });
+
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f9');
   });
 });
 
@@ -451,5 +581,42 @@ describe('FileManager Designer context action', () => {
     fireEvent.contextMenu(name.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
 
     expect(await screen.findByRole('menuitem', { name: 'Open in Designer' })).toBeTruthy();
+  });
+});
+
+describe('FileManager mutation permissions', () => {
+  it('preserves read actions while hiding file and folder mutations from read-only roles', async () => {
+    mockPermissionOverrides = { 'media:update': false, 'media:delete': false };
+    renderManager();
+
+    const fileName = await screen.findByText('alpha.png');
+    fireEvent.contextMenu(fileName.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Preview' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Download' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    const folder = screen.getByLabelText('Open folder Brand assets');
+    fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Open' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
+  });
+
+  it('gates rename and delete independently', async () => {
+    mockPermissionOverrides = { 'media:update': false, 'media:delete': true };
+    renderManager();
+
+    const fileName = await screen.findByText('alpha.png');
+    fireEvent.contextMenu(fileName.closest('[role="button"]')!, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    const folder = screen.getByLabelText('Open folder Brand assets');
+    fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
   });
 });

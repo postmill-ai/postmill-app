@@ -138,7 +138,18 @@ function makeService() {
   };
 
   const videoThumbnailService = { enqueueGenerate: vi.fn() };
-  const redis = { client: { set: vi.fn().mockResolvedValue('OK') } };
+  const retryCounts = new Map<string, number>();
+  const redis = {
+    client: {
+      set: vi.fn().mockResolvedValue('OK'),
+      incr: vi.fn().mockImplementation(async (key: string) => {
+        const attempts = (retryCounts.get(key) ?? 0) + 1;
+        retryCounts.set(key, attempts);
+        return attempts;
+      }),
+      expire: vi.fn().mockResolvedValue(1),
+    },
+  };
 
   const service = new MediaJobLifecycleService(
     aiSettings as never,
@@ -617,6 +628,29 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
     });
 
+    it('treats the synthetic __virtual_local__ id as the local/base adapter', async () => {
+      const { service, jobs, pollJob, orgSettings, storageService, mediaRepository } = makeService();
+      jobs.set('job-1', makeJob());
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: '__virtual_local__',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(storageService.getLocalAdapterForOrg).toHaveBeenCalledWith('org-1', true);
+      expect(storageService.getAdapter).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          metadata: expect.objectContaining({ storageProviderId: null }),
+        }),
+      );
+      expect(jobs.get('job-1')!.status).toBe('completed');
+    });
+
     it('decodes data: URI artifacts without fetching', async () => {
       const { service, jobs, pollJob, storageAdapter } = makeService();
       jobs.set('job-1', makeJob());
@@ -630,14 +664,154 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(storageAdapter.writeBuffer).toHaveBeenCalledWith(expect.any(Buffer), 'video/mp4');
     });
 
-    it('fails the job when the artifact download fails', async () => {
+    it('fails the job when the artifact is gone (terminal 404)', async () => {
       const { service, jobs, pollJob } = makeService();
       jobs.set('job-1', makeJob());
       pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/gone.mp4' });
       mockSafeFetch.mockResolvedValue({ ok: false, status: 404, headers: new Headers() });
 
       expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
       expect(jobs.get('job-1')!.error).toContain('Failed to store generated artifact');
+    });
+
+    it('keeps the provider reference when the artifact download is transiently unavailable', async () => {
+      const { service, jobs, pollJob, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({ ok: false, status: 503, headers: new Headers() });
+
+      expect(await service.processJob('job-1')).toBe('pending');
+
+      const job = jobs.get('job-1')!;
+      expect(job.status).toBe('processing');
+      expect(job.artifactUrl).toBe('pending://luma-ext-1');
+      expect(job.error).toBeNull();
+      // The user is not told the generation failed while it is still recoverable.
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps the job retryable when the artifact fetch throws (network interruption)', async () => {
+      const { service, jobs, pollJob } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockRejectedValue(new Error('ECONNRESET'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
+    it('retries a deferred artifact download on the next sweep and completes it', async () => {
+      const { service, jobs, pollJob, storageAdapter, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValueOnce({ ok: false, status: 503, headers: new Headers() });
+      expect(await service.processJob('job-1')).toBe('pending');
+
+      mockSafeFetch.mockResolvedValueOnce({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalled();
+    });
+
+    it('keeps the job retryable when persisting the artifact fails (storage outage)', async () => {
+      const { service, jobs, pollJob, storageAdapter } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      storageAdapter.writeBuffer.mockRejectedValueOnce(new Error('storage unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+    });
+
+    it('keeps the job retryable when the completion database write fails', async () => {
+      const { service, jobs, pollJob, aiSettings } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      // Fail the terminal `completed` write once; the deferral write must still land.
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
+    it('fails the job after the retry budget is spent on a persistent storage error', async () => {
+      const { service, jobs, pollJob, storageAdapter, redis, notificationService } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'text/html', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      storageAdapter.writeBuffer.mockRejectedValue(
+        new Error('Unsupported stored artifact type: text/html'),
+      );
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(await service.processJob('job-1')).toBe('pending');
+        expect(jobs.get('job-1')!.status).toBe('processing');
+        expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+      }
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
+      expect(jobs.get('job-1')!.error).toContain('Unsupported stored artifact type');
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledTimes(6);
+      expect(redis.client.expire).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays retryable when the retry counter itself is unavailable', async () => {
+      const { service, jobs, pollJob, redis } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/out.mp4' });
+      mockSafeFetch.mockResolvedValue({ ok: false, status: 503, headers: new Headers() });
+      redis.client.incr.mockRejectedValueOnce(new Error('redis unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+    });
+
+    it('fails the job when the artifact exceeds the size limit (terminal)', async () => {
+      const { service, jobs, pollJob } = makeService();
+      jobs.set('job-1', makeJob());
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'https://provider.example.com/huge.mp4' });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': String(600 * 1024 * 1024) }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      });
+
+      expect(await service.processJob('job-1')).toBe('failed');
+      expect(jobs.get('job-1')!.artifactUrl).toBeNull();
+      expect(jobs.get('job-1')!.error).toContain('Artifact exceeds the size limit');
     });
 
     it('fails jobs whose adapter cannot poll', async () => {
@@ -716,11 +890,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps a slideshow retryable when storing the MP4 fails transiently', async () => {
+      const { service, jobs, storageAdapter, notificationService } = slideshowCtx();
+      storageAdapter.writeBuffer.mockRejectedValueOnce(new Error('storage unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('pending');
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+    });
+
     it('fails conversion errors with redacted details and creates no files or siblings', async () => {
-      const { service, jobs, aiSettings, mediaRepository } = slideshowCtx();
+      const { service, jobs, aiSettings, mediaRepository, redis } = slideshowCtx();
       mockTransformReelFarmSlideshow.mockRejectedValueOnce(
         new Error('download failed: https://slides.reel.farm/a.jpg?token=fixture-secret'),
       );
+      // Retry budget already spent: the real conversion error must surface.
+      redis.client.incr.mockResolvedValueOnce(6);
 
       expect(await service.processJob('job-1')).toBe('failed');
 
@@ -813,12 +1003,21 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
     });
 
-    it('does not notify per sibling — only the primary "ready" fires (§6.2)', async () => {
+    it('notifies per batch, not per sibling — primary "ready" plus one aggregate extras notice', async () => {
       const { service, notificationService } = audioCompleteWithExtras();
 
       expect(await service.processJob('job-1')).toBe('completed');
-      // primary success notification only; the single sibling completes with notify:false
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      // primary success + one aggregate notice for the extra clip(s); siblings themselves
+      // complete with notify:false so a large batch cannot spam one notification each.
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(notificationService.notify).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI audio batch ready',
+        message: '1 extra file from this audio batch was saved to the media library.',
+        metadata: { mediaJobId: 'job-1', operation: 'audio' },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
   });
 
@@ -854,8 +1053,17 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         'created-1',
         expect.objectContaining({ status: 'completed' }),
       );
-      // siblings complete silently — the caller's primary already notified
-      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      // The sibling completes silently, but the batch gets one persistent notice so the
+      // extra paid image is not left for the user to discover in Files.
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'AI image batch ready',
+        message: '1 extra file from this image batch was saved to the media library.',
+        metadata: { mediaJobId: 'job-1', operation: 'image' },
+        channels: { email: false, push: false, inApp: true },
+      });
     });
 
     it('caps the fan-out at 8 siblings (§6.2) when called directly', async () => {
@@ -865,12 +1073,18 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         Array.from({ length: 12 }, (_, i) => `https://cdn.test/extra-${i}.png`),
       );
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '8 extra files from this image batch were saved to the media library.',
+        }),
+      );
     });
 
     it('is a no-op for an empty url list', async () => {
       const { ctx, primary } = imagePrimary();
-      await ctx.service.landExtraArtifacts(primary, []);
+      await expect(ctx.service.landExtraArtifacts(primary, [])).resolves.toBe(0);
       expect(ctx.aiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('a failed sibling is logged and does not abort the rest of the fan-out', async () => {
@@ -879,9 +1093,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         .mockRejectedValueOnce(new Error('storage down'))
         .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
 
-      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']);
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png', 'https://cdn.test/b.png']),
+      ).resolves.toBe(1);
 
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(2);
+      // Only successfully stored extras are counted in the batch notice.
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '1 extra file from this image batch was saved to the media library.',
+        }),
+      );
+    });
+
+    it('sends no batch notice when every extra fails to land', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
   });
 
@@ -1127,6 +1359,58 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           segments: [{ start: 0, end: 1.5, text: 'hello world' }],
         }),
       }));
+      expect(result.mediaId).toBe('media-1');
+    });
+
+    it('sends a persistent in-app notice linking to Files', async () => {
+      // The synchronous STT caller may have navigated away before the response,
+      // so the stored transcript must not be left as a silent Files row.
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+
+      await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
+      expect(notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Transcript ready',
+        message: 'Your transcript is ready in Files.',
+        link: '/files',
+        metadata: {
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          provider: 'deepgram',
+          operation: 'stt',
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    });
+
+    it('keeps the stored transcript when the notice cannot be sent', async () => {
+      const { service, orgSettings, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      notificationService.notify.mockRejectedValue(new Error('notification down'));
+
+      const result = await service.storeTranscript({
+        organizationId: 'org-1',
+        provider: 'deepgram',
+        text: 'hello world',
+      });
+
       expect(result.mediaId).toBe('media-1');
     });
   });

@@ -23,6 +23,7 @@ const ASYNC_CATEGORIES = [
   'image-to-video',
   'video-to-video',
   'video-upscale',
+  'video-background',
   'caption',
   'tts',
   'text-to-music',
@@ -34,6 +35,7 @@ const VIDEO_CATEGORIES = [
   'image-to-video',
   'video-to-video',
   'video-upscale',
+  'video-background',
   'caption',
 ];
 

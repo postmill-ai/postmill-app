@@ -3,6 +3,7 @@ import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Organization, User } from '@prisma/client';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
 /**
  * Lightweight membership row returned by org-resolution queries.
@@ -27,7 +28,14 @@ export interface AuthContextInput {
 }
 
 export interface ResolvedAuthContext {
+  /** The effective user: the impersonation target when impersonating. */
   user: User;
+  /**
+   * The authenticated account behind the request (the JWT subject). Equal to
+   * `user` for normal requests; for super-admin impersonation this stays the
+   * administrator so session-scoped actions never act on the target's account.
+   */
+  actor: User;
   org: ResolvedOrg;
   isSuperAdmin: boolean;
   roleKey: string;
@@ -36,6 +44,9 @@ export interface ResolvedAuthContext {
    * transports can perform sliding re-issue without verifying twice.
    */
   expiresAt?: number;
+  /** Backing session expiry in milliseconds, used to bound sliding renewal. */
+  sessionExpiresAt?: number;
+  sessionId?: string;
   /**
    * True when the caller is a super-admin impersonating another user/org.
    * HTTP middleware uses this to skip sliding JWT re-issue (the original
@@ -72,9 +83,12 @@ export class AuthContextResolver {
       return { ok: false, reason: 'missing_auth' };
     }
 
-    let payload: (User & { exp?: number }) | null;
+    let payload: (User & { exp?: number; sid?: string }) | null;
     try {
-      payload = AuthService.verifyJWT(input.jwt) as (User & { exp?: number }) | null;
+      payload = AuthService.verifyJWT(input.jwt) as (User & {
+        exp?: number;
+        sid?: string;
+      }) | null;
     } catch {
       return { ok: false, reason: 'invalid_jwt' };
     }
@@ -87,11 +101,21 @@ export class AuthContextResolver {
       return { ok: false, reason: 'invalid_jwt' };
     }
 
+    const session = payload.sid
+      ? await getValidSession(this._users, payload.id, payload.sid)
+      : null;
+    if (payload.sid && !session) {
+      return { ok: false, reason: 'invalid_jwt' };
+    }
+
     let user: User | null = await this._users.getUserById(payload.id);
     if (!user || !user.activated) {
       return { ok: false, reason: 'user_not_found' };
     }
 
+    // Keep the JWT subject separate from the effective user before any
+    // impersonation swap; session mutations must always target the actor.
+    const actor = user;
     let isSuperAdmin = !!user.isSuperAdmin;
     let org: ResolvedOrg | undefined;
     let impersonated = false;
@@ -128,15 +152,19 @@ export class AuthContextResolver {
       org.users?.[0]?.roleRef?.key ?? (org.users?.[0] as any)?.role ?? 'member';
 
     delete user.password;
+    delete actor.password;
 
     return {
       ok: true,
       context: {
         user,
+        actor,
         org,
         isSuperAdmin,
         roleKey,
         expiresAt: payload.exp,
+        sessionExpiresAt: session?.expiresAt.getTime(),
+        sessionId: payload.sid,
         impersonated,
       },
     };

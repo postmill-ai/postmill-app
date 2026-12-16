@@ -31,6 +31,21 @@ describe('OAuthRepository.findByAccessToken', () => {
     expect(where.OR).toBeUndefined();
     expect(where.tokenExpiresAt?.gt instanceof Date).toBe(true);
   });
+
+  it('loads the subscription liveness columns public auth must evaluate', () => {
+    const { repo, findFirst } = makeRepo();
+    repo.findByAccessToken('enc-token');
+
+    const select =
+      findFirst.mock.calls[0][0].include.organization.include.subscription.select;
+    expect(select).toEqual(
+      expect.objectContaining({
+        deletedAt: true,
+        gracePeriodEnd: true,
+        cancelAt: true,
+      }),
+    );
+  });
 });
 
 

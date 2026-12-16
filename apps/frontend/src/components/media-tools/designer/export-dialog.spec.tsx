@@ -137,6 +137,8 @@ const makeSingleOutputStore = () => {
   return store;
 };
 
+const fetchResponse = (body: unknown) => ({ ok: true, json: async () => body });
+
 const makeVideoStore = () => {
   const store = createDesignerStore(400, 400);
   const output = {
@@ -515,9 +517,14 @@ describe('ExportDialog static export recovery', () => {
     dialog.unmount();
     await waitFor(() => expect(renderSignal?.aborted).toBe(true));
     expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalledWith(
+      '/notifications/designer-export-complete',
+      expect.anything(),
+    );
   });
 
-  it('lets an active upload settle on unmount and cancels only the remaining queue', async () => {
+  it('lets an active upload settle on unmount, reports the saved file, and cancels only the remaining queue', async () => {
     let finishUpload!: (value: { id: string; path: string }) => void;
     mocks.upload.mockImplementationOnce(() => new Promise((resolve) => { finishUpload = resolve; }));
     const dialog = render(
@@ -537,12 +544,197 @@ describe('ExportDialog static export recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
     await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
     dialog.unmount();
+    const objectUrlsBeforeSettle = vi.mocked(URL.createObjectURL).mock.calls.length;
     expect(renderSignal?.aborted).toBe(false);
     finishUpload({ id: 'a', path: '/files/a.jpg' });
     await waitFor(() => expect(renderSignal?.aborted).toBe(true));
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Exported 1 file',
+      'success',
+      '/files',
+      'Open in Files',
+    ));
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
+      '/notifications/designer-export-complete',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ count: 1 }),
+      }),
+    ));
     expect(mocks.upload).toHaveBeenCalledTimes(1);
     expect(mocks.render).toHaveBeenCalledTimes(1);
-    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(objectUrlsBeforeSettle);
+  });
+});
+
+
+describe('ExportDialog video render retry guards', () => {
+  it('reuses the same output idempotency key when Retry follows a lost enqueue response', async () => {
+    const attemptKeys: Record<string, Array<string | undefined>> = {};
+    let lostResponse = false;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const body = JSON.parse(options!.body!);
+        const outputId = body.composition.id as string;
+        attemptKeys[outputId] = [...(attemptKeys[outputId] || []), body.idempotencyKey];
+        if (outputId === 'video-a' && !lostResponse) {
+          lostResponse = true;
+          return Promise.reject(new TypeError('Network response was lost'));
+        }
+        const attempt = attemptKeys[outputId].length;
+        return Promise.resolve(fetchResponse({ id: `job-${outputId}-${attempt}` }));
+      }
+      if (url.startsWith('/media/designs/render-video/')) {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(attemptKeys['video-a']).toHaveLength(2));
+    expect(attemptKeys['video-a'][0]).toEqual(expect.any(String));
+    expect(attemptKeys['video-a'][1]).toBe(attemptKeys['video-a'][0]);
+  });
+
+  it('mints a fresh output idempotency key when retrying a genuinely failed job', async () => {
+    const attemptKeys: string[] = [];
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const body = JSON.parse(options!.body!);
+        if (body.composition.id === 'video-a') attemptKeys.push(body.idempotencyKey);
+        return Promise.resolve(fetchResponse({
+          id: body.composition.id === 'video-a' ? `job-a-${attemptKeys.length}` : 'job-b',
+        }));
+      }
+      if (url.startsWith('/media/designs/render-video/job-a-')) {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(attemptKeys).toHaveLength(2));
+    expect(attemptKeys[0]).toEqual(expect.any(String));
+    expect(attemptKeys[1]).toEqual(expect.any(String));
+    expect(attemptKeys[1]).not.toBe(attemptKeys[0]);
+  });
+
+  it('enqueues each failed output once on a double-click Retry', async () => {
+    const postIds = ['job-a', 'job-b'];
+    let postCount = 0;
+    let resolveRetry: ((value: any) => void) | undefined;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        postCount += 1;
+        const id = postIds[postCount - 1];
+        return id
+          ? Promise.resolve(fetchResponse({ id }))
+          : new Promise((resolve) => { resolveRetry = resolve; });
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 10 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeVideoStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    startVideoRender();
+
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect(postCount).toBe(2);
+    expect((retry as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+
+    expect(postCount).toBe(3);
+    expect((retry as HTMLButtonElement).disabled).toBe(true);
+
+    await act(async () => {
+      resolveRetry?.(fetchResponse({ id: 'job-a2' }));
+    });
+  });
+
+  it('blocks Back and Use completed renders while a sibling render is still running', async () => {
+    const postIds = ['job-a', 'job-b', 'job-c'];
+    let postCount = 0;
+    mocks.fetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url === '/media/designs/render-video') {
+        const id = postIds[postCount];
+        postCount += 1;
+        return Promise.resolve(fetchResponse({ id }));
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return Promise.resolve(fetchResponse({
+          status: 'completed',
+          fileId: 'file-a',
+          artifactUrl: '/files/a.mp4',
+        }));
+      }
+      if (url === '/media/designs/render-video/job-b') {
+        return Promise.resolve(fetchResponse({ status: 'failed', errorMessage: 'Render failed' }));
+      }
+      if (url === '/media/designs/render-video/job-c') {
+        return Promise.resolve(fetchResponse({ status: 'rendering', progress: 25 }));
+      }
+      return Promise.resolve(fetchResponse([]));
+    });
+    const store = makeVideoStore();
+    store.setState((state) => ({
+      doc: {
+        ...state.doc,
+        outputs: [
+          ...state.doc.outputs,
+          { ...state.doc.outputs[0], id: 'video-c', name: 'C' },
+        ],
+      },
+    }));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    expect(await screen.findByText('Render Failed')).toBeTruthy();
+    const back = screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement;
+    const useCompleted = screen.getByRole('button', { name: 'Use completed renders' }) as HTMLButtonElement;
+
+    expect(back.disabled).toBe(true);
+    expect(useCompleted.disabled).toBe(true);
+    expect(screen.getByText(/can't be cancelled and are still charged/)).toBeTruthy();
+
+    fireEvent.click(back);
+    fireEvent.click(useCompleted);
+    expect(screen.getByText('Render Failed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });
 

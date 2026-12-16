@@ -15,12 +15,16 @@ export async function POST(request: Request) {
   const url = new URL('/auth', request.url);
   if (typeof error === 'string' && error) {
     url.searchParams.set('error', error);
+    // Keep provider=APPLE so Register treats this as an OAuth callback and
+    // shows a cancellation outcome instead of the local signup form.
+    url.searchParams.set('provider', 'APPLE');
   } else if (typeof code === 'string' && code) {
     url.searchParams.set('code', code);
     url.searchParams.set('state', typeof state === 'string' && state ? state : 'login');
     url.searchParams.set('provider', 'APPLE');
   } else {
     url.searchParams.set('error', 'missing_code');
+    url.searchParams.set('provider', 'APPLE');
   }
 
   return Response.redirect(url.toString(), 302);

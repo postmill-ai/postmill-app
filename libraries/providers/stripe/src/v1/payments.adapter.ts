@@ -107,7 +107,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       event.type === 'invoice.upcoming';
 
     // Maybe it comes from another app on the same Stripe account — ignore and
-    // don't even ledger it (invoice events carry no metadata and always pass).
+    // don't even ledger it. Invoice objects carry no metadata, so their cases
+    // below load the subscription and apply the same ownership check.
     if (metadata.service !== SERVICE_TAG && !isInvoiceEvent) {
       return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
     }
@@ -155,12 +156,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       case 'invoice.upcoming': {
         const invoice = event.data.object as Stripe.Invoice;
-        const subscriptionId = this._invoiceSubscriptionId(invoice);
-        if (!subscriptionId) {
-          break;
-        }
-        const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
-        if (sub.metadata?.service !== SERVICE_TAG) {
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
           return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
         // Trials are covered by customer.subscription.trial_will_end at the
@@ -177,11 +174,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       case 'invoice.payment_succeeded': {
         const invoice = event.data.object as Stripe.Invoice;
-        const subscriptionId = this._invoiceSubscriptionId(invoice);
-        if (!subscriptionId) {
-          break;
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
         }
-        const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
         events.push({
           type: 'payment.succeeded',
           customerRef: sub.customer as string,
@@ -201,10 +197,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         if (!invoice.customer) {
           break;
         }
+        const sub = await this._ownedInvoiceSubscription(invoice);
+        if (!sub) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
         events.push({
           type: 'payment.failed',
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
-          providerSubscriptionRef: this._invoiceSubscriptionId(invoice),
+          providerSubscriptionRef: sub.id,
+          isAddon: !!sub.metadata?.addon,
         });
         break;
       }
@@ -256,6 +257,26 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       tier,
       period,
     };
+  }
+
+  /**
+   * An invoice object carries no `service` metadata — that tag lives on the
+   * subscription. Retrieve it and treat the invoice as foreign unless the
+   * subscription is Postmill-tagged. Verifying the signature proves the event
+   * came from Stripe, not that the subscription is ours: one Stripe customer
+   * can carry subscriptions for several applications, so acting on a foreign
+   * invoice would clear grace, open dunning, track a purchase, or apply a
+   * pending tier on the Postmill row that shares the customer id.
+   */
+  private async _ownedInvoiceSubscription(
+    invoice: Stripe.Invoice,
+  ): Promise<Stripe.Subscription | null> {
+    const subscriptionId = this._invoiceSubscriptionId(invoice);
+    if (!subscriptionId) {
+      return null;
+    }
+    const sub = await this.stripe.subscriptions.retrieve(subscriptionId);
+    return sub.metadata?.service === SERVICE_TAG ? sub : null;
   }
 
   private _invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
@@ -323,10 +344,42 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- catalog
 
+  /**
+   * Follow Stripe's cursor pagination. Stripe list endpoints return at most 10
+   * rows by default, so a catalog entry beyond the first page would look
+   * missing and be duplicated.
+   *
+   * `stopWhen` ends paging early once a page holds what the caller is looking
+   * for.
+   */
+  private async _paginate<T extends { id: string }>(
+    fetchPage: (startingAfter?: string) => Promise<{ data: T[]; has_more?: boolean }>,
+    stopWhen?: (page: T[]) => boolean,
+  ): Promise<T[]> {
+    const rows: T[] = [];
+    let startingAfter: string | undefined;
+    for (;;) {
+      const page = await fetchPage(startingAfter);
+      rows.push(...page.data);
+      const lastId = page.data[page.data.length - 1]?.id;
+      if (!page.has_more || !lastId || stopWhen?.(page.data)) {
+        break;
+      }
+      startingAfter = lastId;
+    }
+    return rows;
+  }
+
   private async _getOrCreateProduct(name: string, extraMetadata: Record<string, string> = {}) {
-    const allProducts = await this.stripe.products.list({ active: true });
+    const allProducts = await this._paginate((startingAfter) =>
+      this.stripe.products.list({
+        active: true,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      allProducts.data.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
+      allProducts.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
       (await this.stripe.products.create({
         active: true,
         name,
@@ -339,9 +392,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const product = await this._getOrCreateProduct(plan.tier);
     const interval = period === 'MONTHLY' ? 'month' : 'year';
     const unitAmount = planUnitAmountCents(plan, period);
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p?.recurring?.interval?.toLowerCase() === interval && p?.unit_amount === unitAmount,
       ) ||
       (await this.stripe.prices.create({
@@ -358,9 +418,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   private async _getOrCreateAddonPrice(addon: PaymentsAddonSpec) {
     const product = await this._getOrCreateProduct(addon.productName, { addon: addon.type });
-    const prices = await this.stripe.prices.list({ active: true, product: product.id });
+    const prices = await this._paginate((startingAfter) =>
+      this.stripe.prices.list({
+        active: true,
+        product: product.id,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
     return (
-      prices.data.find(
+      prices.find(
         (p) => p.recurring?.interval === 'month' && p.unit_amount === addon.unitAmountCents,
       ) ||
       (await this.stripe.prices.create({
@@ -375,7 +442,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
   }
 
-  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+  private async _listSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
     const expand = [
       ...(expandPrice ? ['data.items.data.price'] : []),
       ...(expandDiscounts ? ['data.discounts'] : []),
@@ -385,12 +452,33 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: 'all',
       ...(expand.length ? { expand } : {}),
     });
-    return list.data.filter((f) => f.status === 'active' || f.status === 'trialing');
+    return list.data;
+  }
+
+  private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
+    return (await this._listSubscriptions(customer, expandPrice, expandDiscounts)).filter(
+      (f) => f.status === 'active' || f.status === 'trialing'
+    );
   }
 
   private async _getBaseSubscription(customer: string, expandDiscounts = false) {
     return (await this._activeSubscriptions(customer, true, expandDiscounts)).find(
       (s) => !s.metadata?.addon,
+    );
+  }
+
+  // Cancellation must also accept `past_due`: the org is still in its dunning
+  // grace window, so it has a live base subscription that must be cancellable
+  // (KAN-650). Active/trialing still wins when both exist. `unpaid` is
+  // deliberately absent — this adapter maps it to `canceled` in _toStatus, so
+  // it is not treated as live anywhere else.
+  private async _getCancellableBaseSubscription(customer: string) {
+    const baseSubs = (await this._listSubscriptions(customer, true)).filter(
+      (s) => !s.metadata?.addon
+    );
+    return (
+      baseSubs.find((s) => s.status === 'active' || s.status === 'trialing') ||
+      baseSubs.find((s) => s.status === 'past_due')
     );
   }
 
@@ -480,19 +568,29 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    */
   private async _findAutoApplyPromotionCode(): Promise<string | null> {
     try {
-      const promotionCodes = await this.stripe.promotionCodes.list({ active: true, limit: 100 });
       const now = Math.floor(Date.now() / 1000);
-      for (const promoCode of promotionCodes.data) {
+      const isUsable = (promoCode: Stripe.PromotionCode): boolean => {
         const coupon =
           typeof promoCode.promotion.coupon === 'string' ? null : promoCode.promotion.coupon;
         const autoApply = Object.assign({}, promoCode.metadata, coupon?.metadata)?.autoapply;
-        if (autoApply !== 'true') continue;
-        if (promoCode.expires_at && promoCode.expires_at < now) continue;
-        if (coupon?.redeem_by && coupon.redeem_by < now) continue;
-        if (promoCode.max_redemptions && promoCode.times_redeemed >= promoCode.max_redemptions) continue;
-        return promoCode.code;
-      }
-      return null;
+        if (autoApply !== 'true') return false;
+        if (promoCode.expires_at && promoCode.expires_at < now) return false;
+        if (coupon?.redeem_by && coupon.redeem_by < now) return false;
+        if (promoCode.max_redemptions && promoCode.times_redeemed >= promoCode.max_redemptions) {
+          return false;
+        }
+        return true;
+      };
+      const promotionCodes = await this._paginate(
+        (startingAfter) =>
+          this.stripe.promotionCodes.list({
+            active: true,
+            limit: 100,
+            ...(startingAfter ? { starting_after: startingAfter } : {}),
+          }),
+        (page) => page.some(isUsable),
+      );
+      return promotionCodes.find(isUsable)?.code ?? null;
     } catch {
       return null;
     }
@@ -600,7 +698,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
-    const baseSub = await this._getBaseSubscription(customerRef);
+    const baseSub = await this._getCancellableBaseSubscription(customerRef);
     const addonSubs = await this._getAddonSubscriptions(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
@@ -627,11 +725,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
 
     // A failed latest payment means there is nothing to keep alive — cancel now.
-    const latestInvoice = baseSub.latest_invoice as Stripe.Invoice | null;
+    // A failed renewal already makes the subscription `past_due`. On an active
+    // subscription an `open` latest invoice is a payment still processing
+    // (SEPA, ACH), so only a written-off (`uncollectible`) one counts. The list
+    // returns `latest_invoice` as an id, so fetch it only when it can matter.
+    const latestInvoice =
+      baseSub.status !== 'past_due' && typeof baseSub.latest_invoice === 'string'
+        ? await this.stripe.invoices.retrieve(baseSub.latest_invoice)
+        : null;
     const hasFailedPayment =
-      baseSub.status === 'past_due' ||
-      latestInvoice?.status === 'open' ||
-      latestInvoice?.status === 'uncollectible';
+      baseSub.status === 'past_due' || latestInvoice?.status === 'uncollectible';
     if (hasFailedPayment) {
       await this.stripe.subscriptions.cancel(baseSub.id);
       await Promise.all(addonSubs.map((s) => this.stripe.subscriptions.cancel(s.id)));
@@ -749,6 +852,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     });
   }
 
+  async cancelAddons(customerRef: string): Promise<void> {
+    const addons = (
+      await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
+    ).data.filter(
+      (s) =>
+        !!s.metadata?.addon &&
+        s.status !== 'canceled' &&
+        s.status !== 'incomplete_expired',
+    );
+    await Promise.all(addons.map((s) => this.stripe.subscriptions.cancel(s.id)));
+  }
+
   async listAddonQuantities(customerRef: string): Promise<Record<string, number>> {
     const quantities: Record<string, number> = {};
     for (const sub of await this._getAddonSubscriptions(customerRef)) {
@@ -762,34 +877,74 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- charges
 
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
-    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
-    const succeeded = charges.data.filter((f) => f.status === 'succeeded');
+    const charges = await this._paginate((startingAfter) =>
+      this.stripe.charges.list({
+        customer: customerRef,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    const succeeded = charges.filter((f) => f.status === 'succeeded');
 
+    // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
+    // resolved from the payment intent through the Invoice Payments API.
+    const paymentIntentId = (charge: Stripe.Charge) =>
+      typeof charge.payment_intent === 'string'
+        ? charge.payment_intent
+        : charge.payment_intent?.id;
     const invoicePdfMap: Record<string, string> = {};
+    const lookedUp = new Set<string>();
     for (const charge of succeeded) {
-      const invoiceId = (charge as any).invoice;
-      if (!invoiceId || typeof invoiceId !== 'string') continue;
-      try {
-        const inv = await this.stripe.invoices.retrieve(invoiceId);
-        if (inv.invoice_pdf) {
-          invoicePdfMap[invoiceId] = inv.invoice_pdf;
-        }
-      } catch {
-        // ignore if invoice can't be fetched
+      const intentId = paymentIntentId(charge);
+      if (!intentId || lookedUp.has(intentId)) continue;
+      lookedUp.add(intentId);
+      const invoicePdf = await this._invoicePdfForPaymentIntent(intentId);
+      if (invoicePdf) {
+        invoicePdfMap[intentId] = invoicePdf;
       }
     }
 
-    return succeeded.map((charge) => ({
-      id: charge.id,
-      amountCents: charge.amount,
-      currency: charge.currency,
-      createdAt: new Date(charge.created * 1000),
-      refunded: charge.refunded,
-      amountRefundedCents: charge.amount_refunded,
-      description: charge.description,
-      receiptUrl: charge.receipt_url || null,
-      invoicePdfUrl: invoicePdfMap[(charge as any).invoice as string] || null,
-    }));
+    return succeeded.map((charge) => {
+      const intentId = paymentIntentId(charge);
+      return {
+        id: charge.id,
+        amountCents: charge.amount,
+        currency: charge.currency,
+        createdAt: new Date(charge.created * 1000),
+        refunded: charge.refunded,
+        amountRefundedCents: charge.amount_refunded,
+        description: charge.description,
+        receiptUrl: charge.receipt_url || null,
+        invoicePdfUrl: (intentId && invoicePdfMap[intentId]) || null,
+      };
+    });
+  }
+
+  /**
+   * Resolve the PDF for the invoice paid by a payment intent. `Charge.invoice`
+   * no longer exists (removed in API 2025-03-31.basil), and an invoice's
+   * payment intent can only be read from the invoice-payments side.
+   */
+  private async _invoicePdfForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = invoicePayment.invoice;
+        if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
+          const pdf = invoice.invoice_pdf;
+          if (pdf) {
+            return pdf;
+          }
+        }
+      }
+    } catch {
+      // Invoice lookup is decoration: a vendor error must not hide the charge.
+    }
+    return null;
   }
 
   async refund(customerRef: string, chargeIds: string[]) {
@@ -816,9 +971,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   // ---------------------------------------------------------------- orchestrator hooks
 
   /**
-   * Authorise $1 on the latest payment method and void it. On failure the
-   * method is detached and the subscription cancelled at Stripe, so a trial
-   * cannot start on a card that will never charge.
+   * Authorise $1 on the latest payment method and void it. A definitive
+   * rejection (an issuer decline, or a request Stripe will never accept for
+   * this payment method) detaches the method and cancels the subscription at
+   * Stripe, so a trial cannot start on a method that will never charge.
+   * Transient vendor/network failures are rethrown instead: the payment webhook
+   * must stay unrecorded so the vendor can retry the activation.
    */
   async verifyPaymentMethod(input: {
     customerRef: string;
@@ -830,18 +988,24 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       { created: -100 } as Stripe.PaymentMethod,
     );
     if (!latestMethod.id) {
+      // No card to verify. `false` promises the vendor subscription was
+      // cancelled, otherwise the recorded webhook would leave it billing.
+      await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
       return false;
     }
     const detachAndCancel = async () => {
       try {
         await this.stripe.paymentMethods.detach(paymentMethods.data[0].id);
-        await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
       } catch {
-        /* nothing more to do */
+        /* best effort: cancelling the trial is what must succeed */
       }
+      // Not swallowed: if the vendor subscription survives, the webhook must
+      // stay retryable rather than acknowledging an activation we dropped.
+      await this.stripe.subscriptions.cancel(input.providerSubscriptionRef);
     };
+    let paymentIntent: Stripe.PaymentIntent;
     try {
-      const paymentIntent = await this.stripe.paymentIntents.create({
+      paymentIntent = await this.stripe.paymentIntents.create({
         amount: 100,
         currency: 'usd',
         payment_method: latestMethod.id,
@@ -850,16 +1014,39 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         capture_method: 'manual',
         confirm: true,
       });
-      if (paymentIntent.status !== 'requires_capture') {
+    } catch (err) {
+      // Only a definitive rejection is terminal: an issuer decline, or a request
+      // Stripe will never accept for this payment method (for example a debit
+      // type that manual capture cannot authorise). Anything else (connection,
+      // rate limit, API outage, lock timeout) must leave the trial and card
+      // intact for a retry.
+      if (this._isDefinitiveCardRejection(err)) {
         await detachAndCancel();
         return false;
       }
-      await this.stripe.paymentIntents.cancel(paymentIntent.id);
-      return true;
-    } catch {
+      throw err;
+    }
+    if (paymentIntent.status !== 'requires_capture') {
       await detachAndCancel();
       return false;
     }
+    // The card authorised; a failure to void the $1 hold is transient too. Never
+    // detach the card or cancel the trial because the void call failed.
+    await this.stripe.paymentIntents.cancel(paymentIntent.id);
+    return true;
+  }
+
+  /**
+   * A decline (`StripeCardError`), or a request Stripe will never accept for
+   * this payment method (`StripeInvalidRequestError`). `lock_timeout` is a
+   * retryable conflict and must stay retryable.
+   */
+  private _isDefinitiveCardRejection(err: unknown): boolean {
+    const error = err as { type?: string; code?: string };
+    return (
+      error?.type === 'StripeCardError' ||
+      (error?.type === 'StripeInvalidRequestError' && error.code !== 'lock_timeout')
+    );
   }
 
   async fetchSubscriptionState(input: {

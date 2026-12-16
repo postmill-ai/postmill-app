@@ -119,6 +119,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   const isVideo = store((state) => state.doc.mode === 'video');
   const currentPage = store((state) => state.currentPage);
   const opacityInputRef = useRef<HTMLInputElement>(null);
+  const opacityEdited = useRef(false);
   const elements: DesignerElement[] = output ? pageChildren(output, currentPage) : [];
   const selectedEls = elements.filter((element) => selectedIds.includes(element.id));
   const hasSelection = selectedEls.length > 0;
@@ -178,8 +179,10 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
   };
 
   const commitOpacity = () => {
+    const edited = opacityEdited.current;
+    opacityEdited.current = false;
     const raw = (opacityInputRef.current?.value ?? '').trim();
-    if (!raw || selectionReason) return;
+    if (!edited || !raw || selectionReason) return;
     const parsed = Number(raw);
     if (!Number.isFinite(parsed)) return;
     const value = Math.max(0, Math.min(100, parsed)) / 100;
@@ -187,8 +190,7 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
     const current = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
     const children = current ? pageChildren(current, state.currentPage) : [];
     const selected = children.filter((element) => state.selectedIds.includes(element.id));
-    const first = selected[0];
-    if (!first || Math.abs((first.opacity ?? 1) - value) < 0.005) return;
+    if (!selected.length || selected.every((element) => Math.abs((element.opacity ?? 1) - value) < 0.005)) return;
     state.updateElementsSilent(state.selectedIds, { opacity: value });
     state.pushHistory();
   };
@@ -219,6 +221,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
             ref={opacityInputRef}
             defaultValue={selectedOpacity}
             disabled={!!selectionReason}
+            onChange={() => {
+              opacityEdited.current = true;
+            }}
             onBlur={commitOpacity}
             onKeyDown={(event) => {
               if (event.key === 'Enter') commitOpacity();
@@ -279,15 +284,17 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
           disabledReason={selectionReason || (!clip || (clip.enabled && !clip.enabled()) ? selectionReason : undefined)}
           onClick={() => clip?.run()}
         />
-        <ActionButton
-          label={allLinked ? t('designer_unlink', 'Unlink') : t('designer_link_short', 'Link')}
-          description={allLinked
-            ? t('designer_unlink_hint', 'Stop propagating edits from these layers to other formats.')
-            : t('designer_link_hint', 'Propagate edits from these layers to their linked formats.')}
-          icon={LinkLayersIcon}
-          disabledReason={selectionReason}
-          onClick={toggleLink}
-        />
+        {currentPage === 0 && (
+          <ActionButton
+            label={allLinked ? t('designer_unlink', 'Unlink') : t('designer_link_short', 'Link')}
+            description={allLinked
+              ? t('designer_unlink_hint', 'Stop propagating edits from these layers to other formats.')
+              : t('designer_link_hint', 'Propagate edits from these layers to their linked formats.')}
+            icon={LinkLayersIcon}
+            disabledReason={selectionReason}
+            onClick={toggleLink}
+          />
+        )}
         <ActionButton
           label={t('delete', 'Delete')}
           description={t('designer_delete_layers_hint', 'Delete the selected layers. Locked layers stay unchanged.')}

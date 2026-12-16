@@ -15,6 +15,7 @@ import {
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const stripHtml = (html?: string | null): string =>
   (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -65,11 +66,18 @@ interface ReportPost {
 }
 
 interface ReportChannelStats {
+  name?: string;
+  integrationId?: string | null;
   views: number;
   likes: number;
   comments: number;
   posts: number;
 }
+
+// Current payload is an array so same-named channels stay distinct; accept the
+// legacy name-keyed map too so a frontend can outlive a stale backend during a
+// rolling deploy.
+type ReportChannelBreakdown = ReportChannelStats[] | Record<string, ReportChannelStats>;
 
 interface ReportItem {
   id: string;
@@ -113,7 +121,7 @@ interface CampaignReport {
   campaign: ReportCampaign;
   engagement: ReportEngagement;
   posts: ReportPost[];
-  channelBreakdown: Record<string, ReportChannelStats>;
+  channelBreakdown: ReportChannelBreakdown;
   itemInventory: Record<string, ReportItem[]>;
   goals: ReportGoal[];
   analytics?: ReportAnalytics;
@@ -156,10 +164,12 @@ const CopyIcon: FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
-export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boolean; token?: string }> = ({
-  report,
-  publicMode,
-}) => {
+const CampaignReportViewContent: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+  canShare?: boolean;
+}> = ({ report, publicMode, canShare = true }) => {
   const t = useT();
   const fetch = useFetch();
   const toast = useToaster();
@@ -172,7 +182,11 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
   const color = campaign.color || '#2B5CD3';
 
   const sortedChannels = useMemo(() => {
-    return Object.entries(report.channelBreakdown || {}).sort((a, b) => b[1].views - a[1].views);
+    const raw = report.channelBreakdown || [];
+    const channels = Array.isArray(raw)
+      ? raw
+      : Object.entries(raw).map(([name, stats]) => ({ ...stats, name }));
+    return [...channels].sort((a, b) => b.views - a.views);
   }, [report.channelBreakdown]);
 
   const sortedPosts = useMemo(() => {
@@ -232,29 +246,10 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
     [campaign.id, campaign.name, fetch, toast, t]
   );
 
-  const createShare = useCallback(async () => {
-    if (publicMode) return;
-    setCreatingShare(true);
-    try {
-      const res = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-      if (!res.ok) throw new Error(t('failed_to_create_share_link', 'Failed to create share link'));
-      const data = await res.json();
-      const token = data.shareToken || data.token || data.id;
-      if (!token) throw new Error('No share token returned');
-      const url = `${window.location.origin}/share/campaign/${token}`;
-      setShareUrl(url);
-      await navigator.clipboard.writeText(url);
-      toast.show(t('share_link_copied', 'Share link copied'), 'success');
-    } catch {
-      toast.show(t('share_link_failed', 'Could not create share link'), 'warning');
-    } finally {
-      setCreatingShare(false);
-    }
-  }, [campaign.id, fetch, publicMode, toast, t]);
-
   const copyToClipboard = useCallback(
     async (text: string) => {
       try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
         await navigator.clipboard.writeText(text);
         toast.show(t('copied_to_clipboard', 'Copied to clipboard'), 'success');
       } catch {
@@ -263,6 +258,39 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
     },
     [toast, t]
   );
+
+  const createShare = useCallback(async () => {
+    if (publicMode || !canShare) return;
+    setCreatingShare(true);
+    let url: string | null = null;
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!res.ok) throw new Error(t('failed_to_create_share_link', 'Failed to create share link'));
+      const data = await res.json();
+      const token = data.shareToken || data.token || data.id;
+      if (!token) throw new Error('No share token returned');
+      url = `${window.location.origin}/share/campaign/${token}`;
+      setShareUrl(url);
+    } catch {
+      toast.show(t('share_link_failed', 'Could not create share link'), 'warning');
+    } finally {
+      setCreatingShare(false);
+    }
+    if (!url) return;
+    // The share exists by now, so a clipboard failure must never be reported
+    // as a failed creation — keep the generated link visible and offer the
+    // manual-copy path instead.
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      toast.show(t('share_link_copied', 'Share link copied'), 'success');
+    } catch {
+      toast.show(
+        t('link_copy_manual', 'Could not copy automatically — select the link and copy it manually'),
+        'warning'
+      );
+    }
+  }, [campaign.id, canShare, fetch, publicMode, toast, t]);
 
   const kpiItems = useMemo(
     () => [
@@ -365,12 +393,14 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
               {t('download_pdf', 'Download PDF')}
             </span>
           </Button>
-          <Button secondary onClick={createShare} loading={creatingShare}>
-            <span className="flex items-center gap-[8px]">
-              <ShareIcon className="shrink-0" />
-              {t('share_report', 'Share Report')}
-            </span>
-          </Button>
+          {canShare && (
+            <Button secondary onClick={createShare} loading={creatingShare}>
+              <span className="flex items-center gap-[8px]">
+                <ShareIcon className="shrink-0" />
+                {t('share_report', 'Share Report')}
+              </span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -476,13 +506,13 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
                 </tr>
               </thead>
               <tbody>
-                {sortedChannels.map(([name, stats]) => (
-                  <tr key={name} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
-                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{name}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.posts)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.views)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.likes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.comments)}</td>
+                {sortedChannels.map((channel, index) => (
+                  <tr key={`${channel.integrationId ?? channel.name ?? 'channel'}-${index}`} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
+                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{channel.name}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.views)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -522,6 +552,33 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       </div>
     </div>
   );
+};
+
+const AuthenticatedCampaignReportView: FC<{ report: CampaignReport; token?: string }> = ({
+  report,
+  token,
+}) => {
+  const permissions = usePermissions();
+  const canShare = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  return <CampaignReportViewContent report={report} token={token} canShare={canShare} />;
+};
+
+export const CampaignReportView: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+}> = ({ report, publicMode, token }) => {
+  if (publicMode) {
+    return (
+      <CampaignReportViewContent
+        report={report}
+        publicMode
+        token={token}
+        canShare={false}
+      />
+    );
+  }
+  return <AuthenticatedCampaignReportView report={report} token={token} />;
 };
 
 function statePillClass(state: string): string {

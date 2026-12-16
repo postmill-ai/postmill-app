@@ -28,7 +28,7 @@ export const LifetimeDeal = () => {
   const fireEvents = useFireEvents();
 
   const claim = useCallback(async () => {
-    const { success } = await (
+    const { success, error } = await (
       await fetch('/billing/lifetime', {
         body: JSON.stringify({
           code,
@@ -45,6 +45,16 @@ export const LifetimeDeal = () => {
         t('billing_successfully_claimed_the_code', 'Successfully claimed the code')
       );
       fireEvents('lifetime_claimed');
+    } else if (error === 'billing_already_subscribed') {
+      // The code may be perfectly valid; the organization simply cannot redeem
+      // it until its existing subscription is cancelled.
+      toast.show(
+        t(
+          'billing_already_subscribed',
+          'Your organization already has a subscription — cancel it first or contact support'
+        ),
+        'warning'
+      );
     } else {
       toast.show(
         t(

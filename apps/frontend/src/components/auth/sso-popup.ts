@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 // Social sign-in in a popup — the same handshake Settings → Comms uses for a
@@ -59,13 +60,10 @@ export function navigateAfterAuth(
 ) {
   const returnUrl = getAndClearReturnUrl();
   if (returnUrl) {
-    try {
-      const parsed = new URL(returnUrl, window.location.origin);
-      window.location.href =
-        parsed.origin !== window.location.origin ? '/' : returnUrl;
-    } catch {
-      window.location.href = '/';
-    }
+    // Only a same-origin destination survives; anything else falls back to the
+    // app root rather than following an attacker-supplied redirect.
+    window.location.href =
+      sameOriginPath(returnUrl, window.location.origin) ?? '/';
     return;
   }
   if (action === 'onboarding') {
@@ -186,7 +184,7 @@ export const SsoStatusContext = createContext<{
 export function useSsoPopup() {
   const fetch = useFetch();
   const t = useT();
-  const { getAndClear } = useReturnUrl();
+  const { getAndClear, getAttemptId } = useReturnUrl();
   const shared = useContext(SsoStatusContext);
   const [local, setLocal] = useState<SsoStatus>({ waiting: false, error: null });
   const status = shared?.status ?? local;
@@ -197,6 +195,9 @@ export function useSsoPopup() {
 
   const start = useCallback(
     async (path: string) => {
+      // Bind the destination to this attempt: a concurrent tab may park its own
+      // destination while the popup is open, and this flow must not consume it.
+      const returnUrlAttemptId = getAttemptId();
       cleanupRef.current?.();
       let link: string;
       try {
@@ -244,7 +245,7 @@ export function useSsoPopup() {
           });
           return;
         }
-        navigateAfterAuth(signal.action, getAndClear);
+        navigateAfterAuth(signal.action, () => getAndClear(returnUrlAttemptId));
       };
       const poll = window.setInterval(() => {
         const signal = readSignal();
@@ -287,7 +288,7 @@ export function useSsoPopup() {
       window.addEventListener('message', onMessage);
       window.addEventListener('storage', onStorage);
     },
-    [fetch, t, getAndClear, setStatus]
+    [fetch, t, getAndClear, getAttemptId, setStatus]
   );
 
   return { start, waiting: status.waiting, error: status.error };

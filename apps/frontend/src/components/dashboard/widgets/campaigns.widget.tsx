@@ -4,10 +4,14 @@ import { FC, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
 import { useDashboardCampaigns, CampaignSummary } from '../hooks/useDashboardCampaigns';
-import { EmptyState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { EmptyState, ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
 import { TagIcon } from '@postmill-ai/frontend/components/ui/icons';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 
 const BAR_COLORS: Record<string, string> = {
   queue: 'bg-(--chart-5,#ffac30)',
@@ -41,14 +45,15 @@ const GoalBar: FC<{ target: number; current: number; metric: string }> = ({
   current,
   metric,
 }) => {
+  const t = useT();
   const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
   const color = pct >= 100 ? 'bg-(--positive,#32d583)' : 'bg-btnPrimary';
   return (
     <div className="flex flex-col gap-[4px]">
       <div className="flex justify-between text-[11px] text-newTableText">
-        <span className="capitalize">{metric}</span>
+        <span>{campaignGoalLabel(metric, t)}</span>
         <span>
-          {current.toLocaleString()} / {target.toLocaleString()}
+          {formatGoalValue(metric, current)} / {formatGoalValue(metric, target)}
         </span>
       </div>
       <div className="h-[4px] w-full rounded-full bg-newTableBorder overflow-hidden">
@@ -61,9 +66,17 @@ const GoalBar: FC<{ target: number; current: number; metric: string }> = ({
 export const CampaignsWidget: FC = () => {
   const router = useRouter();
   const t = useT();
-  const { data: campaigns, isLoading } = useDashboardCampaigns(4);
+  const { data: campaigns, error, isLoading, mutate } = useDashboardCampaigns(4);
 
   if (isLoading) return <TabSkeleton variant="list" />;
+  if (error && !campaigns) {
+    return (
+      <ErrorState
+        title={t('failed_to_load_campaigns', 'Failed to load campaigns')}
+        onRetry={() => mutate()}
+      />
+    );
+  }
   if (!campaigns?.length) {
     return (
       <EmptyState

@@ -66,6 +66,11 @@ The platform base can be local or operator-managed S3 via environment variables.
 - **Outbound HTTPS** is required — all provider API calls and webhook dispatches go through
   `safeFetch`, which enforces HTTPS and blocks private/internal IPs (unless explicitly allowlisted
   via `SSRF_ALLOWED_PRIVATE_CIDRS` for self-hosted provider instances).
+- **WebSocket upgrades** must reach the app for Designer collaboration at
+  `<backend URL>/collaboration` (`/api/collaboration` in the bundled image), and for other
+  real-time WebSockets such as the AI Designer. If a reverse proxy terminates TLS, forward the
+  `Upgrade` and `Connection` headers and allow long-lived idle connections — see
+  [Docker → TLS reverse proxy](./docker.md#tls-reverse-proxy).
 - Ensure your public IP is in the allow-list for any API tokens you create via the Public API
   settings.
 
@@ -116,7 +121,10 @@ Commands do not run the backend's boot-time database seeding (RBAC seed, backfil
 providers, design templates); a command writes only what it documents.
 `templates:reseed-formats` without `dry-run` updates matching system and organization templates,
 saving each previous document as a mode-`0600` JSON backup under `TEMPLATE_RESEED_BACKUP_DIRECTORY`
-(default `$TMPDIR/postmill-template-reseed`), and regenerates their previews.
+(default `$TMPDIR/postmill-template-reseed`), and regenerates their previews. It exits nonzero when
+any matched template fails validation, backup or write, or preview regeneration, including when every
+match fails; it still processes the remaining matches and reports per-template results and aggregate
+counts. A fully successful run exits zero.
 `storage:local-to-s3` takes `inventory`, `copy`, `verify` or `copy-back`. The full procedure is in
 [Storage Setup → Platform local-to-S3 migration](./storage.md#platform-local-to-s3-migration). The announcement command requires the active Resend provider, selects each eligible active owner mailbox once, and uses campaign log claims plus Resend idempotency keys to prevent duplicate sends on rerun. Failed sends are re-claimed with the same log id on rerun; queued or otherwise ambiguous claims remain skipped for inspection. Full sends wait 600 ms between recipients to stay below Resend's default rate limit. Preview mode performs reads only.
 

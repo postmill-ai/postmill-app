@@ -109,7 +109,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: store.getState().designName }
+        ? { doc: nextDoc, name: store.getState().designName, updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const before = store.getState().historyIndex;
@@ -124,6 +124,7 @@ describe('VersionsPanel', () => {
     // must not be shown as Saved before it is persisted.
     expect(store.getState().savedHistoryIndex).not.toBe(store.getState().historyIndex);
     expect(store.getState().isDirty).toBe(true);
+    expect(store.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
 
     store.getState().undo();
     expect(store.getState().isDirty).toBe(false);
@@ -257,7 +258,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: 'Previously saved name' }
+        ? { doc: nextDoc, name: 'Previously saved name', updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const save = vi.fn();
@@ -274,9 +275,68 @@ describe('VersionsPanel', () => {
       await waitFor(() => expect(store.getState().doc.outputs[0].name).toBe('Restored output'));
       expect(store.getState().designName).toBe('Pending rename');
       expect(store.getState().isDirty).toBe(true);
+      expect(store.getState().designUpdatedAt).toBe('2026-12-10T12:02:00.000Z');
 
       await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
       expect(save).toHaveBeenCalledWith(nextDoc);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each([
+    { alreadySaved: false },
+    { alreadySaved: true },
+  ])('preserves and re-saves concurrent edits (alreadySaved: $alreadySaved)', async ({ alreadySaved }) => {
+    const store = setup();
+    await screen.findByRole('button', { name: 'Preview' });
+    const restoredDoc = {
+      ...store.getState().doc,
+      outputs: store.getState().doc.outputs.map((output, index) =>
+        index === 0 ? { ...output, name: 'Stale restored output' } : output),
+    };
+    let resolveRestore!: () => void;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith('/restore')) {
+        return new Promise((resolve) => {
+          resolveRestore = () => resolve({
+            ok: true,
+            json: async () => ({ doc: restoredDoc, name: store.getState().designName }),
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => [version] });
+    });
+    const save = vi.fn();
+    const unsubscribe = createAutosaveSubscription(store, {
+      save,
+      saveNow: vi.fn(),
+      ensureCreated: vi.fn(),
+      createInFlight: () => null,
+    }, 20);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+      await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
+        String(url).endsWith('/versions/v1/restore'))).toBe(true));
+      store.getState().addElement({
+        id: '', type: 'text', x: 0, y: 0, width: 100, height: 30,
+        rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Concurrent edit',
+      });
+      const editedDoc = store.getState().doc;
+      const historyIndex = store.getState().historyIndex;
+      if (alreadySaved) store.getState().markSaved();
+
+      resolveRestore();
+
+      await waitFor(() => expect(
+        (screen.getByRole('button', { name: 'Restore' }) as HTMLButtonElement).disabled
+      ).toBe(false));
+      expect(store.getState().doc).toEqual(editedDoc);
+      expect(store.getState().doc).not.toEqual(restoredDoc);
+      expect(store.getState().historyIndex).toBe(historyIndex);
+      expect(store.getState().isDirty).toBe(true);
+      await waitFor(() => expect(save).toHaveBeenCalledWith(store.getState().doc));
+      expect(toasterShow).toHaveBeenCalledWith('Failed to restore version', 'warning');
     } finally {
       unsubscribe();
     }
@@ -294,7 +354,7 @@ describe('VersionsPanel', () => {
     fetchMock.mockImplementation((url: string) => Promise.resolve({
       ok: true,
       json: async () => url.endsWith('/restore')
-        ? { doc: nextDoc, name: store.getState().designName }
+        ? { doc: nextDoc, name: store.getState().designName, updatedAt: '2026-12-10T12:02:00.000Z' }
         : [version],
     }));
     const before = store.getState().historyIndex;

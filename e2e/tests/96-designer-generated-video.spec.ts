@@ -447,6 +447,7 @@ class DesignerMocks {
     await page.route('**/*', async (route) => {
       const request = route.request();
       const method = request.method();
+      const rawPathname = new URL(request.url()).pathname;
       const pathname = apiPath(request.url());
       const hostname = new URL(request.url()).hostname;
       if (hostname === 'www.gravatar.com') {
@@ -1030,10 +1031,10 @@ class DesignerMocks {
       if (
         frontendOrigin &&
         requestUrl.origin === 'https://app.postmill.ai' &&
-        !pathname.startsWith('/api/')
+        !rawPathname.startsWith('/api/')
       ) {
         const frontend = new URL(frontendOrigin);
-        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
           throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };
@@ -1061,7 +1062,7 @@ class DesignerMocks {
       const backendOrigin = process.env.E2E_BACKEND_ORIGIN;
       const backend = backendOrigin ? new URL(backendOrigin) : null;
       if (backend && (requestUrl.origin === 'https://api.postmill.ai' || requestUrl.origin === backend.origin)) {
-        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(backend.hostname)) {
+        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(backend.hostname)) {
           throw new Error('E2E_BACKEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };

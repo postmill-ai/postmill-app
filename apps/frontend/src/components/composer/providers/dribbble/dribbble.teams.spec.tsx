@@ -15,8 +15,26 @@ const onChange = vi.hoisted(() => vi.fn());
 
 vi.mock(
   '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function')
+      >();
+    return {
+      ...actual,
+      useCustomProviderFunction: () => ({ get }),
+    };
+  },
+);
+
+vi.mock(
+  '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error',
   () => ({
-    useCustomProviderFunction: () => ({ get }),
+    ProviderFunctionError: ({ onRetry }: { onRetry: () => void }) => (
+      <button type="button" onClick={onRetry}>
+        Try again
+      </button>
+    ),
   }),
 );
 
@@ -40,12 +58,13 @@ describe('DribbbleTeams', () => {
     onChange.mockReset();
   });
 
-  it('settles to no teams when the team lookup fails', async () => {
+  it('renders an error with retry instead of nothing when the team lookup fails', async () => {
     get.mockRejectedValue(new Error('Failed to fetch'));
-    const { container } = render(<TestTeams />);
+    render(<TestTeams />);
 
-    await waitFor(() => expect(get).toHaveBeenCalledWith('teams'));
-    await waitFor(() => expect(container.firstChild).toBeNull());
+    await waitFor(() => expect(get).toHaveBeenCalledWith('teams', undefined));
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole('combobox')).toBeNull();
   });
 
@@ -76,7 +95,7 @@ describe('DribbbleTeams', () => {
     get.mockResolvedValue([]);
     const { container } = render(<TestTeams />);
 
-    await waitFor(() => expect(get).toHaveBeenCalledWith('teams'));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('teams', undefined));
     await waitFor(() => expect(container.firstChild).toBeNull());
     expect(screen.queryByRole('combobox')).toBeNull();
   });

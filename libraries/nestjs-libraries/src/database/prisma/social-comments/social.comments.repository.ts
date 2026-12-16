@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import {
   CreateSavedReplyDto,
@@ -104,7 +105,7 @@ export class SocialCommentsRepository {
             publishDate: true,
             brandId: true,
             brand: { select: { id: true, name: true } },
-            integration: { select: { name: true, providerIdentifier: true, picture: true } },
+            integration: { select: { name: true, providerIdentifier: true, providerVersion: true, picture: true } },
           },
         },
         // Who marked the thread handled — surfaced as "Handled by …" in the list.
@@ -263,7 +264,9 @@ export class SocialCommentsRepository {
         ...(data.likeCount !== undefined ? { likeCount: data.likeCount } : {}),
         ...(data.replyCount !== undefined ? { replyCount: data.replyCount } : {}),
         ...(data.likedByMe !== undefined ? { likedByMe: data.likedByMe } : {}),
-        ...(data.isOwn !== undefined ? { isOwn: data.isOwn } : {}),
+        // Ownership is a one-way flag: a comment first seen as the connected
+        // account's own must stay own even if a later sync cannot prove it.
+        ...(data.isOwn ? { isOwn: true } : {}),
         ...(data.raw !== undefined ? { raw: data.raw } : {}),
         deletedAt: null,
       },
@@ -304,6 +307,16 @@ export class SocialCommentsRepository {
         releaseId: { not: null },
         deletedAt: null,
         publishDate: { gte: since },
+        OR: [
+          { parentPostId: null },
+          {
+            integration: {
+              is: {
+                providerIdentifier: { notIn: PARENT_COMMENT_PROVIDER_IDS },
+              },
+            },
+          },
+        ],
         // Never sync disabled, removed, or credential-blocked channels. Their
         // credentials are unavailable or need explicit user repair before polling.
         integration: {
@@ -314,10 +327,14 @@ export class SocialCommentsRepository {
             inBetweenSteps: false,
           },
         },
+        // Page by id, not cursor+skip: a failed token refresh during the sweep
+        // sets refreshNeeded/inBetweenSteps on a channel, so that channel's
+        // posts leave the filter. A cursor anchor that is gone would make
+        // skip: 1 drop the next matching post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       take: 50,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       orderBy: { id: 'asc' },
     });
   }
@@ -496,7 +513,11 @@ export class SocialCommentsRepository {
       post: { organizationId: orgId, deletedAt: null },
     };
     if (readState) {
-      where.platformCreatedAt = { gt: readState.lastReadAt };
+      // Unread means "stored after the user marked the thread read", not
+      // "posted on the platform after it". A comment posted before the user
+      // marked the thread read but synced afterwards must still be unread —
+      // platform timestamps can be older than lastReadAt by the sync lag.
+      where.createdAt = { gt: readState.lastReadAt };
     }
     return this._socialComment.model.socialComment.count({ where });
   }
@@ -517,24 +538,28 @@ export class SocialCommentsRepository {
   }
 
   // Posts with their newest non-own comments since `cutoff`, for the digest notification.
-  getPostsForCommentDigest(orgId: string, cutoff: Date, take = 10) {
+  getPostsForCommentDigest(orgId: string, cutoff: Date) {
+    const commentWhere = {
+      createdAt: { gt: cutoff },
+      isOwn: false,
+      status: 'needs_reply',
+      deletedAt: null,
+    };
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         deletedAt: null,
-        socialComments: {
-          some: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
-        },
+        socialComments: { some: commentWhere },
       },
       include: {
         socialComments: {
-          where: { createdAt: { gte: cutoff }, isOwn: false, deletedAt: null },
+          where: commentWhere,
           orderBy: { createdAt: 'desc' },
           take: 5,
         },
+        _count: { select: { socialComments: { where: commentWhere } } },
         integration: true,
       },
-      take,
     });
   }
 }
