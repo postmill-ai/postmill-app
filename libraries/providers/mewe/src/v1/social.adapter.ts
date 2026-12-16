@@ -12,7 +12,10 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { MeweDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '@postmill-ai/provider-kernel';
@@ -296,7 +299,7 @@ export class MeweProvider extends SocialAbstract implements SocialProvider {
   ): Promise<string> {
     const mediaResponse = await safeFetch(mediaPath);
     const blob = await mediaResponse.blob();
-    const fileName = mediaPath.split('/').pop() || 'photo.jpg';
+    const fileName = stripUrlQuery(mediaPath).split('/').pop() || 'photo.jpg';
 
     const form = new FormData();
     form.append('file', blob, fileName);

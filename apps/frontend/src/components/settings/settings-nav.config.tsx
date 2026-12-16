@@ -13,6 +13,7 @@ export interface SettingsGateCtx {
     role?: string | null;
     /** False while the permission fetch is still in flight — treat as allowed. */
     isResolved?: boolean;
+    isSystem?: boolean;
     hasPermission: (resource: string, action: string) => boolean;
   };
   isGeneral: boolean;
@@ -144,7 +145,7 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     icon: (
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v4h16v-4"/></svg>
     ),
-    gate: ({ permissions }) => permissions.role === 'owner',
+    gate: ({ permissions }) => permissions.isSystem === true && permissions.role === 'owner',
     permission: { resource: 'organization', action: 'manage' },
   },
   {

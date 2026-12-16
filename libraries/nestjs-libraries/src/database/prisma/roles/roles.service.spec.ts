@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, HttpException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+} from '@nestjs/common';
 import { RolesService } from './roles.service';
 
 interface MockRolesRepository {
@@ -75,10 +79,12 @@ const customBillingRole = {
 
 const OWNER_EFF = {
   role: 'owner',
+  isSystem: true,
   permissions: ['posts:manage', 'billing:manage', 'organization:manage'],
 };
 const ADMIN_EFF = {
   role: 'admin',
+  isSystem: true,
   permissions: ['posts:manage', 'billing:read', 'organization:read'],
 };
 
@@ -132,6 +138,7 @@ describe('RolesService', () => {
         id: 'uo1',
         roleRef: {
           key: 'editor',
+          isSystem: false,
           permissions: [
             { permission: { resource: 'posts', action: 'manage' } },
             { permission: { resource: 'analytics', action: 'read' } },
@@ -141,12 +148,61 @@ describe('RolesService', () => {
 
       expect(await service.getEffectivePermissions('o1', 'u1')).toEqual({
         role: 'editor',
+        isSystem: false,
         permissions: ['posts:manage', 'analytics:read'],
       });
     });
   });
 
+  describe('canReadTeam', () => {
+    it.each(['members:read', 'members:manage'])('allows %s', async (permission) => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'admin', permissions: [perm('members', permission.split(':')[1])] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(true);
+    });
+
+    it('denies members without members read access', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'member', permissions: [perm('comments', 'read')] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(false);
+    });
+
+    it('denies a settings-only role that cannot read the team roster', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleRef: { key: 'custom', permissions: [perm('settings', 'read')] },
+      });
+
+      await expect(service.canReadTeam('o1', 'u1')).resolves.toBe(false);
+    });
+
+    it('preserves the platform super-admin RBAC bypass', async () => {
+      await expect(service.canReadTeam('o1', 'u1', true)).resolves.toBe(true);
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('createRole', () => {
+    it.each(['owner', 'admin', 'editor', 'member', 'viewer'])(
+      'rejects the reserved system key %s before writing',
+      async (key) => {
+        await expect(
+          service.createRole('o1', ownerActor, {
+            key,
+            name: 'Custom',
+            permissionIds: ['p1'],
+          })
+        ).rejects.toMatchObject({ status: 400 });
+        expect(repository.createRole).not.toHaveBeenCalled();
+      },
+    );
+
     it('rejects an empty permission set', async () => {
       await expect(
         service.createRole('o1', ownerActor, {
@@ -155,6 +211,49 @@ describe('RolesService', () => {
           permissionIds: [],
         })
       ).rejects.toThrow(HttpException);
+    });
+
+    it('returns a conflict when the role key already exists', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.createRole.mockRejectedValue({ code: 'P2002' });
+
+      const result = service.createRole('o1', ownerActor, {
+        key: 'content-lead',
+        name: 'Content Lead',
+        permissionIds: ['p1'],
+      });
+
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toMatchObject({
+        status: 409,
+        message: 'A role with this name already exists',
+      });
+    });
+
+    it('creates each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.createRole.mockResolvedValue({ id: 'r1' });
+
+      await service.createRole('o1', ownerActor, {
+        key: 'content-lead',
+        name: 'Content Lead',
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.createRole).toHaveBeenCalledWith(
+        'o1',
+        expect.objectContaining({ permissionIds: ['p1'] })
+      );
     });
 
     it('rejects unknown permission ids', async () => {
@@ -261,6 +360,31 @@ describe('RolesService', () => {
           permissionIds: ['p1'],
         })
       ).toEqual({ id: 'r1', name: 'x' });
+    });
+
+    it('updates each repeated permission id once', async () => {
+      repository.getPermissions.mockResolvedValue([
+        { id: 'p1', resource: 'posts', action: 'read' },
+      ]);
+      repository.getRole.mockResolvedValue({
+        id: 'r1',
+        isSystem: false,
+        permissions: [],
+      });
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.updateRole.mockResolvedValue({ id: 'r1' });
+
+      await service.updateRole('o1', ownerActor, 'r1', {
+        permissionIds: ['p1', 'p1'],
+      });
+
+      expect(repository.updateRole).toHaveBeenCalledWith(
+        'o1',
+        'r1',
+        expect.objectContaining({ permissionIds: ['p1'] })
+      );
     });
 
     it('rejects adding permissions beyond the actor to an assigned custom role', async () => {
@@ -389,7 +513,7 @@ describe('RolesService', () => {
   // row — build the membership shape the repository would return from the flat
   // { role, permissions } effective set.
   const membershipFromEff = (
-    eff: { role: string; permissions: string[] } | null
+    eff: { role: string; isSystem: boolean; permissions: string[] } | null
   ) =>
     eff === null
       ? null
@@ -397,12 +521,20 @@ describe('RolesService', () => {
           id: 'uo-actor',
           roleRef: {
             key: eff.role,
+            isSystem: eff.isSystem,
             permissions: eff.permissions.map((p) => {
               const [resource, action] = p.split(':');
               return perm(resource, action);
             }),
           },
         };
+
+  // getMemberRoleId is read for the target and, on an owner demotion, the actor.
+  const memberRoles = (roles: Record<string, string>) =>
+    repository.getMemberRoleId.mockImplementation(
+      async (_orgId: string, userId: string) =>
+        roles[userId] ? { roleId: roles[userId] } : null
+    );
 
   describe('assignRoleToMember', () => {
     it('404s for an unknown role', async () => {
@@ -497,6 +629,23 @@ describe('RolesService', () => {
       expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
     });
 
+    it('does not treat a custom owner key as authority to assign the system owner role', async () => {
+      repository.getRole.mockResolvedValue(ownerRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo-custom-owner',
+        roleRef: {
+          key: 'owner',
+          isSystem: false,
+          permissions: ownerRole.permissions,
+        },
+      });
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-owner')
+      ).rejects.toThrow('Only an owner can assign the owner role');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
     it('403s when demoting the sole owner', async () => {
       repository.getRole.mockResolvedValue(adminRole);
       repository.getMemberEffectivePermissions.mockResolvedValue(
@@ -556,6 +705,64 @@ describe('RolesService', () => {
 
       await expect(
         service.assignRoleToMember('o1', ownerActor, 'u-target', 'role-admin')
+      ).resolves.toEqual({ id: 'uo1' });
+    });
+
+    it('403s when a non-owner admin demotes another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(ADMIN_EFF)
+      );
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+      memberRoles({ 'u-target': 'role-owner', 'u-admin': 'role-admin' });
+      repository.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('403s when an admin holding a custom role keyed owner demotes another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff({ role: 'owner', permissions: ADMIN_EFF.permissions })
+      );
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+      memberRoles({ 'u-target': 'role-owner', 'u-admin': 'role-custom-owner' });
+      repository.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.assignRoleToMember('o1', adminActor, 'u-target', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(repository.assignRoleToMember).not.toHaveBeenCalled();
+    });
+
+    it('lets a non-owner superadmin demote another owner when another owner remains', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+      memberRoles({ 'u-target': 'role-owner' });
+      repository.countOwners.mockResolvedValue(2);
+      repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
+
+      await expect(
+        service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-admin')
+      ).resolves.toEqual({ id: 'uo1' });
+      expect(repository.getMemberEffectivePermissions).not.toHaveBeenCalled();
+    });
+
+    it('lets a superadmin who is also an owner demote another owner', async () => {
+      repository.getRole.mockResolvedValue(adminRole);
+      repository.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+      repository.getMemberRoleId.mockResolvedValue({ roleId: 'role-owner' });
+      repository.countOwners.mockResolvedValue(2);
+      repository.getMemberEffectivePermissions.mockResolvedValue(
+        membershipFromEff(OWNER_EFF)
+      );
+      repository.assignRoleToMember.mockResolvedValue({ id: 'uo1' });
+
+      await expect(
+        service.assignRoleToMember('o1', superAdminActor, 'u-target', 'role-admin')
       ).resolves.toEqual({ id: 'uo1' });
     });
 

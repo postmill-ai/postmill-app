@@ -60,6 +60,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
@@ -142,17 +143,68 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).toHaveBeenCalledTimes(2);
   });
 
+  it('does not show a throttling toast for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, {
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      })
+    );
+
+    // The panel that made the call renders the budget message itself; a
+    // "too many requests" toast would misdescribe an org-state refusal.
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
+
+  it('does not show a throttling toast for a budget reason code without the type tag', async () => {
+    await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, { message: 'provider_budget_exceeded' })
+    );
+
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
   it('leaves non-429 responses alone', async () => {
     const result = await capturedAfterRequest('/user/self', {}, makeResponse(200));
 
     expect(mockShow).not.toHaveBeenCalled();
     expect(result).toBe(true);
   });
+
+  it('does not toast the rate-limit warning for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/hashtags',
+      {},
+      makeResponse(429, {}, { error: 'BudgetExceeded', message: 'org_budget_exceeded' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
 });
 
-describe('LayoutContext afterRequest — payment required', () => {
+describe('LayoutContext afterRequest — payment required (402)', () => {
+  const make402 = () =>
+    new Response(JSON.stringify({ message: 'Your plan has reached its limit.' }), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const makeBillingResponse = (body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
   beforeEach(() => {
+    mockDeleteDialog.mockClear();
     mockDeleteDialog.mockResolvedValue(false);
+    vi.spyOn(window, 'open').mockImplementation(() => null);
     render(
       <LayoutContext>
         <div>child</div>
@@ -164,20 +216,88 @@ describe('LayoutContext afterRequest — payment required', () => {
 
   it('leaves the original response body readable after dismissing the payment prompt', async () => {
     const body = { message: 'Your plan has reached its brand kit limit.' };
-    const response = new Response(JSON.stringify(body), {
-      status: 402,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    const response = makeBillingResponse(body);
 
-    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+    const result = await capturedAfterRequest(
+      '/brands',
+      { method: 'POST' },
+      response
+    );
 
     expect(result).toBe(true);
+    expect(window.open).not.toHaveBeenCalled();
     expect(mockDeleteDialog).toHaveBeenCalledWith(
       body.message,
       'Move to billing',
       'Payment Required'
     );
-    await expect(response.json()).resolves.toEqual(body);
+    // The caller still gets the reason instead of its translated generic fallback.
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe(body.message);
+  });
+
+  it('falls back to the translated upgrade notice when the body carries no message', async () => {
+    // The billing exception's own response is { section, action }; a 402 without
+    // a message must not interpolate "undefined" into the payment dialog.
+    const response = makeBillingResponse({
+      section: 'channel',
+      action: 'create',
+    });
+
+    await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'You need to upgrade to use this feature',
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe('generic warning');
+  });
+
+  it('opens billing and withholds the response when the user confirms', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    mockDeleteDialog.mockResolvedValue(true);
+    const response = makeBillingResponse({ message: 'Upgrade required.' });
+
+    const result = await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(result).toBe(false);
+    expect(open).toHaveBeenCalledWith('/billing', '_blank');
+  });
+
+  it('opens billing when the user moves to billing and leaves the body readable', async () => {
+    mockDeleteDialog.mockResolvedValueOnce(true);
+    const response = make402();
+
+    const result = await capturedAfterRequest(
+      '/media/generate-image-with-prompt',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'Your plan has reached its limit.',
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(window.open).toHaveBeenCalledWith('/billing', '_blank');
+    // `false` tells the wrapper the dialog was handled; the caller still gets a
+    // settled response and the original body must not have been consumed.
+    expect(result).toBe(false);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Your plan has reached its limit.',
+    });
   });
 });
 

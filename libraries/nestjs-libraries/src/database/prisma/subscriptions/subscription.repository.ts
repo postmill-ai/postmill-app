@@ -12,6 +12,23 @@ import { Organization } from '@prisma/client';
 // daily backfill retries it (see findSubscriptionsMissingSchedule).
 const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
 
+/** True for a Prisma unique violation on `UsedCodes.code` (not `id`). */
+function isUsedCodeViolation(err: unknown): boolean {
+  const error = err as { code?: string; meta?: { target?: unknown } };
+  if (error?.code !== 'P2002') {
+    return false;
+  }
+  const target = error.meta?.target;
+  return Array.isArray(target)
+    ? target.includes('code')
+    : target === 'code';
+}
+
+// `Subscription.provider` for operator/lifetime grants (same value as
+// MANUAL_PROVIDER in payments.service.ts; imported from there it would create a
+// payments.service → subscription.service → repository import cycle).
+const MANUAL_PROVIDER_ID = 'manual';
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -129,67 +146,90 @@ export class SubscriptionRepository {
       return;
     }
 
-    await this._subscription.model.subscription.upsert({
-      where: {
-        organizationId: findOrg.id,
-        ...(!code
-          ? {
-              organization: this._customerWhere(customerId, provider),
-            }
-          : {}),
-      },
-      update: {
-        subscriptionTier: billing,
-        totalChannels,
-        period,
-        identifier,
-        isLifetime: !!code,
-        cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
-        deletedAt: null,
-        provider,
-        ...(schedule
-          ? {
-              trialEndsAt: schedule.trialEndsAt,
-              currentPeriodEnd: schedule.currentPeriodEnd,
-            }
-          : {}),
-      },
-      create: {
-        organizationId: findOrg.id,
-        subscriptionTier: billing,
-        isLifetime: !!code,
-        totalChannels,
-        period,
-        cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
-        identifier,
-        deletedAt: null,
-        provider,
-        ...(schedule
-          ? {
-              trialEndsAt: schedule.trialEndsAt,
-              currentPeriodEnd: schedule.currentPeriodEnd,
-            }
-          : {}),
-      },
-    });
+    try {
+      // One transaction so a losing concurrent redemption leaves no partial
+      // grant behind: either the code is reserved and the subscription is
+      // written, or neither happens.
+      return await this._prisma.$transaction(async (tx) => {
+        if (code) {
+          // Reserve the code first. `UsedCodes.code` is unique, so two
+          // simultaneous redemptions of the same code serialize here; the
+          // second insert blocks until the first commits, then fails P2002.
+          await tx.usedCodes.create({
+            data: {
+              code,
+              orgId: findOrg.id,
+            },
+          });
+        }
 
-    await this._organization.model.organization.update({
-      where: {
-        id: findOrg.id,
-      },
-      data: {
-        isTrailing,
-        allowTrial: false,
-      },
-    });
+        await tx.subscription.upsert({
+          where: {
+            organizationId: findOrg.id,
+            ...(!code
+              ? {
+                  organization: this._customerWhere(customerId, provider),
+                }
+              : {}),
+          },
+          update: {
+            subscriptionTier: billing,
+            totalChannels,
+            period,
+            identifier,
+            isLifetime: !!code,
+            cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
+            deletedAt: null,
+            provider,
+            // Manual grants clear stale dunning and deferred-downgrade markers;
+            // vendor events retain their own handling in PaymentsService.applyEvent.
+            ...(provider === MANUAL_PROVIDER_ID
+              ? { gracePeriodEnd: null, pendingTier: null }
+              : {}),
+            ...(schedule
+              ? {
+                  trialEndsAt: schedule.trialEndsAt,
+                  currentPeriodEnd: schedule.currentPeriodEnd,
+                }
+              : {}),
+          },
+          create: {
+            organizationId: findOrg.id,
+            subscriptionTier: billing,
+            isLifetime: !!code,
+            totalChannels,
+            period,
+            cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
+            identifier,
+            deletedAt: null,
+            provider,
+            ...(schedule
+              ? {
+                  trialEndsAt: schedule.trialEndsAt,
+                  currentPeriodEnd: schedule.currentPeriodEnd,
+                }
+              : {}),
+          },
+        });
 
-    if (code) {
-      await this._usedCodes.model.usedCodes.create({
-        data: {
-          code,
-          orgId: findOrg.id,
-        },
+        await tx.organization.update({
+          where: {
+            id: findOrg.id,
+          },
+          data: {
+            isTrailing,
+            allowTrial: false,
+          },
+        });
       });
+    } catch (err) {
+      // A P2002 on `code` means another request redeemed this lifetime code
+      // first. The transaction rolled back, so report "already used" instead of
+      // letting the caller treat it as a server error.
+      if (isUsedCodeViolation(err)) {
+        return false;
+      }
+      throw err;
     }
   }
 
@@ -457,11 +497,23 @@ export class SubscriptionRepository {
 
   // Plain single-credit insert (no $transaction) — for metering an operation that has
   // ALREADY succeeded, where wrapping the work in an interactive transaction would risk a
-  // timeout rollback. Idempotency is the caller's responsibility.
-  recordCredit(organizationId: string, type: string) {
-    return this._credits.model.credits.create({
-      data: { organizationId, credits: 1, type },
-    });
+  // timeout rollback. When `jobId` is supplied, the `(jobId, type)` unique index makes
+  // the insert idempotent: a retry that races or follows a committed insert resolves to
+  // the existing row instead of charging twice.
+  async recordCredit(organizationId: string, type: string, jobId?: string) {
+    try {
+      return await this._credits.model.credits.create({
+        data: { organizationId, credits: 1, type, ...(jobId ? { jobId } : {}) },
+      });
+    } catch (err) {
+      if (jobId && (err as { code?: string })?.code === 'P2002') {
+        const existing = await this._credits.model.credits.findFirst({
+          where: { jobId, type },
+        });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   }
 
   updateAddonQuantities(
