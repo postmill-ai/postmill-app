@@ -437,13 +437,16 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path via either its primary object path or
-   * its thumbnail, live or trashed. Cleanup of an untracked save-media export
-   * must treat a trashed row as still owning the bytes: restoring it later must
-   * not point at an object we just removed. Unlike getFileByPath this
-   * intentionally has no deletedAt filter.
+   * Any row in any organization referencing this storage path via either its
+   * primary object path or its thumbnail, live or trashed. Cleanup of an
+   * untracked save-media export must treat a trashed row as still owning the
+   * bytes: restoring it later must not point at an object we just removed.
+   * The lookup is deliberately global: organizations with custom storage can
+   * share the same public URL prefix, so an object referenced by any File row
+   * must be kept regardless of which organization is requesting cleanup. Unlike
+   * getFileByPath this intentionally has no deletedAt filter.
    */
-  findAnyByPath(org: string, filePath: string | string[]) {
+  findAnyByPath(filePath: string | string[]) {
     const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(
       Boolean,
     );
@@ -452,7 +455,6 @@ export class FileRepository {
     }
     return this._file.model.file.findFirst({
       where: {
-        organizationId: org,
         OR: [
           { path: { in: filePaths } },
           { thumbnail: { in: filePaths } },

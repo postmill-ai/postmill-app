@@ -1455,7 +1455,7 @@ describe('FileService — discarding a refused save-media export', () => {
     ).resolves.toBe(true);
 
     expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', [filePath]);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith([filePath]);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -1479,9 +1479,31 @@ describe('FileService — discarding a refused save-media export', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps a shared custom-storage object referenced by another organization', async () => {
+    const sharedPrefix = 'https://cdn.shared.example.com/acme-bucket/';
+    const sharedPath = `${sharedPrefix}export.png`;
+    const { service, repository, adapter, storage } = makeDiscardService({
+      prefixes: [sharedPrefix],
+    });
+    // Org B configured the same custom-storage public URL prefix as org A.
+    // The guard is global, so org B's live File row must prevent org A's
+    // refused save-media cleanup from deleting the bytes.
+    repository.findAnyByPath.mockImplementation(async (paths: string[]) =>
+      paths.includes(sharedPath) ? { id: 'org-b-file' } : null,
+    );
+
+    await expect(
+      service.discardUntrackedStorageObject('org-a', sharedPath),
+    ).resolves.toBe(false);
+
+    expect(storage.getOrgStoragePublicPrefixes).toHaveBeenCalledWith('org-a');
+    expect(repository.findAnyByPath).toHaveBeenCalledWith([sharedPath]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('keeps a live path when the request carries a query string', async () => {
     const { service, repository, adapter } = makeDiscardService();
-    repository.findAnyByPath.mockImplementation(async (_org: string, paths: string[]) =>
+    repository.findAnyByPath.mockImplementation(async (paths: string[]) =>
       paths.includes(filePath) ? { id: 'live-1' } : null,
     );
 
@@ -1490,7 +1512,6 @@ describe('FileService — discarding a refused save-media export', () => {
     ).resolves.toBe(false);
 
     expect(repository.findAnyByPath).toHaveBeenCalledWith(
-      'org-1',
       expect.arrayContaining([`${filePath}?download=1`, filePath]),
     );
     expect(adapter.removeFile).not.toHaveBeenCalled();
@@ -1504,7 +1525,7 @@ describe('FileService — discarding a refused save-media export', () => {
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', [filePath]);
+    expect(repository.findAnyByPath).toHaveBeenCalledWith([filePath]);
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -1512,7 +1533,7 @@ describe('FileService — discarding a refused save-media export', () => {
     const { service, repository, adapter } = makeDiscardService();
     const trackedPath = 'https://app.example.com/uploads/org-1/clip.png';
     const variantPath = 'https://app.example.com/uploads/org-1/clip%2Epng#preview';
-    repository.findAnyByPath.mockImplementation(async (_org: string, paths: string[]) =>
+    repository.findAnyByPath.mockImplementation(async (paths: string[]) =>
       paths.includes(trackedPath) ? { id: 'live-1' } : null,
     );
 
@@ -1521,7 +1542,6 @@ describe('FileService — discarding a refused save-media export', () => {
     ).resolves.toBe(false);
 
     expect(repository.findAnyByPath).toHaveBeenCalledWith(
-      'org-1',
       expect.arrayContaining([variantPath, trackedPath]),
     );
     expect(adapter.removeFile).not.toHaveBeenCalled();

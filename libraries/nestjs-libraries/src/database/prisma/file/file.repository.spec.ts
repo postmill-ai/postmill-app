@@ -105,16 +105,35 @@ describe('FileRepository — untracked export lookup', () => {
     const { repo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'trashed-1' });
 
-    await expect(repo.findAnyByPath('org-1', '/uploads/clip.mp4')).resolves.toEqual({
+    await expect(repo.findAnyByPath('/uploads/clip.mp4')).resolves.toEqual({
       id: 'trashed-1',
     });
     // No deletedAt filter: a trashed row still owns the bytes a restore needs.
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
-        organizationId: 'org-1',
         OR: [
           { path: { in: ['/uploads/clip.mp4'] } },
           { thumbnail: { in: ['/uploads/clip.mp4'] } },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('looks up references across every organization for shared custom storage', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'other-org-file' });
+
+    await expect(
+      repo.findAnyByPath('/uploads/shared/clip.mp4'),
+    ).resolves.toEqual({ id: 'other-org-file' });
+    // Two orgs can configure custom storage with the same public URL prefix, so
+    // the guard must see another org's File row and refuse deletion.
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { path: { in: ['/uploads/shared/clip.mp4'] } },
+          { thumbnail: { in: ['/uploads/shared/clip.mp4'] } },
         ],
       },
       select: { id: true },
@@ -126,7 +145,7 @@ describe('FileRepository — untracked export lookup', () => {
     model.file.findFirst.mockResolvedValue({ id: 'thumb-1' });
 
     await expect(
-      repo.findAnyByPath('org-1', [
+      repo.findAnyByPath([
         '/uploads/thumb.png?download=1',
         '/uploads/thumb.png',
       ]),
@@ -135,7 +154,6 @@ describe('FileRepository — untracked export lookup', () => {
     // a video/design preview), and trashed rows keep their thumbnail reference.
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
-        organizationId: 'org-1',
         OR: [
           {
             path: {

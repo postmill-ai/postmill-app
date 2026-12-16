@@ -1082,7 +1082,8 @@ export class FileService {
    * paid bytes consuming quota with no File row and no way to remove them.
    *
    * Only org-owned public paths are considered, and nothing is removed when any
-   * File row — live or trashed — still references the path or its thumbnail.
+   * File row in any organization — live or trashed — still references the path
+   * or its thumbnail (custom storage prefixes can be shared across orgs).
    * Query/fragment and canonical path variants are normalized for both the
    * lookup and the deletion; ambiguous variants are rejected. Returns true when
    * an object was removed. The caller keeps the original refusal authoritative;
@@ -1112,7 +1113,6 @@ export class FileService {
     }
 
     const tracked = await this._fileRepository.findAnyByPath(
-      org,
       normalized.lookupPaths,
     );
     if (tracked) {
