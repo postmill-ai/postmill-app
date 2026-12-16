@@ -2461,6 +2461,141 @@ describe('AnalyticsActivity', () => {
       expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
       expect(likeRows[0].direction).toBe('spike');
     });
+
+    it('keeps both rule firings when two rules match the same key (KAN-1956)', async () => {
+      // Two enabled rules on the same channel/metric/day both fire. The shared
+      // @@unique row can only carry one ruleId, but each fired rule must keep its
+      // own notification context instead of the last rule overwriting the first.
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(
+        flatFollowers(12000),
+      );
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-first',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-second',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(rows).toHaveLength(1);
+      // First processed rule keeps the row attribution and stored evaluation;
+      // a later rule must not overwrite either.
+      expect(rows[0].ruleId).toBe('rule-first');
+      expect(rows[0].value).toBe(12000);
+      expect(rows[0].baseline).toBe(10000);
+      expect(rows[0].deviation).toBeCloseTo(0.2, 6);
+      expect(rows[0].direction).toBe('spike');
+      // Both rules still stamp lastFiredAt in the same transaction.
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-first', 'rule-second']);
+      // One notification per fired rule, each with its own evaluation context.
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        {
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          value: 12000,
+          baseline: 10000,
+          deviation: 0.2,
+        },
+        {
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          value: 12000,
+          baseline: 11000,
+          deviation: expect.closeTo(12000 / 11000 - 1, 10),
+        },
+      ]);
+      // The notification's top-level context matches its own rule firing.
+      expect(sent[1]).toMatchObject({
+        direction: 'spike',
+        value: 12000,
+        baseline: 11000,
+      });
+    });
+
+    it('keeps every matching rule when two rules merge onto a detector row (KAN-1956)', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-spike-a',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'gte',
+          threshold: 500,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-spike-b',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'lte',
+          threshold: 1000,
+          direction: 'down',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const impressionRows = rows.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'impressions'
+      );
+      expect(impressionRows).toHaveLength(1);
+      // The first matching rule still owns the merged row's attribution and
+      // evaluation (KAN-1957), and the second rule must not overwrite them.
+      expect(impressionRows[0].ruleId).toBe('rule-spike-a');
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-spike-a', 'rule-spike-b']);
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        expect.objectContaining({ comparator: 'gte', threshold: 500, value: 900 }),
+        expect.objectContaining({ comparator: 'lte', threshold: 1000, value: 900 }),
+      ]);
+      expect(sent[1]).toMatchObject({
+        direction: 'drop',
+        value: 900,
+        baseline: 1000,
+        deviation: -0.1,
+      });
+    });
   });
 
   describe('collectShortLinkSnapshots', () => {
