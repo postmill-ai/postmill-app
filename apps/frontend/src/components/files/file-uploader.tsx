@@ -18,6 +18,12 @@ export type { UploadedFile };
 export const FileUploader: FC<{
   folderId: string | null;
   /**
+   * Full path of `folderId`, used by the post-unmount notice to name where the
+   * finished rows were filed (e.g. "Brand assets / Logos").
+   */
+  folderName?: string | null;
+  folderHref?: string | null;
+  /**
    * Called with the saved rows and any files the server refused, so the host
    * can say where the batch landed — the upload can finish after the browser
    * has moved to another folder — and can combine both outcomes in one notice.
@@ -25,13 +31,15 @@ export const FileUploader: FC<{
   onUploadComplete: (files: UploadedFile[], failures?: UploadFailure[]) => void;
   variant?: 'default' | 'header';
   label?: string;
-}> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
+}> = ({ folderId, folderName, folderHref, onUploadComplete, variant = 'default', label }) => {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
 
   const uppy = useUppyUploader({
     folderId,
+    folderName,
+    folderHref,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async (files) => {
       onUploadComplete((files ?? []) as UploadedFile[]);

@@ -183,8 +183,18 @@ vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
         <span data-testid="folder-request">
           {folderRequest ? `${folderRequest.folderId}:${folderRequest.nonce}` : ''}
         </span>
-        <button data-testid="choose-folder" onClick={() => onFolderChange('folder-1')} />
-        <button data-testid="choose-brand-folder" onClick={() => onFolderChange('d1')} />
+        <button
+          data-testid="choose-folder"
+          onClick={() =>
+            onFolderChange('folder-1', 'Brand assets / Logos', '/files/Brand%20assets/Logos')
+          }
+        />
+        <button
+          data-testid="choose-brand-folder"
+          onClick={() =>
+            onFolderChange('d1', 'Brand assets', '/files/Brand%20assets')
+          }
+        />
         <button
           data-testid="my-file"
           draggable={!!onFileDragStart}

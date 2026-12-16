@@ -478,6 +478,32 @@ describe('useUppyUploader', () => {
     expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
+  it('surfaces a failed upload after the host disappears instead of dropping it', async () => {
+    const { uppy, onFileUploadError, rerender } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      active: true,
+    });
+    const id = uppy.addFile(makeFile('rejected.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    // The media picker stays mounted while closed (`active` false), and the
+    // Files page can unmount entirely; either way its callback is gone.
+    rerender({
+      folderId: null,
+      active: false,
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Upload rejected' });
+    });
+
+    expect(onFileUploadError).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith('Upload rejected', 'warning');
+    expect(uppy.getFile(id).error).toBe('Upload rejected');
+  });
+
   it.each(['network', 500] as const)('retries a transient %s failure', async (failure) => {
     const { uppy } = setup({ validateBeforeAdd: true, preserveFilesOnError: true });
     uppy.addFile(makeFile('transient.png', 'image/png'));

@@ -87,28 +87,29 @@ describe('Toaster sticky notices', () => {
     expect(screen.queryByText('Saved')).toBeNull();
   });
 
-  it('keeps the sticky notice behind a transient toast and restores it when that hides', () => {
+  it('keeps the sticky notice ahead of a transient toast until dismissed', () => {
     render(<Harness />);
     vi.useFakeTimers();
 
     fireEvent.click(screen.getByText('show sticky'));
     fireEvent.click(screen.getByText('show transient'));
 
-    // The transient toast owns the single visible slot briefly…
-    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
-    expect(screen.getByText('Saved')).toBeTruthy();
-
-    // …but it must not destroy the notice naming the saved media.
-    act(() => {
-      vi.advanceTimersByTime(4200);
-    });
+    // The sticky notice owns the single visible slot; the transient waits.
     expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
-    expect(screen.getByText('Open in Files')).toBeTruthy();
+    expect(screen.queryByText('Saved')).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
     expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+    expect(screen.getByText('Open in Files')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.getByText('Saved')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+    expect(screen.queryByText('Saved')).toBeNull();
   });
 
   it('queues a second sticky notice instead of replacing the first', () => {

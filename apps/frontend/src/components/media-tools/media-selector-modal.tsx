@@ -256,7 +256,17 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const [activeTab, setActiveTab] = useState<string>(tabs[0]);
   const [selection, setSelection] = useState<MediaSelectorItem[]>([]);
   const [myFilesFolderId, setMyFilesFolderId] = useState<string | null>(null);
+  const [myFilesFolderName, setMyFilesFolderName] = useState<string | null>(null);
+  const [myFilesFolderHref, setMyFilesFolderHref] = useState('/files');
   const [myFilesRefreshKey, setMyFilesRefreshKey] = useState(0);
+  const handleMyFilesFolderChange = useCallback(
+    (folderId: string | null, folderName: string | null, folderHref: string) => {
+      setMyFilesFolderId(folderId);
+      setMyFilesFolderName(folderName);
+      setMyFilesFolderHref(folderHref);
+    },
+    []
+  );
   // Folders an upload landed in while another folder was on screen. Kept in
   // state, not a toast, so the receipt outlives the folder change that hid the
   // saved rows. `null` is All Files.
@@ -305,6 +315,9 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const uppy = useUppyUploader({
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     folderId: myFilesFolderId,
+    folderName: myFilesFolderName,
+    folderHref: myFilesFolderHref,
+    active: open,
     preserveFilesOnError: true,
     validateBeforeAdd: true,
     onUploadSuccess: (files) => {
@@ -731,7 +744,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                 onFileDragStart={onMediaDragStart
                   ? (file, event) => startMediaDrag(mediaItemFromFileSelection(file), event)
                   : undefined}
-                onFolderChange={setMyFilesFolderId}
+                onFolderChange={handleMyFilesFolderChange}
                 folderRequest={folderRequest}
                 onFolderRequestHandled={handleFolderRequestHandled}
                 onFoldersLoaded={setMyFilesFolders}

@@ -699,6 +699,30 @@ describe('FileManager ?highlight= deep link', () => {
   });
 });
 
+describe('FileManager upload destination labels', () => {
+  it('labels the root uploader All Files at /files', async () => {
+    renderManager();
+    await waitFor(() => expect(uploaderProps.current).toBeTruthy());
+
+    expect(uploaderProps.current.folderId).toBeNull();
+    expect(uploaderProps.current.folderName).toBeNull();
+    expect(uploaderProps.current.folderHref).toBe('/files');
+  });
+
+  it('passes the full folder path and deep link to the uploader', async () => {
+    navigation.pathname = '/files/Brand%20assets/Logos';
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(uploaderProps.current?.folderName).toBe('Brand assets / Logos')
+    );
+    expect(uploaderProps.current.folderId).toBe('d1a');
+    expect(uploaderProps.current.folderHref).toBe(
+      '/files/Brand%20assets/Logos'
+    );
+  });
+});
+
 describe('FileManager file deep links', () => {
   it('opens the linked file and drops the one-shot query param', async () => {
     navigation.search = '?fileId=f1';

@@ -513,10 +513,10 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
     expect(h.toasts).toEqual([
       [
-        `${NEUTRAL_NOTICE_PREFIX}a.png`,
+        'The upload finished after this page closed. Your files were saved to “All Files”.',
         'success',
         '/files',
-        'Open in Files',
+        'Open folder',
         true,
       ],
     ]);

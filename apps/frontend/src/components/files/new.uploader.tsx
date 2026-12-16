@@ -298,6 +298,20 @@ export function useUppyUploader(props: {
   onEnd: () => void;
   allowedFileTypes: string;
   folderId?: string | null;
+  /**
+   * Human-readable destination for the batch (the full folder path, or
+   * `null` for All Files). A finished batch that outlives its host uses this
+   * to name where the rows landed; the host may be gone by the time it runs.
+   */
+  folderName?: string | null;
+  /** Deep link that opens the upload's folder on the Files page. */
+  folderHref?: string | null;
+  /**
+   * Whether the host surface is still visible. A picker stays mounted while
+   * `open` is false, so unmount alone cannot tell the uploader that its
+   * dialog is gone. Defaults to true.
+   */
+  active?: boolean;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
   /**
@@ -327,6 +341,9 @@ export function useUppyUploader(props: {
     onFileUploadError,
     allowedFileTypes,
     folderId,
+    folderName,
+    folderHref,
+    active = true,
     onStart,
     onEnd,
     preserveFilesOnError = false,
@@ -354,6 +371,14 @@ export function useUppyUploader(props: {
   const limitsRef = useRef<UploadLimits>(DEFAULT_LIMITS);
   const allowedFileTypesRef = useRef(allowedFileTypes);
   const folderIdRef = useRef(folderId);
+  const folderNameRef = useRef(folderName);
+  const folderHrefRef = useRef(folderHref);
+  const activeRef = useRef(active);
+  // Destination snapshot per queued file: the folder is add-time metadata, so
+  // it must not drift when the user navigates while the upload is in flight.
+  const fileDestinationsRef = useRef(
+    new Map<string, { id: string | null; name: string | null; href: string | null }>()
+  );
   // Destination folder for the batch currently uploading. Snapshotted when the
   // upload starts so navigating to another folder mid-upload cannot move the
   // finished results out from under the view that hosts them.
@@ -390,9 +415,14 @@ export function useUppyUploader(props: {
   // already-uploaded artifacts can still be persisted, but a callback owned by
   // the unmounted host is no longer a valid delivery target.
   const hostMountedRef = useRef(true);
+  const hostVisible = () =>
+    !disposedRef.current && hostMountedRef.current && activeRef.current;
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
+  folderNameRef.current = folderName ?? null;
+  folderHrefRef.current = folderHref ?? null;
+  activeRef.current = active;
   callbacksRef.current = {
     onUploadSuccess,
     onUploadFinished,
@@ -535,7 +565,9 @@ export function useUppyUploader(props: {
     // Release the caller's loading state when a selection has nothing left to
     // upload, so it is not left spinning until an empty run finishes.
     const releaseIdle = () => {
-      callbacksRef.current.onEnd();
+      if (hostVisible()) {
+        callbacksRef.current.onEnd();
+      }
       fileOrderIndex = 0;
       releaseLockIfIdle();
     };
@@ -1310,44 +1342,98 @@ export function useUppyUploader(props: {
     // Saved media whose host is gone must not vanish into the Files list without
     // a trace. Name the files (first few, then a count) in a sticky notice that
     // survives until dismissed and links straight to the folder the rows were
-    // actually filed in.
-    const notifySavedMediaWithoutHost = (savedMedia: any[]) => {
-      const names = savedMedia
-        .map((file) => file?.originalName || file?.name)
-        .filter(
-          (name): name is string =>
-            typeof name === 'string' && name.trim().length > 0
+    // actually filed in. Hosts that passed `lateSaveNotice` keep their bespoke
+    // late-save wording; other hosts get the destination-aware notice.
+    const notifySavedMediaWithoutHost = (
+      savedMedia: any[],
+      completedFiles: UploadFile[] = [],
+      failedFiles: UploadFile[] = []
+    ) => {
+      if (lateSaveNoticeRef.current) {
+        const names = savedMedia
+          .map((file) => file?.originalName || file?.name)
+          .filter(
+            (name): name is string =>
+              typeof name === 'string' && name.trim().length > 0
+          );
+        const shown = names.slice(0, 3);
+        const remaining = names.length - shown.length;
+        const namedFiles = shown.length
+          ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+          : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+              count: savedMedia.length,
+            });
+        const savedFolderIds = new Set(
+          savedMedia.map((file) => file?.folderId ?? null)
         );
-      const shown = names.slice(0, 3);
-      const remaining = names.length - shown.length;
-      const namedFiles = shown.length
-        ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
-        : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
-            count: savedMedia.length,
-          });
-      // The save response carries each row's own folderId. A batch is filed in
-      // one folder (or the root); only link a folder when every row agrees, so a
-      // mixed batch lands on the honest Files root instead of an arbitrary one.
-      const savedFolderIds = new Set(
-        savedMedia.map((file) => file?.folderId ?? null)
+        const folderId =
+          savedFolderIds.size === 1 ? [...savedFolderIds][0] : null;
+        const href = folderId
+          ? `/files?folderId=${encodeURIComponent(folderId)}`
+          : '/files';
+        const notice = lateSaveNoticeRef.current;
+        toastRef.current.show(
+          tRef.current(notice.key, notice.fallback, { files: namedFiles }),
+          'success',
+          href,
+          tRef.current('open_in_files', 'Open in Files'),
+          true
+        );
+        return;
+      }
+
+      const saved = savedMedia.filter(
+        (file) => file && typeof file === 'object' && typeof file.id === 'string'
       );
-      const folderId =
-        savedFolderIds.size === 1 ? [...savedFolderIds][0] : null;
-      const href = folderId
-        ? `/files?folderId=${encodeURIComponent(folderId)}`
-        : '/files';
-
-      const notice = lateSaveNoticeRef.current ?? {
-        key: 'upload_finished_after_view_closed',
-        fallback:
-          'The upload finished after you left the page. Saved to Files: {{files}}',
-      };
-
+      if (saved.length === 0) return;
+      const folderIds = new Set<string | null>(
+        saved.map((file) => (file.folderId as string | null | undefined) ?? null)
+      );
+      let folderLabel: string | null = null;
+      let href = '/files';
+      if (folderIds.size === 1) {
+        const folderId = [...folderIds][0];
+        if (folderId === null) {
+          folderLabel = tRef.current('all_files', 'All Files');
+        } else {
+          const destination = completedFiles
+            .map((file) => fileDestinationsRef.current.get(file.id))
+            .find((entry) => entry?.id === folderId);
+          folderLabel = destination?.name ?? null;
+          href =
+            destination?.href || `/files?folderId=${encodeURIComponent(folderId)}`;
+        }
+      }
+      const baseMessage = folderLabel
+        ? tRef.current(
+            'upload_finished_after_page_closed_in_folder',
+            'The upload finished after this page closed. Your files were saved to “{{folder}}”.',
+            { folder: folderLabel }
+          )
+        : tRef.current(
+            'upload_finished_after_page_closed',
+            'The upload finished after this page closed. Your files were saved to Files.'
+          );
+      const failedNames = failedFiles.map(
+        (file) => file.name || tRef.current('unnamed_file', 'Unnamed file')
+      );
+      const failedSummary =
+        failedNames.length > 0
+          ? ` ${tRef.current(
+              'upload_finished_after_page_closed_failed',
+              'Unsaved files: {{count}} ({{fileNames}}).',
+              {
+                count: failedNames.length,
+                fileNames: failedNames.slice(0, 3).join(', '),
+              }
+            )}`
+          : '';
+      const message = `${baseMessage}${failedSummary}`;
       toastRef.current.show(
-        tRef.current(notice.key, notice.fallback, { files: namedFiles }),
-        'success',
+        message,
+        failedNames.length > 0 ? 'warning' : 'success',
         href,
-        tRef.current('open_in_files', 'Open in Files'),
+        tRef.current('open_folder', 'Open folder'),
         true
       );
     };
@@ -1355,15 +1441,17 @@ export function useUppyUploader(props: {
     const deliverSavedMedia = async (
       savedFiles: any[],
       rethrowOnError = false,
-      notifyPerFile = false
+      notifyPerFile = false,
+      completedFiles: UploadFile[] = [],
+      failedFiles: UploadFile[] = []
     ) => {
       const saved = savedFiles.filter(
         (file) =>
           file && typeof file === 'object' && Boolean((file as any).id)
       );
       if (saved.length === 0) return 0;
-      if (!hostMountedRef.current) {
-        notifySavedMediaWithoutHost(saved);
+      if (!hostVisible()) {
+        notifySavedMediaWithoutHost(saved, completedFiles, failedFiles);
         return saved.length;
       }
       try {
@@ -1450,6 +1538,11 @@ export function useUppyUploader(props: {
           return;
         }
       }
+      fileDestinationsRef.current.set(file.id, {
+        id: folderIdRef.current ?? null,
+        name: folderNameRef.current ?? null,
+        href: folderHrefRef.current ?? null,
+      });
       pendingFileIds.add(file.id);
       awaitingEnd = true;
       // Uppy can receive a file after its host has unmounted. A detached
@@ -1557,7 +1650,7 @@ export function useUppyUploader(props: {
       releaseLocalBatch();
     });
     uppy.on('upload-start', () => {
-      if (disposedRef.current || !hostMountedRef.current) return;
+      if (!hostVisible()) return;
       beginLocalBatch();
       batchFolderIdRef.current = folderIdRef.current ?? '';
       callbacksRef.current.onStart();
@@ -1638,13 +1731,21 @@ export function useUppyUploader(props: {
             saved.unconfirmedNames
           );
           if (saved.savedRows.length > 0) {
-            if (hostMountedRef.current) {
+            const retriedFiles = uppy
+              .getFiles()
+              .filter((candidate) => retriedFileIds.includes(candidate.id));
+            if (hostVisible()) {
               for (const savedFile of saved.savedRows) {
                 callbacksRef.current.onFileUploadSuccess?.(savedFile);
               }
               callbacksRef.current.onUploadSuccess(saved.savedRows);
             } else {
-              notifySavedMediaWithoutHost(saved.savedRows);
+              notifySavedMediaWithoutHost(saved.savedRows, retriedFiles, [
+                ...saved.refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
+                ...saved.unconfirmedNames.map(
+                  (name) => ({ name }) as UploadFile
+                ),
+              ]);
             }
           }
           if (saved.lostWorkspace) {
@@ -1678,7 +1779,7 @@ export function useUppyUploader(props: {
           ),
         });
         if (!hasErrorInfo) uppy.info(message, 'error', 5000);
-        if (hostMountedRef.current) {
+        if (hostVisible()) {
           callbacksRef.current.onFileUploadError?.(file, message);
         } else {
           // Uppy's error UI died with the host, and the host callback that used
@@ -1862,9 +1963,14 @@ export function useUppyUploader(props: {
 
           // Never confirm an empty batch: the host treats the callbacks as proof
           // that at least one result reached Files.
+          const failedSaveFiles = [
+            ...failed,
+            ...refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
+            ...unconfirmedNames.map((name) => ({ name }) as UploadFile),
+          ];
           if (savedRows.length > 0) {
             if (canCombineNotice) {
-              if (hostMountedRef.current) {
+              if (hostVisible()) {
                 for (const savedFile of savedRows) {
                   callbacksRef.current.onFileUploadSuccess?.(savedFile);
                 }
@@ -1873,16 +1979,22 @@ export function useUppyUploader(props: {
                   failures
                 );
               } else {
-                notifySavedMediaWithoutHost(savedRows);
+                notifySavedMediaWithoutHost(
+                  savedRows,
+                  successfulFiles,
+                  failedSaveFiles
+                );
               }
             } else {
               const savedCount = await deliverSavedMedia(
                 savedRows,
                 refused.length > 0 || unconfirmedNames.length > 0,
-                true
+                true,
+                successfulFiles,
+                failedSaveFiles
               );
               if (
-                hostMountedRef.current &&
+                hostVisible() &&
                 refused.length === 0 &&
                 unconfirmedNames.length === 0
               ) {
@@ -1890,7 +2002,7 @@ export function useUppyUploader(props: {
               }
             }
           } else if (canCombineNotice) {
-            if (hostMountedRef.current) {
+            if (hostVisible()) {
               await callbacksRef.current.onUploadFinished?.(savedRows, failures);
             }
           } else if (refused.length === 0 && unconfirmedNames.length === 0) {
@@ -1933,7 +2045,13 @@ export function useUppyUploader(props: {
         const savedMedia = sortedSuccessful
           .map((p) => p.response?.body)
           .filter(Boolean);
-        const savedCount = await deliverSavedMedia(savedMedia);
+        const savedCount = await deliverSavedMedia(
+          savedMedia,
+          false,
+          false,
+          sortedSuccessful,
+          failed
+        );
         // These rows are with the host now. A later row in this batch losing
         // the workspace must not hand them over a second time.
         for (const body of savedMedia) {
@@ -2028,12 +2146,15 @@ export function useUppyUploader(props: {
             refused,
             unconfirmedNames
           );
-        if (hostMountedRef.current) {
+        if (hostVisible()) {
           for (const savedFile of savedRows) {
             callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
           }
         } else if (savedRows.length > 0) {
-          notifySavedMediaWithoutHost(savedRows);
+          notifySavedMediaWithoutHost(savedRows, [file], [
+            ...refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
+            ...unconfirmedNames.map((name) => ({ name }) as UploadFile),
+          ]);
         }
         showRootFallbackNotice(unfiled);
         if (lostWorkspace) {
@@ -2077,7 +2198,7 @@ export function useUppyUploader(props: {
         isPaused: false,
       });
       if (transloaditRef.current.length === 0) {
-        if (hostMountedRef.current) {
+        if (hostVisible()) {
           callbacksRef.current.onFileUploadSuccess?.(response.body, file);
         }
         // Uppy's single-file retryUpload never emits `complete`, so the batch
@@ -2087,10 +2208,10 @@ export function useUppyUploader(props: {
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
           if (response.body?.id) {
-            if (hostMountedRef.current) {
+            if (hostVisible()) {
               callbacksRef.current.onUploadSuccess([response.body]);
             } else {
-              notifySavedMediaWithoutHost([response.body]);
+              notifySavedMediaWithoutHost([response.body], [file]);
             }
           }
         }

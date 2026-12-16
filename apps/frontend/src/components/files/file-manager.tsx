@@ -150,7 +150,11 @@ export const FileManager: FC<{
   standalone?: boolean;
   onSelect?: (items: FileItem[]) => void;
   onFileDragStart?: (file: FileItem, event: React.DragEvent) => void;
-  onFolderChange?: (folderId: string | null) => void;
+  onFolderChange?: (
+    folderId: string | null,
+    folderName: string | null,
+    folderHref: string
+  ) => void;
   refreshKey?: number | string;
   /**
    * `inline` keeps the 240px folder column beside the grid (the /files page);
@@ -331,6 +335,21 @@ export const FileManager: FC<{
       : null
     : manualFolderId;
 
+  // The full path labels an upload destination after its page/picker is gone.
+  // `null` means All Files; the href mirrors the /files URL shape.
+  const selectedFolderPath = useMemo(
+    () => ancestorsOf(foldersData || [], selectedFolderId),
+    [foldersData, selectedFolderId]
+  );
+  const selectedFolderName = selectedFolderPath.length
+    ? selectedFolderPath.map((folder) => folder.name).join(' / ')
+    : null;
+  const selectedFolderHref = selectedFolderPath.length
+    ? `${FILES_ROUTE}/${selectedFolderPath
+        .map((folder) => encodeURIComponent(folder.name))
+        .join('/')}`
+    : FILES_ROUTE;
+
   // Upload callbacks can outlive the render that created them: the empty-state
   // uploader unmounts when the folder changes, so its completion handler must
   // compare against the folder that is open now, not the one it mounted under.
@@ -355,8 +374,8 @@ export const FileManager: FC<{
   }
 
   useEffect(() => {
-    onFolderChange?.(selectedFolderId);
-  }, [selectedFolderId, onFolderChange]);
+    onFolderChange?.(selectedFolderId, selectedFolderName, selectedFolderHref);
+  }, [selectedFolderId, selectedFolderName, selectedFolderHref, onFolderChange]);
 
   useEffect(() => {
     if (Array.isArray(foldersData)) onFoldersLoaded?.(foldersData);
@@ -1111,6 +1130,8 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
+                  folderHref={selectedFolderHref}
                   onUploadComplete={handleUploadComplete}
                   variant="header"
                 />
@@ -1347,6 +1368,8 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
+                  folderHref={selectedFolderHref}
                   onUploadComplete={handleUploadComplete}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
