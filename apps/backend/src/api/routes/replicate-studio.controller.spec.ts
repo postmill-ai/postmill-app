@@ -15,14 +15,32 @@ function build() {
   const runner = {
     runAsync: vi.fn().mockResolvedValue({ jobId: 'job-1' }),
   };
+  const notificationService = {
+    notify: vi.fn().mockResolvedValue(undefined),
+  };
+  const storageService = {
+    assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
+  };
+  const orgMediaProviderSettings = {
+    getConfigForProvider: vi.fn().mockResolvedValue(null),
+  };
   const controller = new ReplicateStudioController(
     runner as any,
     {} as any,
     {} as any,
     {} as any,
     {} as any,
+    notificationService as any,
+    storageService as any,
+    orgMediaProviderSettings as any,
   );
-  return { controller, runner };
+  return {
+    controller,
+    runner,
+    notificationService,
+    storageService,
+    orgMediaProviderSettings,
+  };
 }
 
 describe('ReplicateStudioController merge billing gate', () => {
@@ -52,7 +70,8 @@ describe('ReplicateStudioController runAsync', () => {
   it.each(['video', 'audio'] as const)(
     'does not forward a client-supplied versionId to the runner (%s)',
     async (operation) => {
-      const { controller, runner } = build();
+      const { controller, runner, storageService, orgMediaProviderSettings } =
+        build();
 
       await controller.runAsync(
         {
@@ -66,6 +85,14 @@ describe('ReplicateStudioController runAsync', () => {
         USER,
       );
 
+      expect(orgMediaProviderSettings.getConfigForProvider).toHaveBeenCalledWith(
+        'org-1',
+        'replicate',
+      );
+      expect(storageService.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+        'org-1',
+        null,
+      );
       const params = runner.runAsync.mock.calls[0][2];
       expect(params).toEqual({
         modelId: 'meta/musicgen',
@@ -96,15 +123,29 @@ describe('ReplicateStudioController save-url persistent notice', () => {
     const notificationService = {
       notify: vi.fn().mockResolvedValue(undefined),
     };
+    const storageService = {
+      assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
+    };
+    const orgMediaProviderSettings = {
+      getConfigForProvider: vi.fn().mockResolvedValue(null),
+    };
     const controller = new ReplicateStudioController(
       {} as any,
       {} as any,
       {} as any,
       fileService as any,
       {} as any,
-      notificationService as any
+      notificationService as any,
+      storageService as any,
+      orgMediaProviderSettings as any,
     );
-    return { controller, fileService, notificationService };
+    return {
+      controller,
+      fileService,
+      notificationService,
+      storageService,
+      orgMediaProviderSettings,
+    };
   }
 
   beforeEach(() => {

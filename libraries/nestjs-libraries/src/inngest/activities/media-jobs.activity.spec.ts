@@ -25,6 +25,7 @@ function makeActivity(opts: {
 }) {
   const lifecycle = {
     reclaimStaleLandingJobs: vi.fn().mockResolvedValue(0),
+    resumePendingExtraArtifactBatches: vi.fn().mockResolvedValue(0),
     processJob: vi.fn().mockResolvedValue('pending'),
   };
   const aiSettings = {
@@ -115,6 +116,14 @@ describe('MediaJobsActivity', () => {
     await activity.processPendingMediaJobs();
 
     expect(lifecycle.reclaimStaleLandingJobs).toHaveBeenCalled();
+  });
+
+  it('resumes unfinished extra-artifact batches whose primary already completed', async () => {
+    const { activity, lifecycle } = makeActivity({ pending: [] });
+
+    await activity.processPendingMediaJobs();
+
+    expect(lifecycle.resumePendingExtraArtifactBatches).toHaveBeenCalledTimes(1);
   });
 
   it('fans out one media/poll-job event per non-local pending job', async () => {

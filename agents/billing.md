@@ -106,8 +106,11 @@ Per-section enforcement inside `check()`:
   **byte** cap is destination-aware and enforced at write time in
   `StorageService.assertWithinQuota(org, bytes, configId)` / `assertWithinProviderQuota`:
   a mounted BYO provider waives it only for writes resolved to that provider, never for
-  platform/root writes. The guard runs before multipart bodies are parsed, so it cannot
-  make this call itself.
+  platform/root writes. Pre-paid routes whose artifact persists after the provider call
+  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image and `run/async`)
+  run `StorageService.assertHostedStorageHeadroom(org, configId)` before the paid call,
+  resolving the destination from the folder (sync) or media-provider binding (async).
+  The guard runs before multipart bodies are parsed, so it cannot make this call itself.
 - `VIDEO_EXPORTS` — `Credits` rows of type `video_export` since billing-month start **plus
   in-flight `AIMediaJob` renders** (TOCTOU fix: the credit is recorded only after the
   async render completes, so in-flight jobs count toward the cap). A request whose org-scoped
@@ -485,6 +488,11 @@ super-admin branch to the billing path.
   action only; while `cancelAt` is set the subscription panel hides the plan selector and
   `/billing` hides every plan-change purchase button (and its proration estimate), so the
   customer resumes first.
+- **Add-on mutations are serialized per organization + type** (`PaymentsService._withAddonLock`:
+  in-process FIFO + Redis, bounded wait → 409). Never call `upsertAddon`/`cancelAddon` outside
+  that lock: two concurrent first purchases would each create a recurring vendor subscription.
+  Stripe creates also carry an idempotency key. Duplicate add-on subscriptions left by the old
+  race are never cancelled automatically — an operator reconciles them and any refund.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { customFetch } from '@postmill-ai/helpers/utils/custom.fetch.func';
 
 const h = vi.hoisted(() => ({
   instances: [] as any[],
@@ -252,6 +253,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
@@ -1079,5 +1081,92 @@ describe('useUppyUploader save-media failures (KAN-2041)', () => {
       'warning'
     );
     expect(h.locked).toBe(false);
+  });
+});
+
+describe('useUppyUploader settled 402 batches (KAN-1720)', () => {
+  it('settles a multi-file batch when Move to billing is chosen on a 402', async () => {
+    const billingPrompt = vi.fn(() => false);
+    const realFetch = customFetch({
+      baseUrl: 'http://backend.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        const { message } = await current.clone().json();
+        return billingPrompt(message);
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.endsWith('/files/limits')) {
+          return new Response(JSON.stringify(uploadLimits), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/files/save-media')) {
+          const { name } = JSON.parse(String(init?.body));
+          if (name === 'a.png') {
+            return new Response(
+              JSON.stringify({ message: 'Hosted storage limit reached.' }),
+              {
+                status: 402,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            );
+          }
+          return new Response(JSON.stringify(savedMedia(name)), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
+    h.fetch = vi.fn((url: string, init?: any) => realFetch(url, init));
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await act(async () => {
+        await Promise.race([
+          uppy.emit('complete', completeBatch(['a.png', 'b.png'])),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('save batch never settled')),
+              500
+            );
+          }),
+        ]);
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    expect(billingPrompt).toHaveBeenCalledWith(
+      'Hosted storage limit reached.'
+    );
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: a.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
   });
 });
