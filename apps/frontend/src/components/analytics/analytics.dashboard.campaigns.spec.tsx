@@ -8,11 +8,13 @@ import { SWRConfig } from 'swr';
 // the campaign list, so `.map` threw during render and the error boundary took
 // over the whole dashboard. Campaigns are an auxiliary filter source here: a
 // readable error envelope must leave the list empty and the page renderable.
-const parseEnvelope = vi.fn(async () => ({
+const paymentRequiredEnvelope = {
   statusCode: 402,
   error: 'Payment Required',
   message: 'You have reached your monthly posts limit',
-}));
+};
+
+const parseEnvelope = vi.fn(async () => paymentRequiredEnvelope);
 
 const mockFetch = vi.fn(async () => ({
   ok: false,
@@ -98,5 +100,22 @@ describe('AnalyticsDashboard campaign list 402 (KAN-1708)', () => {
     await waitFor(() => expect(screen.getByTestId('overview-tab')).toBeTruthy());
     expect(parseEnvelope).not.toHaveBeenCalled();
     expect(screen.queryByText('Something went wrong')).toBeNull();
+  });
+
+  it('renders when the shared /campaigns cache holds a non-array error envelope', () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          fallback: { '/campaigns': paymentRequiredEnvelope },
+          revalidateOnMount: false,
+        }}
+      >
+        <AnalyticsDashboard />
+      </SWRConfig>
+    );
+
+    expect(screen.queryByText('Something went wrong')).toBeNull();
+    expect(screen.getByTestId('overview-tab')).toBeTruthy();
   });
 });
