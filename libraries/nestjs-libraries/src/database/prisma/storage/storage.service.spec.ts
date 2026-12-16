@@ -2357,6 +2357,9 @@ describe('StorageService — storage path ownership (KAN-1886)', () => {
       findById: vi.fn().mockResolvedValue(config),
     });
     const service = makeStorageService(repo);
+    adapterMock.getFileUrl.mockReturnValueOnce(
+      'https://org-bucket.s3.eu-west-1.amazonaws.com/'
+    );
 
     const result = await service.resolveAdapterForPath(
       'org-1',
