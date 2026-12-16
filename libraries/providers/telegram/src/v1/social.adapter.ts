@@ -736,6 +736,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     message: string,
     integration: Integration,
     clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>,
     replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));

@@ -956,6 +956,7 @@ describe('TelegramProvider.replyToComment', () => {
       'Thanks!',
       {} as any,
       { client_id: 'bot-token' } as any,
+      {},
       {
         parentCommentRaw: JSON.stringify({
           message_id: 501,
@@ -990,6 +991,7 @@ describe('TelegramProvider.replyToComment', () => {
       'Thanks!',
       {} as any,
       { client_id: 'bot-token' } as any,
+      {},
       {
         parentCommentRaw: JSON.stringify({
           message_id: 501,
@@ -1008,6 +1010,7 @@ describe('TelegramProvider.replyToComment', () => {
       'Thanks again!',
       {} as any,
       { client_id: 'bot-token' } as any,
+      {},
       { parentCommentRaw: JSON.stringify(result.raw) },
     );
 
@@ -1030,10 +1033,42 @@ describe('TelegramProvider.replyToComment', () => {
       'Thanks!',
       {} as any,
       { client_id: 'bot-token' } as any,
+      {},
     );
 
     expect(sendMessage).toHaveBeenCalledWith('-1001234567890', 'Thanks!', {
       reply_to_message_id: 43,
+      parse_mode: 'HTML',
+    });
+  });
+
+  it('reads replyContext from the ninth argument, after postSettings', async () => {
+    // SocialCommentsService and SocialProviderKernelAdapter pass the parsed
+    // post settings as the eighth argument and replyContext as the ninth. If
+    // the adapter declared replyContext eighth, postSettings would bind to it
+    // and the discussion-group chat would be lost.
+    const sendMessage = vi.fn(async () => ({ message_id: 902 }));
+    const provider = makeProvider(sendMessage);
+
+    await provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+      {},
+      {
+        parentCommentRaw: JSON.stringify({
+          message_id: 501,
+          chat: { id: -1009999, type: 'supergroup' },
+        }),
+      },
+    );
+
+    expect(sendMessage).toHaveBeenCalledWith(-1009999, 'Thanks!', {
+      reply_to_message_id: 501,
       parse_mode: 'HTML',
     });
   });
