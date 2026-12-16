@@ -12,6 +12,23 @@ export interface CalendarShareTarget {
 
 export const PENDING_REVIEW_PAGE_SIZE = 1000;
 
+export interface CalendarShareSettings {
+  enabled: boolean;
+  approvalsEnabled: boolean;
+  expiresAt: Date;
+}
+
+export interface CalendarShareUpdateData {
+  enabled?: boolean;
+  approvalsEnabled: boolean;
+  expiresAt: Date;
+}
+
+export interface CalendarShareWriteData extends CalendarShareSettings {
+  token: string;
+}
+export const PUBLIC_POST_PAGE_SIZE = 1000;
+
 const shareInclude = {
   campaign: { select: { id: true, name: true, deletedAt: true } },
   brand: { select: { id: true, name: true } },
@@ -62,26 +79,53 @@ export class CalendarShareRepository {
     }).then((share) => share?.enabled && share.expiresAt > now ? share : null);
   }
 
-  saveShare(
+  /**
+   * Insert the first link for a derived scope. Returns `null` when another
+   * request won the unique `(organizationId, scopeKey)` race, so callers can
+   * reuse the persisted winner instead of replacing its token.
+   */
+  async createShareIfAbsent(
     target: CalendarShareTarget,
-    data: {
-      token: string;
-      enabled: boolean;
-      approvalsEnabled: boolean;
-      expiresAt: Date;
-    },
+    data: CalendarShareWriteData,
   ) {
-    return this._prisma.model.calendarShare.upsert({
-      where: {
-        organizationId_scopeKey: {
-          organizationId: target.organizationId,
-          scopeKey: target.scopeKey,
-        },
-      },
-      create: { ...target, ...data },
-      update: data,
-      include: shareInclude,
+    try {
+      return await this._prisma.model.calendarShare.create({
+        data: { ...target, ...data },
+        include: shareInclude,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') return null;
+      throw error;
+    }
+  }
+
+  async updateShare(
+    organizationId: string,
+    scopeKey: string,
+    data: CalendarShareUpdateData,
+  ) {
+    await this._prisma.model.calendarShare.updateMany({
+      where: { organizationId, scopeKey },
+      data,
     });
+    return this.findShare(organizationId, scopeKey);
+  }
+
+  /**
+   * Rotate the token only while the link is disabled. The conditional write
+   * lets concurrent re-enables converge on a single token: one request rotates,
+   * the others see no row to update and read back the winner's token.
+   */
+  async rotateTokenIfDisabled(
+    organizationId: string,
+    scopeKey: string,
+    data: CalendarShareWriteData,
+  ) {
+    const { count } = await this._prisma.model.calendarShare.updateMany({
+      where: { organizationId, scopeKey, enabled: false },
+      data,
+    });
+    return count ? this.findShare(organizationId, scopeKey) : null;
   }
 
   async disableShare(organizationId: string, scopeKey: string) {
@@ -106,29 +150,61 @@ export class CalendarShareRepository {
     };
   }
 
+  private _publicPostsPage(
+    target: CalendarShareTarget,
+    startDate: Date,
+    endDate: Date,
+    cursor?: string,
+  ) {
+    return this._prisma.model.post.findMany({
+      where: {
+        ...this._postScope(target),
+        publishDate: { gte: startDate, lte: endDate },
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      select: postSelect,
+      // Page by the primary key: ids are unique, so every matching row is
+      // visited exactly once regardless of how its publish date sorts. The
+      // publish-date order is restored on the complete result below.
+      orderBy: { id: 'asc' },
+      take: PUBLIC_POST_PAGE_SIZE,
+    });
+  }
+
+  /**
+   * Every post in the share's window, not just the first page. A whole-org or
+   * brand share can exceed one page, and silently returning 1,000 rows hides
+   * posts from the client calendar. Keyset pagination keeps each query bounded
+   * while the caller receives the complete window.
+   */
   async listPublicPosts(target: CalendarShareTarget, startDate: Date, endDate: Date) {
-    const [posts, recurringPosts] = await Promise.all([
-      this._prisma.model.post.findMany({
-        where: {
-          ...this._postScope(target),
-          publishDate: { gte: startDate, lte: endDate },
-        },
-        select: postSelect,
-        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
-        take: 1000,
-      }),
-      this._prisma.model.post.findMany({
-        where: {
-          ...this._postScope(target),
-          publishDate: { not: null, lte: endDate },
-          intervalInDays: { gt: 0 },
-        },
-        select: postSelect,
-        orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
-      }),
-    ]);
+    let page = await this._publicPostsPage(target, startDate, endDate);
+    const posts = [...page];
+    while (page.length === PUBLIC_POST_PAGE_SIZE) {
+      page = await this._publicPostsPage(
+        target,
+        startDate,
+        endDate,
+        page[page.length - 1].id,
+      );
+      posts.push(...page);
+    }
+    const recurringPosts = await this._prisma.model.post.findMany({
+      where: {
+        ...this._postScope(target),
+        publishDate: { not: null, lte: endDate },
+        intervalInDays: { gt: 0 },
+      },
+      select: postSelect,
+      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+    });
     const postIds = new Set(posts.map((post) => post.id));
-    return posts.concat(recurringPosts.filter((post) => !postIds.has(post.id)));
+    return posts
+      .concat(recurringPosts.filter((post) => !postIds.has(post.id)))
+      .sort((a, b) =>
+        (a.publishDate?.getTime() ?? 0) - (b.publishDate?.getTime() ?? 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      );
   }
 
   listPendingReviewPosts(target: CalendarShareTarget, cursor?: string) {

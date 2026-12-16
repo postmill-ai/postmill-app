@@ -6,6 +6,10 @@ import {
   ListObjectsV2Command,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import net from 'node:net';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { randomBytes } from 'crypto';
 import { createReadStream, statSync } from 'fs';
 import { readFile } from 'fs/promises';
@@ -15,7 +19,7 @@ import type { Readable } from 'stream';
 import * as fileType from 'file-type';
 import { CredentialField } from '../manifest';
 import { ProviderModule, ProviderRuntimeContext } from '../module';
-import { LoggerPort, SafeFetchPort } from '../ports';
+import { LoggerPort, SafeFetchPort, SsrfSafeLookup } from '../ports';
 import { StorageCapability, StorageFileEntry } from './storage';
 import { UploadValidationError } from '../errors';
 import {
@@ -159,6 +163,40 @@ const withoutTrailingSlash = (value: string) => {
   return value.slice(0, end);
 };
 
+/**
+ * Public base URL for objects in an S3-family bucket. An explicit Public URL
+ * (CDN or custom domain) wins; otherwise a custom endpoint uses the same
+ * path-style addressing as the S3 client (`<endpoint>/<bucket>`), and only
+ * native AWS S3 (no custom endpoint) gets the virtual-hosted amazonaws.com URL.
+ *
+ * Returning undefined means no reachable public reference can be derived; the
+ * adapter rejects such a config before any upload can run.
+ */
+const resolveS3PublicBaseUrl = ({
+  type,
+  region,
+  bucket,
+  endpoint,
+  publicUrl,
+}: {
+  type: string;
+  region: string;
+  bucket: string;
+  endpoint?: string;
+  publicUrl?: string;
+}): string | undefined => {
+  if (publicUrl) {
+    return withoutTrailingSlash(publicUrl);
+  }
+  if (endpoint) {
+    return `${withoutTrailingSlash(endpoint)}/${encodeURIComponent(bucket)}`;
+  }
+  if (type === 'S3') {
+    return `https://${bucket}.s3.${region}.amazonaws.com`;
+  }
+  return undefined;
+};
+
 const encodeStorageKey = (key: string) =>
   key.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 
@@ -271,6 +309,64 @@ export async function storedArtifactFile(filePath: string, contentType?: string)
 }
 
 /**
+ * The S3 SDK bypasses `safeFetch`, so a tenant-supplied endpoint could make the
+ * backend connect to loopback/private services. Hand the SDK a Node agent whose
+ * `lookup` is the host's DNS-pinned SSRF check (`ssrfSafeDispatcher`'s lookup),
+ * closing the DNS-rebinding window the save-time URL validation leaves open.
+ */
+function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
+  const agentOptions = {
+    keepAlive: true,
+    maxSockets: 50,
+    lookup,
+  };
+  return new NodeHttpHandler({
+    httpAgent: new HttpAgent(agentOptions),
+    httpsAgent: new HttpsAgent(agentOptions),
+    connectionTimeout: 10_000,
+  });
+}
+
+/**
+ * S3Client options that route every request through the host's DNS-pinned SSRF
+ * lookup. Also rejects a blocked literal-IP endpoint up front (agents skip the
+ * custom lookup for literal hosts). Shared by the S3-family base and R2.
+ */
+export function ssrfSafeS3RequestOptions(
+  endpoint: string | undefined,
+  lookup: SsrfSafeLookup,
+): { requestHandler: NodeHttpHandler } {
+  if (endpoint) assertEndpointLiteralAllowed(endpoint, lookup);
+  return { requestHandler: ssrfSafeRequestHandler(lookup) };
+}
+
+/**
+ * Node's HTTP agents skip the custom `lookup` for a literal-IP host, so reject
+ * a blocked literal endpoint before the first SDK request. Hostnames are left
+ * to the connect-time lookup (which resolves and pins the address).
+ */
+function assertEndpointLiteralAllowed(
+  endpoint: string,
+  lookup: SsrfSafeLookup,
+) {
+  let hostname: string;
+  try {
+    hostname = new URL(endpoint).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return;
+  }
+  if (!net.isIP(hostname)) return;
+
+  let blocked = false;
+  lookup(hostname, {}, (err) => {
+    blocked = !!err;
+  });
+  if (blocked) {
+    throw new Error('Storage endpoint resolves to a blocked address');
+  }
+}
+
+/**
  * Shared S3-protocol storage adapter. Used by every S3-compatible storage
  * provider (AWS S3, Backblaze B2, Wasabi, DigitalOcean Spaces, Hetzner, Storj,
  * Scaleway, Vultr, Linode, iDrive e2, generic S3-compatible). Outbound HTTP for
@@ -290,8 +386,16 @@ export class S3StorageBase implements StorageCapability {
     protected bucket: string,
     protected endpoint?: string,
     protected publicUrl?: string,
+    ssrfSafeLookup?: SsrfSafeLookup,
   ) {
     this.type = type;
+    if (
+      !resolveS3PublicBaseUrl({ type, region, bucket, endpoint, publicUrl })
+    ) {
+      throw new Error(
+        `${type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
+    }
     this.client = new S3Client({
       region,
       credentials: {
@@ -306,6 +410,9 @@ export class S3StorageBase implements StorageCapability {
       // endpoint) keeps the virtual-hosted default.
       forcePathStyle: !!endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      ...(ssrfSafeLookup
+        ? ssrfSafeS3RequestOptions(endpoint, ssrfSafeLookup)
+        : {}),
     });
   }
 
@@ -325,6 +432,17 @@ export class S3StorageBase implements StorageCapability {
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
+    // Storj's S3 gateway only serves signed requests; public reads go through
+    // Linksharing or a custom domain. The endpoint-derived URL is therefore not
+    // publicly readable, so reject new configs without a Public URL. Existing
+    // rows keep reading/deleting (do not throw from the constructor).
+    if (this.type === 'STORJ' && !this.publicUrl) {
+      return {
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      };
+    }
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
       return { ok: true };
@@ -367,10 +485,19 @@ export class S3StorageBase implements StorageCapability {
   }
 
   getFileUrl(key: string): string {
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${key}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return `${base}/${encodeStorageKey(key)}`;
   }
 
   async deleteFile(key: string): Promise<void> {
@@ -630,6 +757,16 @@ export class PlatformS3StorageBase extends S3StorageBase {
         this.legacyPublicUrl,
         this.publicUrl
           ? undefined
+          : resolveS3PublicBaseUrl({
+              type: this.type,
+              region: this.region,
+              bucket: this.bucket,
+              endpoint: this.endpoint,
+            }),
+        // Rows persisted before this change may still carry the virtual-hosted
+        // amazonaws.com reference even when a custom endpoint is configured.
+        this.publicUrl
+          ? undefined
           : `https://${this.bucket}.s3.${this.region}.amazonaws.com`,
       ].filter((base): base is string => !!base);
       const base = candidates.find((candidate) => {
@@ -693,10 +830,19 @@ export class PlatformS3StorageBase extends S3StorageBase {
 
   getFileUrl(key: string): string {
     const encoded = encodeStorageKey(this.objectKey(key));
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${encoded}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${encoded}`;
+    return `${base}/${encoded}`;
   }
 
   async deleteFile(key: string): Promise<void> {
@@ -796,6 +942,7 @@ export function makeS3StorageModule(
             extras.bucket,
             endpoint,
             extras.publicUrl,
+            this.ctx.ssrfSafeLookup,
           );
         }
       }
