@@ -9,24 +9,31 @@ import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
+/** The slice of a saved file row the uploader hands back on completion. */
+export type UploadedFile = { id?: string; folderId?: string | null };
+
 export const FileUploader: FC<{
   folderId: string | null;
-  /** Display name of `folderId`, echoed in the completion notice. */
-  folderName?: string | null;
-  onUploadComplete: () => void;
+  /**
+   * Called with the saved rows so the host can say where the batch landed —
+   * the upload can finish after the browser has moved to another folder.
+   */
+  onUploadComplete: (files: UploadedFile[]) => void;
   variant?: 'default' | 'header';
   label?: string;
-}> = ({ folderId, folderName, onUploadComplete, variant = 'default', label }) => {
+}> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
 
   const uppy = useUppyUploader({
     folderId,
-    folderName,
+    // FileManager keeps a persistent destination notice for this uploader, so
+    // the hook's toast would duplicate that receipt.
+    reportDestination: false,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
-    onUploadSuccess: async () => {
-      onUploadComplete();
+    onUploadSuccess: async (files) => {
+      onUploadComplete((files ?? []) as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),

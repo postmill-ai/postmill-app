@@ -218,7 +218,12 @@ const startUpload = async (
   const uppy = h.instances[0];
   await act(async () => {
     for (const [order, name] of names.entries()) {
-      const file = { id: `file-${order}`, name };
+      const file = {
+        id: `file-${order}`,
+        name,
+        type: 'image/jpeg',
+        size: 10,
+      };
       uppy.files[file.id] = file;
       await uppy.emit('file-added', file);
     }
