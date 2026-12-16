@@ -194,6 +194,14 @@ describe('walletAuthModule', () => {
     ).resolves.toBe('');
   });
 
+  it('getToken propagates a Redis store failure instead of treating it as an invalid caller', async () => {
+    const { adapter, redis } = makeCapability();
+    const failure = new Error('redis unavailable');
+    vi.spyOn(redis, 'get').mockRejectedValueOnce(failure);
+
+    await expect(adapter.getToken(encoded(validPayload))).rejects.toBe(failure);
+  });
+
   it('consumeToken makes the signed payload single-use', async () => {
     const redis = new FakeRedis();
     const adapter = walletAuthModule.create(makeCtx(redis));
