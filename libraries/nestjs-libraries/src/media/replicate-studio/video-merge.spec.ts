@@ -293,7 +293,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -319,7 +319,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -356,7 +356,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -402,7 +402,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -433,7 +433,7 @@ describe('mergeClips', () => {
       [{ type: 'fade' }, { type: 'fade' }],
       'org1',
       mockStorageWithBuffer(Buffer.alloc(1024)),
-      async (fileId) => `/storage/${fileId}`,
+      async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
     );
 
     const args = getFfmpegArgs();
@@ -534,7 +534,7 @@ describe('mergeClips', () => {
     expect(adapter.readFile).toHaveBeenCalledWith('/storage/file-123');
   });
 
-  it('falls back to base storage only for fileId clips with no folder', async () => {
+  it('falls back to base storage only for fileId clips with no provider', async () => {
     setExecFileMock();
     const storage = mockStorageWithBuffer(Buffer.alloc(1024));
 
@@ -543,7 +543,7 @@ describe('mergeClips', () => {
       [],
       'org1',
       storage,
-      async () => ({ path: '/storage/file-123', folderId: null }),
+      async () => ({ path: '/storage/file-123', folderId: null, storageProviderId: null }),
     );
 
     expect(storage.resolveAdapterForFile).toHaveBeenCalledWith(
@@ -615,7 +615,7 @@ describe('mergeClips', () => {
         [],
         'org1',
         mockStorageWithBuffer(Buffer.alloc(1024)),
-        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null }),
+        async (fileId) => ({ path: `/storage/${fileId}`, folderId: null, storageProviderId: null }),
       ),
     ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
 
