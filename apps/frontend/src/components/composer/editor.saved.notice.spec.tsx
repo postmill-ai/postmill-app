@@ -206,6 +206,17 @@ describe('Editor saved-media notice', () => {
         body: JSON.stringify({ fileIds: ['file-9'] }),
       })
     );
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
     expect(mocks.clear).toHaveBeenCalledTimes(1);
   });
 
