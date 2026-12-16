@@ -36,7 +36,7 @@ export interface PaymentsCapabilityFlags {
   portal: boolean;
   /** `previewProration` — the vendor can quote the immediate charge of a plan change. */
   proration: boolean;
-  /** `upsertAddon` / `cancelAddon` / `listAddonQuantities`. */
+  /** `upsertAddon` / `cancelAddon` / `cancelAddons` / `listAddonQuantities`. */
   addons: boolean;
   /** `listCharges` + `refund`. */
   refunds: boolean;
@@ -152,6 +152,8 @@ export type NormalizedPaymentEvent =
   | (NormalizedEventBase & {
       type: 'payment.failed';
       providerSubscriptionRef?: string;
+      /** Add-on failures notify the billing contact without entering organization dunning. */
+      isAddon?: boolean;
     })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {
@@ -252,11 +254,16 @@ export type PaymentsCheckoutResult =
 export interface PaymentsPlanChangeRequest {
   customerRef: string;
   currentTier: PaymentsTier;
-  /** The target plan and its prices. */
+  /** The target plan and its prices (`currentTier` again for an `undo`). */
   plan: PaymentsPlanPrice;
   /** The org's current billing period (adapters may prefer the live vendor interval). */
   period: PaymentsPeriod;
-  direction: 'upgrade' | 'downgrade';
+  /**
+   * `undo` cancels a scheduled downgrade and restores renewal at `currentTier`;
+   * adapters must remove their pending-tier marker and keep proration at none
+   * (the downgrade never refunded the period already paid for).
+   */
+  direction: 'upgrade' | 'downgrade' | 'undo';
   identifier: string;
   userId: string;
   metadata: Record<string, string>;
@@ -338,6 +345,13 @@ export interface PaymentsCapability {
   // ---- add-ons ----
   upsertAddon?(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void>;
   cancelAddon?(customerRef: string, type: string): Promise<void>;
+  /**
+   * Immediately cancel every add-on subscription that is not already terminal
+   * (`canceled`, `incomplete_expired`). Used when the base subscription ends so
+   * separately billed add-ons do not keep charging. Must be idempotent: a repeat
+   * call with no live add-ons left resolves without touching the vendor.
+   */
+  cancelAddons?(customerRef: string): Promise<void>;
   /** Packs per add-on type (keys are `ADDONS` keys); absent types mean 0. */
   listAddonQuantities?(customerRef: string): Promise<Record<string, number>>;
 
@@ -349,12 +363,23 @@ export interface PaymentsCapability {
   ): Promise<{ refunded: string[]; failed: string[] }>;
 
   // ---- orchestrator hooks ----
-  /** Authorise-and-void card check; false ⇒ the adapter already cancelled the vendor subscription. */
+  /**
+   * Authorise-and-void card check. `false` is a definitive rejection (a decline,
+   * or a request the vendor will never accept for this payment method) and means
+   * the adapter already cancelled the vendor subscription. Transient
+   * vendor/network failures must throw so the webhook stays unrecorded and
+   * retryable; only a definitive rejection may cancel the trial.
+   */
   verifyPaymentMethod?(input: {
     customerRef: string;
     providerSubscriptionRef: string;
   }): Promise<boolean>;
-  /** Live vendor state, used to guard dunning transitions against out-of-order webhooks. */
+  /**
+   * Live vendor state, used to guard dunning transitions against out-of-order
+   * webhooks. `null` means the vendor definitively has no such subscription;
+   * a lookup or verification outage MUST reject so the webhook stays retryable
+   * rather than being acknowledged as a successful no-op.
+   */
   fetchSubscriptionState?(input: {
     customerRef: string;
     providerSubscriptionRef?: string;

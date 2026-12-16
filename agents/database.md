@@ -6,11 +6,11 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
-| Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed, from the `0_init` baseline |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` |
+| Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed; fixed `0_init` baseline (June 2026) + later timestamped migrations |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
-| `db push` | **Local prototyping/reset only — never the apply path for a shared/production DB** |
+| `db push` | **Local prototyping only — never the apply path for a shared/production DB** |
 
 ## Scripts (root `package.json`)
 
@@ -25,7 +25,28 @@ against the production DB at boot, so every schema change must be backward-compa
 | `pnpm run prisma-migrate-resolve` | `migrate resolve` — mark a failed/rolled-back migration in `_prisma_migrations`. |
 | `pnpm run prisma-db-push` | `db push --accept-data-loss` (the flag is baked in — destructive on a non-throwaway DB). Local only. |
 | `pnpm run prisma-db-pull` | Introspect an existing DB into `schema.prisma`. |
-| `pnpm run prisma-reset` | `db push --force-reset && db push` inside the prisma dir — drop-and-rebuild a local DB. |
+| `pnpm run prisma-reset` | `migrate reset --force` — drop the local DB and replay every committed migration, leaving a complete `_prisma_migrations` history. Local only: refuses a non-loopback `DATABASE_URL` or `NODE_ENV=production`; `PRISMA_RESET_ALLOW_HOST=<host>` overrides. |
+
+### Reset verification
+
+`pnpm run prisma-reset` must leave a deploy-safe history, not a db-push schema with no
+migration rows. Against a throwaway local DB:
+
+```bash
+pnpm run prisma-reset
+pnpm run prisma-migrate-deploy-safe
+```
+
+The second command must exit `0` and print `No pending migrations to apply.` (no P3005
+baseline attempt). Confirm there are no failed rows:
+
+```sql
+SELECT migration_name FROM _prisma_migrations
+WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL;
+```
+
+The regression test (`TEST_DATABASE_ADMIN_URL=... node --test tools/db/prisma-reset.test.mjs`)
+performs this reset + deploy sequence against a temporary database and asserts the same result.
 
 ## Schema-change recipe
 
@@ -40,22 +61,32 @@ against the production DB at boot, so every schema change must be backward-compa
 ## Safety rules (migrations run against the live production DB)
 
 - New columns: **nullable or with a `DEFAULT`**. `ADD COLUMN ... NOT NULL` without a default breaks the apply on existing rows and is flagged by the guard.
+- Existing columns: **do not make a nullable column required in place**. `ALTER COLUMN ... SET NOT NULL` fails when any existing row contains `NULL`; backfill every row first, then make the column required in a later migration. The guard flags it.
 - Renames/drops are destructive. Use expand-contract:
   1. **Expand**: add the new column/table alongside the old; dual-write/backfill.
   2. Deploy code that reads the new shape.
   3. **Contract**: drop the old column in a **later** migration (separate release).
 - To land a reviewed destructive change, set `ALLOW_DESTRUCTIVE_SCHEMA=true` (CI: repo variable under Settings → Secrets and variables → Actions → Variables; local: env var) to clear the guard. The guard exits 0 with an override notice.
 - Enum values can be **added** (`ALTER TYPE ... ADD VALUE`) but not removed without recreating the type (destructive, manual SQL).
+- **Partial indexes** (e.g. `... WHERE "isActive" = true`) are not representable in the Prisma schema. Add them in the forward migration and document the invariant with a schema comment; `prisma migrate diff` ignores unsupported partial indexes, so the drift gate stays clean. Precedent: `20261212020000_provider_config_single_active` (at most one active provider config per org).
 
 ### Destructive guard — `tools/db/schema-destructive-guard.mjs`
 
 Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP COLUMN`,
-`DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`. The ADD COLUMN rule is
-evaluated per clause, not per statement: Prisma folds many changes into one `ALTER TABLE`, so
-a nullable `ADD COLUMN` is safe even when the same statement has an `ALTER COLUMN ... DROP NOT
-NULL` / `SET NOT NULL`, and commas inside type parentheses (`DECIMAL(10,2)`) or string
-defaults do not split a clause. Exit codes: `1` = findings and no override; `0` = clean or
-`ALLOW_DESTRUCTIVE_SCHEMA=true`; `2` = empty input (upstream diff failed).
+`DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`, `RENAME CONSTRAINT`, `RENAME TO`),
+`ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL` (a
+nullable-to-required change that fails on existing `NULL` rows). Prisma's diff spells a rename as
+`DROP` + `ADD`, so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and
+SET NOT NULL rules are evaluated per clause, not per statement: Prisma folds many changes into
+one `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /
+`SET NOT NULL` in the same statement, while each `SET NOT NULL` is still reported on its own.
+Commas inside type parentheses (`DECIMAL(10,2)`) or string defaults do not split a clause.
+PostgreSQL also lets `ALTER TABLE` column operations omit the `COLUMN` keyword (`DROP "y"`,
+`ADD "y" ...`, `ALTER "y" ...`, `RENAME "y" TO "z"`); the guard recognises those spellings too,
+without mistaking `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX ... RENAME TO`,
+or `ALTER TYPE ... RENAME VALUE` for a table/column/constraint change.
+Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SCHEMA=true`;
+`2` = empty input (upstream diff failed).
 
 ## CI gates — `.github/workflows/test.yml` (workflow `Test`, job `test`)
 
@@ -69,8 +100,8 @@ Runs against a service container `postgres:17-alpine` (`postmill-local`/`postmil
 
 ## migrate-deploy-safe vs postmill-migrate.sh
 
-- **`tools/db/migrate-deploy-safe.mjs`** (`pnpm run prisma-migrate-deploy-safe`; used by `pm2-run` and CI): `migrate deploy` plus one recovery — on a DB created by the old `db push` workflow (tables present, no `_prisma_migrations` history) a bare deploy aborts with **P3005 "database schema is not empty"**; the wrapper detects P3005, baselines `0_init` via `migrate resolve --applied 0_init`, and re-deploys. One-time, idempotent. Sharp edge: the baseline marks `0_init` applied **without verifying the live DB matches it** — valid only because `0_init` is generated from the current schema and any db-push DB was pushed from that same schema. For a DB pushed from an *older* schema, use `pnpm run prisma-reset` instead.
-- **`tools/db/postmill-migrate.sh`**: operator helper that runs `prisma migrate deploy` **inside the running Docker container** (`POSTMILL_CONTAINER`, default `postmill` — the compose `container_name`) via the image's own `node_modules/.bin/prisma` (the runtime image has no pnpm). It applies the migrations baked into the running image; the container applies none on boot. No P3005 baseline recovery (that is `migrate-deploy-safe`). Not part of the normal dev workflow.
+- **`tools/db/migrate-deploy-safe.mjs`** (`pnpm run prisma-migrate-deploy-safe`; used by `pm2-run`, CI and the production container entrypoint): `migrate deploy` plus one recovery — on a DB created by the old `db push` workflow (tables present, no `_prisma_migrations` history) a bare deploy aborts with **P3005 "database schema is not empty"**; the wrapper detects P3005, baselines `0_init` via `migrate resolve --applied 0_init`, and re-deploys. One-time, idempotent. Pass `--no-baseline` to make P3005 a hard failure before any `migrate resolve`; the container entrypoint does this so an unattended boot never records a baseline for an unknown database. It prefers the workspace `node_modules/.bin/prisma` and falls back to `pnpm dlx`, so the runtime image (no pnpm) can run it. Sharp edge: the baseline marks `0_init` applied **without verifying the live DB matches it** — valid only for a **pre-migrations** DB pushed from the `0_init` baseline schema. `0_init` is the fixed June 2026 baseline (the schema before `migrations/20260629151301_campaign_metadata`), not a snapshot of the current schema: the timestamped migrations after it add every later change. A DB pushed from an older or otherwise different schema must not be baselined; for a local DB, empty it and re-apply the committed migrations with `pnpm dlx prisma@6.5.0 migrate reset --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma` (or drop the database and run `pnpm run prisma-migrate-deploy-safe`); for a shared DB, restore a backup instead.
+- **`tools/db/postmill-migrate.sh`**: operator helper that runs `prisma migrate deploy` **inside the running Docker container** (`POSTMILL_CONTAINER`, default `postmill` — the compose `container_name`) via the image's own `node_modules/.bin/prisma` (the runtime image has no pnpm). The production entrypoint already applies migrations before serving traffic, so this helper is for manual recovery or explicit re-application; it has no P3005 baseline recovery (that is `migrate-deploy-safe`). Not part of the normal dev workflow.
 
 ## Data backfills (blob → row, one-time)
 
@@ -79,9 +110,16 @@ Cross-table data moves that need application code (JSON slice → columns, re-en
 not in `tools/db`. `BackfillService` runs at every boot; register a one-time step with
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
-throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
-operator-invoked one-shots that a runbook names.
+throw on missing targets (`updateMany`, not `update`). A step that performs slow per-row work
+(FS/network or crypto) must use `_runOneTimeStepOutsideTransaction(label, fn)` instead: Prisma's
+interactive transaction has a 5 s default timeout and would abort it (P2028) on every boot. Precedents:
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. Reconciliation steps (the default) also
+repair rows an older binary still running during a rolling deploy can produce in an old shape: for
+example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool cookie rows (or flags
+them `refreshNeeded`, keeping the stored value, when they cannot be verified). Register that step
+**after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not a signed JWT and
+must be rewritten by the legacy step first. `tools/db` is for operator-invoked one-shots that a
+runbook names.
 
 ## Rollback
 
@@ -91,8 +129,8 @@ restoring the previous shape. For a migration that failed mid-apply, use
 
 ## Enum additions for new providers
 
-- **Storage providers**: extend `enum StorageProviderType` (schema.prisma:815; currently `LOCAL, S3, CLOUDFLARE_R2, BACKBLAZE_B2, IDRIVE_E2, WASABI, DIGITALOCEAN_SPACES, HETZNER, STORJ, SCALEWAY, VULTR, LINODE, S3_COMPATIBLE, MEDIALOCKER`). Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
-- **Login providers**: extend `enum Provider` (schema.prisma:1621; currently `LOCAL, GITHUB, GOOGLE, FARCASTER, WALLET, GENERIC`). No precedent migration exists yet — follow the medialocker pattern. See `agents/providers/auth.md`.
+- **Storage providers**: extend `enum StorageProviderType` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
+- **Login providers**: extend `enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` and `migrations/20260915120000_add_apple_auth_provider/migration.sql` — one `ALTER TYPE "Provider" ADD VALUE '<VALUE>';` line per new value. See `agents/providers/auth.md`.
 - Other provider domains (AI/media/shortlink/VPN/contentpack/email) key their config rows on string ids, not enums — no enum change needed. See `agents/providers/overview.md`.
 
 ## Access convention
@@ -105,7 +143,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (96 models — read `schema.prisma` for ground truth)
+## Data model overview (read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
@@ -124,8 +162,22 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 
 Organization posting pause uses nullable `Organization.pausedAt`/`pausedById` for the active
 transition. Nullable `Post.pausedAt` is a durable hold on missed work: the recovery finder and
-atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history is
-in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically.
+ordinary atomic publish claim exclude it until an explicit reschedule clears it. Pause/resume history
+is in `AuditLog`; clearing the organization pause must not clear missed-post holds automatically.
+Recurring execution uses `Post.repeatGeneration` to invalidate superseded restart chains and
+`Post.lastRepeatOccurrence` for the atomic per-occurrence publish claim. The repeat claim is gated by
+the organization pause, active generation and occurrence cursor, not `Post.pausedAt`, so a
+resume-dispatched future repeat can proceed while its missed-post hold remains visible. The nullable
+`Organization.resumeDispatchPausedAt`/`resumeDispatchPendingAt` cursors retain the earliest
+unfinished pause and latest post-commit transition until every resume dispatch succeeds. Later pause
+cycles preserve that intent; an already-unpaused Resume retries it, and completion clears it only when
+both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
+serializes retries, with a five-minute stale-claim recovery window.
+
+`AuditLog.organizationId` is nullable so the `organization.delete` tombstone can be written after
+the organization row is gone; the deleted id stays in `entityId`/`details`. `DeletionService`
+still erases ordinary org-scoped audit rows and writes the tombstone inside the deletion
+transaction, so a successful erasure can never be missing its audit event.
 
 ## Checklist
 

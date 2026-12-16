@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { extname, join } from 'path';
+import sharp from 'sharp';
 import { FileRepository } from './file.repository';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function makeModel() {
   return {
@@ -20,7 +27,7 @@ function makeModel() {
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
-      findMany: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
@@ -62,6 +69,56 @@ describe('FileRepository — getFileById', () => {
   });
 });
 
+describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
+  it('finds live page rows stamped with this design id', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', path: '/uploads/page-1.png' },
+      { id: 'file-2', path: '/uploads/page-2.png' },
+    ]);
+
+    const rows = await repo.findAiDesignerDeliveryPreviews('org-1', 'design-1');
+
+    expect(rows).toHaveLength(2);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+});
+
+describe('FileRepository — findAnyByPath', () => {
+  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-trashed' });
+
+    await expect(
+      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
+    ).resolves.toEqual({ id: 'file-trashed' });
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        path: 'https://cdn.example.com/uploads/x.png',
+      },
+      select: { id: true },
+    });
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();
@@ -99,6 +156,55 @@ describe('FileRepository — metadata storage', () => {
     expect(args.data.type).toBe('video');
     expect(args.select.type).toBe(true);
   });
+
+  it.each(['scan.tif', 'scan.tiff'])(
+    'stores the PNG conversion of %s as an image with PNG MIME and dimensions',
+    async (originalName) => {
+      const dir = await mkdtemp(join(tmpdir(), 'postmill-tiff-'));
+      const tiffPath = join(dir, originalName);
+      const pngName = originalName.replace(/\.tiff?$/i, '.png');
+      const pngPath = join(dir, pngName);
+      const previousUploadDirectory = process.env.UPLOAD_DIRECTORY;
+      try {
+        await sharp({
+          create: {
+            width: 37,
+            height: 21,
+            channels: 4,
+            background: { r: 10, g: 20, b: 30, alpha: 1 },
+          },
+        })
+          .tiff()
+          .toFile(tiffPath);
+        const png = await convertTiffToPng(await readFile(tiffPath));
+        await writeFile(pngPath, png.data);
+        vi.stubEnv('UPLOAD_DIRECTORY', dir);
+
+        const { repo, model } = makeRepo();
+        model.file.create.mockResolvedValue({ id: 'file-tiff' });
+
+        await repo.saveFile('org-1', pngName, pngPath, originalName);
+
+        const data = model.file.create.mock.calls[0][0].data;
+        expect(data.type).toBe('image');
+        expect(data.name).toBe(pngName);
+        expect(extname(data.path)).toBe('.png');
+        expect(data.metadata).toEqual(expect.objectContaining({
+          mimeType: 'image/png',
+          dimensions: { width: 37, height: 21 },
+        }));
+        expect((await readFile(pngPath)).subarray(0, 8)).toEqual(PNG_SIGNATURE);
+      } finally {
+        vi.unstubAllEnvs();
+        if (previousUploadDirectory === undefined) {
+          delete process.env.UPLOAD_DIRECTORY;
+        } else {
+          process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
+        }
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it('stamps referenced expansion compositions as internal design assets', async () => {
     const { repo, model } = makeRepo();
@@ -161,6 +267,35 @@ describe('FileRepository — metadata storage', () => {
       source: 'designer',
       sourceDesignName: 'Summer Launch',
     }));
+  });
+
+  it.each([
+    ['voice.m4a', 'audio/x-m4a', 'audio'],
+    ['notes.md', 'text/markdown', 'document'],
+    ['table.tsv', 'text/tab-separated-values', 'document'],
+  ])('classifies an uploaded %s as %s', async (name, mimeType, type) => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile('org-1', name, 'https://cdn.example.com/file', name, undefined, 100);
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe(type);
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType }));
+  });
+
+  it('prefers the detected MIME over an extensionless storage filename', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', '3f2a9c.m4a', 'https://cdn.example.com/file', 'voice.m4a', undefined, 100,
+      { mimeType: 'audio/x-m4a' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe('audio');
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType: 'audio/x-m4a' }));
   });
 
   it('stores generated-media metadata as a JSON object', async () => {
@@ -341,6 +476,7 @@ describe('FileRepository — type filter', () => {
       { type: 'other' },
     ]);
   });
+
 });
 
 describe('FileRepository — AI Designer intermediate visibility', () => {
@@ -431,7 +567,78 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
       ],
     };
     expect(model.file.count).toHaveBeenCalledWith({ where });
-    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where,
+        // Tied timestamps fall back to id so offset pages stay stable.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      })
+    );
+  });
+});
+
+describe('FileRepository — transient inline-edit input visibility', () => {
+  const AI_DESIGNER_EXCLUSION = {
+    NOT: { metadata: { path: ['aiDesigner'], not: expect.anything() } },
+  };
+  const INTERNAL_EXCLUSION = {
+    NOT: { metadata: { path: ['internal'], not: expect.anything() } },
+  };
+
+  it('stamps transient inputs as internal so every listing hides them while storage still counts them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'inline-input-1' });
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.saveFile(
+      'org-1',
+      'inline-edit-input-1.png',
+      'https://uploads.example.com/uploads/org-1/inline.png',
+      'inline-edit-input-1.png',
+      undefined,
+      4,
+      { internal: 'design-asset', source: 'media-inline-edit-input' },
+    );
+
+    // The row is quota-metered (fileSize) and marked internal, so the same
+    // visibility clauses that hide Designer working files hide it too.
+    expect(model.file.create.mock.calls[0][0].data.metadata).toMatchObject({
+      internal: 'design-asset',
+      source: 'media-inline-edit-input',
+      fileSize: 4,
+    });
+
+    await repo.getFiles('org-1', 1);
+    expect(model.file.findMany.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+    expect(model.file.count.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.searchFiles('org-1', 'inline');
+    expect(model.file.findMany.mock.calls[1][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.getFilesByFolder('org-1', 'folder-1', 1);
+    expect(model.file.findMany.mock.calls[2][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    // Storage usage sums every non-deleted row, internal or not, so the
+    // transient input still counts against quota while it exists.
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
+    await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: { organizationId: 'org-1', deletedAt: null },
+    });
   });
 });
 
@@ -513,12 +720,17 @@ describe('FileRepository — design metadata backfill', () => {
     await repo.findDesignFilesForMetadataBackfill('org-1', 25, 'file-1');
 
     expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ organizationId: 'org-1', deletedAt: null }),
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        id: { gt: 'file-1' },
+      }),
       take: 25,
-      cursor: { id: 'file-1' },
-      skip: 1,
       orderBy: { id: 'asc' },
     }));
+    const call = model.file.findMany.mock.calls[0][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
   });
 
   it('updates metadata only for an active row in the same org', async () => {
@@ -544,6 +756,35 @@ describe('FileRepository — design metadata backfill', () => {
       where: { id: 'file-1', organizationId: 'org-1', deletedAt: null },
       data: { type: 'image', metadata },
     });
+  });
+});
+
+describe('FileRepository — video thumbnail backfill', () => {
+  it('pages by the composite createdAt/id key so processed rows cannot skip the next one', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const cursor = { createdAt: new Date('2026-01-01T00:00:00.000Z'), id: 'file-1' };
+
+    await repo.findVideosWithoutThumbnail('org-1', 25, cursor);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        organizationId: 'org-1',
+        deletedAt: null,
+        thumbnail: null,
+        AND: expect.arrayContaining([
+          {
+            OR: [
+              { createdAt: { gt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ],
+          },
+        ]),
+      }),
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 25,
+    }));
   });
 });
 
@@ -649,5 +890,53 @@ describe('FileRepository — Designer export provenance', () => {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: expect.objectContaining({ metadata: true, path: true }),
     }));
+  });
+});
+
+describe('FileRepository — getFolderTree provider scoping (KAN-1435)', () => {
+  it('strips a provider row that belongs to another org', async () => {
+    const { repo, model } = makeRepo();
+    model.file.groupBy = vi.fn().mockResolvedValue([]);
+    model.fileFolder.findMany.mockResolvedValue([
+      {
+        id: 'own-folder',
+        name: 'Own',
+        parentId: null,
+        storageProviderId: 'own-provider',
+        storageProvider: {
+          id: 'own-provider',
+          organizationId: 'org-1',
+          type: 'CLOUDFLARE_R2',
+          name: 'My R2',
+        },
+        _count: { files: 0, children: 0 },
+      },
+      {
+        id: 'foreign-folder',
+        name: 'Foreign',
+        parentId: null,
+        storageProviderId: 'foreign-provider',
+        storageProvider: {
+          id: 'foreign-provider',
+          organizationId: 'org-2',
+          type: 'S3',
+          name: 'Someone else',
+        },
+        _count: { files: 0, children: 0 },
+      },
+    ]);
+
+    const tree = await repo.getFolderTree('org-1');
+    const own = tree.find((folder: any) => folder.id === 'own-folder');
+    const foreign = tree.find((folder: any) => folder.id === 'foreign-folder');
+
+    expect(own.storageProvider).toEqual({
+      id: 'own-provider',
+      type: 'CLOUDFLARE_R2',
+      name: 'My R2',
+    });
+    expect(own.storageProviderId).toBe('own-provider');
+    expect(foreign.storageProvider).toBeNull();
+    expect(foreign.storageProviderId).toBeNull();
   });
 });

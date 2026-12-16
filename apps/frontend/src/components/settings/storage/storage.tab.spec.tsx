@@ -58,10 +58,10 @@ vi.mock('@postmill-ai/frontend/components/settings/storage/audit.tab', () => ({
   AuditTab: () => null,
 }));
 
-// storage.tab reads the kernel provider catalog to surface version status;
-// mock it to an empty catalog (mirrors shortlinks/vpn specs).
+// storage.tab reads the kernel provider catalog to surface featured/version
+// status; tests set `mockCatalog` per case (mirrors shortlinks/vpn specs).
 vi.mock('@postmill-ai/frontend/components/settings/shared/use-provider-catalog', () => ({
-  useProviderCatalog: () => ({ data: [] }),
+  useProviderCatalog: () => ({ data: mockCatalog }),
 }));
 
 type MockProvider = {
@@ -94,6 +94,7 @@ let mockProviders: MockProvider[] = [];
 let mockUsage: MockUsage = { providers: [] };
 let mockQuotaStatus: MockQuotaStatus = null;
 let mockUsageBreakdown: MockUsageBreakdown = null;
+let mockCatalog: Array<Record<string, unknown>> = [];
 
 const mockFetchFn = vi.fn(async (url: string) => {
   if (url === '/settings/storage') {
@@ -141,6 +142,7 @@ beforeEach(() => {
   mockUsage = { providers: [] };
   mockQuotaStatus = null;
   mockUsageBreakdown = null;
+  mockCatalog = [];
 });
 
 function renderWithSWR(ui: React.ReactElement) {
@@ -206,6 +208,32 @@ describe('StorageTab', () => {
       // Rows are clickable instead — no Edit/Configure affordances anywhere.
       expect(screen.queryByText('Configure')).toBeNull();
       expect(screen.queryByText('Edit')).toBeNull();
+    });
+
+    it('shows the catalog sunset date on a deprecated provider banner', async () => {
+      mockProviders = [localProvider, s3Provider];
+      mockCatalog = [
+        {
+          domain: 'storage',
+          providerId: 's3',
+          version: 'v1',
+          displayName: 'AWS S3',
+          status: 'deprecated',
+          sunsetAt: '2027-01-01T00:00:00.000Z',
+        },
+      ];
+
+      const { StorageTab } = await import('./storage.tab');
+      renderWithSWR(<StorageTab />);
+
+      await waitFor(() => {
+        expect(screen.getByText('AWS S3 Provider')).toBeDefined();
+      });
+
+      // Both the configured S3 instance and its template row are pinned to v1,
+      // so each renders the dated deprecation banner — not the generic one.
+      expect(screen.getAllByText(/will be retired on/).length).toBe(2);
+      expect(screen.queryByText(/Version v1 is deprecated\./)).toBeNull();
     });
 
     it('opens the edit modal when a configured instance row is clicked', async () => {
@@ -297,6 +325,48 @@ describe('StorageTab', () => {
       // Storage is intentionally multi-mount with no Primary (§1.4 / §3.1).
       expect(screen.queryByText('Set Default')).toBeNull();
       expect(screen.queryByText('Make Primary')).toBeNull();
+    });
+  });
+
+  describe('kernel catalog matching', () => {
+    // BACKBLAZE_B2 and the other multi-word types must keep their underscores
+    // when mapped to a kernel providerId (`backblaze_b2`), or the catalog row is
+    // never found and its featured/lifecycle state is silently ignored.
+    const backblazeProvider = {
+      id: 'b2-1',
+      type: 'BACKBLAZE_B2',
+      name: 'B2 Production',
+      mounted: true,
+      quotaBytes: null,
+      bucket: 'b2-bucket',
+      region: 'us-west-004',
+    };
+
+    it('maps BACKBLAZE_B2 to backblaze_b2 and reflects featured + deprecated', async () => {
+      mockProviders = [localProvider, backblazeProvider];
+      mockCatalog = [
+        {
+          domain: 'storage',
+          providerId: 'backblaze_b2',
+          version: 'v1',
+          displayName: 'Backblaze B2',
+          status: 'deprecated',
+          featured: true,
+          featuredSortOrder: 0,
+        },
+      ];
+
+      const { StorageTab } = await import('./storage.tab');
+      renderWithSWR(<StorageTab />);
+
+      await waitFor(() => {
+        expect(screen.getByText('B2 Production')).toBeDefined();
+      });
+
+      // The configured instance and the template row both match the catalog
+      // entry, so each surfaces the Featured badge and deprecation banner.
+      expect(screen.getAllByText('Featured').length).toBe(2);
+      expect(screen.getAllByText(/Version v1 is deprecated/).length).toBe(2);
     });
   });
 });

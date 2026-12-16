@@ -16,6 +16,10 @@ import {
 
 interface Values {
   id: string;
+  // Client-only identity that travels with the content (not the slot). Upload
+  // completion resolves by this key so a reorder/delete can never redirect an
+  // attachment to whichever thread item happens to inherit the numeric slot.
+  key: string;
   content: string;
   delay: number;
   media: DesignMedia[];
@@ -130,19 +134,19 @@ interface StoreState {
   setTab: (tab: 0 | 1) => void;
   setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
-  setRepeater: (repeater: number) => void;
+  setRepeater: (repeater: number | undefined) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
   setIsCreateSet: (isCreateSet: boolean) => void;
   setTotalChars?: (totalChars: number) => void;
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) => void;
+  ) => boolean;
   appendGlobalValueMedia: (
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) => void;
+  ) => boolean;
   setPostComment: (postComment: PostComment) => void;
   setActivateExitButton?: (activateExitButton: boolean) => void;
   setDummy: (dummy: boolean) => void;
@@ -173,6 +177,10 @@ const initialState = {
   comments: true,
   activateExitButton: true,
   date: newDayjs(),
+  // Per-post repeat interval. It must be part of the initial state so reset()
+  // clears the previous post's setting — otherwise a new post silently inherits
+  // the repeat interval of the post edited before it.
+  repeater: undefined as number | undefined,
   postComment: PostComment.ALL,
   tags: [] as { label: string; value: string }[],
   totalChars: 0,
@@ -216,7 +224,73 @@ const pruneDesignState = (
   return { designAttachments, designManualSelections };
 };
 
-export const useLaunchStore = create<StoreState>()((set) => ({
+// Thread reorder and deletion keep each value's id pinned to its slot while
+// moving the slot's media to another id. Designer catalogs and manual format
+// choices are keyed by value id, so they have to travel with their source
+// attachment rather than staying on the old slot id.
+const moveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => {
+  const nextIdsByMedia = new Map<string, string[]>();
+  const nextValueByMedia = new Map<DesignMedia, string>();
+  for (const value of next) {
+    for (const media of value.media) {
+      nextValueByMedia.set(media, value.id);
+      const ids = nextIdsByMedia.get(media.id) || [];
+      ids.push(value.id);
+      nextIdsByMedia.set(media.id, ids);
+    }
+  }
+
+  const mediaOffsets = new Map<string, number>();
+  const valueMoves = new Map<string, string>();
+  for (const value of previous) {
+    let nextId: string | undefined;
+    for (const media of value.media) {
+      const offset = mediaOffsets.get(media.id) || 0;
+      mediaOffsets.set(media.id, offset + 1);
+      // Reorder/delete reuse the media object, so identity resolves duplicate
+      // source ids unambiguously. Fall back to id order for cloned media.
+      nextId ||= nextValueByMedia.get(media) || nextIdsByMedia.get(media.id)?.[offset];
+    }
+    if (nextId) valueMoves.set(value.id, nextId);
+  }
+
+  const previousIds = previous
+    .map((value) => value.id)
+    .sort((a, b) => b.length - a.length);
+  const rekey = (key: string) => {
+    const previousId = previousIds.find((id) => key.startsWith(`${id}:`));
+    if (!previousId) return null;
+    const nextId = valueMoves.get(previousId);
+    if (!nextId) return null;
+    return `${nextId}${key.slice(previousId.length)}`;
+  };
+  const rekeyEntries = <T>(entries: [string, T][]) =>
+    entries.flatMap(([key, value]) => {
+      const nextKey = rekey(key);
+      return nextKey ? ([[nextKey, value]] as [string, T][]) : [];
+    });
+
+  return {
+    designAttachments: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designAttachments))
+    ),
+    designManualSelections: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designManualSelections))
+    ),
+  };
+};
+
+const preserveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => pruneDesignState({ ...state, ...moveDesignState(state, previous, next) }, next);
+
+export const useLaunchStore = create<StoreState>()((set, get) => ({
   ...initialState,
   bumpSettingsRevision: () =>
     set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
@@ -398,7 +472,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         id: ids[i],
         ...data,
       }));
-      return { global, ...pruneDesignState(state, global) };
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   deleteInternalValue: (integrationId: string, index: number) =>
     set((state) => {
@@ -479,27 +553,31 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       const currentItem = state.global[index];
       const targetItem = state.global[targetIndex];
 
-      return {
-        global: state.global.map((item, i) => {
-          if (i === index) {
-            return {
-              id: item.id,
-              content: targetItem.content,
-              delay: targetItem.delay,
-              media: targetItem.media,
-            };
-          }
-          if (i === targetIndex) {
-            return {
-              id: item.id,
-              content: currentItem.content,
-              delay: currentItem.delay,
-              media: currentItem.media,
-            };
-          }
-          return item;
-        }),
-      };
+      const global = state.global.map((item, i) => {
+        if (i === index) {
+          return {
+            id: item.id,
+            // The key is the upload's identity, so it must follow the content
+            // into the target slot instead of staying with this position.
+            key: targetItem.key,
+            content: targetItem.content,
+            delay: targetItem.delay,
+            media: targetItem.media,
+          };
+        }
+        if (i === targetIndex) {
+          return {
+            id: item.id,
+            key: currentItem.key,
+            content: currentItem.content,
+            delay: currentItem.delay,
+            media: currentItem.media,
+          };
+        }
+        return item;
+      });
+
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   changeOrderInternal: (
     integrationId: string,
@@ -525,6 +603,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === index) {
                   return {
                     id: v.id,
+                    key: targetValue.key,
                     content: targetValue.content,
                     delay: targetValue.delay,
                     media: targetValue.media,
@@ -533,6 +612,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === targetIndex) {
                   return {
                     id: v.id,
+                    key: currentValue.key,
                     content: currentValue.content,
                     delay: currentValue.delay,
                     media: currentValue.media,
@@ -657,6 +737,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       ...state,
       ...initialState,
+      date: newDayjs(),
     })),
   setAllIntegrations: (integrations: Integrations[]) =>
     set((state) => ({
@@ -678,7 +759,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       date,
     })),
-  setRepeater: (repeater: number) =>
+  setRepeater: (repeater: number | undefined) =>
     set((state) => ({
       repeater,
     })),
@@ -729,34 +810,52 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     })),
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) =>
+  ) => {
+    const target = get().internal.find(
+      (item) => item.integration.id === integrationId
+    );
+    if (!target?.integrationValue.some((value) => value.key === valueKey)) {
+      // The item was deleted (or the channel was switched) while the upload was
+      // in flight. Report it as unattached instead of appending to whichever
+      // item inherited the numeric slot.
+      return false;
+    }
+
     set((state) => ({
       internal: state.internal.map((item) =>
         item.integration.id === integrationId
           ? {
               ...item,
-              integrationValue: item.integrationValue.map((v, i) =>
-                i === index
-                  ? { ...v, media: [...(v?.media || []), ...media] }
-                  : v
+              integrationValue: item.integrationValue.map((value) =>
+                value.key === valueKey
+                  ? { ...value, media: [...(value?.media || []), ...media] }
+                  : value
               ),
             }
           : item
       ),
-    })),
+    }));
+    return true;
+  },
   appendGlobalValueMedia: (
-    index: number,
+    valueKey: string,
     media: DesignMedia[]
-  ) =>
+  ) => {
+    if (!get().global.some((value) => value.key === valueKey)) {
+      return false;
+    }
+
     set((state) => ({
-      global: state.global.map((item, i) =>
-        i === index
-          ? { ...item, media: [...(item?.media || []), ...media] }
-          : item
+      global: state.global.map((value) =>
+        value.key === valueKey
+          ? { ...value, media: [...(value?.media || []), ...media] }
+          : value
       ),
-    })),
+    }));
+    return true;
+  },
   setPostComment: (postComment: PostComment) =>
     set((state) => ({
       postComment,

@@ -8,7 +8,7 @@ import { useDashboardPrefs } from '../hooks/useDashboardPrefs';
 import { useAiActive, AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Button } from '@postmill-ai/react/form/button';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const MAX_TEASER_LENGTH = 80;
@@ -49,7 +49,7 @@ interface DailyBriefProps {
 export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
   const router = useRouter();
   const aiActive = useAiActive();
-  const { data, error, isLoading, generate } = useDailyBrief();
+  const { data, error, isLoading, mutate, generate } = useDailyBrief();
   const toaster = useToaster();
   const t = useT();
   const { hidden } = useDashboardPrefs();
@@ -70,6 +70,44 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
   const empty = data && 'cached' in data ? data : undefined;
   const statusError = error as any;
 
+  const handleGenerateError = (err: any, fallbackKey: string, fallback: string) => {
+    if (err?.status === 503) {
+      toaster.show(
+        t(
+          'ai_not_configured_redirect',
+          'AI is not configured. Redirecting to AI settings...'
+        ),
+        'warning'
+      );
+      router.push(AI_SETUP_HREF);
+      return;
+    }
+
+    if (err?.status === 429) {
+      const budgetExceeded =
+        err.message === 'org_budget_exceeded' ||
+        err.message === 'provider_budget_exceeded';
+      toaster.show(
+        budgetExceeded
+          ? t('ai_budget_exceeded_upgrade', 'AI budget exceeded. Upgrade or wait for reset.')
+          : t(fallbackKey, fallback),
+        'warning'
+      );
+      return;
+    }
+
+    if (err?.providerError) {
+      // The org's own AI provider said no — name it, don't imply Postmill broke.
+      toaster.show(providerErrorToastText(t, err.providerError), 'warning');
+      return;
+    }
+
+    toaster.show(
+      err?.messageKey ? t(err.messageKey, err.message) : err?.message || t(fallbackKey, fallback),
+      'warning'
+    );
+  };
+
   const handleExpand = async () => {
     // Collapse when already open — this used to only ever set true, so the card
     // could be opened but never closed.
@@ -83,29 +121,7 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
     try {
       await generate();
     } catch (err: any) {
-      if (err?.status === 503) {
-        toaster.show(
-          t(
-            'ai_not_configured_redirect',
-            'AI is not configured. Redirecting to AI settings...'
-          ),
-          'warning'
-        );
-        router.push(AI_SETUP_HREF);
-      } else if (err?.status === 429) {
-        toaster.show(
-          t('ai_budget_exceeded_upgrade', 'AI budget exceeded. Upgrade or wait for reset.'),
-          'warning'
-        );
-      } else if (err?.providerError) {
-        // The org's own AI provider said no — name it, don't imply Postmill broke.
-        toaster.show(providerErrorToastText(t, err.providerError), 'warning');
-      } else {
-        toaster.show(
-          err?.messageKey ? t(err.messageKey, err.message) : err?.message || t('could_not_generate_brief', 'Could not generate brief'),
-          'warning'
-        );
-      }
+      handleGenerateError(err, 'could_not_generate_brief', 'Could not generate brief');
     } finally {
       setGenerating(false);
     }
@@ -130,9 +146,11 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
               </p>
             ) : (
               <p className="text-[12px] text-newTableText truncate">
-                {empty
-                  ? t('generate_daily_ai_summary', 'Generate your daily AI summary')
-                  : t('loading_ellipsis', 'Loading…')}
+                {statusError && !data
+                  ? t('brief_fetch_failed', 'Failed to load brief')
+                  : empty
+                    ? t('generate_daily_ai_summary', 'Generate your daily AI summary')
+                    : t('loading_ellipsis', 'Loading…')}
               </p>
             )}
           </div>
@@ -173,14 +191,10 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
                     try {
                       await generate();
                     } catch (err: any) {
-                      toaster.show(
-                        err?.providerError
-                          ? providerErrorToastText(t, err.providerError)
-                          : err?.messageKey
-                            ? t(err.messageKey, err.message)
-                            : err?.message ||
-                              t('could_not_regenerate_brief', 'Could not regenerate brief'),
-                        'warning'
+                      handleGenerateError(
+                        err,
+                        'could_not_regenerate_brief',
+                        'Could not regenerate brief'
                       );
                     } finally {
                       setGenerating(false);
@@ -192,13 +206,11 @@ export const DailyBrief: FC<DailyBriefProps> = ({ open, onOpenChange }) => {
                 </Button>
               </div>
             </div>
-          ) : statusError?.status === 429 ? (
-            <p className="text-[13px] text-textColor">
-              {t(
-                'ai_budget_exceeded_resume',
-                'AI budget exceeded. Briefs will resume after your budget resets.'
-              )}
-            </p>
+          ) : statusError && !data ? (
+            <ErrorState
+              title={t('brief_fetch_failed', 'Failed to load brief')}
+              onRetry={() => mutate()}
+            />
           ) : (
             <div className="flex flex-col gap-[10px]">
               <p className="text-[13px] text-textColor">

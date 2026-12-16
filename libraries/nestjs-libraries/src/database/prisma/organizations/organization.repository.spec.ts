@@ -1,15 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
+const mockExecuteRaw = vi.fn();
+const mockTxQueryRaw = vi.fn();
 const mockOrganization = {
   organization: {
     update: vi.fn(),
+    updateMany: vi.fn(),
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     create: vi.fn(),
+    count: vi.fn(),
     $transaction: vi.fn((callback) => callback({
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      $executeRaw: mockExecuteRaw,
+      $queryRaw: mockTxQueryRaw,
     })),
   },
 };
@@ -17,6 +24,7 @@ const mockUserOrg = {
   userOrganization: {
     create: vi.fn(),
     findUnique: vi.fn(),
+    findFirst: vi.fn(),
     update: vi.fn(),
   },
 };
@@ -49,6 +57,8 @@ describe('OrganizationRepository', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     userModel.findFirst.mockReset();
+    orgModel.count.mockReset();
+    mockTxQueryRaw.mockReset();
     repository = new OrganizationRepository(
       mockPrismaRepository(mockOrganization) as any,
       mockPrismaRepository(mockUserOrg) as any,
@@ -142,6 +152,7 @@ describe('OrganizationRepository', () => {
         data: { inviteId: 'invite-1' },
       });
       expect(result).toEqual({ organizationId: 'org-1' });
+      expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
     });
 
     it('returns the existing row if a concurrent membership insert wins the race', async () => {
@@ -203,6 +214,105 @@ describe('OrganizationRepository', () => {
     });
   });
 
+  describe('getMemberProfile', () => {
+    it('keeps the query tenant-scoped without selecting email', async () => {
+      userOrgModel.findFirst.mockResolvedValue(null);
+
+      await repository.getMemberProfile('org-1', 'user-2');
+
+      const query = userOrgModel.findFirst.mock.calls[0][0];
+      expect(query.where).toEqual({ organizationId: 'org-1', userId: 'user-2', disabled: false });
+      expect(query.select.user.select).not.toHaveProperty('email');
+    });
+  });
+
+  describe('createOrgAndUser bootstrap guard', () => {
+    const body = {
+      company: 'Acme',
+      email: 'new@example.com',
+      password: 'secret123',
+      provider: 'LOCAL' as const,
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner', key: 'owner' });
+      orgModel.create.mockResolvedValue({ id: 'org-1', users: [] });
+    });
+
+    it('creates directly without opening the guarded transaction when not enforcing', async () => {
+      await repository.createOrgAndUser(body, false, 'ip', 'ua');
+
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(mockTxQueryRaw).not.toHaveBeenCalled();
+      expect(orgModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ name: 'Acme' }),
+        })
+      );
+    });
+
+    it('locks and creates when no organization exists yet', async () => {
+      orgModel.count.mockResolvedValue(0);
+
+      await repository.createOrgAndUser(body, false, 'ip', 'ua', {
+        enforceBootstrapLimit: true,
+      });
+
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.count).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses when a concurrent bootstrap already created a tenant', async () => {
+      orgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createOrgAndUser(body, false, 'ip', 'ua', {
+          enforceBootstrapLimit: true,
+        })
+      ).rejects.toThrow('Registration is disabled');
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getInviteJoinFailureReason', () => {
+    it('reports a consumed invite', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBe('invitation_already_used');
+    });
+
+    it('reports the STARTER seat limit when billing is enabled', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      try {
+        userModel.findFirst.mockResolvedValue(null);
+        orgModel.findFirst.mockResolvedValue({
+          subscription: { subscriptionTier: 'STARTER' },
+        });
+
+        await expect(
+          repository.getInviteJoinFailureReason('invite-1', 'org-1')
+        ).resolves.toBe('workspace_plan_requires_upgrade');
+      } finally {
+        delete process.env.STRIPE_PUBLISHABLE_KEY;
+      }
+    });
+
+    it('returns null when the invite is still usable on a paid plan', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBeNull();
+    });
+  });
+
   describe('createInvitedUser', () => {
     const body = {
       company: 'Unused personal org',
@@ -241,6 +351,7 @@ describe('OrganizationRepository', () => {
         user: { id: 'u-1', email: 'new@example.com' },
         membership: { id: 'uo-1', organizationId: 'org-1' },
       });
+      expect(mockExecuteRaw).toHaveBeenCalledTimes(1);
     });
 
     it('rejects a consumed invite before creating anything', async () => {
@@ -272,6 +383,70 @@ describe('OrganizationRepository', () => {
       ).rejects.toThrow('database failure');
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assertInviteUsable', () => {
+    const invite = {
+      orgId: 'org-1',
+      role: 'USER' as const,
+      id: 'invite-1',
+      roleId: 'role-editor',
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+    });
+
+    it('resolves an open invite without opening a transaction or writing', async () => {
+      await expect(repository.assertInviteUsable(invite)).resolves.toBeUndefined();
+
+      expect(appRoleModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'role-editor',
+          OR: [
+            { organizationId: null, isSystem: true },
+            { organizationId: 'org-1' },
+          ],
+        },
+      });
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a consumed invite with the same error createInvitedUser gives', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Invitation has already been used'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a missing organization with the same error createInvitedUser gives', async () => {
+      orgModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Organization not found'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a foreign role before reading the invite', async () => {
+      appRoleModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Role not found in organization'
+      );
+      expect(userModel.findFirst).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
     });
   });
 
@@ -310,6 +485,23 @@ describe('OrganizationRepository', () => {
       });
     });
 
+    it('stores the trimmed lowercase email on create', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'bob@example.com' });
+
+      await repository.createTeamUser(
+        'org-1',
+        ' Bob@Example.com ',
+        'secret123',
+        'member'
+      );
+
+      expect(userModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'bob@example.com' }),
+      });
+    });
+
     // POSTMILL-APP-X — a duplicate email used to 500 on a bare Prisma P2002.
     it('409s when the email already exists, without creating anything', async () => {
       appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
@@ -318,6 +510,48 @@ describe('OrganizationRepository', () => {
       await expect(
         repository.createTeamUser('org-1', 'taken@example.com', 'secret123', 'member')
       ).rejects.toMatchObject({ status: 409 });
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: { email: { equals: 'taken@example.com', mode: 'insensitive' } },
+      });
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('escapes LIKE metacharacters in the duplicate lookup but stores them literally', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue(null);
+      userModel.create.mockResolvedValue({ id: 'u-1', email: 'a%b_c@example.com' });
+
+      await repository.createTeamUser(
+        'org-1',
+        'A%b_C@example.com',
+        'secret123',
+        'member'
+      );
+
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          email: {
+            equals: 'a\\%b\\_c@example.com',
+            mode: 'insensitive',
+          },
+        },
+      });
+      expect(userModel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'a%b_c@example.com' }),
+      });
+    });
+
+    it('409s when only the letter case differs from an existing address', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-member', key: 'member' });
+      userModel.findFirst.mockResolvedValue({ id: 'u-existing' });
+
+      await expect(
+        repository.createTeamUser('org-1', 'Bob@Example.com', 'secret123', 'member')
+      ).rejects.toMatchObject({ status: 409 });
+      expect(userModel.findFirst).toHaveBeenCalledWith({
+        where: { email: { equals: 'bob@example.com', mode: 'insensitive' } },
+      });
       expect(userModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
@@ -345,6 +579,148 @@ describe('OrganizationRepository', () => {
         repository.createTeamUser('org-1', 'new@example.com', 'secret123', 'member')
       ).rejects.toThrow('db gone');
       expect(userModel.delete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
+    });
+  });
+
+  describe('resume dispatch persistence', () => {
+    it('atomically replaces the active pause with an unfinalized dispatch intent', async () => {
+      orgModel.findUnique.mockResolvedValue({
+        resumeDispatchPausedAt: null,
+        resumeDispatchClaimedAt: null,
+      });
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+
+      await expect(repository.resume('org-1', pausedAt)).resolves.toEqual({
+        count: 1,
+        pausedAt,
+        claimedAt: null,
+        pendingAt: expect.any(Date),
+      });
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'org-1', pausedAt },
+        data: {
+          pausedAt: null,
+          pausedById: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: null,
+        },
+      });
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          id: 'org-1',
+          pausedAt: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: null,
+        },
+        data: { resumeDispatchPendingAt: expect.any(Date) },
+      });
+    });
+
+    it('takes the transition cutoff after the transaction commits', async () => {
+      vi.useFakeTimers();
+      try {
+        const beforeCommit = new Date('2026-06-10T12:00:00.000Z');
+        const afterCommit = new Date('2026-06-10T12:00:00.050Z');
+        vi.setSystemTime(beforeCommit);
+        orgModel.findUnique.mockResolvedValue({
+          resumeDispatchPausedAt: null,
+          resumeDispatchClaimedAt: null,
+        });
+        orgModel.updateMany.mockResolvedValue({ count: 1 });
+        orgModel.$transaction.mockImplementationOnce(async (callback) => {
+          const result = await callback({ organization: orgModel });
+          vi.setSystemTime(afterCommit);
+          return result;
+        });
+
+        const result = await repository.resume(
+          'org-1',
+          new Date('2026-06-01T00:00:00.000Z')
+        );
+
+        expect(result.pendingAt).toEqual(afterCommit);
+        expect(orgModel.updateMany).toHaveBeenNthCalledWith(2, {
+          where: expect.any(Object),
+          data: { resumeDispatchPendingAt: afterCommit },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('preserves the earliest unfinished pause and existing claim across cycles', async () => {
+      const originalPause = new Date('2026-06-01T00:00:00.000Z');
+      const claimedAt = new Date('2026-06-09T12:00:00.000Z');
+      orgModel.findUnique.mockResolvedValue({
+        resumeDispatchPausedAt: originalPause,
+        resumeDispatchClaimedAt: claimedAt,
+      });
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+
+      const result = await repository.resume(
+        'org-1',
+        new Date('2026-06-09T12:00:00.000Z')
+      );
+
+      expect(result.pausedAt).toEqual(originalPause);
+      expect(result.claimedAt).toEqual(claimedAt);
+      expect(orgModel.updateMany).toHaveBeenNthCalledWith(1, {
+        where: expect.any(Object),
+        data: expect.objectContaining({
+          resumeDispatchPausedAt: originalPause,
+          resumeDispatchPendingAt: null,
+        }),
+      });
+    });
+
+    it('claims only the exact pending intent and previous claimant', async () => {
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+      const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+      const previousClaim = new Date('2026-06-10T12:05:00.000Z');
+
+      await repository.claimResumeDispatch(
+        'org-1',
+        pausedAt,
+        pendingAt,
+        previousClaim
+      );
+
+      expect(orgModel.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'org-1',
+          pausedAt: null,
+          resumeDispatchPausedAt: pausedAt,
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: previousClaim,
+        },
+        data: {
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: expect.any(Date),
+        },
+      });
+    });
+
+    it('clears only the matching completed dispatch intent', async () => {
+      orgModel.updateMany.mockResolvedValue({ count: 1 });
+      const pendingAt = new Date('2026-06-10T12:00:00.000Z');
+      const claimedAt = new Date('2026-06-10T12:05:00.000Z');
+
+      await repository.completeResumeDispatch('org-1', pendingAt, claimedAt);
+
+      expect(orgModel.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'org-1',
+          resumeDispatchPendingAt: pendingAt,
+          resumeDispatchClaimedAt: claimedAt,
+        },
+        data: {
+          resumeDispatchPausedAt: null,
+          resumeDispatchPendingAt: null,
+          resumeDispatchClaimedAt: null,
+        },
+      });
     });
   });
 

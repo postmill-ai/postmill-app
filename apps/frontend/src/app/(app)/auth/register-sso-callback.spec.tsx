@@ -1,8 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
-import { Register } from '@postmill-ai/frontend/components/auth/register';
+import {
+  Register,
+  RegisterAfter,
+} from '@postmill-ai/frontend/components/auth/register';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   isSsoPopupCallback,
@@ -86,10 +89,10 @@ function mockFetch(existsResponse: any) {
   return fetchMock;
 }
 
-function renderRegister() {
+function renderRegister(props: { initialError?: string } = {}) {
   return render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-      <Register />
+      <Register {...props} />
     </SWRConfig>
   );
 }
@@ -193,5 +196,201 @@ describe('Register — OAuth callback inside the sign-in popup', () => {
     expect(screen.getByText('Back to login')).toBeTruthy();
     expect(close).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('posts the skipped-invite reason to the opener and closes', async () => {
+    mockFetch({
+      ok: true,
+      json: async () => ({ login: true, inviteError: 'invitation_already_used' }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() =>
+      expect(
+        JSON.parse(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)!)
+      ).toMatchObject({ action: 'reload', inviteError: 'invitation_already_used' })
+    );
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('shows the skipped-invite notice in the user\'s own tab', async () => {
+    markSsoFullPage();
+    mockFetch({
+      ok: true,
+      json: async () => ({
+        login: true,
+        inviteError: 'workspace_plan_requires_upgrade',
+      }),
+    });
+
+    renderRegister();
+    await act(async () => {});
+
+    expect(
+      await screen.findByText(
+        "This workspace can't add members on its current plan."
+      )
+    ).toBeTruthy();
+    expect(screen.getByText('Continue to dashboard')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('on a provider denial in a popup: skips the exchange, reports cancellation to the opener and closes', async () => {
+    searchParams = new URLSearchParams('provider=GITHUB&error=access_denied&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    // No code exchange, and no fall-through to the local signup form.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(screen.queryByPlaceholderText('Password')).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)!)).toMatchObject({
+      action: 'error',
+      message: expect.stringContaining('Sign-in was cancelled'),
+    });
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('on a provider denial in the user\'s own tab: shows cancellation with a way back, no close', async () => {
+    markSsoFullPage();
+    searchParams = new URLSearchParams('provider=APPLE&error=user_cancelled_authorize&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    expect(screen.getByText('Back to login')).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(SSO_COMPLETE_STORAGE_KEY)).toBeNull();
+  });
+
+  it('shows an error outcome for an Apple-style error callback without a provider', async () => {
+    searchParams = new URLSearchParams('error=user_cancelled_authorize');
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/Sign-in was cancelled/)).toBeTruthy();
+    expect(screen.queryByPlaceholderText('Company')).toBeNull();
+  });
+
+  it('does not spin forever when a provider callback has neither code nor error', async () => {
+    searchParams = new URLSearchParams('provider=GOOGLE&state=login');
+    const fetchMock = mockFetch({});
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/incomplete/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    expect(close).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['credentials', /Invalid email or password/],
+    ['registration', /We couldn't create your account/],
+    ['throttled', /Too many attempts/],
+    ['unavailable', /authentication service is temporarily unavailable/],
+  ])(
+    'renders the native %s error code on the signup form instead of the OAuth failure view',
+    async (code, message) => {
+      searchParams = new URLSearchParams(`error=${code}`);
+      const fetchMock = mockFetch({});
+
+      renderRegister({ initialError: code });
+
+      await waitFor(() => expect(screen.getByText(message)).toBeTruthy());
+      expect(screen.getByPlaceholderText('Password')).toBeTruthy();
+      expect(screen.queryByText('Sign-in failed')).toBeNull();
+      expect(screen.queryByText('Back to login')).toBeNull();
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/exists'))).toBe(false);
+    }
+  );
+
+  it('shows a well-formed provider error code and never error_description', async () => {
+    searchParams = new URLSearchParams(
+      'provider=GITHUB&error=server_error&error_description=Call%20555-0100%20to%20unlock'
+    );
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText('server_error')).toBeTruthy();
+    expect(screen.queryByText(/555-0100/)).toBeNull();
+  });
+
+  it('replaces a malformed provider error value with the incomplete message', async () => {
+    searchParams = new URLSearchParams(
+      'provider=GITHUB&error=Your%20account%20is%20locked'
+    );
+
+    renderRegister();
+    await act(async () => {});
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText(/incomplete/)).toBeTruthy();
+    expect(screen.queryByText(/account is locked/i)).toBeNull();
+  });
+});
+
+describe('Register — social sign-in from the register page', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows the reason an SSO sign-in did not join the invited workspace', async () => {
+    searchParams = new URLSearchParams();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/auth/providers') {
+        return { ok: true, json: async () => ({ providers: [{ provider: 'GOOGLE' }] }) };
+      }
+      if (url === '/auth/oauth/GOOGLE') {
+        return { ok: true, text: async () => 'https://accounts.google.com/o/oauth2/auth' };
+      }
+      return { ok: true, json: async () => ({}), text: async () => '' };
+    });
+    mockedUseFetch.mockReturnValue(fetchMock);
+    const open = vi
+      .spyOn(window, 'open')
+      .mockReturnValue({ closed: false } as unknown as Window);
+
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <RegisterAfter token="" provider="LOCAL" />
+      </SWRConfig>
+    );
+
+    fireEvent.click(await screen.findByText('Google'));
+    await waitFor(() => expect(open).toHaveBeenCalled());
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: SSO_COMPLETE_STORAGE_KEY,
+          newValue: JSON.stringify({
+            action: 'reload',
+            inviteError: 'invitation_already_used',
+            ts: Date.now() + 1000,
+          }),
+        })
+      );
+    });
+
+    expect(
+      await screen.findByText('This invitation has already been used.')
+    ).toBeTruthy();
+    expect(screen.getByText('Continue to dashboard')).toBeTruthy();
   });
 });

@@ -53,8 +53,9 @@ export const PanelItem: FC<{
   onRemove: (entityType: CampaignEntitySlug, entityId: string) => void;
   busy: boolean;
   onOpen?: () => void;
+  canRemove?: boolean;
   t: (key: string, fallback: string) => string;
-}> = ({ item, onRemove, busy, onOpen, t }) => {
+}> = ({ item, onRemove, busy, onOpen, canRemove = true, t }) => {
   const iconSrc = item.icon || undefined;
   const inner = (
     <>
@@ -66,7 +67,7 @@ export const PanelItem: FC<{
           {(item.name || '?').charAt(0).toUpperCase()}
         </div>
       )}
-      <div className="flex flex-col min-w-0 text-left">
+      <div className="flex flex-col min-w-0 text-start">
         <span className="text-[13px] text-textColor truncate">{item.name}</span>
         {item.subtitle && (
           <span className="text-[11px] text-newTableText truncate">{item.subtitle}</span>
@@ -87,15 +88,17 @@ export const PanelItem: FC<{
       ) : (
         <div className="flex items-center gap-[8px] min-w-0">{inner}</div>
       )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
-        className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
-        aria-label={t('remove', 'Remove')}
-      >
-        ×
-      </button>
+      {canRemove && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onRemove(item.entityType as CampaignEntitySlug, item.id)}
+          className="text-[12px] text-newTableText hover:text-dangerText shrink-0 px-[6px] py-[2px] rounded-[4px] hover:bg-red-500/10 transition-colors disabled:opacity-40"
+          aria-label={t('remove', 'Remove')}
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 };
@@ -212,7 +215,7 @@ export const AddItemsModal: FC<{
               type="button"
               disabled={alreadyTagged || taggingId === entity.id}
               onClick={() => tag(entity)}
-              className="flex items-center gap-[8px] w-full text-left px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
+              className="flex items-center gap-[8px] w-full text-start px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
             >
               {entity.icon ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -252,6 +255,7 @@ export const TaggedItemsPanels: FC<{
   const modal = useModals();
   const router = useRouter();
   const { hasPermission, isAdmin, isSuperAdmin, isResolved } = usePermissions();
+  const canUpdate = !isResolved || hasPermission('posts', 'update');
   const user = useUser();
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<CampaignEntitySlug | null>(null);
@@ -362,6 +366,14 @@ export const TaggedItemsPanels: FC<{
         const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
           method: 'DELETE',
         });
+        // 404 means the tag is already gone (removed in another tab, by a
+        // teammate, or with the campaign). Refresh so the stale row disappears,
+        // then warn instead of leaving a row that fails on every retry.
+        if (r.status === 404) {
+          onMutate();
+          toaster.show(t('failed_to_untag_item', 'Failed to remove item'), 'warning');
+          return;
+        }
         if (!r.ok) throw new Error();
         toaster.show(t('item_untagged', 'Item removed'), 'success');
         onMutate();
@@ -396,9 +408,11 @@ export const TaggedItemsPanels: FC<{
     <div className="p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex items-center justify-between mb-[12px]">
         <h3 className="text-[16px] font-semibold text-textColor">{t('tagged_items', 'Tagged Items')}</h3>
-        <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add_items', 'Add items')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={openAddModal} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add_items', 'Add items')}
+          </Button>
+        )}
       </div>
 
       {availableTypes.length === 0 ? (
@@ -434,6 +448,7 @@ export const TaggedItemsPanels: FC<{
                 t={t}
                 item={item}
                 onRemove={remove}
+                canRemove={canUpdate}
                 busy={removingKey === `${item.entityType}:${item.id}`}
                 onOpen={
                   active === 'brand'

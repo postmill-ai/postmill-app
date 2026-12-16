@@ -7,6 +7,23 @@ const CSRF_COOKIE = 'csrf_token';
 const CSRF_HEADER = 'x-csrf-token';
 const UNSAFE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
+/**
+ * Double-submit check shared by the authenticated-controller CSRF middleware and
+ * routes that authenticate with a cookie other than `auth` (e.g. `/auth/refresh`).
+ * Constant-time compare so cookie/header equality does not leak through timing.
+ */
+export function hasValidCsrfToken(req: Request): boolean {
+  const csrfCookie = req.cookies?.[CSRF_COOKIE];
+  const csrfHeader = req.headers?.[CSRF_HEADER] as string | undefined;
+
+  return (
+    typeof csrfCookie === 'string' &&
+    typeof csrfHeader === 'string' &&
+    csrfCookie.length === csrfHeader.length &&
+    crypto.timingSafeEqual(Buffer.from(csrfCookie), Buffer.from(csrfHeader))
+  );
+}
+
 @Injectable()
 export class CsrfMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction) {
@@ -31,15 +48,7 @@ export class CsrfMiddleware implements NestMiddleware {
 
     // Validate CSRF token with a constant-time compare to avoid leaking
     // cookie/header equality through timing side channels.
-    const csrfCookie = req.cookies?.[CSRF_COOKIE];
-    const csrfHeader = req.headers?.[CSRF_HEADER] as string | undefined;
-
-    if (
-      typeof csrfCookie !== 'string' ||
-      typeof csrfHeader !== 'string' ||
-      csrfCookie.length !== csrfHeader.length ||
-      !crypto.timingSafeEqual(Buffer.from(csrfCookie), Buffer.from(csrfHeader))
-    ) {
+    if (!hasValidCsrfToken(req)) {
       res.status(403).json({ error: 'Invalid or missing CSRF token' });
       return;
     }

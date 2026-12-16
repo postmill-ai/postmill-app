@@ -7,6 +7,7 @@ import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.f
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { signOutUrl } from '@postmill-ai/frontend/lib/return-url';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
@@ -15,6 +16,7 @@ import {
   navigateAfterAuth,
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
+import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 export default function LayoutContext(params: { children: ReactNode }) {
   if (params?.children) {
     // eslint-disable-next-line react/no-children-prop
@@ -27,7 +29,10 @@ export function setClientCookie(cname: string, cvalue: string, exdays: number) {
     return;
   }
   if (cname === 'auth') {
-    window.location.href = '/auth/logout';
+    window.location.href = signOutUrl(
+      window.location.pathname,
+      window.location.search
+    );
     return;
   }
   const d = new Date();
@@ -44,6 +49,18 @@ export const setCookie = setClientCookie;
 const RATE_LIMIT_TOAST_WINDOW_MS = 15000;
 let lastRateLimitToastAt = 0;
 
+// The public post preview (/p/<id>) and the provider bridge opt out of the
+// global response handlers below (logout, billing, trial, rate limit, auth
+// completion). Match the route, not the full URL: `/auth?returnUrl=<…/p/<id>>`
+// is the auth page and must still process the `reload` header, or signing in
+// from a preview leaves the page stuck on its loading state.
+function isResponseHandlingExempt(pathname: string): boolean {
+  return (
+    /^\/p\/[^/]+(?:\/|$)/.test(pathname) ||
+    pathname.startsWith('/provider/')
+  );
+}
+
 function LayoutContextInner(params: { children: ReactNode }) {
   const returnUrl = useReturnUrl();
   // useReturnUrl returns a fresh object per render, but its getAndClear member is a
@@ -56,8 +73,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
     async (url: string, options: RequestInit, response: Response) => {
       if (
         typeof window !== 'undefined' &&
-        (window.location.href.includes('/p/') ||
-          window.location.pathname.startsWith('/provider/'))
+        isResponseHandlingExempt(window.location.pathname)
       ) {
         return true;
       }
@@ -66,7 +82,10 @@ function LayoutContextInner(params: { children: ReactNode }) {
       if (logout && !isSecured) {
         setClientCookie('showorg', '', -10);
         setClientCookie('impersonate', '', -10);
-        window.location.href = '/auth/logout';
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
         return true;
       }
       const authAction = response?.headers?.get('onboarding')
@@ -109,7 +128,13 @@ function LayoutContextInner(params: { children: ReactNode }) {
           setClientCookie('showorg', '', -10);
           setClientCookie('impersonate', '', -10);
         }
-        window.location.href = '/auth/logout';
+        // Session expired or was revoked: remember the page that made the
+        // failing request so sign-in can resume it (the proxy forwards this
+        // return URL to /auth/login).
+        window.location.href = signOutUrl(
+          window.location.pathname,
+          window.location.search
+        );
       }
       if (response.status === 406) {
         if (
@@ -133,7 +158,19 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
-        const paymentMessage = (await response.clone().json()).message;
+        // Clone before reading so the caller can still report the server's
+        // reason after the dialog is dismissed.
+        const paymentMessage =
+          (await response
+            .clone()
+            .json()
+            .then((body) =>
+              typeof body?.message === 'string' && body.message
+                ? body.message
+                : null
+            )
+            .catch(() => null)) ||
+          t('upgrade_required', 'You need to upgrade to use this feature');
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {
@@ -154,6 +191,18 @@ function LayoutContextInner(params: { children: ReactNode }) {
       // background poll is not a reason to move someone off the page they're on.
       if (response.status === 429) {
         if ((options as FetchRequestInit).suppressRateLimitToast) {
+          return true;
+        }
+        // An exhausted AI budget is also a 429, but it is an organization-state
+        // refusal with its own message — the calling panel renders it. Toasting
+        // "too many requests" here would contradict that and imply the user is
+        // being throttled for making requests too quickly.
+        const budgetRefusal = await response
+          .clone()
+          .json()
+          .then((body) => isBudgetRefusal(body))
+          .catch(() => false);
+        if (budgetRefusal) {
           return true;
         }
         const now = Date.now();

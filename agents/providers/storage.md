@@ -17,7 +17,7 @@ export interface StorageCapability extends StorageUploadProvider {
   readonly type: string;                             // == StorageProviderType enum value, e.g. 'BACKBLAZE_B2'
   testConnection(): Promise<{ ok: boolean; error?: string }>;
   listFiles(prefix?: string): Promise<StorageFileEntry[]>;
-  getFileUrl(key: string): string;                   // sync; uses publicUrl when set
+  getFileUrl(key: string): string;                   // sync; publicUrl → endpoint → native-AWS URL
   deleteFile(key: string): Promise<void>;
   getUsageBytes(): Promise<bigint | null>;           // null = unknown
   writeBuffer(buffer: Buffer, contentType?: string): Promise<string>;
@@ -27,7 +27,13 @@ export interface StorageCapability extends StorageUploadProvider {
 }
 ```
 
-`StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input without the image/video-only `uploadFile` path.
+`StorageFileEntry` = `{ key, name, size, mimeType, lastModified }`. The conformance harness (`runDomainConformance('storage', …)`) requires all twelve methods; the exported `STORAGE_REQUIRED_METHODS` list in that module is the single source of truth — see Tests below. `readFileStream` must use the same key mapping and tenant confinement as `readFile`; large video thumbnails depend on it to avoid whole-object buffering. `writeFileStream` applies `STORED_ARTIFACT_ALLOWED_MIME` and streams disk input; `uploadFile` instead gates on `ALLOWED_MIME_TYPES` in `storage-helpers.ts` (image, video, audio and font mimes plus PDF and the five supported text-document types) and falls back to `detectTextDocument` for plain text that `file-type` cannot sniff.
+
+`uploadSimple` accepts a data URL or a remote URL. Every adapter must read a remote body through `readRemoteUploadBody` (`kernel/src/domains/storage-helpers.ts`), not `response.arrayBuffer()`: it enforces a running 20 MB cap (`DEFAULT_REMOTE_UPLOAD_MAX_BYTES`), aborting before the whole oversized body is allocated. Exceeding the cap throws `UploadValidationError`, the same error an unsupported type raises.
+
+Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully.
+
+Deletion errors carry meaning: `removeFile`/`deleteFile` must reject when the provider cannot confirm removal. Permanent file deletion drops the `File` row only for a confirmed-absent object (local `ENOENT`, MediaLocker's `object not found`, S3-family `NoSuchKey`); any other failure is surfaced as `502` and the row is kept so the user can retry. S3-family `DeleteObject` is idempotent, so a missing key there simply resolves successfully. Artifact cleanup that hard-deletes `File` rows (Template Store render/archive cleanup) uses the same predicate — a missing bucket, route 404, outage, or unknown error is not absence, so the row stays and cleanup is retried.
 
 ## Fast path: `makeS3StorageModule`
 
@@ -40,10 +46,18 @@ export interface S3StorageModuleConfig {
   credentialFields: CredentialField[];
   resolveRegion?: (region: string | undefined) => string;
   resolveEndpoint?: (region: string, endpoint: string | undefined) => string | undefined;
+  credentialMap?: {                   // vendor key names -> S3 client authentication keys
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 ```
 
 The returned capability lazily constructs `S3StorageBase` on first use (`create()` never throws — required for conformance) and validates required `credentialFields` before constructing. `region`/`bucket`/`endpoint`/`publicUrl` arrive via `ctx.extras` (see DB section); credentials via `ctx.credentials`; outbound HTTP for `uploadSimple` via `ctx.fetch` (SafeFetchPort — never import bare `fetch`).
+
+`credentialMap` defaults to the standard `accessKeyId`/`secretAccessKey` pair. Declare it when the vendor names the same credentials differently (Backblaze B2 uses `keyId`/`applicationKey`): the form, required-field validation and encrypted persistence all use the declared names, and the factory translates them into the S3 client's authentication fields when it constructs the adapter. Never make the form submit one set of names while the adapter reads another.
+
+`S3StorageBase.getFileUrl` resolves the public base in this order: explicit `publicUrl`, then path-style `<endpoint>/<bucket>` for a custom endpoint, then the virtual-hosted `<bucket>.s3.<region>.amazonaws.com` URL only for native AWS S3 (`type === 'S3'`). A config that can derive none of these is rejected at construction, so an upload to a custom-endpoint provider never persists a fabricated amazonaws.com reference. Storj's gateway only serves signed reads, so `testConnection` rejects a Storj config without a Public URL (Linksharing or custom domain); existing rows keep reading and deleting. `StorageService.getOrgStoragePublicPrefixes` asks the resolved adapter for its base so save-media validation accepts exactly the URLs the adapter persists — except `LOCAL`, `CLOUDFLARE_R2` and `MEDIALOCKER`, which have no derivable public base (R2 returns a relative path, MediaLocker an async presigned URL) and therefore stay `publicUrl`-only.
 
 Complete minimal package, modeled on `libraries/providers/backblaze-b2`:
 
@@ -107,11 +121,11 @@ Write a bespoke adapter (implement `StorageCapability` + hand-roll the `Provider
 | `local` | Writes to the local filesystem; no credentials; tenant-scoped directories |
 | `medialocker` | REST API (presign upload/download), not S3 protocol |
 
-Even bespoke adapters reuse kernel helpers `parseDataUrl`, `fromBuffer`, `fromFile`, and `detectTextDocument` (exported from `@postmill-ai/provider-kernel`) and the same mime allowlists. The allowlists in `S3StorageBase` are a security invariant: uploads are restricted to image/video/audio/font mimes plus PDF and the five supported text-document types (`ALLOWED_MIME_TYPES`). Because file-type cannot sniff plain text, every `uploadFile` implementation must fall back to `detectTextDocument`; it admits only known extensions with NUL-free valid UTF-8 and confines disk reads to the temporary upload directory. `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME` (adds webm, `text/plain`, `application/json`, and `font/ttf`/`font/otf`/`font/woff2`) so a provider cannot land `text/html` in an org bucket. Preserve equivalent gating in bespoke code.
+Even bespoke adapters reuse kernel helpers `parseDataUrl`, `fromBuffer`, `fromFile`, and `detectTextDocument` (exported from `@postmill-ai/provider-kernel`) and the same mime allowlists. The allowlists in `S3StorageBase` are a security invariant: uploads are restricted to image/video/audio/font mimes plus PDF and the five supported text-document types (`ALLOWED_MIME_TYPES`). Because file-type cannot sniff plain text, every `uploadFile` implementation must fall back to `detectTextDocument`; it admits only known extensions with NUL-free valid UTF-8 and confines disk reads to the temporary upload directory. `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME` (the provider-artifact list: it adds `video/x-m4v`, `audio/mp3` and `application/zip`, and omits PDF, `text/markdown`, `text/csv`, `text/tab-separated-values`, `audio/aac`, `audio/x-m4a` and `audio/x-wav`) so a provider cannot land `text/html` in an org bucket. Preserve equivalent gating in bespoke code.
 
 ## Prisma enum quirk (critical)
 
-A new storage provider requires a **new `StorageProviderType` enum value** in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (enum at line 815; current values: `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER`) **plus a committed migration**:
+A new storage provider requires a **new `StorageProviderType` enum value** in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (`enum StorageProviderType`; current values: `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER`) **plus a committed migration**:
 
 ```sql
 -- AlterEnum
@@ -120,12 +134,12 @@ ALTER TYPE "StorageProviderType" ADD VALUE 'EXAMPLE';
 
 Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql`. Follow the migration workflow in `agents/database.md` (edit schema → `pnpm run prisma-migrate-dev` → diff/check → deploy). The enum value must exactly equal the factory's `type` (`'EXAMPLE'`), because:
 
-- `StorageService.#storageTypeToKernelId` (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts:121`) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
-- `CreateStorageConfigDto` (`libraries/nestjs-libraries/src/dtos/providers/provider-config.dtos.ts:159`) validates `type` with `@IsEnum(StorageProviderType)` — the new enum value automatically passes the global validation pipe; no DTO change needed.
+- `storageProviderTypeToKernelId` (`libraries/helpers/src/utils/storage-provider-id.ts`, used by `StorageService` and Settings → Storage) maps the enum to the kernel providerId via `type.toLowerCase()` — underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`), matching the factory's `providerId: cfg.type.toLowerCase()`.
+- `CreateStorageConfigDto` (`libraries/nestjs-libraries/src/dtos/providers/provider-config.dtos.ts`) validates `type` with `@IsEnum(StorageProviderType)` — the new enum value automatically passes the global validation pipe; no DTO change needed.
 
 ## DB: `StorageProviderConfig`
 
-`schema.prisma:832` — one row per org per configured instance:
+`model StorageProviderConfig` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — one row per org per configured instance:
 
 | Column | Role |
 |---|---|
@@ -135,13 +149,17 @@ Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql
 | `mounted`, `quotaBytes`, `defaultFolderId`, `accountFingerprint` | Mount/quota/folder binding; `@@unique([organizationId, accountFingerprint])` |
 | `lastHealthCheck`, `lastHealthError` | Written by `testConnection` flows |
 
-Mount semantics: `StorageService.createAndTestConfig` **auto-mounts** a non-LOCAL config once its connection test passes (same `mount()` flow as the UI's Mount button — `mounted: true` plus the mount-root `FileFolder`, audited); a failed test rolls the row back instead. A config then stays mounted until an explicit unmount — no health-check or other path flips the flag. The Mount/Unmount buttons in the settings UI remain for previously-unmounted configs and for taking a config offline.
+Mount semantics: `StorageService.createAndTestConfig` **auto-mounts** a non-LOCAL config once its connection test passes (same `mount()` flow as the UI's Mount button — `mounted: true` plus the mount-root `FileFolder`, audited); a failed test rolls the row back instead. A config then stays mounted until an explicit unmount — no health-check or other path flips the flag. The Mount/Unmount buttons in the settings UI remain for previously-unmounted configs and for taking a config offline. A client-supplied `storageProviderId` on folder creation is validated by `StorageService.assertFolderProviderBinding`: it must be an org-owned **mounted** config, and the folder must be a root; mount roots are otherwise created only by `mount()`.
 
-The operator-selected platform base is separate from these rows: `STORAGE_PROVIDER=local|s3` (default `local`) controls root/unmounted files and generated media. `StorageService.getBaseAdapterForOrg` resolves that base through the kernel; the backward-compatible `getLocalAdapterForOrg` delegates to it. Explicit provider-bound folders still win. Platform S3 resolution adds `tenantId` and `legacyPublicUrl` extras so objects are tenant/date partitioned, usage is tenant-scoped, and old `/uploads` URLs remain readable. Platform writes with `configId: null` always retain the hosted-storage quota; BYO provider quotas remain config-scoped.
+Edit semantics: `StorageService.updateConfig` treats an absent or empty credential field as "keep the stored value" — the submission is merged over the decrypted stored blob, so a secret-only edit cannot wipe the access key id. The account fingerprint is recomputed from that merged set, and the merged credentials plus the submitted `region`/`bucket`/`endpoint`/`publicUrl` are connection-tested **before** the write; a failed test returns 400 and leaves the stored row untouched (no update, audit, or health write). Changing a non-secret credential field (e.g. MediaLocker's API Base URL) requires re-entering every stored secret credential, so a stored secret is never sent to a newly chosen destination; the edit is rejected with 400 otherwise.
+
+The operator-selected platform base is separate from these rows: `STORAGE_PROVIDER=local|s3` (default `local`) controls root/unmounted files and generated media. `StorageService.getBaseAdapterForOrg` resolves that base through the kernel; the backward-compatible `getLocalAdapterForOrg` delegates to it. Explicit provider-bound folders still win. Platform S3 resolution adds `tenantId` and `legacyPublicUrl` extras so objects are tenant/date partitioned, usage is tenant-scoped, and old `/uploads` URLs remain readable. Platform writes with `configId: null` always retain the hosted-storage quota; BYO provider quotas remain config-scoped. Generated media (`MediaJobLifecycleService._writeToTenantStorage`) enforces the resolved destination's quota **before** `writeBuffer` (provider quota for a BYO bucket, plus the hosted meter when the plan does not waive it) and best-effort removes the object if the `File` row cannot be persisted, so a failed generation cannot leak untracked bytes.
+
+The LOCAL adapter receives the same `tenantId` through `ctx.orgId` (the module passes it to `LocalStorage`). It writes `<tenantId>/YYYY/MM/DD/…` keys and confines `readFile`, `readFileStream`, `removeFile`, and `deleteFile` to `UPLOAD_DIRECTORY/<tenantId>`; a public URL whose leading key segment belongs to another tenant is rejected outright, never remapped into the caller's directory.
 
 Org-mounted S3-family adapters retain their original behavior: flat keys, last-segment key extraction from stored URLs, and unscoped listing/usage. `PlatformS3StorageBase` is selected only when `StorageService.getBaseAdapterForOrg` supplies a platform `tenantId`; it adds tenant/date partitioning, strict tenant URL/key validation, and tenant-scoped listing/usage without changing org-mounted providers. The frontend `/api/uploads` redirect reads only `STORAGE_PROVIDER` and `S3_PUBLIC_URL`; backend storage operations and the migration command require the complete `S3_*` configuration.
 
-`StorageService.#buildAdapter` (`storage.service.ts:101`) decrypts `credentials` and calls `ProviderResolutionService.resolveStorage(providerId, { version, credentials, orgId, extras: { bucket, region, endpoint, publicUrl } })` — so the factory's `ctx.credentials` / `ctx.extras` map 1:1 to these columns. The kernel (`ProviderResolutionService`) is the sole resolution path.
+`StorageService.#buildAdapter` (`storage.service.ts`) decrypts `credentials` and calls `ProviderResolutionService.resolveStorage(providerId, { version, credentials, orgId, extras: { bucket, region, endpoint, publicUrl } })` — so the factory's `ctx.credentials` / `ctx.extras` map 1:1 to these columns. The kernel (`ProviderResolutionService`) is the sole resolution path.
 
 ## Registration (backend)
 
@@ -155,14 +173,13 @@ Org-mounted S3-family adapters retain their original behavior: flat keys, last-s
 
 ## Frontend (settings UI)
 
-The storage settings UI does **not** read the catalog for its type lists — types are hardcoded in two files. Both must be updated:
+The storage settings UI does **not** read the catalog for its type lists — types are hardcoded in `storage.tab.tsx`; `provider-form.modal.tsx` needs an entry only for non-default fields:
 
 - `apps/frontend/src/components/settings/storage/provider-form.modal.tsx`
-  - `allProviderTypes` (line 14): add `{ value: 'EXAMPLE', label: 'Example Storage' }`. This drives the provider-type picker grid.
-  - `TYPE_FIELD_SPECS` (line 71): **only** add an entry if the provider's credential/config fields differ from the S3 defaults (`accessKeyId`, `secretAccessKey` + `region`, `bucket`, `endpoint`, `publicUrl`). Unlisted types fall back to `DEFAULT_CREDENTIAL_SPECS` / `DEFAULT_CONFIG_SPECS`. Precedent: the `MEDIALOCKER` entry.
+  - `TYPE_FIELD_SPECS`: **only** add an entry if the provider's credential/config fields differ from the S3 defaults (`accessKeyId`, `secretAccessKey` + `region`, `bucket`, `endpoint`, `publicUrl`). Unlisted types fall back to `DEFAULT_CREDENTIAL_SPECS` / `DEFAULT_CONFIG_SPECS`. Precedent: the `MEDIALOCKER` entry.
 - `apps/frontend/src/components/settings/storage/storage.tab.tsx`
-  - `PROVIDER_TYPE_LABELS` (line 99): add `EXAMPLE: 'Example Storage'`.
-  - `CLOUD_TYPES` (line 118): add `'EXAMPLE'`.
+  - `PROVIDER_TYPE_LABELS`: add `EXAMPLE: 'Example Storage'`.
+  - `CLOUD_TYPES`: add `'EXAMPLE'`. This drives the provider-type picker grid: one row per type, and the clicked row fixes the form's type.
 
 The featured/catalog projection (`useProviderCatalog('storage')` → `GET /providers/catalog?domain=storage`) is sourced from registered kernel manifests — no frontend change needed for it once the module is registered in `providers.generated.ts`. `GET /providers/catalog` is authenticated; unknown `?domain=` → 400.
 
@@ -170,7 +187,8 @@ Icon (optional): `apps/frontend/src/components/shared/provider-icon.tsx`. Withou
 
 ## Tests
 
-- Conformance spec in the new package at `src/v1/__tests__/conformance.spec.ts`, copied from `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`: find the storage module in the package's default export and call `runDomainConformance('storage', mod, { requiredMethods: ['uploadSimple','uploadFile','removeFile','testConnection','listFiles','getFileUrl','deleteFile','getUsageBytes','writeBuffer','writeFileStream','readFile','readFileStream'] })`.
+- Conformance spec in the new package at `src/v1/__tests__/conformance.spec.ts`, modeled on `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`: find the storage module in the package's default export and call `runDomainConformance('storage', mod, { requiredMethods: STORAGE_REQUIRED_METHODS })`, importing the list from `@postmill-ai/provider-kernel`. Never inline a copy — `kernel/src/domains/storage.ts` owns the twelve-method list.
+- Package specs in the repo pass the same list, so dropping any of the twelve methods from an adapter (including `uploadFile` and `readFileStream`) fails conformance.
 - Repo-wide conformance: `libraries/providers/kernel/src/__tests__/all-providers.conformance.spec.ts` iterates `providerModules` — it covers the new module automatically once registered.
 - Backend behavior: `apps/backend/src/api/routes/storage.controller.spec.ts` exercises `/settings/storage` CRUD/test flows.
 - Run: `pnpm --filter @postmill-ai/provider-example test`, or the whole providers tree with `vitest run --root libraries/providers`. See `agents/testing.md`.
@@ -179,10 +197,10 @@ Icon (optional): `apps/frontend/src/components/shared/provider-icon.tsx`. Withou
 
 1. [ ] Add the `StorageProviderType` enum value in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` and author the migration (`ALTER TYPE ... ADD VALUE`) per `agents/database.md`; run `pnpm run prisma-generate`.
 2. [ ] Create `libraries/providers/<id>/` with `package.json`, `src/index.ts`, `src/v1/index.ts`, `src/v1/metadata.ts`, `src/v1/storage.adapter.ts` using `makeS3StorageModule` (or a bespoke `StorageCapability` only if the S3 factory genuinely doesn't fit).
-3. [ ] Set the factory `type` to the exact enum value; verify `providerId` (`type.toLowerCase()`) matches `StorageService.#storageTypeToKernelId` output.
+3. [ ] Set the factory `type` to the exact enum value; verify `providerId` (`type.toLowerCase()`) matches `storageProviderTypeToKernelId` output.
 4. [ ] Register the package: import + spread in `apps/backend/src/providers.generated.ts`, dependency in `apps/backend/package.json`, two paths in `tsconfig.base.json`; run `pnpm install`.
 5. [ ] Refresh `libraries/providers/PROVIDERS_INVENTORY.md` (module row + per-domain count).
 6. [ ] Frontend: add the type to `allProviderTypes` in `provider-form.modal.tsx`, `PROVIDER_TYPE_LABELS` and `CLOUD_TYPES` in `storage.tab.tsx`; add `TYPE_FIELD_SPECS` only for non-default fields; optionally add icon entries in `provider-icon.tsx`.
-7. [ ] Add `src/v1/__tests__/conformance.spec.ts` with `runDomainConformance('storage', …)` and all eleven required methods.
+7. [ ] Add `src/v1/__tests__/conformance.spec.ts` with `runDomainConformance('storage', …)` and `requiredMethods: STORAGE_REQUIRED_METHODS` (all twelve — never inline a copy).
 8. [ ] Run `pnpm --filter @postmill-ai/provider-<id> test` and `vitest run --root libraries/providers`; fix any conformance or metadata failures.
 9. [ ] Smoke-test in the UI: Settings → Storage → Add Provider, pick the new type, save, and run Test Connection on the created config.

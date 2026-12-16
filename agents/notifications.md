@@ -35,7 +35,8 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
 | `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
-| `html` | `string` | no | HTML body for digest-queue items. |
+| `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
+| `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
 
 Fan-out mechanics (`notify`, :105-194):
 1. `OrganizationRepository.getTeam(orgId)`; members with `disabled` membership or
@@ -45,8 +46,10 @@ Fan-out mechanics (`notify`, :105-194):
 3. Per member per channel: enabled iff `channels[ch] && masters[ch] &&
    categories[category][ch]` (`_channelEnabled`, :92-103); `override: true` short-
    circuits to enabled; an unknown/legacy category gates on the master only.
-4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient
-   (:160-171). Email: immediate or digest-routed. Push: per-user FCM send.
+4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
+   with one `NotificationRead` delivery row per recipient (:160-171; see
+   "Recipient-scoped in-app state"). Email: immediate or digest-routed. Push:
+   per-user FCM send.
 5. **Comms (4th bucket)**: when `channels.comms`, the active-member ids are handed to
    `CommsDeliveryService.sendToUsers` (`libraries/nestjs-libraries/src/comms/`), which DMs
    linked chat apps (Slack/Telegram/Discord/Matrix/LINE). Gating is **only** each
@@ -55,21 +58,61 @@ Fan-out mechanics (`notify`, :105-194):
    the checkboxes (broadcasts). Delivery failures are logged redacted and swallowed — a dead
    bot never fails `notify()`. See `agents/providers/comms.md`.
 
+### Recipient-scoped in-app state
+
+`NotificationRead` is the per-user delivery boundary, not just a read marker:
+`notify()` inserts one row for every `inAppUserIds` entry (after target and
+preference gating) with `readAt = NULL`. `readAt` is set only by that recipient's
+mark-read/read-all call, and `deletedAt` is that recipient's own soft delete.
+List, paginated list and unread-count queries require a live delivery row for the
+current user, so targeted alerts (e.g. owner-only quota warnings) and alerts a
+member opted out of never appear in another member's bell. Deleting a notification
+never hides it for other recipients. The public API's organization-wide
+`/notifications` list deliberately ignores per-user delivery state — its API key
+is the authorization boundary.
+
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
 `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
-`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyAnalyticsAnomaly` (digest),
+`notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
+`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
+`notifyGeneratedImageSaved(orgId, userId, file)` covers synchronous generation routes whose
+caller may have left before the response: it addresses the in-app row to the requesting user
+(`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the Files
+page opens that file's preview). Callers treat it as best-effort — the saved file is already the
+durable result.
+
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). The media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for
-24 hours before calling it, including when the ordinary failure notification is suppressed with
-`notify: false`. Redis and notification errors are best-effort and must not change job completion
-or failure behavior.
+(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
+caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
+backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
+only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
+media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
+calling it, including when the ordinary failure notification is suppressed with `notify: false`.
+Redis and notification errors are best-effort and must not change job completion or failure
+behavior.
+
+Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
+generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
+`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
+`completeJob` returned true; a fan-out that stores nothing sends no notice.
+
+Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
+aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
+first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
+`droppedArtifacts` metadata) so a paid batch never silently loses images. `savedArtifacts` counts
+only completions that returned true; a failed completion whose row cannot be re-read is reported as
+dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
+aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
+notify.
 
 ## The 10 categories — three lockstep places
 
@@ -78,27 +121,49 @@ Declared order: `post_published`, `post_failed`, `channels`, `comments`, `budget
 that MUST change together:
 
 1. **DTO** — `libraries/nestjs-libraries/src/dtos/notifications/notification-preference.dto.ts`:
-   `NotificationCategory` union (:14-24), `NOTIFICATION_CATEGORIES` array (:26-37), and
+   `NotificationCategory` union (:15-25), `NOTIFICATION_CATEGORIES` array (:27-38), and
    an `@IsOptional @ValidateNested` field per category in
-   `NotificationPreferenceCategoriesDto` (:62-112) — the global whitelist pipe rejects
+   `NotificationPreferenceCategoriesDto` (:86-136) — the global whitelist pipe rejects
    undeclared category keys.
 2. **Defaults** — `DEFAULT_CATEGORY_TOGGLES` in
-   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:19-30`
-   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :32-36).
+   `libraries/nestjs-libraries/src/database/prisma/notifications/notification-preference.service.ts:23-34`
+   (per-category default `ChannelToggles`; `DEFAULT_MASTERS` all-true, :36-40).
 3. **Frontend panel** — `apps/frontend/src/components/settings/notifications/notification-preferences.panel.tsx`:
-   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:40-51),
-   `CATEGORY_LABEL_KEYS` (:53-64). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
+   `NotificationCategory` union (:11-21), `CATEGORY_ORDER` (:49-60),
+   `CATEGORY_LABEL_KEYS` (:62-73). (`EMPTY_TOGGLES`, :32, keeps a stale frontend from
    crashing on an unknown category.)
 
 Changing the set is **code-only** — preferences are stored as JSON
 (`notificationPreference.masters` / `.categories` / `.digestFrequency`), so no Prisma
-migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:52-64`).
+migration; existing rows merge over defaults in `toData` (`notification-preference.service.ts:60-72`).
+
+## Preference writes (patching + serialization)
+
+`POST /notifications/preferences` is a **patch**, not a snapshot: clients send only the
+field the user changed (one master channel, one category channel, or the digest). The DTO's
+channel toggles are optional for this reason, and the service merges the patch over the
+latest persisted row. The frontend panel queues its saves so at most one request is in
+flight; the last queued response is authoritative, and failed saves roll the optimistic UI
+back to the persisted state.
+
+Server-side, `NotificationPreferenceService.updatePreferences` runs the read-merge-write in
+one transaction under a per-user `pg_advisory_xact_lock`. A transaction alone is not enough
+under READ COMMITTED — concurrent requests could both read the pre-lock JSON and the later
+write would restore fields the earlier one changed. Any new writer to
+`NotificationPreference` must take the same lock (and merge only its own patch) or it can
+reintroduce the lost-update race.
 
 ## Channel routing & digest
 
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
   3). There are **no quiet hours and no per-user timezone scheduling** — digest timing
   is a fixed server cron (below).
+- Org-wide eligibility checks (`NotificationPreferenceService.orgHasCategoryEnabled`,
+  used by the weekly agent digest) mirror delivery eligibility: they count only
+  activated users with a non-disabled membership, and a linked comms app whose
+  per-link `categories[category]` is on counts as an opt-in even when every
+  `NotificationPreference` toggle is off. Conversely, inactive/disabled members or
+  undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
   `NotificationPreferenceService.getDigestFrequencies`):
@@ -126,10 +191,29 @@ rate limit — flood control belongs at the source) → `EmailActivity.sendEmail
 `EmailAdapterRegistry.getActiveAdapter().send` (adapter selection:
 `agents/providers/email.md`), wrapped in the standard template; an `EmailLog` row is
 created BEFORE send and then `markSent`/`markFailed`
-(`EmailLogService`, `email.service.ts:126-171`); provider errors retried 3× in-band so
-Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
+(`EmailLogService`, `email.service.ts`); provider errors retried 3× in-band so
+Inngest sees a terminal failure. The send retry loop covers provider calls only:
+once the adapter acknowledges a message, `markSent` runs after it (with its own
+short retry and an error log carrying the provider message id) so a bookkeeping
+failure can never re-trigger delivery. Every send carries an idempotency key — the
+claimed log id for campaigns, or the Inngest event id for ordinary mail — so outer
+step retries are deduplicated by providers that support idempotency (Resend).
+`sendEmailSync` no-ops without `EMAIL_FROM_ADDRESS` /
 `EMAIL_FROM_NAME`. Recipient addresses are never logged — only a truncated sha256
-(`_redactedId`, :174-176).
+(`_redactedId`).
+
+### HTML escaping (KAN-1401)
+
+The email body is the notification `message`: `NotificationService._sendNotificationEmail`
+escapes it with the shared `escapeHtml` helper at the single send choke point, so
+callers pass plain text and never pre-escape it. A caller-built `html` payload
+(`notify({ html })`, e.g. `notifyCommentDigest` or the transactional cancellation
+email) is trusted markup, used verbatim for the email body, and must already be
+escaped before it reaches `notify`. The `title`/subject stays raw — `EmailService`
+escapes it only where it becomes the `<h1>` heading (KAN-1133) and uses it verbatim
+for the SMTP subject/header and log. In-app, push, and comms receive the raw
+title/message. Queued digest titles/messages are stored raw and escaped by
+`DigestActivity` when they become digest HTML.
 
 ### Transactional cancellation email
 
@@ -150,10 +234,13 @@ Inngest sees a terminal failure. `sendEmailSync` no-ops without `EMAIL_FROM_ADDR
   gated on `FCM_PROJECT_ID` + `FCM_CLIENT_EMAIL` + `FCM_PRIVATE_KEY` (`hasProvider`,
   :20-26; silently skips when unset, :137-140). Device tokens live in the `pushToken`
   Prisma model, registered via `RegisterPushTokenDto`
-  (`notification-preference.dto.ts:130-140`); a token registered to another user is
-  never reassigned (:64-69). Multicast failures with
-  `messaging/invalid-registration-token` / `registration-token-not-registered`
-  deactivate the token (:175-199).
+  (`notification-preference.dto.ts:154-164`); a token registered to another user is
+  never reassigned (:64-69). FCM failures with
+  `messaging/invalid-registration-token` / `messaging/registration-token-not-registered`,
+  plus `messaging/invalid-argument` whose message names the registration token,
+  deactivate the affected token for both single-token sends and multicast responses
+  (`sendPushNotification` through `_deactivateTokens`, :132-242). Transient errors and
+  unrelated `invalid-argument` payload errors leave tokens active.
 - `NotificationService.hasEmailProvider()` / `hasPushProvider()` (:568-574) expose
   transport availability to callers/UI.
 
@@ -176,8 +263,13 @@ await this._notificationService.notify({
 });
 ```
 
-3. Escape any user-controlled string before embedding it in `html` (`_escapeHtml`
-   pattern, :577-584); never interpolate raw user content into email HTML.
+3. Pass raw `title`/`message` — `NotificationService` escapes `message` for the email
+   HTML body and `EmailService` escapes the subject where it becomes the `<h1>`
+   heading, so pre-escaping either double-escapes it. Only escape user-controlled
+   strings yourself when embedding them in a caller-built `html` payload (use the
+   shared `escapeHtml` helper in `libraries/nestjs-libraries/src/utils/escape.html.ts`;
+   `NotificationService._escapeHtml` delegates to it); never interpolate raw user
+   content into email HTML. The `subject` remains plain text for the header and log.
 
 ## Recipe — add a new category (3 lockstep edits, no migration)
 

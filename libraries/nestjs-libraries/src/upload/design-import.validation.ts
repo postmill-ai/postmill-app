@@ -21,7 +21,7 @@ export type DesignImportKind = 'pdesign' | 'json';
 // CodeQL's js/path-injection query recognizes — and the sink must use the
 // returned (resolved) value, not the raw input. Same pattern as
 // custom.upload.validation.ts.
-const resolveInsideTmp = (p: string): string | null => {
+export const resolveInsideTmp = (p: string): string | null => {
   const resolved = resolve(p);
   const rel = relative(resolve(tmpdir()), resolved);
   return rel && !rel.startsWith('..') && !isAbsolute(rel) ? resolved : null;

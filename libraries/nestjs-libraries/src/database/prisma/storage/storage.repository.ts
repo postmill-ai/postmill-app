@@ -148,10 +148,12 @@ export class StorageRepository {
   ) {
     const where = this.#sourceMediaWhere(orgId, source);
     return this._file.model.file.findMany({
-      where,
+      // Page by id, not cursor+skip: migration rewrites each row so it no
+      // longer matches the source filter, and Prisma's cursor anchor would
+      // then skip the first remaining row of the next page (#KAN-1544).
+      where: cursor ? { ...where, id: { gt: cursor } } : where,
       orderBy: { id: 'asc' },
       take: limit,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       select: { id: true, name: true, path: true, type: true, fileSize: true },
     });
   }

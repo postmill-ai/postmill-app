@@ -6,9 +6,10 @@ const mockFetch = vi.fn();
 const mockReplace = vi.fn();
 const mockMutate = vi.fn(async () => undefined);
 let polledJob: any = null;
-let permissions: { isResolved: boolean; role: string | null; isSuperAdmin: boolean } = {
+let permissions: { isResolved: boolean; role: string | null; isSystem: boolean; isSuperAdmin: boolean } = {
   isResolved: true,
   role: 'owner',
+  isSystem: true,
   isSuperAdmin: false,
 };
 
@@ -37,7 +38,7 @@ describe('StepImport', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     polledJob = null;
-    permissions = { isResolved: true, role: 'owner', isSuperAdmin: false };
+    permissions = { isResolved: true, role: 'owner', isSystem: true, isSuperAdmin: false };
     mockFetch.mockImplementation(async (url: string, options?: any) => {
       if (url === '/org-portability/import-uploads') {
         return jsonResponse({ id: 'job-1', status: 'uploading' });
@@ -159,7 +160,7 @@ describe('StepImport', () => {
   });
 
   it('enables import for an organization admin', () => {
-    permissions = { isResolved: true, role: 'admin', isSuperAdmin: false };
+    permissions = { isResolved: true, role: 'admin', isSystem: true, isSuperAdmin: false };
     render(<StepImport />);
     expect((screen.getByLabelText('Organization export (.zip)') as HTMLInputElement).disabled).toBe(false);
     expect(screen.queryByText(/Only an organization owner or admin can import/)).toBeNull();

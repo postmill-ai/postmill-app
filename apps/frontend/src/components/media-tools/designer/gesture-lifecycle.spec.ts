@@ -35,10 +35,25 @@ describe('runGestureCommit', () => {
 
   it('ends after one successful history commit', async () => {
     const store = createDesignerStore();
+    store.getState().addElement({
+      id: '',
+      type: 'shape',
+      shape: 'rect',
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 10,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+    });
+    const id = store.getState().doc.outputs[0].children[0].id;
     const depth = store.getState().history.length;
     store.getState().beginGesture();
 
     await runGestureCommit(store, async () => {
+      store.getState().updateElement(id, { x: 20 });
       store.getState().pushHistory('Edit geometry');
     });
 

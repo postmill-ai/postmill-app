@@ -84,7 +84,7 @@ describe('envato content pack adapter', () => {
       res({ id: 7, previews: { landscape_preview: { landscape_url: 'https://cdn.envato/full7.jpg' } } })
     );
 
-    const url = await adapter.resolveDownload('7', 'photos');
+    const { url } = await adapter.resolveDownload('7', 'photos');
 
     expect(recs[0].url).toBe('https://api.envato.com/v3/market/catalog/item?id=7');
     expect(recs[0].headers['Authorization']).toBe('Bearer envato-token');
@@ -96,7 +96,7 @@ describe('envato content pack adapter', () => {
       res({ id: 9, previews: { audio_preview: { mp3_url: 'https://cdn.envato/beat9.mp3' } } })
     );
 
-    const url = await adapter.resolveDownload('9', 'audio');
+    const { url } = await adapter.resolveDownload('9', 'audio');
     expect(url).toBe('https://cdn.envato/beat9.mp3');
   });
 

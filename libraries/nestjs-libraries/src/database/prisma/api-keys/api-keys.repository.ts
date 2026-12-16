@@ -17,10 +17,11 @@ export class ApiKeysRepository {
   }
 
   async findActiveByHash(hash: string) {
-    return this.prisma.apiKey.findFirst({
+    const apiKey = await this.prisma.apiKey.findFirst({
       where: {
         hashedKey: hash,
         revokedAt: null,
+        user: { is: { activated: true } },
         AND: [
           { OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] },
         ],
@@ -33,6 +34,11 @@ export class ApiKeysRepository {
                 subscriptionTier: true,
                 totalChannels: true,
                 isLifetime: true,
+                // PublicAuthMiddleware's liveness gate needs the teardown
+                // markers too; a narrow select would make a lapsed row look live.
+                deletedAt: true,
+                gracePeriodEnd: true,
+                cancelAt: true,
               },
             },
           },
@@ -48,12 +54,48 @@ export class ApiKeysRepository {
         },
       },
     });
+
+    if (
+      !apiKey?.user.activated ||
+      !apiKey.user.organizations.some(
+        (membership) =>
+          membership.organizationId === apiKey.organizationId && !membership.disabled,
+      )
+    ) {
+      return null;
+    }
+
+    return apiKey;
   }
 
   async revoke(id: string, userId: string, orgId: string) {
     return this.prisma.apiKey.update({
       where: { id, userId, organizationId: orgId },
       data: { revokedAt: new Date() },
+    });
+  }
+
+  /**
+   * Revoke the old key and persist its replacement in one transaction.
+   *
+   * A rotation must never leave the caller with a revoked old key and no new
+   * key. Running both writes in a single transaction means a failed insert
+   * rolls back the revocation, so the old key keeps its prior validity.
+   */
+  async rotate(
+    id: string,
+    userId: string,
+    orgId: string,
+    data: { name: string; hashedKey: string; prefix: string; expiresAt?: Date | null },
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.apiKey.update({
+        where: { id, userId, organizationId: orgId },
+        data: { revokedAt: new Date() },
+      });
+      return tx.apiKey.create({
+        data: { ...data, userId, organizationId: orgId },
+      });
     });
   }
 

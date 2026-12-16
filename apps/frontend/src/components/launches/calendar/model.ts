@@ -52,7 +52,11 @@ const statusPriority: Record<CalendarDisplayStatus, number> = {
 };
 
 export const calendarPostStatus = (
-  post: Pick<CalendarPost, 'state' | 'approvalStatus'>
+  post: Pick<
+    CalendarPost,
+    'state' | 'approvalStatus' | 'publishDate' | 'intervalInDays'
+  >,
+  now = new Date()
 ): CalendarDisplayStatus => {
   if (post.state === 'ERROR') return 'FAILED';
   if (post.state === 'DRAFT') {
@@ -60,6 +64,14 @@ export const calendarPostStatus = (
   }
   if (post.state === 'PUBLISHING') return 'PUBLISHING';
   if (post.state === 'QUEUE') return 'SCHEDULED';
+  if (
+    post.state === 'PUBLISHED' &&
+    !!post.intervalInDays &&
+    post.intervalInDays > 0 &&
+    newDayjs(post.publishDate).isAfter(newDayjs(now))
+  ) {
+    return 'SCHEDULED';
+  }
   return 'PUBLISHED';
 };
 

@@ -27,4 +27,12 @@ describe('paymentsVariables', () => {
 
     expect(vars.billingContactEmail).toBe('');
   });
+
+  it('returns an empty billing contact email when the variable is only whitespace', () => {
+    process.env.BILLING_CONTACT_EMAIL = '   ';
+
+    const vars = paymentsVariables();
+
+    expect(vars.billingContactEmail).toBe('');
+  });
 });

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { resolveReconnectAction } from './reconnect-url';
 
 export interface RecoverableChannel {
   id: string;
@@ -53,17 +54,35 @@ export const usePostRecovery = (onRecovered?: () => void) => {
       if (reconnectingChannelId) return;
       setReconnectingChannelId(channel.id);
       try {
-        if (channel.customFields || channel.isCustomFields) {
-          router.push('/settings/channels');
+        let { customFields, isCustomFields } = channel;
+        // Post rows carry only the integration table columns, so a reconnect
+        // started from the calendar or post detail has no
+        // `customFields`/`isCustomFields`. Those are provider metadata on the
+        // org's integration list; resolve them at click time so every calendar
+        // column does not subscribe to (and revalidate) that list.
+        if (customFields === undefined && isCustomFields === undefined) {
+          const listResponse = await fetch('/integrations/list');
+          const list = listResponse.ok
+            ? (await listResponse.json().catch(() => null))?.integrations
+            : undefined;
+          const entry = Array.isArray(list)
+            ? list.find((item: { id?: string }) => item?.id === channel.id)
+            : undefined;
+          customFields = entry?.customFields;
+          isCustomFields = entry?.isCustomFields;
+        }
+        const action = resolveReconnectAction({
+          providerIdentifier: channel.providerIdentifier,
+          integrationId: channel.id,
+          providerConfigId: channel.providerConfigId,
+          customFields,
+          isCustomFields,
+        });
+        if (action.kind === 'settings') {
+          router.push(action.path);
           return;
         }
-        const params = new URLSearchParams({ refresh: channel.id });
-        if (channel.providerConfigId) {
-          params.set('config', channel.providerConfigId);
-        }
-        const res = await fetch(
-          `/integrations/social/${channel.providerIdentifier}?${params.toString()}`
-        );
+        const res = await fetch(action.url);
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.err || !data.url) {
           throw new Error(

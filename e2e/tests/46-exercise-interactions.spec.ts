@@ -30,13 +30,13 @@ async function modalOpen(page: any): Promise<boolean> {
   return bespoke.isVisible({ timeout: 300 }).catch(() => false);
 }
 
-test('exercise menus, modals and forms on every route', async ({ page }) => {
+test('exercise menus, modals and forms on every route', async ({ page, baseURL }) => {
   // Exercising every opener on every route runs past 10 minutes.
   test.setTimeout(900_000);
   const persona = PERSONA();
   const auditor = new PageAuditor(page).attach();
   const findings: any[] = [];
-  const routes = await resolveRoutes(page.request);
+  const routes = await resolveRoutes(page.request, baseURL);
 
   for (const route of routes) {
     if (route.publicRoute) continue; // auth/share flows exercised separately

@@ -33,6 +33,12 @@ vi.mock('@postmill-ai/frontend/app/(app)/auth/return.url.component', () => ({
   useReturnUrl: () => ({ getAndClear: () => null }),
 }));
 
+const signOutMock = vi.hoisted(() => ({ signOutUrl: vi.fn() }));
+vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
+  signOutUrl: signOutMock.signOutUrl,
+  sameOriginPath: () => null,
+}));
+
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://localhost:3000/api',
@@ -54,7 +60,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     },
 }));
 
-import LayoutContext from './layout.context';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import LayoutContext, { setClientCookie } from './layout.context';
 
 const makeResponse = (
   status: number,
@@ -136,17 +143,68 @@ describe('LayoutContext afterRequest 429 handling (C4)', () => {
     expect(mockShow).toHaveBeenCalledTimes(2);
   });
 
+  it('does not show a throttling toast for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, {
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      })
+    );
+
+    // The panel that made the call renders the budget message itself; a
+    // "too many requests" toast would misdescribe an org-state refusal.
+    expect(mockShow).not.toHaveBeenCalled();
+    expect(result).toBe(true);
+  });
+
+  it('does not show a throttling toast for a budget reason code without the type tag', async () => {
+    await capturedAfterRequest(
+      '/ai/media',
+      {},
+      makeResponse(429, {}, { message: 'provider_budget_exceeded' })
+    );
+
+    expect(mockShow).not.toHaveBeenCalled();
+  });
+
   it('leaves non-429 responses alone', async () => {
     const result = await capturedAfterRequest('/user/self', {}, makeResponse(200));
 
     expect(mockShow).not.toHaveBeenCalled();
     expect(result).toBe(true);
   });
+
+  it('does not toast the rate-limit warning for an exhausted AI budget', async () => {
+    const result = await capturedAfterRequest(
+      '/ai/hashtags',
+      {},
+      makeResponse(429, {}, { error: 'BudgetExceeded', message: 'org_budget_exceeded' })
+    );
+
+    expect(result).toBe(true);
+    expect(mockShow).not.toHaveBeenCalled();
+  });
 });
 
-describe('LayoutContext afterRequest — payment required', () => {
+describe('LayoutContext afterRequest — payment required (402)', () => {
+  const make402 = () =>
+    new Response(JSON.stringify({ message: 'Your plan has reached its limit.' }), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  const makeBillingResponse = (body: Record<string, unknown>) =>
+    new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
   beforeEach(() => {
+    mockDeleteDialog.mockClear();
     mockDeleteDialog.mockResolvedValue(false);
+    vi.spyOn(window, 'open').mockImplementation(() => null);
     render(
       <LayoutContext>
         <div>child</div>
@@ -158,20 +216,88 @@ describe('LayoutContext afterRequest — payment required', () => {
 
   it('leaves the original response body readable after dismissing the payment prompt', async () => {
     const body = { message: 'Your plan has reached its brand kit limit.' };
-    const response = new Response(JSON.stringify(body), {
-      status: 402,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    const response = makeBillingResponse(body);
 
-    const result = await capturedAfterRequest('/brands', { method: 'POST' }, response);
+    const result = await capturedAfterRequest(
+      '/brands',
+      { method: 'POST' },
+      response
+    );
 
     expect(result).toBe(true);
+    expect(window.open).not.toHaveBeenCalled();
     expect(mockDeleteDialog).toHaveBeenCalledWith(
       body.message,
       'Move to billing',
       'Payment Required'
     );
-    await expect(response.json()).resolves.toEqual(body);
+    // The caller still gets the reason instead of its translated generic fallback.
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe(body.message);
+  });
+
+  it('falls back to the translated upgrade notice when the body carries no message', async () => {
+    // The billing exception's own response is { section, action }; a 402 without
+    // a message must not interpolate "undefined" into the payment dialog.
+    const response = makeBillingResponse({
+      section: 'channel',
+      action: 'create',
+    });
+
+    await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'You need to upgrade to use this feature',
+      'Move to billing',
+      'Payment Required'
+    );
+    await expect(
+      readErrorMessage(response, 'generic warning')
+    ).resolves.toBe('generic warning');
+  });
+
+  it('opens billing and withholds the response when the user confirms', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    mockDeleteDialog.mockResolvedValue(true);
+    const response = makeBillingResponse({ message: 'Upgrade required.' });
+
+    const result = await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(result).toBe(false);
+    expect(open).toHaveBeenCalledWith('/billing', '_blank');
+  });
+
+  it('opens billing when the user moves to billing and leaves the body readable', async () => {
+    mockDeleteDialog.mockResolvedValueOnce(true);
+    const response = make402();
+
+    const result = await capturedAfterRequest(
+      '/media/generate-image-with-prompt',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'Your plan has reached its limit.',
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(window.open).toHaveBeenCalledWith('/billing', '_blank');
+    // `false` tells the wrapper the dialog was handled; the caller still gets a
+    // settled response and the original body must not have been consumed.
+    expect(result).toBe(false);
+    await expect(response.json()).resolves.toEqual({
+      message: 'Your plan has reached its limit.',
+    });
   });
 });
 
@@ -199,6 +325,62 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+  });
+});
+
+describe('LayoutContext afterRequest — session expiry keeps the page', () => {
+  // window.location is not writable in jsdom; swap in a stub so the navigation
+  // the 401 handler performs can be asserted.
+  const location = {
+    pathname: '/posts/post/post-123',
+    search: '?from=calendar',
+    href: '',
+    origin: 'https://app.example.com',
+    reload: vi.fn(),
+  };
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    signOutMock.signOutUrl.mockReset().mockReturnValue('/auth/logout?returnUrl=stub');
+    Object.defineProperty(window, 'location', {
+      value: location,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+  });
+
+  it('signs out through a URL that remembers the current page', async () => {
+    const result = await capturedAfterRequest('/user/self', {}, makeResponse(401));
+
+    expect(result).toBe(true);
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
+  });
+
+  it('keeps the same destination when clearing the cookie forces a re-login', () => {
+    setClientCookie('auth', '', -10);
+
+    expect(signOutMock.signOutUrl).toHaveBeenCalledWith(
+      '/posts/post/post-123',
+      '?from=calendar'
+    );
+    expect(location.href).toBe('/auth/logout?returnUrl=stub');
   });
 });
 
@@ -341,5 +523,82 @@ describe('LayoutContext afterRequest — background preflight feedback', () => {
       'Too many requests. Please try again in 42 seconds.',
       'warning'
     );
+  });
+});
+
+// The public-preview exemption is a route check. It used to be a raw
+// `window.location.href.includes('/p/')`, so a preview returnUrl in the auth
+// page's query disabled every global handler there — sign-in completed on the
+// backend but the page stayed on its loading state.
+describe('LayoutContext afterRequest — public preview exemption', () => {
+  beforeEach(() => {
+    ssoMock.isPopup = false;
+    ssoMock.completeSsoPopup.mockClear();
+    ssoMock.navigateAfterAuth.mockClear();
+    mockShow.mockClear();
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    window.history.pushState({}, '', '/');
+    vi.restoreAllMocks();
+  });
+
+  it('completes auth on the auth page when only the returnUrl query points at /p/', async () => {
+    // CommentsComponents builds this URL by interpolating the preview's full
+    // href, so the slashes stay literal in the query.
+    window.history.pushState({}, '', '/auth?returnUrl=https://app.example.com/p/post-id');
+
+    const result = await capturedAfterRequest(
+      '/auth/login',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).toHaveBeenCalledWith('reload', expect.any(Function));
+  });
+
+  it('keeps global handlers active when an unrelated route carries /p/ in its query', async () => {
+    // The 429 toast window is module state and an earlier block toasts on the
+    // real clock: step past that window.
+    const later = Date.now() + 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    window.history.pushState({}, '', '/dashboard?next=/p/post-id');
+
+    await capturedAfterRequest('/user/self', {}, makeResponse(429));
+
+    expect(mockShow).toHaveBeenCalledTimes(1);
+  });
+
+  it('still exempts the real public preview route, query string included', async () => {
+    window.history.pushState({}, '', '/p/post-id?share=true');
+
+    const result = await capturedAfterRequest(
+      '/public/posts/post-id',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
+    expect(ssoMock.completeSsoPopup).not.toHaveBeenCalled();
+  });
+
+  it('still exempts the provider bridge route', async () => {
+    window.history.pushState({}, '', '/provider/github/callback');
+
+    const result = await capturedAfterRequest(
+      '/provider/github/callback',
+      {},
+      makeResponse(200, { reload: 'true' })
+    );
+
+    expect(result).toBe(true);
+    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
   });
 });

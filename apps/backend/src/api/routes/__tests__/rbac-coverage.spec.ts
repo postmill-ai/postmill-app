@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
-import { PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { PATH_METADATA, METHOD_METADATA, GUARDS_METADATA } from '@nestjs/common/constants';
 import fs from 'fs';
 import path from 'path';
 
@@ -16,6 +16,7 @@ import { SocialCommentsController } from '../social-comments.controller';
 import { AiUserController } from '../ai-user.controller';
 import { RolesController } from '../roles.controller';
 import { PublicAnalyticsV1Controller } from '../../../public-api/routes/v1/public.analytics.v1.controller';
+import { PublicIntegrationsController } from '../../../public-api/routes/v1/public.integrations.controller';
 import { AnnouncementsController } from '../announcements.controller';
 import { AutopostController } from '../autopost.controller';
 import { BillingController } from '../billing.controller';
@@ -30,6 +31,7 @@ import { DesignShareController } from '../design-share.controller';
 import { DesignTemplateController } from '../design.controller';
 import { DesignerProxyController } from '../design.controller';
 import { DesignRenderFrameController } from '../design.controller';
+import { FederationAuthorizedController } from '../federation.controller';
 import { EnterpriseController } from '../enterprise.controller';
 import { FilesController } from '../files.controller';
 import { HeyGenController } from '../heygen.controller';
@@ -115,15 +117,13 @@ const PUBLIC_CONTROLLERS = new Set<string>([
   'OAuthController',
   'OAuthAuthorizedController',
   // Postmill ID federation: discovery/JWKS/authorize-metadata are anonymous; token
-  // exchange is PKCE-authenticated; userinfo is Bearer posf_-authenticated; the
-  // approve/deny POST is session-authenticated via authenticatedController (same
-  // shape as OAuthAuthorizedController above). install-template is Bearer
-  // posf_-authenticated AND scope-gated (templates:install, checked against the
-  // grant's persisted scope on every call) — token auth, not session, so org RBAC
-  // does not apply.
+  // exchange is PKCE-authenticated; userinfo is Bearer posf_-authenticated;
+  // install-template is Bearer posf_-authenticated AND scope-gated
+  // (templates:install, checked against the grant's persisted scope on every
+  // call) — token auth, not session, so org RBAC does not apply. The
+  // session-authenticated consent controller is classified as org-resource below.
   'FederationDiscoveryController',
   'FederationController',
-  'FederationAuthorizedController',
   'OrgPortabilityDownloadController',
   'PublicDesignShareController',
 ]);
@@ -144,6 +144,7 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
   { name: 'AiUserController', ctor: AiUserController },
   { name: 'RolesController', ctor: RolesController },
   { name: 'PublicAnalyticsV1Controller', ctor: PublicAnalyticsV1Controller },
+  { name: 'PublicIntegrationsController', ctor: PublicIntegrationsController },
   { name: 'AnnouncementsController', ctor: AnnouncementsController },
   { name: 'AutopostController', ctor: AutopostController },
   { name: 'BillingController', ctor: BillingController },
@@ -160,6 +161,7 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
   { name: 'DesignRenderFrameController', ctor: DesignRenderFrameController },
   { name: 'EnterpriseController', ctor: EnterpriseController },
   { name: 'FilesController', ctor: FilesController },
+  { name: 'FederationAuthorizedController', ctor: FederationAuthorizedController },
   { name: 'HeyGenController', ctor: HeyGenController },
   { name: 'MediaController', ctor: MediaController },
   { name: 'MediaDefaultsController', ctor: MediaDefaultsController },
@@ -193,6 +195,13 @@ const ORG_RESOURCE_CONTROLLERS: Array<{ name: string; ctor: any }> = [
 // @RequirePermission; add here only when the route is genuinely public,
 // super-admin-only, an external handshake, or transient/no-persistence.
 const INTENTIONALLY_UNGATED = new Set<string>([
+  // Federation consent is session-authenticated, but its RBAC requirement depends on
+  // the requested scopes: identity-only sign-in must stay available to read-only
+  // members, while `templates:install` is checked in FederationService against the
+  // granting member's CURRENT media:create/media:manage — at consent and on every
+  // install. Deny must also stay available to every member.
+  'FederationAuthorizedController.approveOrDeny',
+
   // Stateless external onboarding handshake — registers a Moltbook agent with the
   // external service and returns a claim URL/api key. Mutates no org resource.
   'IntegrationsController.moltbookRegister',
@@ -223,20 +232,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
   // job's org from the Redis payload), writes only an ephemeral progress key.
   'DesignRenderFrameController.renderProgress',
 
-  // Billing self-service endpoints (subscribe, cancel, trial finish, etc.). These are
-  // intentionally open to any authenticated org member managing their own subscription;
-  // privileged billing operations (refunds, charge list, admin cancel) are gated below.
-  'BillingController.applyDiscount',
-  'BillingController.finishTrial',
-  'BillingController.embedded',
-  'BillingController.subscribe',
-  'BillingController.cancel',
-  'BillingController.prorate',
-  'BillingController.lifetime',
-  'BillingController.changePlan',
-  'BillingController.manageAddons',
-  'BillingController.cancelAddon',
-
   // Enterprise onboarding/integration handshake endpoints. Auth is via signed JWT +
   // API-key hash, not org RBAC.
   'EnterpriseController.createUser',
@@ -257,9 +252,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
 
   // Super-admin-only quota endpoint; gated by `@UseGuards(SuperAdminGuard)`.
   'StorageController.setOrgQuota',
-
-  // Stateless outbound webhook sender; no org config is mutated.
-  'WebhookController.sendWebhook',
 
   // Transient short-link classifier — inspects message text and returns a
   // boolean recommendation; persists no org config.
@@ -384,10 +376,36 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
     ).toEqual([]);
   });
 
+  it('the allowlist names only handlers that are actually ungated', () => {
+    // A stale entry for a handler that already carries @RequirePermission would let a
+    // later removal of that gate pass the check above unnoticed.
+    const stale = handlers
+      .filter((h) => h.exempt && h.gated)
+      .map((h) => `${h.controller}.${h.method}`);
+    expect(
+      stale,
+      `INTENTIONALLY_UNGATED lists handler(s) that carry @RequirePermission. Remove them:\n` +
+        stale.join('\n')
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['IntegrationsController', IntegrationsController],
+    ['PublicIntegrationsController', PublicIntegrationsController],
+  ])('%s authorizes the state-changing OAuth-start GET', (_name, ctor) => {
+    const guards = Reflect.getMetadata(
+      GUARDS_METADATA,
+      ctor.prototype.getIntegrationUrl,
+    ) ?? [];
+    expect(guards.map((guard: any) => guard.name)).toContain('ChannelOAuthGuard');
+  });
+
   it('the named org-resource controllers have every mutation RBAC-gated (no allowlist leakage)', () => {
     // Controllers that must not rely on INTENTIONALLY_UNGATED for any mutating route.
     const gatedControllers = [
       'PublicAnalyticsV1Controller',
+      'PublicIntegrationsController',
+      'BillingController',
       'CampaignsController',
       'ChannelConfigPerTenantController',
       'ContentPackController',

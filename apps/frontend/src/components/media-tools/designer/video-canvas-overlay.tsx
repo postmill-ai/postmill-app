@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { FC, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Group,
   Image as KonvaImage,
@@ -407,7 +407,12 @@ const CaptionClip: FC<{ clip: VideoClip; width: number; height: number; playhead
     store.subscribe,
     store.getVersion
   );
-  const relativeMs = Math.max(0, playheadMs - clip.startMs);
+  // A speed-0 Freeze Frame holds its first source frame for its whole length,
+  // so timed text shows the cut's state throughout the hold instead of
+  // advancing; a split continuation adds the elapsed caption time either way.
+  const relativeMs =
+    (clip.speed === 0 ? 0 : Math.max(0, playheadMs - clip.startMs)) +
+    (clip.wordsOffsetMs || 0);
   const words = useMemo(() => clip.words || [], [clip.words]);
   const activeIndex = words.findIndex((w) => relativeMs >= w.startMs && relativeMs <= w.endMs);
 
@@ -512,6 +517,8 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
   const doc = store((s) => s.doc);
   const currentOutput = store((s) => s.currentOutput);
   const selectedClip = store((s) => s.selectedClip);
+  const selectedClips = store((s) => s.selectedClips);
+  const activeTool = store((s) => s.activeTool);
   const motionPathRecording = store((s) => s.motionPathRecording);
   const [tick, setTick] = useState(0);
   const mediaConsumer = useRef({});
@@ -725,16 +732,24 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
   const pointMovedRef = useRef(false);
   const gestureSequenceRef = useRef(0);
   const commitTokenRef = useRef<number | null>(null);
+  // Nodes bound to the Transformer when the gesture began. Konva's
+  // Transformer.destroy() detaches them before it emits per-node transformend,
+  // so by the time the selection clears neither the live transformer nor the
+  // event target can tell us what was being resized. Capturing them here lets
+  // the interrupted transform still commit the geometry the user sees.
+  const transformNodesRef = useRef<Konva.Node[]>([]);
   const endClipGesture = useCallback(() => {
     if (!gestureClipRef.current) return;
     gestureClipRef.current = null;
     commitTokenRef.current = null;
+    transformNodesRef.current = [];
     store.getState().endGesture();
   }, [store]);
   const beginClipGesture = (clipId: string) => {
     if (!gestureClipRef.current || commitTokenRef.current !== null) {
       gestureClipRef.current = { clipId, token: ++gestureSequenceRef.current };
       commitTokenRef.current = null;
+      transformNodesRef.current = [];
     }
     store.getState().beginGesture();
   };
@@ -748,6 +763,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     if (gestureClipRef.current) {
       gestureClipRef.current = null;
       commitTokenRef.current = null;
+      transformNodesRef.current = [];
       store.getState().endGesture();
     }
   }, [store]);
@@ -822,7 +838,7 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     }
   };
 
-  const commitGesture = async (target: Konva.Node) => {
+  const commitGesture = async (target: Konva.Node, captured: Konva.Node[] = []) => {
     // Konva broadcasts transformend/dragend for every attached node. Commit the
     // gesture once; a second event would restore the stale pre-gesture sizes.
     if (gestureCommitPending.current) return;
@@ -839,15 +855,18 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     }
     const token = gesture.token;
     commitTokenRef.current = token;
+    transformNodesRef.current = [];
     return runGestureCommit(store, async () => {
       if (gestureClipRef.current?.token !== token) return;
       const transformer = target.getLayer()?.findOne('Transformer') as
         | Konva.Transformer
         | undefined;
       const attached = transformer?.nodes() || [];
-      const nodes = attached.some((node) => node === target) || !attached.length
-        ? attached.length ? attached : [target]
-        : [...attached, target];
+      const nodes = captured.length
+        ? captured
+        : attached.some((node) => node === target) || !attached.length
+          ? attached.length ? attached : [target]
+          : [...attached, target];
       const state = store.getState();
       const output = state.doc.outputs[currentOutput] as VideoOutput | undefined;
       if (!output) return;
@@ -944,6 +963,24 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
     });
   };
 
+  // The shared Transformer lives in canvas.tsx and unmounts as soon as the
+  // clip leaves the selection or another tool hides the handles. Konva's
+  // destroy() detaches its nodes before it emits per-node transformend, so the
+  // clip handler never sees the final event. Commit the held transform here —
+  // a drag keeps its own dragend — or the gesture stays open and the in-flight
+  // geometry is lost.
+  const commitHeldTransform = useEffectEvent(() => {
+    const activeId = gestureClipRef.current?.clipId;
+    const held = transformNodesRef.current;
+    if (!activeId || !held.length) return;
+    const stillSelected = selectedClips.some((ref) => ref.clipId === activeId);
+    if (stillSelected && activeTool === 'move') return;
+    void commitGesture(held[0], held);
+  });
+  useEffect(() => {
+    commitHeldTransform();
+  }, [selectedClips, activeTool]);
+
   if (!isVideo) return null;
 
   const playheadMs = playheadRef.current;
@@ -992,7 +1029,10 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
             onClipContextMenu?.(clip.id, e.evt.clientX, e.evt.clientY);
           },
           onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => commitGesture(e.target),
-          onTransformStart: () => beginClipGesture(clip.id),
+          onTransformStart: (e: Konva.KonvaEventObject<Event>) => {
+            beginClipGesture(clip.id);
+            if (!transformNodesRef.current.includes(e.target)) transformNodesRef.current.push(e.target);
+          },
           onTransformEnd: (e: Konva.KonvaEventObject<Event>) => commitGesture(e.target),
           // Text and caption clips both open the inline text editor on
           // double-click; a caption commit re-derives clip.words (canvas.tsx).
@@ -1109,7 +1149,8 @@ export const VideoCanvasOverlay: FC<VideoCanvasOverlayProps> = ({
             applyTextReveal(
               clip.text || '',
               clip.textReveal,
-              Math.max(0, playheadMs - clip.startMs),
+              // A Freeze Frame hold (speed 0) keeps the reveal state it held.
+              clip.speed === 0 ? 0 : Math.max(0, playheadMs - clip.startMs),
               clip.endMs - clip.startMs
             ),
             clip.textOrientation

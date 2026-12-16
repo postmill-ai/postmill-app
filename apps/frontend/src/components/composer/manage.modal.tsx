@@ -66,6 +66,7 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { buildTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -83,6 +84,19 @@ const ColorPick: FC<{
 
 type SubmitType = 'draft' | 'now' | 'schedule' | 'update';
 
+/**
+ * Short desktop viewports (the 1366x768 laptop layout) start with the "Before
+ * you post" checklist folded to its one-line summary so the editor keeps room
+ * for the caption. A blocked Schedule still expands it, and the Show control
+ * reveals it at any height. Mirrors the `custom:` Tailwind variant
+ * (`max-height: 800px`) plus the `lg:` width floor.
+ */
+const SHORT_DESKTOP_QUERY = '(max-height: 800px) and (min-width: 1024px)';
+const startsPreflightFolded = () =>
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia(SHORT_DESKTOP_QUERY).matches;
+
 export const ManageModal: FC<AddEditModalProps> = (props) => {
   const t = useT();
   const aiActive = useAiActive();
@@ -94,6 +108,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     !!existingData?.posts?.[0]?.state &&
     existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
+  const saveSent = useRef(false);
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
@@ -102,12 +117,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const channelPickerScrollTop = useRef(0);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [preflightExpanded, setPreflightExpanded] = useState(true);
+  const [preflightExpanded, setPreflightExpanded] = useState(
+    () => !startsPreflightFolded()
+  );
   const [mobileTab, setMobileTab] = useState<'compose' | 'preview'>('compose');
   const [submitMode, setSubmitMode] = useState<'now' | 'schedule'>('schedule');
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
+  // One idempotency key and one group id per submit attempt: reused while the
+  // request may still have succeeded server-side, so a 502/504 retry dedups
+  // instead of creating a second group (or publishing twice). The server binds
+  // the key to the payload, so the retry must send the same group too. Cleared
+  // after a successful response so the next deliberate submit is a new create.
+  const submitIdempotencyKey = useRef<string | null>(null);
+  const submitGroup = useRef<string | null>(null);
   const {
     runPreflight,
     data: preflightData,
@@ -230,7 +254,43 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const buildPosts = useCallback(
     async (type: SubmitType) => {
-      const group = existingData.group || makeId(10);
+      // Recovering a post whose channel was disconnected saves a fresh group.
+      // Reusing the old group id would make the server soft-delete every
+      // healthy channel left in that group, so start a new one. Key this to the
+      // stored channel's absence from the page's channel list (as
+      // `ComposerInner` does), not to an empty selection: applying a template
+      // on a recovery page selects a healthy channel and still must not reuse
+      // the stored group.
+      const isDisconnectedRecovery =
+        !!existingData.integration &&
+        !(props.integrations || []).some(
+          (item) => item.id === existingData.integration
+        );
+      // A mixed group can contain a disconnected channel that is not part of
+      // the connected channel scope passed to the composer. Saving a connected
+      // channel back under the old group would reconcile (soft-delete) that
+      // detached channel's live rows, so move the submitted channels to a
+      // fresh group and leave the detached rows untouched.
+      const hasUnavailableGroupChannel =
+        !isDisconnectedRecovery &&
+        (existingData.posts || []).some((post: any) => {
+          if (post.parentPostId) {
+            return false;
+          }
+          const integrationId = post.integration?.id || post.integrationId;
+          return (
+            !!integrationId &&
+            !(props.integrations || []).some(
+              (item) => item.id === integrationId
+            )
+          );
+        });
+      const group =
+        existingData.group &&
+        !isDisconnectedRecovery &&
+        !hasUnavailableGroupChannel
+          ? existingData.group
+          : (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -280,7 +340,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         })),
       }));
     },
-    [colorize, existingData.group, global, selectedIntegrations.length]
+    [
+      colorize,
+      existingData.group,
+      existingData.integration,
+      existingData.posts,
+      global,
+      props.integrations,
+      selectedIntegrations.length,
+    ]
   );
   const handleChannelPickerOpenChange = useCallback((open: boolean) => {
     if (open) {
@@ -517,13 +585,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       customClose();
       return;
     }
-    modal.closeAll();
+    // The post is gone — close the composer, but never every modal on the
+    // stack: the composer may itself sit above unrelated dialogs.
+    modal.closeCurrent();
     return;
   }, [existingData, mutate, modal, customClose, fetch, t, toaster]);
 
   const saveAsTemplate = useCallback(async () => {
     if (!ref.current?.getAllValues) return;
     const allValues = await ref.current.getAllValues();
+    const inter = repeater && repeater > 0 ? repeater : undefined;
     const posts = allValues.map((post: any) => ({
       integration: { id: post.id },
       settings: colorize(post.settings),
@@ -533,10 +604,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         image: (value?.media || []).map(serializeComposerMedia),
       })),
     }));
+    // `getAllValues` returns each channel's effective content, so it cannot tell
+    // a customized channel from one using the shared draft. Persist the store's
+    // global/internal split alongside it; apply restores both layers.
+    const content = buildTemplateContent({ inter, posts, global, internal });
 
     modal.openModal({
       title: t('save_as_template', 'Save as Template'),
-      children: (
+      // Close only this dialog on save/cancel — closeAll() would also close the
+      // composer (and any modal beneath it), discarding the post.
+      children: (close) => (
         <div className="flex flex-col gap-4 p-[16px]">
           <form
             onSubmit={async (e) => {
@@ -549,13 +626,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               try {
                 const res = await fetch('/sets', {
                   method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    content: JSON.stringify({ posts }),
-                  }),
+                  body: JSON.stringify({ name, content }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
-                modal.closeAll();
+                close();
                 toaster.show(
                   t('template_saved', 'Template saved successfully'),
                   'success'
@@ -582,11 +656,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             />
 
             <div className="flex gap-2 justify-end">
-              <Button
-                type="button"
-                secondary
-                onClick={() => modal.closeAll()}
-              >
+              <Button type="button" secondary onClick={close}>
                 {t('cancel', 'Cancel')}
               </Button>
               <Button type="submit">{t('save', 'Save')}</Button>
@@ -595,7 +665,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t, colorize]);
+  }, [fetch, modal, toaster, t, colorize, global, internal, repeater]);
 
   const fixPreflightFinding = useCallback(
     (finding: PreflightFinding) => {
@@ -737,8 +807,21 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
-  const schedule = useCallback(
+  const submit = useCallback(
     (type: SubmitType) => async () => {
+      // The footer sits outside the channel picker, so a submit click must not
+      // silently discard the picker's uncommitted draft and save the previous
+      // selection. Ask the user to apply it with Done first.
+      if (channelPickerOpen) {
+        toaster.show(
+          t(
+            'apply_channel_changes_before_saving',
+            'Select Done to apply your channel changes before saving'
+          ),
+          'warning'
+        );
+        return;
+      }
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
@@ -764,10 +847,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           (existingData?.posts?.[0]?.state === 'QUEUE' &&
             dayjs().isAfter(date.utc())))
       ) {
-        const whatToDo = await new Promise((resolve) => {
+        const whatToDo = await new Promise<
+          'update' | 'republish' | 'cancel'
+        >((resolve) => {
           modal.openModal({
             title: t('what_do_you_want_to_do', 'What do you want to do?'),
-            children: (
+            onClose: () => resolve('cancel'),
+            children: (close) => (
               <div className="flex flex-col">
                 <div className="text-[20px] mb-[20px]">
                   {t(
@@ -780,7 +866,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('update')}
+                      onClick={() => {
+                        // Resolve before closing: close() runs the modal's
+                        // onClose synchronously, which resolves to 'cancel'.
+                        resolve('update');
+                        close();
+                      }}
                     >
                       Just update the post details
                     </Button>
@@ -789,7 +880,11 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     <Button
                       type="button"
                       className="flex-1"
-                      onClick={() => resolve('republish')}
+                      onClick={() => {
+                        // Resolve before closing — see the update handler.
+                        resolve('republish');
+                        close();
+                      }}
                     >
                       Republish the post
                     </Button>
@@ -800,6 +895,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           });
         });
 
+        if (whatToDo === 'cancel') {
+          setLoading(false);
+          return;
+        }
         if (whatToDo === 'update') {
           type = 'update';
         }
@@ -891,6 +990,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                 }`,
                 'warning'
               );
+              // This can fail for the already-current tab (for example when the
+              // background preflight aborted), so reveal the disclosure before
+              // routing focus the same way the preflight Fix path does.
+              setShowSettings(true);
               focus(item.id, 'fix');
               setLoading(false);
               return;
@@ -974,14 +1077,40 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             campaignId && type === 'draft'
               ? `/campaigns/${campaignId}/drafts`
               : '/posts';
+          if (!submitIdempotencyKey.current) {
+            submitIdempotencyKey.current = makeId(20);
+          }
+          saveSent.current = true;
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
+            headers: {
+              'x-idempotency-key': submitIdempotencyKey.current,
+            },
           });
+          if (res.status === 409) {
+            // The key already belongs to a create that finished or is still
+            // running: a changed payload after a 502, a concurrent duplicate,
+            // or a process that crashed mid-create. Retrying with the same key
+            // would keep returning 409, so keep the loading lock and ask for a
+            // refresh (the new submit gets a fresh key). Same treatment as an
+            // ambiguous final save (#983).
+            mutate();
+            toaster.show(
+              t(
+                'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+                'We are experiencing some difficulty, try to refresh the page'
+              ),
+              'warning'
+            );
+            return;
+          }
           if (!res.ok) {
             // 0.11: the shared fetch does not throw on 4xx/5xx — surface the
             // server message, keep the modal open, and clear loading so the
-            // user can retry without losing their composed content.
+            // user can retry without losing their composed content. Keep the
+            // idempotency key: the server may have created the post before the
+            // error, and the retry must replay that result rather than duplicate.
             toaster.show(
               (await res.json().catch(() => null))?.message ||
                 t('failed_to_save_post', 'Failed to save your post'),
@@ -990,6 +1119,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             setLoading(false);
             return;
           }
+          // Success is final for this submit → the next one is a new create.
+          submitIdempotencyKey.current = null;
+          submitGroup.current = null;
         }
 
         if (!addEditSets) {
@@ -1010,7 +1142,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         }
 
         if (!addEditSets) {
-          modal.closeAll();
+          // Close the composer modal only; closeAll() would tear down unrelated
+          // dialogs stacked beneath it.
+          modal.closeCurrent();
         }
       }
     },
@@ -1034,10 +1168,39 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
+      channelPickerOpen,
+      setShowSettings,
       props.dateExplicit,
       t,
       toaster,
     ]
+  );
+
+  const schedule = useCallback(
+    (type: SubmitType) => async () => {
+      // 3.8: claim the loading lock at the very top so a second click during the
+      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
+      setLoading(true);
+      saveSent.current = false;
+      try {
+        await submit(type)();
+      } catch {
+        if (saveSent.current) {
+          mutate();
+          toaster.show(
+            t(
+              'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+              'We are experiencing some difficulty, try to refresh the page'
+            ),
+            'warning'
+          );
+          return;
+        }
+        toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
+        setLoading(false);
+      }
+    },
+    [mutate, submit, t, toaster]
   );
 
   const renderTags = useCallback(
@@ -1074,13 +1237,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     modal.openModal({
       title: t('post_color', 'Post color'),
       withCloseButton: true,
-      children: (
+      // Close only this picker on apply — closeAll() would close the composer
+      // too and discard the post.
+      children: (close) => (
         <ColorPick
           initial={groupColor}
           onApply={(color) => {
             colorUserToggled.current = true;
             setGroupColor(color);
-            modal.closeAll();
+            close();
           }}
         />
       ),
@@ -1089,14 +1254,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const openRepeat = useCallback(() => {
     modal.openModal({
-      title: t('repeat_post_every', 'Repeat Post Every...'),
-      children: (
+      title: t('repeat', 'Repeat'),
+      children: (close) => (
         <div className="min-w-[280px]">
           <RepeatComponent
             repeat={repeater}
             onChange={(value) => {
               setRepeater(value);
-              modal.closeAll();
+              close();
             }}
           />
         </div>
@@ -1166,7 +1331,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       enough for both groups side by side. */}
                   <div className="flex w-full items-center gap-[8px] flex-wrap lg:custom:flex-nowrap">
                     <div className="order-2 2xl:order-1 w-full 2xl:w-auto 2xl:flex-1 flex items-center gap-[8px] min-w-0 lg:custom:order-1 lg:custom:w-auto lg:custom:flex-1">
-                      <div className="flex min-w-0" data-tour="create-post-channels">
+                      <div
+                        className="flex min-w-0"
+                        data-tour={
+                          existingData.integration
+                            ? 'create-post-channels'
+                            : undefined
+                        }
+                      >
                         {existingData.integration && (
                           <PicksSocialsComponent toolTip={true} />
                         )}
@@ -1180,14 +1352,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         onClick={() =>
                           modal.openModal({
                             title: t('templates_and_drafts', 'Templates & drafts'),
-                            children: (
+                            // Applying a template/signature closes only the
+                            // library — the composer must stay open with its
+                            // content. Loading a draft navigates to it, so that
+                            // one also closes this composer when it is
+                            // modal-mounted (no-op on the route composer).
+                            children: (close) => (
                               <ComposerLibraryModal
-                                onLoadDraft={
-                                  props.onLoadDraft ||
-                                  ((group) =>
-                                    router.push(`/posts/post/${group}`))
-                                }
-                                onClose={() => modal.closeAll()}
+                                onLoadDraft={(group) => {
+                                  if (props.onLoadDraft) {
+                                    props.onLoadDraft(group);
+                                  } else {
+                                    router.push(`/posts/post/${group}`);
+                                  }
+                                  modal.closeCurrent();
+                                }}
+                                onClose={close}
                               />
                             ),
                           })
@@ -1240,7 +1420,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                     </div>
                   </div>
                   <div className="flex flex-1 gap-[6px] flex-col">
-                    <div className="relative">
+                    <div
+                      className="relative"
+                      data-tour={
+                        existingData.integration
+                          ? undefined
+                          : 'create-post-channels'
+                      }
+                    >
                       {!existingData.integration && (
                         <>
                           <SelectCurrent
@@ -1411,13 +1598,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   modal.openModal({
                     title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
-                    children: (
+                    // Self-close on apply so the composer (and the post) stay.
+                    children: (close) => (
                       <ColorPick
                         initial={groupColor}
                         onApply={(color) => {
                           colorUserToggled.current = true;
                           setGroupColor(color);
-                          modal.closeAll();
+                          close();
                         }}
                       />
                     ),
@@ -1455,7 +1643,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   { label: t('tags', 'Tags'), onClick: openTags },
                   { label: t('post_color', 'Post color'), onClick: openColorPicker },
                   {
-                    label: t('repeat_post_every', 'Repeat Post Every...'),
+                    label: t('repeat', 'Repeat'),
                     onClick: openRepeat,
                   },
                 ]}
@@ -1527,6 +1715,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               <>
                 <Button
                   secondary
+                  data-composer-submit
                   disabled={loading || locked}
                   onClick={schedule('draft')}
                   className="h-[36px] lg:h-[44px] px-[12px] lg:px-[16px] text-[13px] lg:text-[15px]"
@@ -1549,6 +1738,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             )}
             {addEditSets && (
               <button
+                data-composer-submit
                 className="text-white text-[15px] font-[600] min-w-[180px] btnSub disabled:cursor-not-allowed disabled:opacity-80 outline-hidden gap-[8px] flex justify-center items-center h-[44px] rounded-[8px] bg-[#2B5CD3] ps-[20px] pe-[16px]"
                 disabled={
                   selectedIntegrations.length === 0 || loading || locked
@@ -1561,6 +1751,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             {!addEditSets && (
               <Button
                 data-testid="composer-primary-action"
+                data-composer-submit
                 loading={loading}
                 disabled={
                   selectedIntegrations.length === 0 || loading || locked
@@ -1646,7 +1837,9 @@ Use the setPosts action with the complete ordered array of post content strings 
 
 "Current content of posts" contains post text in order. "Attached media metadata for each post" contains the matching 1-based postNumber and its attached media. Use available file names, media types, dimensions, duration, alt text, descriptions, source design names, and post text to inform your suggestions. Never claim that you have watched a video, listened to audio, or seen on-screen text or pixels.
 
-When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes.
+When responding to a request about a post with an attached video, start your first response with one sentence that names the video file and says that you cannot watch or listen to it and are working from its available file name, description or alt text, and post text. Only after that sentence should you propose captions or other changes. The video limitation sentence applies even when the post text is empty.
+
+When a post has an attached image with alt text, ground the caption you propose in that alt text.
 `}
                   labels={{
                     title: t('your_assistant', 'Your Assistant'),

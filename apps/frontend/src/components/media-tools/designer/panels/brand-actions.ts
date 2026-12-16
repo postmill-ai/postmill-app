@@ -2,6 +2,7 @@ import { addImageClipToTimeline } from '../add-media-to-timeline';
 import { probeImageNaturalSize } from '../elements';
 import { fitWithin } from './fit-within';
 import { ensureFontLoaded } from '../fonts';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 type Store = ReturnType<typeof import('../designer.store').createDesignerStore>;
 
@@ -41,7 +42,8 @@ export const applyBrandFont = (store: Store, fontFamily: string): boolean => {
   }
   if (state.selectedIds.length !== 1) return false;
   const output = state.doc.outputs[state.currentOutput] as any;
-  const selected = output?.children?.find((element: any) => element.id === state.selectedIds[0]);
+  const selected = output && pageChildren(output, state.currentPage)
+    .find((element: any) => element.id === state.selectedIds[0]);
   if (selected?.type !== 'text') return false;
   void ensureFontLoaded(fontFamily);
   state.updateElement(selected.id, { fontFamily });

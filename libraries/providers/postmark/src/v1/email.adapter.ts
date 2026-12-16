@@ -8,6 +8,7 @@ import {
   EmailWebhookEvent,
   EmailStatus,
   ProviderModule,
+  timingSafeStringEqual,
 } from '@postmill-ai/provider-kernel';
 
 export class PostmarkAdapter implements EmailCapability {
@@ -49,7 +50,7 @@ export class PostmarkAdapter implements EmailCapability {
     if (!secret) return false;
 
     const matchSecret = headers['x-postmark-secret'] || headers['x-secret'] || '';
-    return matchSecret === secret;
+    return timingSafeStringEqual(matchSecret, secret);
   }
 
   parseWebhook(rawBody: Buffer, _headers: Record<string, string | undefined>): EmailWebhookEvent[] {
@@ -65,11 +66,33 @@ export class PostmarkAdapter implements EmailCapability {
     const status = statusMap[type];
     if (!status) return [];
 
+    // Postmark sends soft/transient bounces as `Bounce` records too. Only
+    // hard bounces (invalid mailbox/address) are terminal; ignore the rest
+    // so temporary failures do not suppress the address from later campaigns.
+    if (
+      type === 'Bounce' &&
+      payload.Type !== 'HardBounce' &&
+      payload.Type !== 'BadEmailAddress'
+    ) {
+      return [];
+    }
+
     return [{
       providerMessageId: payload.MessageID,
-      recipient: payload.Recipient,
+      // Delivery/Open/Click payloads use `Recipient`, while Bounce and
+      // SpamComplaint payloads use `Email`.
+      recipient: payload.Recipient || payload.Email,
       status,
-      occurredAt: new Date(payload.ReceivedAt || payload.OccurredAt || Date.now()),
+      // Delivery payloads report the delivery time in `DeliveredAt`;
+      // other record types use `ReceivedAt`/`OccurredAt`, and Bounce and
+      // SpamComplaint payloads use `BouncedAt`.
+      occurredAt: new Date(
+        payload.DeliveredAt ||
+          payload.ReceivedAt ||
+          payload.OccurredAt ||
+          payload.BouncedAt ||
+          Date.now(),
+      ),
     }];
   }
 }

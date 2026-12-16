@@ -6,7 +6,7 @@ const makeRepository = () => {
     design: { findFirst: vi.fn() },
     designShare: {
       findFirst: vi.fn(),
-      upsert: vi.fn(),
+      create: vi.fn(),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     designShareComment: { create: vi.fn() },
@@ -52,39 +52,60 @@ describe('DesignShareRepository', () => {
     }));
   });
 
-  it('does not replace an existing token on update', async () => {
+  it('creates the first share and reuses the winner on a unique race', async () => {
     const { model, repository } = makeRepository();
     const expiresAt = new Date();
-    await repository.saveShare('org-1', 'design-1', {
-      token: 'new-token',
-      enabled: false,
-      commentsEnabled: true,
-      expiresAt,
+    const data = { token: 'new-token', enabled: false, commentsEnabled: true, expiresAt };
+    model.designShare.create.mockResolvedValue({ id: 'share-1' });
+
+    await expect(repository.createShareIfAbsent('org-1', 'design-1', data)).resolves.toEqual({ id: 'share-1' });
+    expect(model.designShare.create).toHaveBeenCalledWith({
+      data: { organizationId: 'org-1', designId: 'design-1', ...data },
+      include: expect.anything(),
     });
 
-    const call = model.designShare.upsert.mock.calls[0][0];
-    expect(call.create.token).toBe('new-token');
-    expect(call.update).toEqual({ token: 'new-token', enabled: false, commentsEnabled: true, expiresAt });
+    model.designShare.create.mockRejectedValue({ code: 'P2002' });
+    await expect(repository.createShareIfAbsent('org-1', 'design-1', data)).resolves.toBeNull();
+
+    model.designShare.create.mockRejectedValue({ code: 'P2025' });
+    await expect(repository.createShareIfAbsent('org-1', 'design-1', data)).rejects.toEqual({ code: 'P2025' });
   });
 
-  it('persists rotation and clears approval when requested', async () => {
+  it('updates settings without touching the token and rotates only while disabled', async () => {
     const { model, repository } = makeRepository();
     const expiresAt = new Date();
-    await repository.saveShare('org-1', 'design-1', {
-      token: 'rotated-token',
-      enabled: true,
-      commentsEnabled: true,
-      expiresAt,
-      resetApproval: true,
+    const settings = { enabled: true, commentsEnabled: true, expiresAt };
+    model.designShare.findFirst.mockResolvedValue({ id: 'share-1', token: 'persisted-token' });
+
+    await repository.updateShare('org-1', 'design-1', settings);
+    expect(model.designShare.updateMany).toHaveBeenLastCalledWith({
+      where: { designId: 'design-1', organizationId: 'org-1' },
+      data: settings,
     });
 
-    expect(model.designShare.upsert.mock.calls[0][0].update).toEqual({
+    model.designShare.updateMany.mockResolvedValue({ count: 0 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'design-1', {
       token: 'rotated-token',
-      enabled: true,
-      commentsEnabled: true,
-      expiresAt,
-      approvedAt: null,
-      approvedBy: null,
+      ...settings,
+      resetApproval: true,
+    })).resolves.toBeNull();
+
+    model.designShare.updateMany.mockResolvedValue({ count: 1 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'design-1', {
+      token: 'rotated-token',
+      ...settings,
+      resetApproval: true,
+    })).resolves.toEqual({ id: 'share-1', token: 'persisted-token' });
+    expect(model.designShare.updateMany).toHaveBeenLastCalledWith({
+      where: { designId: 'design-1', organizationId: 'org-1', enabled: false },
+      data: {
+        token: 'rotated-token',
+        enabled: true,
+        commentsEnabled: true,
+        expiresAt,
+        approvedAt: null,
+        approvedBy: null,
+      },
     });
   });
 

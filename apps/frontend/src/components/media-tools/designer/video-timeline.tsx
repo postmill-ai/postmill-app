@@ -24,7 +24,8 @@ import {
 } from './segment-regenerate';
 import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
-import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import { landClipTransformArtifact, runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
+import { beginClipMediaOperation, clipAt } from './clip-media';
 import { postTextToSpeech } from './text-to-speech';
 import { readErrorMessage } from './read-error-message';
 import { clipEdgeUpdate, planTrackDrop, resolveClipPlacement } from './clip-geometry';
@@ -53,6 +54,7 @@ import { aspectBucketForDimensions } from '@postmill-ai/nestjs-libraries/media/s
 import { closestAspectRatio } from '@postmill-ai/frontend/components/media-tools/replicate/aspect-ratio';
 import { commitCaptionClips as commitCaptionOutput, freezeFrameAt } from './video-output-actions';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { useContentPackImport } from './use-content-pack-import';
 import {
   GenerationProviderPicker,
   useGenerationProviderChoice,
@@ -1181,12 +1183,28 @@ interface AvatarDialogProps {
 export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [script, setScript] = useState('');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const portraitPicker = useMediaPicker({
     title: t('pick_portrait', 'Pick portrait'),
     kinds: ['image'],
-    onSelect: (item) => setImageUrl(item.url),
+    onSelect: async (item) => {
+      let resolved = item;
+      try {
+        // The avatar provider must receive the licensed file, never the
+        // content-pack comp URL the search returned.
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrl(resolved.url);
+      return resolved.fileId ? [resolved.fileId] : true;
+    },
   });
   const [loading, setLoading] = useState(false);
   // '' = org default avatar provider (legacy path); an explicit provider embeds
@@ -1305,6 +1323,7 @@ interface SlideshowDialogProps {
 export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onResult, outputWidth, outputHeight }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [prompt, setPrompt] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   // 'cover' default: filling the canvas (cropping overflow) is what social
@@ -1314,7 +1333,24 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
     title: t('add_images', 'Add images'),
     kinds: ['image'],
     multiple: true,
-    onConfirm: (items) => setImageUrls((prev) => [...prev, ...items.map((i) => i.url)]),
+    onConfirm: async (items) => {
+      let resolved = items;
+      try {
+        // Content-pack picks arrive as previews; mint every licensed file so
+        // the generation provider never receives (or stores) a comp URL.
+        resolved = await Promise.all(items.map((item) => importContentPack(item)));
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrls((prev) => [...prev, ...resolved.map((i) => i.url)]);
+      return resolved
+        .map((i) => i.fileId)
+        .filter((id): id is string => !!id);
+    },
   });
   const [loading, setLoading] = useState(false);
   const hasCanvas = !!(outputWidth && outputHeight);
@@ -1543,7 +1579,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
      * its ORIGINAL track (clips never change track mid-drag); a cross-track
      * drop applies the same vertical track delta to every member on mouseup.
      */
-    group?: { trackId: string; clipId: string; origStart: number; origEnd: number }[];
+    group?: {
+      trackId: string;
+      clipId: string;
+      origStart: number;
+      origEnd: number;
+      freezeAtMs?: number;
+    }[];
   } | null>(null);
   // Set once a drag actually moved, so the click that follows mouseup does not
   // collapse a multi-selection the user just finished dragging.
@@ -2152,7 +2194,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       // Multi-clip move: snapshot every selected clip's geometry at pointerdown
       // so pointermove can apply one dx to all of them (silent writes, one
       // history entry on pointerup — the same discipline as a single drag).
-      let group: { trackId: string; clipId: string; origStart: number; origEnd: number }[] | undefined;
+      let group: {
+        trackId: string;
+        clipId: string;
+        origStart: number;
+        origEnd: number;
+        freezeAtMs?: number;
+      }[] | undefined;
       if (edge === 'move' && inSelection) {
         const state = store.getState();
         const groupVo = state.doc.outputs[currentOutput] as VideoOutput | undefined;
@@ -2162,7 +2210,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           if (memberTrack?.locked) return [];
           const member = memberTrack?.clips.find((c) => c.id === ref.clipId);
           return member
-            ? [{ trackId: ref.trackId, clipId: ref.clipId, origStart: member.startMs, origEnd: member.endMs }]
+            ? [{
+                trackId: ref.trackId,
+                clipId: ref.clipId,
+                origStart: member.startMs,
+                origEnd: member.endMs,
+                freezeAtMs: member.freezeAtMs,
+              }]
             : [];
         });
         if (snapshot.length > 1) group = snapshot;
@@ -2260,7 +2314,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         const clip = tracks
           .find((t) => t.id === m.trackId)
           ?.clips.find((c) => c.id === m.clipId);
-        return clip ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs }] : [];
+        return clip
+          ? [{ ...m, startMs: clip.startMs, endMs: clip.endMs, freezeAtMs: clip.freezeAtMs }]
+          : [];
       });
     };
 
@@ -2331,10 +2387,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       if (dragging.edge === 'move') {
         if (dragging.group) {
           // Group clamp: the whole selection moves by one shared dx, bounded so
-          // the earliest clip cannot pass t=0 and the latest end cannot pass
-          // the output duration (same bounds a single drag respects).
+          // the earliest clip cannot pass t=0 and the latest visible end —
+          // freeze tail included — cannot pass the output duration (same bounds
+          // a single drag respects).
           const minStart = Math.min(...dragging.group.map((g) => g.origStart));
-          const maxEnd = Math.max(...dragging.group.map((g) => g.origEnd));
+          const maxEnd = Math.max(
+            ...dragging.group.map((g) => g.origEnd + (g.freezeAtMs || 0))
+          );
           let groupDx = Math.max(-minStart, Math.min(vo.durationMs - maxEnd, dx));
           // Snap guides apply to the primary clip only, then re-clamp so a
           // snap cannot push another member out of bounds.
@@ -2349,7 +2408,11 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           return;
         }
         const duration = dragging.origEnd - dragging.origStart;
-        let nextStart = Math.max(0, Math.min(vo.durationMs - duration, dragging.origStart + dx));
+        const visibleDuration = duration + (dragging.origClip.freezeAtMs || 0);
+        let nextStart = Math.max(
+          0,
+          Math.min(vo.durationMs - visibleDuration, dragging.origStart + dx)
+        );
         nextStart = snapEdges(nextStart, dragging.clipId);
         store.getState().updateClipSilent(currentOutput, dragging.trackId, dragging.clipId, {
           startMs: Math.round(nextStart),
@@ -2467,7 +2530,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
             );
             const resolved = resolveClipPlacement(
               obstacles,
-              { startMs: m.startMs, endMs: m.endMs, clipId: m.clipId },
+              {
+                startMs: m.startMs,
+                endMs: m.endMs,
+                freezeAtMs: m.freezeAtMs,
+                clipId: m.clipId,
+              },
               snapMs,
               liveVo.durationMs
             );
@@ -2635,7 +2703,8 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (!isVideo || !vo) return;
-      const editingText = !!(e.target as HTMLElement)?.matches?.('input,textarea');
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) return;
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         // Delete acts on the WHOLE multi-selection (the primary clip when it
@@ -2654,21 +2723,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
             state.removeClips(currentOutput, refs);
           }
         }
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'c' &&
-        !editingText
-      ) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         const state = store.getState();
         if (state.selectedClips.length) {
           e.preventDefault();
           state.copySelectedClips();
         }
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'v' &&
-        !editingText
-      ) {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         const state = store.getState();
         if (state.clipClipboard.length) {
           e.preventDefault();
@@ -2676,8 +2737,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         }
       } else if (
         (e.key === ',' || e.key === '.') &&
-        !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !editingText
+        !e.ctrlKey && !e.metaKey && !e.altKey
       ) {
         // Frame step: ,/. walk the playhead one frame back/forward (CapCut
         // muscle memory), bounded to the timeline.
@@ -2691,19 +2751,17 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         previewRef.current?.seek(next);
       } else if (
         e.key.toLowerCase() === 'm' &&
-        !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !editingText
+        !e.ctrlKey && !e.metaKey && !e.altKey
       ) {
         // M drops a marker at the playhead (CapCut muscle memory).
         e.preventDefault();
         store.getState().addMarker(currentOutput, store.getState().playheadMs);
-      } else if (e.key === ' ' && !(e.target as HTMLElement)?.matches?.('input,textarea')) {
+      } else if (e.key === ' ') {
         e.preventDefault();
         handlePlayPause();
       } else if (
         e.key.toLowerCase() === 's' &&
         !e.ctrlKey && !e.metaKey && !e.altKey &&
-        !(e.target as HTMLElement)?.matches?.('input,textarea') &&
         selectedClip && selectedClip.outputIndex === currentOutput
       ) {
         // Plain S splits; Ctrl/Cmd+S must fall through to the global Save handler
@@ -3600,37 +3658,29 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       targetClipId = middleId;
     }
 
-    const finish = async (artifactUrl: string) => {
-      // Whole-clip window: identical to the existing whole-clip transform (src
-      // swap only, timing untouched).
-      if (wholeClip) {
-        const cur = store.getState();
-        if (cur.updateClipSilent(menu.outputIndex, menu.trackId, targetClipId, {
-          src: artifactUrl,
-          fileId: undefined,
-        })) cur.pushHistory();
-        return;
-      }
-      // The transform output duration may differ slightly from the segment —
-      // the clip is re-timed to the probed result (no ripple).
-      const { durationMs } = await probeVideoMetadata(artifactUrl);
-      const cur = store.getState();
-      const curVo = cur.doc.outputs[menu.outputIndex] as VideoOutput;
-      const middle = curVo.tracks
-        .find((t) => t.id === menu.trackId)
-        ?.clips.find((c) => c.id === targetClipId);
-      if (!middle || !mountedRef.current) return;
-      const endMs = middle.startMs + durationMs;
-      if (endMs > curVo.durationMs) {
-        cur.setVideoDuration(menu.outputIndex, endMs);
-      }
-      if (cur.updateClipSilent(menu.outputIndex, menu.trackId, targetClipId, {
-        src: artifactUrl,
-        fileId: undefined,
-        trimInMs: 0,
-        endMs,
-      })) cur.pushHistory();
+    // Remember the media this request started from. Both the whole-clip and
+    // segment paths must refuse a late artifact after the target was replaced
+    // or another transform superseded this one.
+    const target = {
+      outputIndex: menu.outputIndex,
+      trackId: menu.trackId,
+      clipId: targetClipId,
     };
+    const before = clipAt(store, target);
+    if (!before) return;
+    const operation = beginClipMediaOperation(store, target);
+    const designSession = store.getState().designSession;
+    const finish = (artifactUrl: string) => landClipTransformArtifact({
+      store,
+      target,
+      before,
+      operation,
+      designSession,
+      artifactUrl,
+      wholeClip,
+      probe: probeVideoMetadata,
+      isMounted: () => mountedRef.current,
+    });
 
     try {
       const res = await fetch(
@@ -4745,8 +4795,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
                   </button>
                   <button
                     onClick={handleFreezeFrameClip}
+                    disabled={!canSplitClipAt(vo, clipMenu.trackId, clipMenu.clipId, store.getState().playheadMs)}
                     title={translate('freeze_frame_hint', 'Hold the frame under the playhead (Ctrl+F)')}
-                    className="w-full text-left px-2 py-1 rounded-sm text-[12px] hover:bg-studioBorder/30 text-textColor"
+                    className="w-full text-left px-2 py-1 rounded-sm text-[12px] hover:bg-studioBorder/30 text-textColor disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {translate('designer_video_freeze_frame', 'Freeze frame at playhead')}
                   </button>

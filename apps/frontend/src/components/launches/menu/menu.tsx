@@ -241,7 +241,8 @@ export const Menu: FC<{
     );
     modal.openModal({
       classNames: {
-        modal: 'w-[100%] max-w-[600px] bg-transparent text-textColor',
+        modal:
+          'w-[100%] max-w-[min(600px,calc(100vw-24px))] bg-transparent text-textColor',
       },
       size: '100%',
       withCloseButton: false,

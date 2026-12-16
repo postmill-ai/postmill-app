@@ -46,6 +46,7 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
     <button
       {...props}
       type={props.type || 'button'}
+      disabled={props.disabled || loading}
       ref={buttonRef}
       className={clsx(
         (props.disabled || loading) && 'opacity-50 pointer-events-none',
@@ -55,10 +56,10 @@ const ReactLoading = ({ width = 20, height = 20 }: { type?: string; color?: stri
           : 'bg-btnPrimary text-white hover:bg-btnPrimary/90 active:scale-[0.98]'
         } ${
           size === 'compact'
-            ? 'h-[30px] px-[12px] text-[11px]'
+            ? 'btn-size-compact'
             : size === 'compact-icon'
-              ? 'h-[30px] px-0 text-[11px]'
-              : 'px-[20px] h-[40px] text-[14px]'
+              ? 'btn-size-compact-icon'
+              : 'btn-size-default'
         } font-[500] rounded-[8px] cursor-pointer items-center justify-center flex relative transition-all duration-150 focus-visible:ring-2 ring-btnPrimary/40 outline-hidden`,
         props?.className
       )}

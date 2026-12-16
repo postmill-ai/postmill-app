@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpException,
@@ -15,7 +16,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
-import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { GetUserFromRequest, GetActorFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { sign } from 'jsonwebtoken';
 import { Organization, User } from '@prisma/client';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -30,6 +31,7 @@ import {
   SELF_HOST_PLAN,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 
 import { ApiTags } from '@nestjs/swagger';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
@@ -65,6 +67,14 @@ export class UsersController {
     private _deletionService: DeletionService,
     private _dataExportService: DataExportService
   ) {}
+
+  private _currentSessionId(req: Request) {
+    return this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies?.auth) as string | undefined,
+      req.cookies?.refresh_token
+    );
+  }
+
   @Get('/agent-media-sso')
   async getAgentMediaSsoUrl(
     @GetUserFromRequest() user: User,
@@ -106,6 +116,15 @@ export class UsersController {
       : await this._subscriptionService.getSubscriptionByOrganizationId(
           organization.id
         );
+    // A lapsed row (dunning grace over, or more than 24h past `cancelAt`) no
+    // longer entitles the org: the gates enforce STARTER through the same
+    // resolver, so the client must not show the paid tier or its channel cap.
+    const liveSubscription = isSubscriptionLive(subscription)
+      ? subscription
+      : null;
+    const tier = !billingEnabled()
+      ? org?.subscription?.subscriptionTier || SELF_HOST_PLAN
+      : liveSubscription?.subscriptionTier || 'STARTER';
     // @ts-ignore
     return {
       ...user,
@@ -114,14 +133,11 @@ export class UsersController {
       totalChannels: !billingEnabled()
         ? 10000
         : mergeEffectiveLimits(
-            pricing[subscription?.subscriptionTier || 'STARTER'] ??
-              pricing.STARTER,
-            subscription
+            pricing[tier] ?? pricing.STARTER,
+            liveSubscription
           ).channel,
       // @ts-ignore
-      tier:
-        org?.subscription?.subscriptionTier ||
-        (!billingEnabled() ? SELF_HOST_PLAN : 'STARTER'),
+      tier,
       // @ts-ignore
       role: org?.users[0]?.roleId,
       // @ts-ignore
@@ -209,9 +225,10 @@ export class UsersController {
   @Post('/personal')
   async changePersonal(
     @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() org: Organization,
     @Body() body: UserDetailDto
   ) {
-    return this._userService.changePersonal(user.id, body);
+    return this._userService.changePersonal(user.id, org.id, body);
   }
 
   @Post('/preferred-language')
@@ -225,10 +242,20 @@ export class UsersController {
 
   @Post('/change-password')
   async changePassword(
-    @GetUserFromRequest() user: User,
-    @Body() body: ChangePasswordDto
+    @GetActorFromRequest() actor: User,
+    @Body() body: ChangePasswordDto,
+    @Req() req: Request
   ) {
-    await this._userService.changePassword(user.id, body.currentPassword, body.newPassword);
+    const currentSessionId = await this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies.auth) as string,
+      req.cookies?.refresh_token
+    );
+    await this._userService.changePassword(
+      actor.id,
+      body.currentPassword,
+      body.newPassword,
+      currentSessionId
+    );
     return { success: true };
   }
 
@@ -311,10 +338,26 @@ export class UsersController {
 
   @Post('/logout')
   async logout(
+    @GetActorFromRequest() actor: User,
     @GetUserFromRequest() user: User,
+    @Req() req: Request,
     @Res({ passthrough: true }) response: Response
   ) {
-    await this._authService.revokeAllSessions(user.id);
+    // During super-admin impersonation `req.user` is the target. Revoking
+    // `user.id` would sign the customer out of every device, so session
+    // revocation is always scoped to the authenticated actor. When the caller
+    // is impersonating, only the actor's current session is revoked (the
+    // refresh token cookie belongs to the administrator); a non-impersonated
+    // logout keeps the existing all-session behaviour.
+    const impersonating = actor.id !== user.id;
+    const revokedCurrent =
+      impersonating &&
+      (await this.revokeCurrentSession(actor.id, req.cookies?.refresh_token));
+
+    if (!revokedCurrent) {
+      await this._authService.revokeAllSessions(actor.id);
+    }
+
     response.header('logout', 'true');
     response.cookie('auth', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -371,6 +414,30 @@ export class UsersController {
     response.status(200).send();
   }
 
+  /**
+   * Revoke exactly the session behind the supplied refresh token, but only if
+   * it belongs to `userId`. Returns false when the token is missing or does not
+   * resolve to that account so callers can fall back to a safe actor-scoped
+   * revocation.
+   */
+  private async revokeCurrentSession(userId: string, refreshToken?: string) {
+    if (!refreshToken) {
+      return false;
+    }
+
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(refreshToken)
+      .digest('hex');
+    const session = await this._authService.getSessionByTokenHash(tokenHash);
+    if (!session || session.userId !== userId) {
+      return false;
+    }
+
+    await this._authService.revokeSession(userId, session.id);
+    return true;
+  }
+
   // Read-only team-member profile. Tenant-guarded: only resolves a user who is a
   // member of the requester's org (getMemberProfile returns null otherwise).
   @Get('/profile/:userId')
@@ -396,7 +463,7 @@ export class UsersController {
     // it must not broaden PII (email) visibility past the team-list role boundary.
     return {
       id: member.user.id,
-      name: fullName || member.user.email,
+      name: fullName || null,
       bio: profile?.bio || null,
       avatarUrl: profile?.avatarUrl || profile?.picture?.path || null,
       role: member.roleRef?.name || member.roleRef?.key || null,
@@ -406,30 +473,31 @@ export class UsersController {
   }
 
   @Get('/sessions')
-  async getSessions(@GetUserFromRequest() user: User) {
-    return this._authService.getUserSessions(user.id);
+  async getSessions(@GetActorFromRequest() actor: User, @Req() req: Request) {
+    return this._authService.getUserSessions(
+      actor.id,
+      await this._currentSessionId(req)
+    );
   }
 
   @Post('/sessions/:id/revoke')
   async revokeSession(
-    @GetUserFromRequest() user: User,
+    @GetActorFromRequest() actor: User,
     @Param('id') id: string
   ) {
-    await this._authService.revokeSession(user.id, id);
+    await this._authService.revokeSession(actor.id, id);
     return { success: true };
   }
 
   @Post('/sessions/revoke-all')
   async revokeAllSessions(
-    @GetUserFromRequest() user: User,
+    @GetActorFromRequest() actor: User,
     @Req() req: Request
   ) {
-    const refreshToken = req.cookies?.refresh_token;
-    let currentTokenHash: string | undefined;
-    if (refreshToken) {
-      currentTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    }
-    await this._authService.revokeAllSessions(user.id, currentTokenHash || '');
+    await this._authService.revokeAllSessions(
+      actor.id,
+      await this._currentSessionId(req)
+    );
     return { success: true };
   }
 
@@ -501,9 +569,21 @@ export class UsersController {
   @Delete('/me')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async deleteMe(
+    @GetActorFromRequest() actor: User,
     @GetUserFromRequest() user: User,
     @Res({ passthrough: true }) response: Response
   ) {
+    // During super-admin impersonation `req.user` resolves to the target, so
+    // deleting `user.id` would permanently erase the customer's account and
+    // their solely-owned orgs. Account erasure is an explicit admin action:
+    // the administrator must end impersonation and delete the account as
+    // themselves (or through a dedicated admin flow).
+    if (actor.id !== user.id) {
+      throw new ForbiddenException(
+        'End impersonation before deleting an account.'
+      );
+    }
+
     await this._deletionService.deleteUser(user.id);
 
     // Clear the auth/session cookies — the account no longer exists.

@@ -8,6 +8,7 @@ const fetchMock = vi.fn();
 const toasterShow = vi.fn();
 const scrollIntoView = vi.fn();
 let logoPickerOnSelect: ((item: { fileId: string }) => void) | undefined;
+let canUpdateBrand = true;
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toasterShow }) }));
@@ -23,7 +24,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   },
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'brands' && action === 'update' ? canUpdateBrand : true,
+  }),
 }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
   useMediaPicker: (options: { importName?: string; onSelect: (item: { fileId: string }) => void }) => {
@@ -32,7 +37,9 @@ vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => (
   },
 }));
 vi.mock('@postmill-ai/react/form/slider', () => ({
-  Slider: ({ value }: { value: string }) => <span>{value}</span>,
+  Slider: ({ value, disabled }: { value: string; disabled?: boolean }) => (
+    <span data-testid="slider" data-disabled={String(!!disabled)}>{value}</span>
+  ),
 }));
 vi.mock('@postmill-ai/frontend/components/ui/overflow-tabs', () => ({
   OverflowTabs: ({ items, onSelect }: {
@@ -100,6 +107,7 @@ const renderAssets = (brand: Brand = initial) => render(
 describe('BrandAssets', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    canUpdateBrand = true;
     logoPickerOnSelect = undefined;
     window.history.replaceState(null, '', '/brands/brand-1/kit');
     Element.prototype.scrollIntoView = scrollIntoView;
@@ -261,12 +269,24 @@ describe('BrandAssets', () => {
     const body = JSON.parse(fetchMock.mock.calls.find(([url, options]) => url === '/brands/brand-1' && options?.method === 'PUT')![1].body);
     expect(body.preferredFormats).toEqual(preferredFormats);
   });
+
+  it('enables the on-brand switch for members who can update brands', () => {
+    renderAssets();
+    expect(screen.getByTestId('slider').getAttribute('data-disabled')).toBe('false');
+  });
+
+  it('disables the on-brand switch for members who cannot update brands', () => {
+    canUpdateBrand = false;
+    renderAssets();
+    expect(screen.getByTestId('slider').getAttribute('data-disabled')).toBe('true');
+  });
 });
 
 
 describe('BrandAssets stickers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    canUpdateBrand = true;
     window.history.replaceState(null, '', '/brands/brand-1/kit#stickers');
     Element.prototype.scrollIntoView = scrollIntoView;
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {

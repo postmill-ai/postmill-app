@@ -16,10 +16,10 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
 
-import { CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { AiConfigurationError, CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
 import { ProviderHealthService } from './governance/provider-health.service';
-import { CircuitBreakerService } from './governance/circuit-breaker.service';
+import { CircuitBreakerService, circuitBreakerKey } from './governance/circuit-breaker.service';
 import { BudgetService } from './governance/budget.service';
 import { GuardrailService } from './governance/guardrail.service';
 import { SemanticCacheService } from './governance/semantic-cache.service';
@@ -70,6 +70,24 @@ export interface ResolvedConfig {
   settings?: any;
 }
 
+// The provider/model a facade image call actually served with. Construction can
+// select the configured image fallback for a text-only active provider, so
+// callers that persist cost/provenance must use this instead of re-resolving
+// the org's active config (which names the provider that did not serve).
+export interface ImageGenerationResult {
+  image: string;
+  providerId: string;
+  modelId: string;
+}
+
+export interface ImageModelHandle {
+  generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string>;
+  generateWithMetadata(
+    prompt: string,
+    opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
+  ): Promise<ImageGenerationResult>;
+}
+
 const MAX_RETRIES = 3;
 
 // Upstream (the org's OpenAI / Gemini / … account) failures must reach the
@@ -94,6 +112,17 @@ function toProviderError(
       },
       err,
     ) ?? err
+  );
+}
+
+// Only a provider OUTAGE may open the circuit breaker. Account problems (the
+// org's revoked key, exhausted quota, rate limiting), bad requests, and local
+// failures (e.g. "AI returned invalid JSON") say nothing about provider health
+// and must never pause that provider — least of all for other organizations.
+function countsTowardBreaker(err: unknown): boolean {
+  return (
+    err instanceof ProviderUpstreamError &&
+    (err.kind === 'unavailable' || err.kind === 'timeout')
   );
 }
 
@@ -278,7 +307,7 @@ export class AIModelProvider {
     // (resolveConfigForScope) get null and surface "AI not configured"; the UI
     // routes the user to Settings → AI to configure a provider.
     if (!orgActive) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const selectedProviderId = orgActive.identifier;
@@ -288,7 +317,7 @@ export class AIModelProvider {
       orgId,
     });
     if (!adapter) {
-      throw new Error(
+      throw new AiConfigurationError(
         `AI provider adapter "${selectedProviderId}" is not registered. ` +
         `Available providers: ${this._kernel.listManifests('ai').map((m) => m.providerId).join(', ')}`,
       );
@@ -310,7 +339,7 @@ export class AIModelProvider {
     };
 
     if (!this._hasRequiredCredentials(resolvedConfig)) {
-      throw new Error(
+      throw new AiConfigurationError(
         `AI provider "${selectedProviderId}" is missing required credentials for this organization. ` +
         `Go to Settings → AI to configure it.`,
       );
@@ -326,7 +355,15 @@ export class AIModelProvider {
         const config = await this._resolveConfig(scope, orgId, options);
         return config;
       } catch (err) {
-        if (err instanceof BudgetExceeded || err instanceof GuardrailViolation) {
+        // Governance failures and permanent configuration failures (no active
+        // provider, unregistered adapter, missing credentials) cannot change by
+        // resolving again — surface them immediately. Only transient lookup
+        // failures (e.g. a DB blip) are worth retrying.
+        if (
+          err instanceof BudgetExceeded ||
+          err instanceof GuardrailViolation ||
+          err instanceof AiConfigurationError
+        ) {
           throw err;
         }
         lastError = err as Error;
@@ -374,17 +411,20 @@ export class AIModelProvider {
       const isGovernanceError = (e: unknown) =>
         e instanceof BudgetExceeded || e instanceof GuardrailViolation;
 
+      // Keyed by org + provider: org A's revoked BYOK key must not pause the
+      // provider for org B (Sentry POSTMILL-APP-2D).
+      const primaryKey = circuitBreakerKey(orgId, config.providerId);
       let primaryErr: unknown;
-      if (this._circuitBreaker.canAttempt(config.providerId)) {
+      if (this._circuitBreaker.canAttempt(primaryKey)) {
         try {
           const result = await fn(config);
-          this._circuitBreaker.recordSuccess(config.providerId);
+          this._circuitBreaker.recordSuccess(primaryKey);
           return result;
         } catch (err) {
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
-          if (!isGovernanceError(err)) {
-            this._circuitBreaker.recordFailure(config.providerId);
+          if (countsTowardBreaker(primaryErr)) {
+            this._circuitBreaker.recordFailure(primaryKey);
           }
         }
       } else {
@@ -413,11 +453,6 @@ export class AIModelProvider {
           orgId,
         });
         if (fallbackAdapter) {
-          if (!this._circuitBreaker.canAttempt(globalSettings.fallbackProvider)) {
-            throw primaryErr;
-          }
-          attemptedFallbackProvider = globalSettings.fallbackProvider;
-
           const fallbackModel = fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
           const fallbackConfig: ResolvedConfig = {
             adapter: fallbackAdapter,
@@ -426,33 +461,50 @@ export class AIModelProvider {
             providerId: globalSettings.fallbackProvider,
             defaultSurface: SURFACE_DEFAULTS[scope],
           };
-          try {
-            const result = await fn(fallbackConfig);
-            this._circuitBreaker.recordSuccess(globalSettings.fallbackProvider);
-            return result;
-          } catch (fallbackErrRaw) {
-            const fallbackErr = toProviderError(
-              fallbackErrRaw,
-              globalSettings.fallbackProvider,
-              fallbackAdapter,
-              fallbackRef.version,
+          // Fail closed: the fallback is a platform setting, so an org that has
+          // never configured that provider has no credentials for it. Calling
+          // the adapter with {} would let SDKs such as OpenAI/Anthropic read a
+          // deployment env key, breaking BYOK isolation.
+          if (!this._hasRequiredCredentials(fallbackConfig)) {
+            this._logger.warn(
+              `Skipping AI fallback provider "${globalSettings.fallbackProvider}" for scope "${scope}": ` +
+              `the organization has not configured its required credentials.`,
             );
-            if (!isGovernanceError(fallbackErr)) {
-              this._circuitBreaker.recordFailure(globalSettings.fallbackProvider);
-            }
-            if (isGovernanceError(primaryErr)) {
+          } else {
+            const fallbackKey = circuitBreakerKey(orgId, fallbackRef.providerId);
+            if (!this._circuitBreaker.canAttempt(fallbackKey)) {
               throw primaryErr;
             }
-            const combined =
-              `AI provider call failed for scope "${scope}" ` +
-              `(primary: ${(primaryErr as Error).message}; ` +
-              `fallback: ${(fallbackErr as Error).message})`;
-            // Keep the primary's classification so the response is still the
-            // provider's failure (502 + kind), with both attempts in the text.
-            if (primaryErr instanceof ProviderUpstreamError) {
-              throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
+            attemptedFallbackProvider = globalSettings.fallbackProvider;
+
+            try {
+              const result = await fn(fallbackConfig);
+              this._circuitBreaker.recordSuccess(fallbackKey);
+              return result;
+            } catch (fallbackErrRaw) {
+              const fallbackErr = toProviderError(
+                fallbackErrRaw,
+                globalSettings.fallbackProvider,
+                fallbackAdapter,
+                fallbackRef.version,
+              );
+              if (countsTowardBreaker(fallbackErr)) {
+                this._circuitBreaker.recordFailure(fallbackKey);
+              }
+              if (isGovernanceError(primaryErr)) {
+                throw primaryErr;
+              }
+              const combined =
+                `AI provider call failed for scope "${scope}" ` +
+                `(primary: ${(primaryErr as Error).message}; ` +
+                `fallback: ${(fallbackErr as Error).message})`;
+              // Keep the primary's classification so the response is still the
+              // provider's failure (502 + kind), with both attempts in the text.
+              if (primaryErr instanceof ProviderUpstreamError) {
+                throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
+              }
+              throw new Error(combined);
             }
-            throw new Error(combined);
           }
         }
       }
@@ -523,7 +575,7 @@ export class AIModelProvider {
     const raw = await this.languageModel(scope, orgId, options);
     const config = await this.resolveConfigForScope(scope, orgId, options);
     if (!config) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
     return this._wrapModelWithGovernance(raw, config, scope, orgId);
   }
@@ -556,7 +608,7 @@ export class AIModelProvider {
     );
   }
 
-  async imageModel(scope: AIScope, orgId?: string): Promise<{ generate(prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }): Promise<string> }> {
+  async imageModel(scope: AIScope, orgId?: string): Promise<ImageModelHandle> {
     return this._withFallback(async (config) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId);
       if (!budgetCheck.allowed) {
@@ -589,21 +641,49 @@ export class AIModelProvider {
                 (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
                 SURFACE_DEFAULTS[scope].imageModel ||
                 imageModelId;
-              imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
-              if (imageModel) {
-                this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
-                return {
-                  generate: this._createImageGenerator(imageModel, span, scope, orgId, fallbackRef.providerId, fallbackModelId, fallbackAdapter.name),
-                };
+              const fallbackConfig: ResolvedConfig = {
+                adapter: fallbackAdapter,
+                modelId: fallbackModelId,
+                creds: fallbackCreds,
+                providerId: fallbackImageProvider,
+                defaultSurface: SURFACE_DEFAULTS[scope],
+              };
+              // Same fail-closed rule as text fallback: no org credentials means
+              // no SDK call, never the deployment's env key.
+              if (!this._hasRequiredCredentials(fallbackConfig)) {
+                this._logger.warn(
+                  `Skipping AI fallback image provider "${fallbackImageProvider}" for scope "${scope}": ` +
+                  `the organization has not configured its required credentials.`,
+                );
+              } else {
+                imageModel = fallbackAdapter.createImageModel(fallbackCreds, fallbackModelId);
+                if (imageModel) {
+                  this._logger.log(`Falling back to provider "${fallbackImageProvider}" for image generation`);
+                  return this._createImageGenerator(
+                    imageModel,
+                    span,
+                    scope,
+                    orgId,
+                    fallbackRef.providerId,
+                    fallbackModelId,
+                    fallbackAdapter.name,
+                  );
+                }
               }
             }
           }
           throw new CapabilityNotAvailable('Image generation is not available on the current AI provider', 'image');
         }
         this._health.recordSuccess(config.providerId);
-        return {
-          generate: this._createImageGenerator(imageModel, span, scope, orgId, config.providerId, imageModelId, config.adapter.name),
-        };
+        return this._createImageGenerator(
+          imageModel,
+          span,
+          scope,
+          orgId,
+          config.providerId,
+          imageModelId,
+          config.adapter.name,
+        );
       }, { 'ai.scope': scope });
     }, scope, orgId);
   }
@@ -616,8 +696,11 @@ export class AIModelProvider {
     providerId: string,
     modelId: string,
     providerName?: string,
-  ): (prompt: string, opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => Promise<string> {
-    return async (prompt: string, _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal }) => {
+  ): ImageModelHandle {
+    const generateWithMetadata = async (
+      prompt: string,
+      _opts?: { size?: string; isVertical?: boolean; signal?: AbortSignal },
+    ): Promise<ImageGenerationResult> => {
       let result: any;
       try {
         result = await (imageModel as any).doGenerate({
@@ -639,7 +722,12 @@ export class AIModelProvider {
         modelId,
         scope,
       });
-      return images?.[0] || '';
+      return { image: images?.[0] || '', providerId, modelId };
+    };
+
+    return {
+      generateWithMetadata,
+      generate: async (prompt, opts) => (await generateWithMetadata(prompt, opts)).image,
     };
   }
 
@@ -1224,9 +1312,8 @@ export class AIModelProvider {
             const result = await (model as any).doGenerate({ prompt: messages, abortSignal: options?.signal });
 
             const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
-
+            // The provider has already charged for this call, so record spend
+            // before the output check — a guardrail block must not erase usage.
             await this._recordUsage({
               usage: result.usage,
               span,
@@ -1236,6 +1323,9 @@ export class AIModelProvider {
               modelId: config.modelId,
               scope,
             });
+
+            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+            this._health.recordSuccess(config.providerId);
 
             return checkedOutput;
           },
@@ -1314,9 +1404,8 @@ export class AIModelProvider {
             });
 
             const outputText = this._extractText(result);
-            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
-            this._health.recordSuccess(config.providerId);
-
+            // The provider has already charged for this call, so record spend
+            // before the output check — a guardrail block must not erase usage.
             await this._recordUsage({
               usage: result.usage,
               span,
@@ -1326,6 +1415,9 @@ export class AIModelProvider {
               modelId: config.modelId,
               scope,
             });
+
+            const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
+            this._health.recordSuccess(config.providerId);
 
             if (checkedOutput) {
               try {
@@ -1363,12 +1455,12 @@ export class AIModelProvider {
   ): Promise<string> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
     if (!adapter) {
-      throw new Error(`AI provider adapter "${providerId}" is not registered.`);
+      throw new AiConfigurationError(`AI provider adapter "${providerId}" is not registered.`);
     }
 
     if (!modelId || modelId.trim().length === 0) {
@@ -1425,9 +1517,8 @@ export class AIModelProvider {
           throw toProviderError(err, providerId, adapter, version);
         }
         const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
-
-        this._health.recordSuccess(providerId);
+        // The provider has already charged for this call, so record spend
+        // before the output check — a guardrail block must not erase usage.
         await this._recordUsage({
           usage: result.usage,
           span,
@@ -1436,6 +1527,9 @@ export class AIModelProvider {
           modelId: effectiveModel,
           scope: 'utility',
         });
+
+        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
+        this._health.recordSuccess(providerId);
 
         return checkedOutput;
       },
@@ -1486,12 +1580,12 @@ export class AIModelProvider {
   ): Promise<T> {
     const creds = orgId ? await this._credentialsForProvider(orgId, providerId, version) : null;
     if (!creds) {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
 
     const adapter = this._resolveAI(providerId, { version, credentials: creds, orgId });
     if (!adapter) {
-      throw new Error(`AI provider adapter "${providerId}" is not registered.`);
+      throw new AiConfigurationError(`AI provider adapter "${providerId}" is not registered.`);
     }
 
     if (!modelId || modelId.trim().length === 0) {
@@ -1538,9 +1632,8 @@ export class AIModelProvider {
           throw toProviderError(err, providerId, adapter, version);
         }
         const outputText = this._extractText(result);
-        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
-
-        this._health.recordSuccess(providerId);
+        // The provider has already charged for this call, so record spend
+        // before the output check — a guardrail block must not erase usage.
         await this._recordUsage({
           usage: result.usage,
           span,
@@ -1549,6 +1642,9 @@ export class AIModelProvider {
           modelId: effectiveModel,
           scope: 'utility',
         });
+
+        const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
+        this._health.recordSuccess(providerId);
 
         if (!checkedOutput) {
           throw new Error('AI returned empty response for structured output');
@@ -1568,7 +1664,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return config.providerId;
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
   }
 
@@ -1633,6 +1729,64 @@ export class AIModelProvider {
     });
   }
 
+  private _extractStreamText(parts: any[]): string {
+    return parts
+      .filter((part) => part?.type === 'text-delta' && typeof part.delta === 'string')
+      .map((part) => part.delta)
+      .join('');
+  }
+
+  private _applyOutputGuardrailsToStreamParts(parts: any[], checkedOutput: string): any[] {
+    let applied = false;
+    return parts.map((part) => {
+      if (part?.type !== 'text-delta' || typeof part.delta !== 'string') return part;
+      if (!applied) {
+        applied = true;
+        return { ...part, delta: checkedOutput };
+      }
+      return { ...part, delta: '' };
+    });
+  }
+
+  /**
+   * Release a model stream only after output guardrails have inspected the whole
+   * response. Guardrail patterns can span provider chunks ("kill" + " all"), so
+   * forwarding deltas as they arrive would leak content that a later match
+   * blocks or redacts. Buffering keeps the blocked text entirely off the wire;
+   * redacted text is substituted before the parts are enqueued.
+   */
+  private _guardStreamOutput(
+    response: any,
+    orgId: string | undefined,
+    onAllowed: () => void,
+  ): void {
+    const stream = response?.stream;
+    if (!stream || typeof stream.pipeThrough !== 'function') return;
+
+    const buffered: any[] = [];
+    response.stream = stream.pipeThrough(
+      new TransformStream({
+        transform(part: any) {
+          // Nothing reaches the consumer until the stream finishes and the
+          // output chain has run, so a blocked match cannot be delivered.
+          buffered.push(part);
+        },
+        flush: async (controller) => {
+          const outputText = this._extractStreamText(buffered);
+          const checkedOutput = outputText
+            ? await this._guardrails.checkOutput(outputText, { orgId })
+            : outputText;
+          const parts =
+            checkedOutput === outputText
+              ? buffered
+              : this._applyOutputGuardrailsToStreamParts(buffered, checkedOutput);
+          for (const part of parts) controller.enqueue(part);
+          onAllowed();
+        },
+      }),
+    );
+  }
+
   private _wrapModelWithGovernance(
     raw: LanguageModel,
     config: ResolvedConfig,
@@ -1684,11 +1838,20 @@ export class AIModelProvider {
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
           const response = await (raw as any).doStream({ ...opts, prompt: guardedPrompt });
+          let healthRecorded = false;
+          const recordSuccessOnce = () => {
+            if (healthRecorded) return;
+            healthRecorded = true;
+            this._health.recordSuccess(config.providerId);
+          };
+          if (await this._guardrails.hasActiveOutputGuardrails()) {
+            this._guardStreamOutput(response, orgId, recordSuccessOnce);
+          }
           const originalConsume = response?.consumeStream?.bind(response);
           if (originalConsume) {
             response.consumeStream = async () => {
               const consumed = await originalConsume();
-              this._health.recordSuccess(config.providerId);
+              recordSuccessOnce();
               return consumed;
             };
           }
@@ -1715,7 +1878,7 @@ export class AIModelProvider {
       const config = await this._resolveConfig(scope, orgId);
       return { providerId: config.providerId, version: config.version ?? 'v1' };
     } catch {
-      throw new Error(AI_NOT_CONFIGURED_MESSAGE);
+      throw new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE);
     }
   }
 

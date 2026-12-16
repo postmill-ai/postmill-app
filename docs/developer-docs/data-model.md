@@ -29,7 +29,7 @@
 | `Sets` | Named, reusable post templates (serialized composer payload) | FK → `Organization` |
 | `Signatures` | Per-org post signatures — content, channel scope (`channels[]`), auto-add, usage count, optional logo/sticker | FK → `Organization`, FK → `File` (`pictureId`) |
 | `Notifications` | Per-org notification feed entries | FK → `Organization` |
-| `NotificationRead` | Per-user read state for notification feed entries | FK → `Notifications`, `User` |
+| `NotificationRead` | Per-recipient delivery, read and dismissal state for notification feed entries | FK → `Notifications`, `User` |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
 | `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |
@@ -51,7 +51,7 @@
 | `MultipartUpload` | Tracks ownership and state of multipart S3 uploads | FK → `Organization` |
 | `Design` | Editable Designer (Konva) document — doc JSON, dimensions, preview, optional Bulk Create batch membership, optional `folderId`, and `isUserNamed` (false until the user names the design) | FK → `Organization`, `User`, `Campaign`, `DesignBatch` and `FileFolder` (both nullable, `onDelete: SetNull`); preview `File`; one optional `DesignShare` |
 | `DesignBatch` | Persistent Bulk Create group with source design/template context and unique source job id | FK → `Organization` (cascade), `User` (`createdById`, restrict); has many `Design` |
-| `DesignVersion` | Named or automatic snapshot of a `Design`'s doc (the Designer's version history); `auto` marks the safety snapshot taken before a restore | FK → `Design` (cascade), `Organization` (cascade), `User` (nullable `createdById`, `onDelete: SetNull` since `20261021000000_design_version_creator_setnull` — a deleted member's snapshots survive anonymized) |
+| `DesignVersion` | Named or automatic snapshot of a `Design`'s doc (the Designer's version history); `auto` marks the safety snapshot taken before a restore or before the `designerDesign` agent tool overwrites an existing design | FK → `Design` (cascade), `Organization` (cascade), `User` (nullable `createdById`, `onDelete: SetNull` since `20261021000000_design_version_creator_setnull` — a deleted member's snapshots survive anonymized) |
 | `DesignShare` | One revocable, expiring client-preview capability per design, with optional comments and first-approval-wins metadata | Unique `designId` and `token`; FK → `Design`, `Organization` (both cascade); has many `DesignShareComment` |
 | `DesignShareComment` | Client feedback attached to a design share | FK → `DesignShare`, `Organization` (both cascade) |
 | `DesignTemplate` | System-seeded or org-saved templates for the Designer Templates panel, optionally associated with a Brand Kit | FK → `Organization` (nullable), `DesignTemplateFolder` (nullable `folderId` = unfiled), `AIBrandProfile` (nullable, `onDelete: SetNull`); thumbnail `File` |
@@ -168,7 +168,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 |---|---|---|
 | `OAuthApp` | OAuth 2.0 application registration (client credentials, redirect URL) | FK → `Organization`, `File` (picture) |
 | `OAuthAuthorization` | OAuth authorization grant — PKCE, scopes, encrypted tokens, expiry, revocation | FK → `OAuthApp`, `User`, `Organization` |
-| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid` |
+| `InstanceIdentity` | The instance's Postmill ID RS256 signing key — `kid`, public JWK, encrypted private key; generated on first use | Unique on `kid`; deployment-wide singleton via the fixed `singletonKey` (nullable for rows that predate it) |
 | `FederationGrant` | Postmill ID ("Sign in with Postmill") grant — hashed one-time code + PKCE S256 challenge, nonce, scopes, exact redirect URI, hashed `posf_` access token, expiry, revocation | FK → `User`, `Organization` (cascade); unique on `(userId, organizationId)` |
 
 ---
@@ -231,11 +231,11 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `AuditLog` | DB-backed audit log for credential and storage mutations | FK → `Organization` |
+| `AuditLog` | DB-backed audit log for credential, storage, and organization-lifecycle mutations. Organization deletion writes an `organization.delete` tombstone inside the deletion transaction after the org row is gone; the nullable `organizationId` is null on that row and the erased org id is retained in `entityId`/`details` | Nullable FK → `Organization` (cascade) |
 | `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)`; indexed on `(provider, providerMessageId)`, `sentAt`, `status`, `(campaignId, status)` |
 | `MigrationLedger` | Internal migration bookkeeping | Unique on `key` |
 | `InngestFunctionRun` | Latest run timing/status per Inngest cron function for `/health` | Unique on `functionId` |
-| `OrgPortabilityJob` | Owner/admin organization export/import job (`kind` = `export`/`import`, export owner-only) — status (`uploading`/`validating`/`ready`/`pending`/`processing`/`completed`/`failed`/`expired`), JSON `progress`, private `spoolPath`, `archiveSha256`, deployment-encrypted temporary `archiveKeyCiphertext`, `expiresAt`. Processed by the `org-portability-export` / `org-portability-import` Inngest functions; `org-portability-expiry` purges expired archives | FK → `Organization`, `User` (`ownerId`), both cascade; unique on `(organizationId, archiveSha256)`; indexed on `(status, expiresAt)` |
+| `OrgPortabilityJob` | Owner/admin organization export/import job (`kind` = `export`/`import`, export owner-only) — status (`uploading`/`validating`/`ready`/`pending`/`processing`/`completed`/`failed`/`expired`), JSON `progress`, private `spoolPath`, `archiveSha256`, deployment-encrypted temporary `archiveKeyCiphertext`, `expiresAt`. Processed by the `org-portability-export` / `org-portability-import` Inngest functions; `org-portability-expiry` purges expired archives and sweeps unreferenced spool files. Organization and owner deletion also remove their spooled archives | FK → `Organization`, `User` (`ownerId`), both cascade; unique on `(organizationId, archiveSha256)`; indexed on `(status, expiresAt)` |
 
 ---
 

@@ -203,6 +203,17 @@ describe('receiveWebhook (Pub/Sub push)', () => {
     expect((await adapter.receiveWebhook(rtdn(subNotification(13), 'm13'))).events).toEqual([{ type: 'subscription.canceled', customerRef: 'tok_1' }]);
   });
 
+  it('an unknown state on an RTDN update is reported as incomplete, never as subscription.canceled', async () => {
+    for (const subscriptionState of ['SUBSCRIPTION_STATE_UNSPECIFIED', 'SUBSCRIPTION_STATE_SOMETHING_NEW']) {
+      api.get.mockResolvedValue({ data: purchase({ subscriptionState }) });
+      // RTDN CANCELED (3) re-reads the token and translates it as an update.
+      const receipt = await adapter.receiveWebhook(rtdn(subNotification(3), 'm-unknown'));
+      expect(receipt.events).toHaveLength(1);
+      expect(receipt.events[0]).toMatchObject({ type: 'subscription.updated', state: { status: 'incomplete' } });
+      expect(receipt.events.map((e) => e.type)).not.toContain('subscription.canceled');
+    }
+  });
+
   it('acknowledges + ledgers a non-activation RTDN whose token Play rejects, but still surfaces a Play outage as retryable', async () => {
     api.get.mockRejectedValue(Object.assign(new Error('gone'), { code: 410 }));
     expect(await adapter.receiveWebhook(rtdn(subNotification(3), 'mr'))).toEqual({ eventId: 'mr', eventType: 'rtdn.subscription.3.token-rejected', events: [] });
@@ -272,9 +283,14 @@ describe('hooks', () => {
   it('fetchSubscriptionState reads live state; manageUrl points at the Play subscriptions page', async () => {
     api.get.mockResolvedValue({ data: purchase({ subscriptionState: 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD' }) });
     expect((await adapter.fetchSubscriptionState({ customerRef: 'tok_1' }))?.status).toBe('past_due');
-    api.get.mockRejectedValue(new Error('x'));
+    api.get.mockRejectedValue(Object.assign(new Error('not found'), { code: 404 }));
     expect(await adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://play.google.com/store/account/subscriptions?package=ai.postmill.app');
+  });
+
+  it('fetchSubscriptionState surfaces a Play outage instead of reporting no state', async () => {
+    api.get.mockRejectedValue(Object.assign(new Error('backend error'), { code: 503 }));
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'tok_1' })).rejects.toThrow('backend error');
   });
 
   it('reports trialing and trialEndsAt when the line item is in the freeTrial offer phase', async () => {
@@ -305,6 +321,24 @@ describe('hooks', () => {
             productId: 'postmill.pro',
             offerDetails: { basePlanId: 'monthly' },
             offerPhase: { basePrice: {} },
+            expiryTime: '2030-01-01T00:00:00Z',
+            autoRenewingPlan: { autoRenewEnabled: true },
+          },
+        ],
+      }),
+    });
+    const state = await adapter.fetchSubscriptionState({ customerRef: 'tok_1' });
+    expect(state?.isTrialing).toBe(false);
+    expect(state?.trialEndsAt).toBeNull();
+  });
+
+  it('does not report trialing when the deployment has no trial offer phase', async () => {
+    api.get.mockResolvedValue({
+      data: purchase({
+        lineItems: [
+          {
+            productId: 'postmill.pro',
+            offerDetails: { basePlanId: 'monthly' },
             expiryTime: '2030-01-01T00:00:00Z',
             autoRenewingPlan: { autoRenewEnabled: true },
           },

@@ -16,6 +16,7 @@ const placeholders = (value: string) => [...value.matchAll(/{{([^}]+)}}/g)]
 const english = readCatalog('en');
 const preflightFindingKeys = {
   designer_preflight_safe_zone: 'Text overlaps {{zone}} on {{target}}',
+  designer_preflight_text_overlap: 'Text overlaps other text on {{target}}',
   designer_preflight_low_contrast: 'Low contrast ({{ratio}}:1) on {{target}}',
   designer_preflight_missing_media: 'Media source is missing on {{target}}',
   designer_preflight_unassessed_contrast_image: 'Contrast needs visual review over an image on {{target}}',

@@ -185,7 +185,7 @@ override handleErrors(body: string, status: number) {
 }
 ```
 
-The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. Non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
+The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. `RefreshTokenError` is non-retryable itself, so Inngest does not retry the dead token; the pipeline attempts the refresh, re-runs the post only when it gets a new token, and otherwise marks the channel for reconnect. Other non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
 
 ### Outbound HTTP
 
@@ -201,7 +201,7 @@ const response = await safeFetch('https://api.provider.com/endpoint', {
 });
 ```
 
-`this.fetch()` applies connect-time SSRF protection and the channel's VPN egress, but it does not require HTTPS or re-validate redirect hops. Check a user-influenced URL (for example a post media URL) with `isSafePublicHttpsUrl` from `@postmill-ai/provider-kernel` before fetching it through `this.fetch()`, as the Bluesky adapter does for media downloads. Vendor SDKs must use the same channel transport: the YouTube and Google My Business adapters pass a fetch implementation built on the protected `fetchRaw()` (same transport, but non-2xx responses are returned to the SDK instead of being handled) into their Google OAuth2/Gaxios clients. A per-call `timeoutMs` option (capped at 5 minutes) raises the default `OUTBOUND_HTTP_TIMEOUT_MS` budget for known-slow requests such as video uploads.
+`this.fetch()` applies connect-time SSRF protection and the channel's VPN egress. Without VPN egress it does not require HTTPS or re-validate redirect hops. When the channel's VPN egress is active, it requires a public HTTPS destination and follows redirects manually, re-validating every hop (at most five). Check a user-influenced URL (for example a post media URL) with `isSafePublicHttpsUrl` from `@postmill-ai/provider-kernel` before fetching it through `this.fetch()`, as the Bluesky adapter does for media downloads. Vendor SDKs must use the same channel transport: the YouTube and Google My Business adapters pass a fetch implementation built on the protected `fetchRaw()` (same transport, but non-2xx responses are returned to the SDK instead of being handled) into their Google OAuth2/Gaxios clients. A per-call `timeoutMs` option (capped at 5 minutes) raises the default `OUTBOUND_HTTP_TIMEOUT_MS` budget for known-slow requests such as video uploads.
 
 ### Optional: delete and import published posts
 
@@ -334,7 +334,9 @@ Also add the `@postmill-ai/provider-yourprovider` path mapping (and its `/*` twi
 If the provider supports comment reading/reply/liking, implement the optional `ISocialMediaComments` methods:
 
 ```typescript
-commentsCapabilities = { read: true, reply: true, like: false };
+override get commentsCapabilities() {
+  return { read: true, reply: true, like: true };
+}
 
 async fetchComments(
   id: string,
@@ -351,6 +353,8 @@ async replyToComment(/* ... */): Promise<SocialCommentDTO> { /* ... */ }
 
 async likeComment(/* ... */): Promise<{ liked: boolean; likeCount?: number }> { /* ... */ }
 ```
+
+The capability flags are a contract, not just documentation: `fetchComments`, `replyToComment` and `likeComment` must exist exactly when `read`, `reply` and `like` are `true` respectively — the comments API exposes `canLike` and returns `400` for a reply or like the channel cannot perform, while comment sync skips providers with `read: false`.
 
 Return an empty `comments` list only after a successful provider response. Fetch, authentication, parsing and malformed-response failures must **throw**: the comment sync reconciles stored `SocialComment` rows against the returned list, so returning `[]` on failure would be treated as "the platform has no comments" (contract comment on `ISocialMediaComments.fetchComments` in `libraries/providers/kernel/src/domains/social-provider.ts`).
 
