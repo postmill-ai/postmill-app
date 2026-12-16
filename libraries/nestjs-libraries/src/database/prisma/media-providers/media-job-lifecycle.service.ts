@@ -592,9 +592,13 @@ export class MediaJobLifecycleService {
         primary,
         'success',
         `AI ${primary.operation} batch ready`,
-        `${saved} extra file${saved === 1 ? '' : 's'} from this ${primary.operation} batch ${
+        `${saved} extra ${primary.operation} file${saved === 1 ? '' : 's'} from this batch ${
           saved === 1 ? 'was' : 'were'
-        } saved to the media library.`,
+        } saved to the media library, alongside the first.`,
+        {
+          link: '/files',
+          metadata: { extraCount: saved, batchPrimaryJobId: primary.id },
+        },
       );
     }
 
@@ -1752,6 +1756,7 @@ export class MediaJobLifecycleService {
     type: 'success' | 'fail',
     subject: string,
     message: string,
+    extra?: { link?: string; metadata?: Record<string, unknown> },
   ): Promise<void> {
     // The ready/failure notice belongs to the member who started the job (and,
     // for failures, can name the operation, provider and provider error). A job
@@ -1764,7 +1769,8 @@ export class MediaJobLifecycleService {
         category: 'media',
         title: subject,
         message,
-        metadata: { mediaJobId: job.id, operation: job.operation },
+        ...(extra?.link ? { link: extra.link } : {}),
+        metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
         targetUserIds: [job.userId],
         channels: { email: false, push: false, inApp: true },
       });

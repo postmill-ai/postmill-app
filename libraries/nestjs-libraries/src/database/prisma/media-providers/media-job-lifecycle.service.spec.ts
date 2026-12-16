@@ -1579,8 +1579,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         orgId: 'org-1',
         category: 'media',
         title: 'AI audio batch ready',
-        message: '1 extra file from this audio batch was saved to the media library.',
-        metadata: { mediaJobId: 'job-1', operation: 'audio' },
+        message: '1 extra audio file from this batch was saved to the media library, alongside the first.',
+        link: '/files',
+        metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'audio' },
         targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
       });
@@ -1602,6 +1603,15 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(droppedNotice.title).toBe('1 generated audio clip was not saved');
       expect(droppedNotice.message).toContain('1 of 2 audio clips from suno');
       expect(droppedNotice.metadata).toMatchObject({ droppedArtifacts: 1, attemptedArtifacts: 2 });
+    });
+
+    it('does not repeat the batch notice on a second sweep of the completed primary', async () => {
+      const { service, notificationService } = audioCompleteWithExtras();
+
+      expect(await service.processJob('job-1')).toBe('completed');
+      expect(await service.processJob('job-1')).toBe('skipped');
+      // the claim short-circuit means the batch notice is emitted exactly once
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -1644,8 +1654,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         orgId: 'org-1',
         category: 'media',
         title: 'AI image batch ready',
-        message: '1 extra file from this image batch was saved to the media library.',
-        metadata: { mediaJobId: 'job-1', operation: 'image' },
+        message: '1 extra image file from this batch was saved to the media library, alongside the first.',
+        link: '/files',
+        metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'image' },
         targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
       });
@@ -1757,7 +1768,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       // Only successfully stored extras are counted in the batch notice.
       expect(ctx.notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: '1 extra file from this image batch was saved to the media library.',
+          message: '1 extra image file from this batch was saved to the media library, alongside the first.',
+          metadata: expect.objectContaining({ extraCount: 1 }),
         }),
       );
     });
@@ -1790,7 +1802,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
       expect(ctx.notificationService.notify.mock.calls[0][0].message).toContain(
-        '1 extra file from this image batch was saved to the media library.',
+        '1 extra image file from this batch was saved to the media library, alongside the first.',
       );
       const payload = ctx.notificationService.notify.mock.calls[1][0];
       expect(payload).toMatchObject({
@@ -1828,7 +1840,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
       expect(ctx.notificationService.notify.mock.calls[0][0].message).toContain(
-        '2 extra files from this image batch were saved to the media library.',
+        '2 extra image files from this batch were saved to the media library, alongside the first.',
       );
       const payload = ctx.notificationService.notify.mock.calls[1][0];
       expect(payload.title).toBe('2 generated images were not saved');
