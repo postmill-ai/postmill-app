@@ -3,6 +3,10 @@
 // For per-second (usage-based) models it returns { approximate: true, basis: 'usage-based' }.
 
 import { OFFICIAL_MODELS } from './replicate-catalog.allowlist';
+import {
+  REPLICATE_OPERATION_COST_USD,
+  type ReplicateOperationCost,
+} from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 interface PriceEntry {
   kind: 'per-image' | 'per-video-sec' | 'per-audio-sec' | 'per-1k-char' | 'per-run';
@@ -95,6 +99,24 @@ export function estimate(modelId: string, input?: Record<string, unknown>): Esti
     basis: entry.kind,
     approximate: false,
   };
+}
+
+/**
+ * Billable estimate for budget admission and the spend row.
+ *
+ * A model outside PRICE_MAP has no exact per-output price, but the run still
+ * consumes the org's AI budget. Fall back to the media facade's conservative
+ * per-operation cost (image/video/audio/stt) so an unpriced community model
+ * reserves headroom and records a non-zero spend row instead of a free run.
+ */
+export function estimateBillableCost(
+  modelId: string,
+  input: Record<string, unknown> | undefined,
+  operation: ReplicateOperationCost,
+): number {
+  const priced = estimate(modelId, input);
+  if (priced.usd > 0) return priced.usd;
+  return REPLICATE_OPERATION_COST_USD[operation];
 }
 
 /**

@@ -115,7 +115,12 @@ export const SelectCurrent: FC<{
           ariaLabel={t('more_channels', 'More channels')}
           listAriaLabel={t('post_channels', 'Post channels')}
           className="min-w-0 flex-1"
-          renderItem={(item, { active, slotProps }) => {
+          // The remove badge sits 5px above each 56px channel tile and its focus
+          // ring reaches 9px above it; the track clips vertical overflow, so
+          // pad the track and pull the same amount back out to keep the bar's
+          // height. Without this the top of the badge (and its ring) is cut.
+          trackClassName="py-[10px] -my-[10px]"
+          renderItem={(item, { active, slotProps, tabProps }) => {
             if (item.key === 'global') {
               return (
                 <button
@@ -127,6 +132,7 @@ export const SelectCurrent: FC<{
                   data-tooltip-content={t('all_channels', 'All channels')}
                   onClick={item.onClick}
                   {...slotProps}
+                  {...tabProps}
                   className={clsx(
                     'me-[6px] flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
@@ -170,6 +176,7 @@ export const SelectCurrent: FC<{
                   data-tooltip-id="tooltip"
                   data-tooltip-content={tooltip}
                   onClick={item.onClick}
+                  {...tabProps}
                   className={clsx(
                     'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
@@ -203,7 +210,7 @@ export const SelectCurrent: FC<{
                     event.preventDefault();
                     void removeChannel(integration);
                   }}
-                  className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute -top-[5px] inset-s-[4px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
                 />
                 <IsGlobal id={integration.id} />
                 {invalid && (

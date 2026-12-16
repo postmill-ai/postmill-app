@@ -112,13 +112,13 @@ export class CaptionService {
       await this._burnCaptions(sourcePath, subtitlePath, outputPath, style);
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
         { provider: sttDefault.providerId, model: sttDefault.model, segments },
       );
-      if (!ok) throw new Error('Failed to store captioned video');
+      if (completion === 'failed') throw new Error('Failed to store captioned video');
 
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
@@ -136,9 +136,7 @@ export class CaptionService {
     // If videoUrl is a local file path managed by FileService, resolve through storage.
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
