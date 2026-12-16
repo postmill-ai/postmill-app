@@ -30,7 +30,9 @@ const subscribeToClient = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 export const Toaster = () => {
-  const t = useT();
+  // `useSuspense: false` keeps the live region mounted before translations
+  // finish loading, so a toast (or its dismiss label) never blanks the app.
+  const t = useT(undefined, { useSuspense: false });
   const mounted = useSyncExternalStore(
     subscribeToClient,
     getClientSnapshot,
