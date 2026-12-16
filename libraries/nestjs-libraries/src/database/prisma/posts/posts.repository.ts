@@ -1789,6 +1789,7 @@ export class PostsRepository {
       where: {
         id,
         organizationId: org,
+        deletedAt: null,
       },
       include: {
         integration: true,

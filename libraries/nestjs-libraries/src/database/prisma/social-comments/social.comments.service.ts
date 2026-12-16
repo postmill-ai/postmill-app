@@ -1068,7 +1068,7 @@ export class SocialCommentsService {
             isOwn: isOwn || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-          });
+          }, { restoreDeleted: true });
 
           // Our own replies are not incoming work: they must not fire the
           // comment.new webhook (classification already excludes isOwn rows).
