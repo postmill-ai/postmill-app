@@ -286,7 +286,39 @@ describe('FilesController', () => {
         'paint-image-1:outpaint.png',
         undefined,
         100,
-        { internal: 'design-asset' },
+        { internal: 'design-asset', mimeType: 'image/png' },
+      );
+    });
+
+    it.each([
+      ['uploadSimple', 'voice.m4a', 'audio/x-m4a'],
+      ['uploadServer', 'voice.m4a', 'audio/x-m4a'],
+      ['uploadSimple', 'notes.md', 'text/markdown'],
+      ['uploadServer', 'notes.md', 'text/markdown'],
+      ['uploadSimple', 'table.tsv', 'text/tab-separated-values'],
+      ['uploadServer', 'table.tsv', 'text/tab-separated-values'],
+    ])('forwards the detected MIME for a %s %s upload', async (method, originalname, mimetype) => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname,
+        mimetype,
+        path: `/uploads/org-1/${originalname}`,
+      });
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname, mimetype, size: 100 } as any,
+        {} as any
+      );
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        originalname,
+        `/uploads/org-1/${originalname}`,
+        originalname,
+        undefined,
+        100,
+        expect.objectContaining({ mimeType: mimetype }),
       );
     });
 
@@ -326,7 +358,7 @@ describe('FilesController', () => {
       );
       expect(mockSaveFile).toHaveBeenNthCalledWith(
         2, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
-        options,
+        { ...options, mimeType: 'image/png' },
       );
     });
 
@@ -383,13 +415,8 @@ describe('FilesController', () => {
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
 
-    describe('a refused save leaves no untracked export', () => {
-      beforeEach(() => {
-        mockDiscardUntrackedStorageObject.mockReset();
-        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
-      });
-
-      it('discards the exported object when the File row save is refused', async () => {
+    describe('refused save leaves no untracked object (KAN-1864)', () => {
+      it('removes the exported object when the File row save is refused', async () => {
         const controller = makeController();
         mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
         mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
@@ -409,16 +436,16 @@ describe('FilesController', () => {
         );
       });
 
-      it('discards the exported object when the path probe is refused', async () => {
+      it('removes the exported object when the probe refuses (quota on importFromPath)', async () => {
         const controller = makeController();
-        mockImportFromPath.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+        mockImportFromPath.mockRejectedValue(new HttpException('Storage object not found', 404));
 
         await expect(
           controller.saveMedia(org, {
             name: 'asset.png',
             path: 'https://cdn.example.com/uploads/asset.png',
           } as any),
-        ).rejects.toMatchObject({ status: 402 });
+        ).rejects.toMatchObject({ status: 404 });
 
         expect(mockSaveFile).not.toHaveBeenCalled();
         expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
@@ -428,7 +455,7 @@ describe('FilesController', () => {
         );
       });
 
-      it('surfaces the original refusal when the cleanup itself fails', async () => {
+      it('surfaces the original refusal even when the cleanup itself fails', async () => {
         const controller = makeController();
         mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
         mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
@@ -442,7 +469,7 @@ describe('FilesController', () => {
         ).rejects.toMatchObject({ status: 402 });
       });
 
-      it('never touches storage when the save succeeds', async () => {
+      it('does not touch storage when a successful save returned the row', async () => {
         const controller = makeController();
         mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
         mockSaveFile.mockResolvedValue({ id: 'file-1' });
@@ -625,6 +652,59 @@ describe('FilesController', () => {
         rasterizeSvg: true,
       });
     });
+    it.each([415, 422])(
+      'maps a rejected content-pack file import with status %i to a generic 502',
+      async (status) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(
+          new HttpException('Sensitive upstream response body', status),
+        );
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({
+          status: 502,
+          message: 'Could not retrieve the licensed asset',
+        });
+      },
+    );
+
+    it.each([
+      [402, 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'],
+      [413, 'Storage quota exceeded for this provider. Free up space or increase your quota.'],
+    ])(
+      'passes through a storage-limit rejection with status %i instead of remapping it',
+      async (status, message) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(new HttpException(message, status));
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({ status, message });
+      },
+    );
 
     it('returns 402 for ContentPackDailyCapError', async () => {
       const controller = makeController();
