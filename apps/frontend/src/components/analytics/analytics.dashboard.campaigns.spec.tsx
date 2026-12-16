@@ -92,9 +92,11 @@ describe('AnalyticsDashboard campaign list 402 (KAN-1708)', () => {
       </SWRConfig>
     );
 
-    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/campaigns?limit=100&cursor=0')
+    );
+    await waitFor(() => expect(screen.getByTestId('overview-tab')).toBeTruthy());
     expect(parseEnvelope).not.toHaveBeenCalled();
     expect(screen.queryByText('Something went wrong')).toBeNull();
-    expect(screen.getByTestId('overview-tab')).toBeTruthy();
   });
 });
