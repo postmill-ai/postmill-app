@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -107,13 +108,15 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
     // The shared fetch returns the response instead of throwing on 4xx/5xx, so a
     // refused save (402 webhooks cap, 400 validation, 403 RBAC, 500) used to be
     // reported as success, closing the modal and reloading the list. Keep the form
-    // open and show the reason. A 402 dialog may already have read the envelope,
-    // so the body read is best-effort; the fallback still refuses to claim success.
+    // open and show the reason. The 402 dialog reads a clone, and readErrorMessage
+    // keeps the fallback for a body that was already spent or is unreadable, so a
+    // refusal can never turn back into a success toast.
     if (!res.ok) {
-      const body = await res.json().catch(() => ({} as any));
-      const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
       toast.show(
-        message || t('autopost_save_failed', 'Could not save the autopost rule'),
+        await readErrorMessage(
+          res,
+          t('autopost_save_failed', 'Could not save the autopost rule')
+        ),
         'warning'
       );
       return;
