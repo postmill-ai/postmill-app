@@ -54,6 +54,7 @@ import { VoiceoverClipSection } from './voiceover-clip-section';
 import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
+import { useContentPackImport } from '../use-content-pack-import';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
 import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
@@ -414,6 +415,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   const translate = useT();
   const orgId = useUser()?.orgId;
   const toaster = useToaster();
+  const importContentPack = useContentPackImport();
   const modals = useModals();
   const doc = store((s: any) => s.doc);
   const selectedClips = store((s: any) => s.selectedClips);
@@ -434,6 +436,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
   }, [vo, trackId]);
 
   const clipTrackType = parentTrack?.type;
+  const locked = !!parentTrack?.locked;
   const arrangementRefs = useMemo(
     () => clipArrangementRefsForTarget(selectedClips, { trackId, clipId }),
     [selectedClips, trackId, clipId]
@@ -449,6 +452,9 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
   const updateClip = useCallback(
     (updates: Partial<VideoClip>) => {
+      // Locked tracks stay inspectable but read-only: no write, no toast, no
+      // empty history entry.
+      if (locked) return false;
       const st = store.getState();
       // A rejected write used to vanish silently — the inspector looked alive
       // but nothing landed. Say so.
@@ -457,32 +463,41 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
           'warning'
         );
-        return;
+        return false;
       }
       st.pushHistory(clipPatchHistoryLabel(updates));
+      return true;
     },
-    [store, outputIndex, trackId, clipId, toaster, translate],
+    [locked, store, outputIndex, trackId, clipId, toaster, translate],
   );
 
   // Continuous controls (sliders, keyframe drags) write silently per tick and
   // commit ONE history entry on release — the same discipline
-  // `updateElementsSilent` gives the element inspector.
+  // `updateElementsSilent` gives the element inspector. Return the store's
+  // acceptance so gradient controls can skip the release commit when the write
+  // was rejected (a frozen output), instead of pushing an unchanged snapshot.
   const updateClipSilent = useCallback(
     (updates: Partial<VideoClip>) => {
-      if (store.getState().updateClipSilent(outputIndex, trackId, clipId, updates)) {
+      if (locked) return false;
+      const accepted = store
+        .getState()
+        .updateClipSilent(outputIndex, trackId, clipId, updates);
+      if (accepted) {
         pendingClipHistoryLabel.current = clipPatchHistoryLabel(updates);
       }
+      return accepted;
     },
-    [store, outputIndex, trackId, clipId],
+    [locked, store, outputIndex, trackId, clipId],
   );
 
   const commitClip = useCallback(() => {
+    if (locked) return;
     store.getState().pushHistory(pendingClipHistoryLabel.current || 'edit_clip');
     pendingClipHistoryLabel.current = null;
-  }, [store]);
+  }, [locked, store]);
   const updateClipGradient = useCallback((updates: Partial<VideoClip>, commit = true) => {
-    if (commit) updateClip(updates);
-    else updateClipSilent(updates);
+    if (commit) return updateClip(updates);
+    return updateClipSilent(updates);
   }, [updateClip, updateClipSilent]);
 
   const replacePicker = useMediaPicker({
@@ -490,12 +505,21 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
+      if (locked) return false;
+      let resolved = item;
       try {
-        return await replaceClipImage({
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show((error as Error).message || translate('import_failed', 'Import failed'), 'warning');
+        return false;
+      }
+      try {
+        const replaced = await replaceClipImage({
           store,
           target: { outputIndex, trackId, clipId },
-          item,
+          item: resolved,
         });
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
@@ -816,7 +840,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
 
   const runBackgroundRemoval = useCallback(
     async (model?: string) => {
-      if (!clip?.src || bgRemovalRunning) return;
+      if (locked || !clip?.src || bgRemovalRunning) return;
       setBgRemovalRunning(true);
       try {
         await runClipTransformRequest({
@@ -833,13 +857,13 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         if (mountedRef.current) setBgRemovalRunning(false);
       }
     },
-    [clip?.src, bgRemovalRunning, store, outputIndex, trackId, clipId, fetch, translate, toaster],
+    [locked, clip?.src, bgRemovalRunning, store, outputIndex, trackId, clipId, fetch, translate, toaster],
   );
 
   const [imageBgRemovalRunning, setImageBgRemovalRunning] = useState(false);
   const [imageBgRemovalError, setImageBgRemovalError] = useState<string | null>(null);
   const runImageBackgroundRemoval = useCallback(async () => {
-    if (!clip?.src || imageBgRemovalRunning) return;
+    if (locked || !clip?.src || imageBgRemovalRunning) return;
     setImageBgRemovalRunning(true);
     setImageBgRemovalError(null);
     try {
@@ -885,10 +909,10 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     } finally {
       if (mountedRef.current) setImageBgRemovalRunning(false);
     }
-  }, [clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
+  }, [locked, clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
 
   const runMagicGrab = useCallback(async () => {
-    if (!clip?.src || imageBgRemovalRunning) return;
+    if (locked || !clip?.src || imageBgRemovalRunning) return;
     setImageBgRemovalRunning(true);
     setImageBgRemovalError(null);
     try {
@@ -919,7 +943,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     } finally {
       if (mountedRef.current) setImageBgRemovalRunning(false);
     }
-  }, [clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
+  }, [locked, clip?.src, imageBgRemovalRunning, fetch, store, outputIndex, trackId, clipId, translate, toaster, modals]);
 
   const fitClipToFrame = () => updateClip({ fitMode: 'contain' });
   const fitClipToCanvas = () => {
@@ -1384,6 +1408,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={ramped}
+            aria-label={translate('designer_label_speed_ramp', 'Speed ramp')}
             onClick={toggleRamp}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               ramped ? 'bg-designerAccent' : 'bg-studioBorder'
@@ -1580,6 +1605,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={hasFilter('grayscale')}
+            aria-label={translate('designer_label_grayscale', 'Grayscale')}
             onClick={() => toggleFilter('grayscale', !hasFilter('grayscale'))}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               hasFilter('grayscale') ? 'bg-designerAccent' : 'bg-studioBorder'
@@ -1599,6 +1625,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
             type="button"
             role="switch"
             aria-checked={hasFilter('sepia')}
+            aria-label={translate('designer_label_sepia', 'Sepia')}
             onClick={() => toggleFilter('sepia', !hasFilter('sepia'))}
             className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
               hasFilter('sepia') ? 'bg-designerAccent' : 'bg-studioBorder'

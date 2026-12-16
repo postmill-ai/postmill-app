@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 
 let startDate = '2026-11-16';
+let userTimezone = 'America/New_York';
+let calendarTimezone = 'America/New_York';
 
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
   const { default: dayjs } = await import('dayjs');
@@ -12,12 +14,11 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async () => {
   dayjs.extend(utc);
   dayjs.extend(timezone);
   return {
-    getTimezone: () => 'America/New_York',
-    newDayjs: (value?: string) => {
-      const zone = 'America/New_York';
+    getTimezone: () => userTimezone,
+    newDayjs: (value?: string, timezoneName: string = userTimezone) => {
       return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
-        ? dayjs.tz(value, zone)
-        : dayjs(value).tz(zone);
+        ? dayjs.tz(value, timezoneName)
+        : dayjs(value).tz(timezoneName);
     },
   };
 });
@@ -29,6 +30,7 @@ vi.mock('./context', () => ({
     endDate: dayjs(startDate).add(6, 'day').format('YYYY-MM-DD'),
     integrations: [],
     posts: [],
+    timezone: calendarTimezone,
   }),
 }));
 
@@ -62,6 +64,8 @@ import { WeekView } from './week.view';
 describe('calendar now line', () => {
   beforeEach(() => {
     startDate = '2026-11-16';
+    userTimezone = 'America/New_York';
+    calendarTimezone = 'America/New_York';
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-16T16:30:00.000Z'));
   });
@@ -102,14 +106,31 @@ describe('calendar now line', () => {
     ).toBe('12');
   });
 
+  it('uses the brand timezone when its date and hour differ from the user timezone', () => {
+    userTimezone = 'America/Los_Angeles';
+    calendarTimezone = 'America/New_York';
+    vi.setSystemTime(new Date('2026-11-17T07:30:00.000Z'));
+    render(<WeekView />);
+
+    const line = screen.getByTestId('now-line');
+    expect(
+      line.parentElement
+        ?.querySelector('[data-testid="calendar-cell"]')
+        ?.getAttribute('data-hour')
+    ).toBe('2');
+    expect(line.style.top).toBe('50%');
+  });
+
   it('adds a current-hour row to the sparse day view and moves with the clock', () => {
     render(<DayView />);
 
     expect(screen.getAllByTestId('calendar-cell')).toHaveLength(1);
     let line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('50%');
+    // The synthetic row is a wall time in the calendar zone (New York), so the
+    // cell reads 11:00 there even though the runtime clock is 16:00 UTC.
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T16:00:00.000Z').hour())
+      '11'
     );
     expect(screen.getByTestId('calendar-cell').getAttribute('data-minute')).toBe('0');
 
@@ -118,7 +139,7 @@ describe('calendar now line', () => {
     line = screen.getByTestId('now-line');
     expect(line.style.top).toBe('0%');
     expect(screen.getByTestId('calendar-cell').getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-16T17:00:00.000Z').hour())
+      '12'
     );
   });
 
@@ -132,9 +153,8 @@ describe('calendar now line', () => {
     const cell = line.parentElement?.querySelector(
       '[data-testid="calendar-cell"]'
     );
-    expect(cell?.getAttribute('data-hour')).toBe(
-      String(dayjs('2026-11-17T02:00:00.000Z').hour())
-    );
+    // 02:00 UTC on the 17th is 21:00 on the 16th in the calendar zone.
+    expect(cell?.getAttribute('data-hour')).toBe('21');
     expect(cell?.getAttribute('data-minute')).toBe('0');
     expect(line.style.top).toBe('50%');
   });

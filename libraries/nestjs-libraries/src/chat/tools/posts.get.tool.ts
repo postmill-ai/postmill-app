@@ -6,7 +6,7 @@ import { Injectable } from '@nestjs/common';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import {
   parseOrg,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
@@ -66,7 +66,7 @@ export class PostsGetTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireRead(toolContext);
+        requireToolPermission(toolContext, 'getPost', inputData);
         const org = parseOrg(toolContext);
 
         // An unknown/foreign id yields an empty org-scoped result; the service

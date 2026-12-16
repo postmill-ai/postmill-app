@@ -166,7 +166,7 @@ describe('BrandList', () => {
     expect(within(cardA).getByText('fonts').parentElement?.textContent).toContain('2');
     expect(within(cardB).getByText('BB')).toBeTruthy();
     expect(within(cardB).getByText('Disabled')).toBeTruthy();
-    expect(within(cardB).getByText('No colours yet')).toBeTruthy();
+    expect(within(cardB).getByText('No colors yet')).toBeTruthy();
     expect(within(cardB).getByText('No font selected')).toBeTruthy();
     expect(within(cardB).getByRole('link', { name: 'Add logo, colors, and font to complete the basics' })).toBeTruthy();
   });
@@ -299,6 +299,20 @@ describe('BrandList', () => {
     expect(screen.getByRole('button', { name: "Actions for Rick's Café" })).toBeTruthy();
   });
 
+  it('does not HTML-escape a brand name in the delete prompt', async () => {
+    brandsState = {
+      data: [brand({ id: 'brand-c', name: "Rick's Café", isDefault: false })],
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    fireEvent.click(await screen.findByRole('button', { name: "Actions for Rick's Café" }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+
+    await waitFor(() => expect(deleteDialogMock).toHaveBeenCalledWith('Delete "Rick\'s Café"?'));
+  });
+
   it('opens the same New brand dialog from the header and final grid card', async () => {
     renderList();
     await screen.findByRole('img', { name: 'Brand A logo' });
@@ -332,6 +346,39 @@ describe('BrandList', () => {
     expect(screen.getByRole('alert').textContent).toContain('Failed to load brands');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(refetchBrandsMock).toHaveBeenCalled();
+  });
+
+  it('shows the load failure instead of the empty state when a refresh fails after an empty load', () => {
+    brandsState = {
+      data: [],
+      error: Object.assign(new Error('Failed to load brands'), {
+        messageKey: 'failed_to_load_brands',
+      }),
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    expect(screen.queryByText('No brands yet', { exact: true })).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('Failed to load brands');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetchBrandsMock).toHaveBeenCalled();
+  });
+
+  it('keeps the refresh warning and stale brands when a revalidation fails after a non-empty load', () => {
+    brandsState = {
+      data: [brand()],
+      error: Object.assign(new Error('Failed to load brands'), {
+        messageKey: 'failed_to_load_brands',
+      }),
+      isLoading: false,
+      mutate: refetchBrandsMock,
+    };
+    renderList();
+
+    expect(screen.getByRole('alert').textContent).toContain('Some brand details could not be refreshed.');
+    expect(screen.getByText('Brand A')).toBeTruthy();
+    expect(screen.queryByText('No brands yet', { exact: true })).toBeNull();
   });
 });
 
@@ -393,7 +440,7 @@ describe('NewBrandDialog', () => {
     await act(async () => mediaPickerOptions.onSelect({ fileId: 'logo-2', url: '/logo-2.png' }));
     expect(screen.getByRole('img', { name: 'New brand logo preview' }).getAttribute('src')).toBe('/logo-2.png');
     fireEvent.click(screen.getByRole('button', { name: 'Pick test colour' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Add colour' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add color' }));
     fireEvent.click(createButton());
 
     await waitFor(() => expect(close).toHaveBeenCalled());

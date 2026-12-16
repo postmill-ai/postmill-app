@@ -49,7 +49,20 @@ const expectVisibleSelection = (
   const option = screen.getByRole(role, { name, exact: true });
   expect(option.className).toContain('bg-btnPrimary');
   expect(option.className).toContain('border-btnPrimary');
+  expect(option.className).toContain('text-white');
   expect(option.className).not.toContain('bg-transparent');
+  expect(option.className).not.toContain('bg-newColColor');
+};
+
+const expectUnselected = (
+  name: string,
+  role: 'button' | 'radio' = 'button'
+) => {
+  const option = screen.getByRole(role, { name, exact: true });
+  expect(option.className).toContain('bg-newColColor');
+  expect(option.className).toContain('border-newBgLineColor');
+  expect(option.className).not.toContain('bg-btnPrimary');
+  expect(option.className).not.toContain('border-btnPrimary');
 };
 
 beforeEach(() => {
@@ -61,28 +74,42 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AiContentTools option selection', () => {
-  it('shows the selected Repurpose platform', () => {
+  it('shows the selected Repurpose platform and clears it on deselect', () => {
     renderOptions();
 
+    expectUnselected('LinkedIn');
     fireEvent.click(screen.getByRole('button', { name: 'LinkedIn' }));
 
     expectVisibleSelection('LinkedIn');
+    expectUnselected('X');
+
+    fireEvent.click(screen.getByRole('button', { name: 'LinkedIn' }));
+
+    expectUnselected('LinkedIn');
   });
 
-  it('shows the selected Translate locale', () => {
+  it('shows the selected Translate locale and clears it on deselect', () => {
     renderOptions('Translate');
 
+    expectUnselected('Spanish');
     fireEvent.click(screen.getByRole('button', { name: 'Spanish' }));
 
     expectVisibleSelection('Spanish');
+    expectUnselected('French');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spanish' }));
+
+    expectUnselected('Spanish');
   });
 
   it('shows the default and newly selected variant counts', () => {
     renderOptions('A/B Variants');
 
     expectVisibleSelection('3', 'radio');
+    expectUnselected('5', 'radio');
     fireEvent.click(screen.getByRole('radio', { name: '5', exact: true }));
     expectVisibleSelection('5', 'radio');
+    expectUnselected('3', 'radio');
   });
 });
 

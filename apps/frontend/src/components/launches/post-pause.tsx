@@ -2,6 +2,12 @@
 
 import { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
+import {
+  dayjsForLanguage,
+  formatDateForLanguage,
+} from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -16,6 +22,8 @@ import {
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MissedPausedPost } from '@postmill-ai/frontend/components/launches/use-post-pause';
+
+dayjs.extend(localizedFormat);
 
 const MissedPostRow: FC<{
   post: MissedPausedPost;
@@ -69,7 +77,7 @@ const MissedPostRow: FC<{
           </div>
         </div>
         <div className="shrink-0 text-[12px] text-newTableText">
-          {newDayjs(post.publishDate).local().format('lll')}
+          {formatDateForLanguage(newDayjs(post.publishDate).local(), 'lll')}
         </div>
       </div>
       <div className="flex items-end gap-[10px] mobile:flex-col mobile:items-stretch">
@@ -215,7 +223,14 @@ const usePauseActions = () => {
       if (!response.ok) throw new Error('resume_failed');
       const status = await response.json();
       refresh();
-      toaster.show(t('posting_resumed', 'Posting resumed'), 'success');
+      if (status.resumeDispatchPending) {
+        toaster.show(
+          t('could_not_resume_posts', 'Could not resume posting'),
+          'warning'
+        );
+      } else {
+        toaster.show(t('posting_resumed', 'Posting resumed'), 'success');
+      }
       openMissed(status.missedPosts || []);
     } catch {
       toaster.show(t('could_not_resume_posts', 'Could not resume posting'), 'warning');
@@ -233,18 +248,20 @@ export const PauseHeaderAction: FC = () => {
   const t = useT();
   const { loading, pause } = usePauseActions();
 
-  if (
-    !pauseStatus ||
-    (permissions.isResolved && !permissions.hasPermission('posts', 'manage'))
-  ) {
+  if (!pauseStatus) {
     return null;
   }
+  // The paused chip is status, not an action: every member who can open the
+  // calendar must see it, even when they cannot pause or resume.
   if (pauseStatus.paused) {
     return (
       <span className="h-[32px] px-[12px] rounded-full bg-dangerText/10 text-dangerText text-[12px] font-[600] inline-flex items-center">
         {t('paused', 'Paused')}
       </span>
     );
+  }
+  if (permissions.isResolved && !permissions.hasPermission('posts', 'manage')) {
+    return null;
   }
 
   return (
@@ -265,7 +282,14 @@ export const PauseBanner: FC = () => {
   const t = useT();
   const { loading, resume } = usePauseActions();
 
-  if (!pauseStatus?.paused) return null;
+  if (
+    !pauseStatus ||
+    (!pauseStatus.paused && !pauseStatus.resumeDispatchPending)
+  ) {
+    return null;
+  }
+
+  const retrying = !pauseStatus.paused;
 
   return (
     <div
@@ -273,27 +297,51 @@ export const PauseBanner: FC = () => {
       className="border border-dangerText/25 bg-dangerText/10 rounded-[10px] px-[14px] py-[12px] flex items-center gap-[12px] mobile:flex-col mobile:items-stretch"
     >
       <div className="flex-1 min-w-0 text-[13px] text-textColor flex flex-col gap-[4px]">
-        <div className="break-words">
-          <span className="font-[600] text-dangerText">
-            {t('all_posts_paused_since', 'All posts are paused since {{time}}', {
-              time: pauseStatus.pausedAt
-                ? newDayjs(pauseStatus.pausedAt).local().format('LT')
-                : '',
-            })}
-          </span>
-          {pauseStatus.pausedByName && (
-            <span> {t('paused_by', 'by {{name}}', { name: pauseStatus.pausedByName })}</span>
-          )}
-        </div>
-        <span className="text-newTableText">
-          {t('scheduled_posts_on_hold', '{{count}} scheduled posts on hold', {
-            count: pauseStatus.scheduledCount,
-          })}
-        </span>
+        {retrying ? (
+          <>
+            <div className="font-[600] text-dangerText">
+              {t(
+                'posting_resume_incomplete',
+                'Posting did not fully resume'
+              )}
+            </div>
+            <span className="text-newTableText">
+              {t(
+                'posting_resume_incomplete_description',
+                'Some scheduled posts still need to be restarted. Retry to finish resuming.'
+              )}
+            </span>
+          </>
+        ) : (
+          <>
+            <div className="break-words">
+              <span className="font-[600] text-dangerText">
+                {t('all_posts_paused_since', 'All posts are paused since {{time}}', {
+                  time: pauseStatus.pausedAt
+                    ? dayjsForLanguage(
+                        newDayjs(pauseStatus.pausedAt).local(),
+                        i18next.resolvedLanguage
+                      ).format('LT')
+                    : '',
+                })}
+              </span>
+              {pauseStatus.pausedByName && (
+                <span> {t('paused_by', 'by {{name}}', { name: pauseStatus.pausedByName })}</span>
+              )}
+            </div>
+            <span className="text-newTableText">
+              {t('scheduled_posts_on_hold', '{{count}} scheduled posts on hold', {
+                count: pauseStatus.scheduledCount,
+              })}
+            </span>
+          </>
+        )}
       </div>
       {(!permissions.isResolved || permissions.hasPermission('posts', 'manage')) && (
         <Button onClick={resume} loading={loading} className="shrink-0">
-          {t('resume_posting', 'Resume posting')}
+          {retrying
+            ? t('retry_resume', 'Retry resume')
+            : t('resume_posting', 'Resume posting')}
         </Button>
       )}
     </div>

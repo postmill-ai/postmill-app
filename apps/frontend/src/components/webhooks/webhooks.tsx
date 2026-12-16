@@ -15,7 +15,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
 
@@ -221,8 +221,20 @@ export const Webhooks: FC = () => {
 
   const deleteHook = useCallback((webhook: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_webhook', 'Are you sure you want to delete this webhook?'))) {
-      await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
-      mutate();
+      const res = await fetch(`/webhooks/${webhook.id}`, { method: 'DELETE' });
+      // The shared fetch returns the response instead of throwing on 4xx/5xx.
+      // A refused delete (403 RBAC, 500) used to toast "Webhook deleted" and
+      // refetch while the webhook remained. Only claim success on a 2xx.
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as any));
+        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+        toaster.show(
+          message || t('webhook_delete_failed', 'Could not delete the webhook'),
+          'warning'
+        );
+        return;
+      }
+      await mutate();
       toaster.show(t('webhook_deleted', 'Webhook deleted'), 'success');
     }
   }, [fetch, mutate, toaster, t]);
@@ -317,7 +329,7 @@ export const Webhooks: FC = () => {
                       {w.active !== false ? t('active', 'Active') : t('disabled', 'Disabled')}
                     </span>
                   </div>
-                  <div className="text-newTableText text-[12px]">{dayjs(w.createdAt).format(t('webhook_date_format', 'MMM D, YYYY'))}</div>
+                  <div className="text-newTableText text-[12px]">{formatDateForLanguage(w.createdAt, t('webhook_date_format', 'MMM D, YYYY'))}</div>
                   <div className="flex justify-end gap-[8px]">
                     <button onClick={() => testPing(w)} className="text-[12px] text-textColor hover:underline">{t('test', 'Test')}</button>
                     <button onClick={addWebhook(w)} className="text-[12px] text-textColor hover:underline">{t('edit', 'Edit')}</button>

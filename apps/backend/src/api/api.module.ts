@@ -5,6 +5,7 @@ import { UsersController } from '@postmill-ai/backend/api/routes/users.controlle
 import { AuthMiddleware } from '@postmill-ai/backend/services/auth/auth.middleware';
 import { AuthGuard } from '@postmill-ai/backend/services/auth/auth.guard';
 import { CsrfMiddleware } from '@postmill-ai/backend/services/auth/csrf.middleware';
+import { AuthRefreshMiddleware } from '@postmill-ai/backend/services/auth/auth-refresh.middleware';
 import { StripeController } from '@postmill-ai/backend/api/routes/stripe.controller';
 import { PaymentsWebhooksController } from '@postmill-ai/backend/api/routes/payments.webhooks.controller';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
@@ -83,6 +84,7 @@ import { AiGuardMiddleware } from '@postmill-ai/backend/services/ai/ai-guard.mid
 import { AuthProviderManager } from '@postmill-ai/backend/services/auth/providers/auth-provider.manager';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { SessionCleanupService } from '@postmill-ai/backend/services/session-cleanup.service';
 import { HealthController } from '@postmill-ai/backend/api/routes/health.controller';
 import { HealthService } from '@postmill-ai/backend/services/health.service';
@@ -215,6 +217,7 @@ export const authenticatedController = [
     AuthGuard,
     PoliciesGuard,
     OrgRbacGuard,
+    ChannelOAuthGuard,
     PermissionsService,
     CodesService,
     IntegrationManager,
@@ -244,6 +247,11 @@ export class ApiModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(AuthMiddleware).forRoutes(...authenticatedController);
     consumer.apply(CsrfMiddleware).forRoutes(...authenticatedController);
+    // `/auth/refresh` is deliberately outside authenticatedController (it must run
+    // without a valid `auth` cookie), so its cookie-only flow needs this guard.
+    consumer
+      .apply(AuthRefreshMiddleware)
+      .forRoutes({ path: '/auth/refresh', method: RequestMethod.POST });
     // path-to-regexp v8 (Express 5 / Nest 11) requires named wildcards; bare `*`
     // throws "Missing parameter name". `{/*splat}` matches both the bare path and
     // everything under it (e.g. /agents and /agents/list).

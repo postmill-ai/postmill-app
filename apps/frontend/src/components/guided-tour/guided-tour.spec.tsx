@@ -85,12 +85,16 @@ const Harness: React.FC<{
   omitTarget?: string;
   prepareReplay?: () => void;
   onReplayClose?: () => void;
+  withPicker?: boolean;
+  onCommitPicker?: () => void;
 }> = ({
   definition = DEFAULT_DEFINITION,
   enabled = true,
   omitTarget,
   prepareReplay,
   onReplayClose,
+  withPicker = false,
+  onCommitPicker,
 }) => {
   useGuidedTourRegistration({
     definition,
@@ -105,6 +109,18 @@ const Harness: React.FC<{
           step.target !== omitTarget && (
             <div key={step.id} data-tour={step.target}>
               {step.title}
+              {withPicker && step.id === 'one' && (
+                <div role="dialog" aria-label="Channels">
+                  <input aria-label="Search channels" />
+                  <button
+                    type="button"
+                    data-tour-commit="channels"
+                    onClick={onCommitPicker}
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
             </div>
           )
       )}
@@ -140,6 +156,44 @@ const rect = {
   height: 80,
   toJSON: () => ({}),
 } as DOMRect;
+
+const makeRect = (
+  left: number,
+  top: number,
+  width: number,
+  height: number
+) =>
+  ({
+    x: left,
+    y: top,
+    top,
+    left,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+    toJSON: () => ({}),
+  }) as DOMRect;
+
+// The channel picker sits 8px below the target's 80px-tall trigger row and is
+// 360x440 — the geometry from the Create Post defect report.
+const mockTargetWithPicker = () => {
+  const targetRect = makeRect(100, 100, 160, 80);
+  const pickerRect = makeRect(100, 188, 360, 440);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (this.getAttribute('data-tour') === 'test-one') return targetRect;
+      if (
+        this.getAttribute('role') === 'dialog' &&
+        this.closest('[data-tour="test-one"]')
+      ) {
+        return pickerRect;
+      }
+      return rect;
+    }
+  );
+  return pickerRect;
+};
 
 let storageData: Record<string, string> = {};
 const storageMock = {
@@ -278,6 +332,71 @@ describe('guided tour engine', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('places the step card clear of a picker opened from the spotlighted target', async () => {
+    const pickerRect = mockTargetWithPicker();
+
+    renderTour(<Harness withPicker />);
+    const dialog = await screen.findByRole('dialog', { name: 'First step' });
+    await waitFor(() => expect(dialog.style.top).not.toBe(''));
+
+    // The card must not paint over the open picker: it has to clear the
+    // picker's bottom edge (the card is 80px tall in this mocked layout).
+    expect(parseFloat(dialog.style.top)).toBeGreaterThanOrEqual(
+      pickerRect.bottom + 18
+    );
+  });
+
+  it('re-places the card when the picker opens after the tour started', async () => {
+    const pickerRect = mockTargetWithPicker();
+
+    const view = renderTour(<Harness />);
+    const dialog = await screen.findByRole('dialog', { name: 'First step' });
+    await waitFor(() => expect(dialog.style.top).not.toBe(''));
+    const before = parseFloat(dialog.style.top);
+    expect(before).toBeLessThan(pickerRect.bottom);
+
+    view.rerender(
+      <GuidedTourProvider>
+        <Harness withPicker />
+      </GuidedTourProvider>
+    );
+    await waitFor(() =>
+      expect(parseFloat(dialog.style.top)).toBeGreaterThanOrEqual(
+        pickerRect.bottom + 18
+      )
+    );
+  });
+
+  it('keeps a picker opened from the target inside the keyboard focus scope', async () => {
+    renderTour(<Harness withPicker />);
+    const dialog = await screen.findByRole('dialog', { name: 'First step' });
+    await waitFor(() => expect(document.activeElement).toBe(dialog));
+
+    const search = screen.getByRole('textbox', { name: 'Search channels' });
+    const done = screen.getByRole('button', { name: 'Done' });
+
+    screen.getByRole('button', { name: 'Next' }).focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(done);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement?.getAttribute('role')).toBe('checkbox');
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(done);
+  });
+
+  it('commits a dialog opened from the departing step before advancing', async () => {
+    const commitPicker = vi.fn();
+    renderTour(<Harness withPicker onCommitPicker={commitPicker} />);
+    await screen.findByRole('dialog', { name: 'First step' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    expect(commitPicker).toHaveBeenCalledTimes(1);
+    await screen.findByRole('dialog', { name: 'Second step' });
   });
 
   it('does not start over a modal and closes if one opens', async () => {

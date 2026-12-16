@@ -34,6 +34,14 @@ describe('format preset presentation', () => {
     expect(groups.image.find((group) => group.key === 'custom')?.presets.map((preset) => preset.id)).toEqual(['custom']);
   });
 
+  it('labels the X format group with the current brand name', () => {
+    const groups = groupFormatPresets();
+    expect(groups.image.find((group) => group.key === 'x')?.label).toBe('X');
+    expect([...groups.image, ...groups.video]
+      .filter((group) => group.key === 'x')
+      .every((group) => group.label === 'X')).toBe(true);
+  });
+
   it('distinguishes same-named image and video presets by id and tab', () => {
     const groups = groupFormatPresets();
     const imageTikTok = groups.image.flatMap((group) => group.presets).find((preset) => preset.id === 'tiktok')!;

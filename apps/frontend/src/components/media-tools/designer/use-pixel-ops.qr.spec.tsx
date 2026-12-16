@@ -78,3 +78,30 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(clip().smartFilters).toEqual([{ id: 'blur', params: {} }]);
   });
 });
+
+
+describe('Pixel operations on later pages', () => {
+  beforeEach(() => rebakeMock.mockClear());
+
+  it('applies and rebakes a smart filter on the active page only', async () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({
+      id: 'page-2-image', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false, src: '/page-2.png',
+    });
+    store.getState().setSelectedIds(['page-2-image']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+
+    await act(async () => result.current.onFilter('blur'));
+
+    const output = store.getState().doc.outputs[0];
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      id: 'page-2-image',
+      src: '/baked.png',
+      smartFilters: [{ id: 'blur', params: {} }],
+    });
+    expect(rebakeMock).toHaveBeenCalled();
+  });
+});

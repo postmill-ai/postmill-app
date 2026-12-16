@@ -26,6 +26,22 @@ interface ChannelsTabProps {
   onSelectChannel: (integrationId: string) => void;
 }
 
+const formatChannelKpiValue = (total: number | undefined, format?: string) => {
+  const value = total ?? 0;
+  if (format === 'percent') return `${value.toFixed(1)}%`;
+  if (format === 'currency') {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 0,
+    }).format(Math.round(value));
+  }
+  return new Intl.NumberFormat().format(Math.round(value));
+};
+
+const formatChannelKpiChange = (change: number, format?: string) =>
+  `${change >= 0 ? '+' : ''}${change.toFixed(1)}${format === 'percent' ? 'pp' : '%'}`;
+
 export const ChannelsTab: FC<ChannelsTabProps> = ({
   data,
   loading,
@@ -45,6 +61,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     [health]
   );
 
+  // Filter here rather than in the shared overview payload: byChannel also feeds
+  // campaign reports, public share reports and the agent tool, where a channel
+  // may still need to be named even when it cannot report analytics. Capability,
+  // not identity, decides — LINE implements analytics() and stays; Slack does not.
   const measurableChannels = useMemo(
     () =>
       data?.byChannel?.filter(
@@ -62,7 +82,11 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     );
   }, [focusIntegration, channels]);
 
-  const { data: channelDetail } = useChannelDetail({
+  const {
+    data: channelDetail,
+    error: channelDetailError,
+    mutate: retryChannelDetail,
+  } = useChannelDetail({
     integrationId: focusedChannel?.integrationId || '',
     from,
     to,
@@ -108,7 +132,7 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
             {mainKpi && (
               <div className="text-right">
                 <div className="text-[16px] font-semibold tabular-nums">
-                  {new Intl.NumberFormat().format(Math.round(mainKpi.total ?? 0))}
+                  {formatChannelKpiValue(mainKpi.total, mainKpi.format)}
                 </div>
                 {mainKpi.percentageChange != null && mainKpi.percentageChange !== 0 && (
                   <div
@@ -118,8 +142,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
                         : 'text-(--negative,#f97066)'
                     }`}
                   >
-                    {mainKpi.percentageChange >= 0 ? '+' : ''}
-                    {mainKpi.percentageChange.toFixed(1)}%
+                    {formatChannelKpiChange(
+                      mainKpi.percentageChange,
+                      mainKpi.format
+                    )}
                   </div>
                 )}
               </div>
@@ -139,8 +165,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
       <ChannelDetailPanel
         channel={focusedChannel || { integrationId: '', name: '', identifier: '', picture: '' }}
         data={channelDetail}
+        error={channelDetailError}
         open={!!focusIntegration && !!focusedChannel}
         onClose={() => onSelectChannel('')}
+        onRetry={() => retryChannelDetail()}
         from={from}
         to={to}
         compare={compare}

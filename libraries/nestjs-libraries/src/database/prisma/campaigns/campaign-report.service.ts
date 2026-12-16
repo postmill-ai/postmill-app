@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { Response } from 'express';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
@@ -14,7 +15,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { clampWindowToCap } from '@postmill-ai/nestjs-libraries/analytics/date-range.validation';
 import type { CampaignEntityType, State } from '@prisma/client';
+
+dayjs.extend(utc);
 
 // Pre-computed campaign analytics threaded into the report where available. The
 // service also uses AnalyticsService for goal progress and public-report analytics.
@@ -36,6 +40,17 @@ function sanitizeCsvCell(value: unknown): string {
   return `"${cell.replace(/"/g, '""')}"`;
 }
 
+export interface CampaignReportChannelBreakdown {
+  // Stable per-integration identity for aggregation. Internal report only:
+  // toPublicJson strips it before the payload leaves the server.
+  integrationId: string | null;
+  name: string;
+  views: number;
+  likes: number;
+  comments: number;
+  posts: number;
+}
+
 export interface CampaignReport {
   campaign: any;
   engagement: {
@@ -48,7 +63,7 @@ export interface CampaignReport {
     clickTotal: number;
   };
   posts: any[];
-  channelBreakdown: Record<string, { views: number; likes: number; comments: number; posts: number }>;
+  channelBreakdown: CampaignReportChannelBreakdown[];
   itemInventory: Record<string, any[]>;
   goals: Array<{ metric: string; target: number; current: number; pct: number }>;
   analytics?: CampaignReportAnalytics;
@@ -98,17 +113,32 @@ export class CampaignReportService {
     // Match the dashboard: totalComments reflects synced, replyable comments.
     engagement.totalComments = syncedCommentCount;
 
-    const channelBreakdown: CampaignReport['channelBreakdown'] = {};
+    // Aggregate by integration identity, never by the user-controlled display
+    // name. A Map keeps names out of the property-key namespace entirely (so
+    // `__proto__`/`constructor` cannot reach Object.prototype), and duplicate
+    // display names on different integrations stay separate rows.
+    const channelBreakdownById = new Map<string, CampaignReportChannelBreakdown>();
     for (const post of posts) {
-      const name = post.integration?.name || 'Unknown';
-      if (!channelBreakdown[name]) {
-        channelBreakdown[name] = { views: 0, likes: 0, comments: 0, posts: 0 };
+      const integrationId = post.integration?.id || null;
+      const bucketKey = integrationId ?? '__unknown__';
+      let bucket = channelBreakdownById.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          integrationId,
+          name: post.integration?.name || 'Unknown',
+          views: 0,
+          likes: 0,
+          comments: 0,
+          posts: 0,
+        };
+        channelBreakdownById.set(bucketKey, bucket);
       }
-      channelBreakdown[name].views += post.lastViews || 0;
-      channelBreakdown[name].likes += post.lastLikes || 0;
-      channelBreakdown[name].comments += post.lastComments || 0;
-      channelBreakdown[name].posts += 1;
+      bucket.views += post.lastViews || 0;
+      bucket.likes += post.lastLikes || 0;
+      bucket.comments += post.lastComments || 0;
+      bucket.posts += 1;
     }
+    const channelBreakdown = Array.from(channelBreakdownById.values());
 
     const allItems = await this._campaignItems.listByCampaign(id, organizationId);
     const itemInventory: Record<string, any[]> = {};
@@ -122,9 +152,7 @@ export class CampaignReportService {
     const integrationIds = [
       ...new Set([
         ...posts.map((post) => post.integrationId).filter(Boolean),
-        ...allItems
-          .filter((item) => item.entityType === 'INTEGRATION')
-          .map((item) => item.entityId),
+        ...(itemInventory.channel || []).map((item) => item.id),
       ]),
     ];
     const goalWindow = resolveCampaignGoalWindow(
@@ -155,8 +183,8 @@ export class CampaignReportService {
       try {
         goalAnalytics = await this._analyticsService.getOverview(
           { id: organizationId } as any,
-          dayjs(goalWindow.from).format('YYYY-MM-DD'),
-          dayjs(goalWindow.to).format('YYYY-MM-DD'),
+          dayjs.utc(goalWindow.from).format('YYYY-MM-DD'),
+          dayjs.utc(goalWindow.to).format('YYYY-MM-DD'),
           [],
           false,
           { campaignIds: [id] },
@@ -247,7 +275,12 @@ export class CampaignReportService {
         lastComments: p.lastComments,
         integration: { name: p.integration?.name },
       })),
-      channelBreakdown: full.channelBreakdown,
+      // Public reports are id-free: keep the display name + aggregates, drop
+      // the internal integration identity used to keep same-named channels
+      // distinct during aggregation.
+      channelBreakdown: full.channelBreakdown.map(
+        ({ integrationId: _integrationId, ...channel }) => channel
+      ),
       itemInventory: Object.fromEntries(
         Object.entries(full.itemInventory).map(([type, items]) => [
           type,
@@ -349,8 +382,14 @@ export class CampaignReportService {
         campaign.endDate,
       );
       if (!window) return undefined;
-      const from = dayjs(window.from).format('YYYY-MM-DD');
-      const to = dayjs(window.to).format('YYYY-MM-DD');
+      // The report's analytics window is derived from stored campaign dates, so
+      // there is no caller-supplied query to reject. Clamp it to the shared
+      // MAX_RANGE_DAYS cap here — formatting in UTC so the day boundary does not
+      // shift with the server time zone — and report the window actually used.
+      const { from, to } = clampWindowToCap(
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
+      );
       const overview = await this._analyticsService.getOverview(
         { id: organizationId } as any,
         from,

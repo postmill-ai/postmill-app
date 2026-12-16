@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -8,6 +11,7 @@ export class RolesRepository {
     private _permission: PrismaRepository<'permission'>,
     private _appRolePermission: PrismaRepository<'appRolePermission'>,
     private _userOrganization: PrismaRepository<'userOrganization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getRoles(orgId: string) {
@@ -36,6 +40,20 @@ export class RolesRepository {
           { organizationId: orgId },
         ],
       },
+      include: {
+        permissions: {
+          include: { permission: true },
+        },
+      },
+    });
+  }
+
+  // Legacy creation/invite paths carry a USER/ADMIN string rather than a role
+  // id. Resolve it to the seeded system template so the same assignment
+  // ceiling can be applied before the role is persisted.
+  getSystemRoleByKey(key: string) {
+    return this._appRole.model.appRole.findFirst({
+      where: { organizationId: null, key, isSystem: true },
       include: {
         permissions: {
           include: { permission: true },
@@ -92,17 +110,24 @@ export class RolesRepository {
     }
 
     if (data.permissionIds !== undefined) {
-      await this._appRolePermission.model.appRolePermission.deleteMany({
-        where: { roleId },
-      });
-      if (data.permissionIds.length > 0) {
-        await this._appRolePermission.model.appRolePermission.createMany({
-          data: data.permissionIds.map((permissionId) => ({
-            roleId,
-            permissionId,
-          })),
+      // Replace the join rows atomically: a failed insert must not leave the
+      // role permission-less after the delete has committed. De-duplicate here
+      // too so a repeated id can never trip the (roleId, permissionId) key.
+      const permissionIds = [...new Set(data.permissionIds)];
+      await this._transaction.model.$transaction(async (tx) => {
+        await tx.appRolePermission.deleteMany({
+          where: { roleId },
         });
-      }
+        if (permissionIds.length > 0) {
+          await tx.appRolePermission.createMany({
+            data: permissionIds.map((permissionId) => ({
+              roleId,
+              permissionId,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      });
     }
 
     return this.getRole(orgId, roleId);
@@ -143,23 +168,31 @@ export class RolesRepository {
     });
   }
 
-  async getOwnerRoleId(): Promise<string | null> {
-    const role = await this._appRole.model.appRole.findFirst({
+  // All system owner roles. Normal operation has exactly one (migration
+  // 20261212000000_reconcile_system_roles deduplicates legacy rows and a partial
+  // unique index prevents new ones), but owner checks read every id so a
+  // pre-reconciliation duplicate cannot hide an actual Owner from counting,
+  // downgrade pruning, or the last-owner guard.
+  async getOwnerRoleIds(): Promise<string[]> {
+    const roles = await this._appRole.model.appRole.findMany({
       where: { organizationId: null, key: 'owner', isSystem: true },
       select: { id: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return role?.id ?? null;
+    return roles.map((role) => role.id);
   }
 
-  // Enabled members holding the system owner role — the input to the
-  // last-owner guard (a zero-owner org is never valid).
+  // Enabled members holding any system owner role — the input to the
+  // last-owner guard (a zero-owner org is never valid). Filtering by the role
+  // relation (rather than one role id) counts every enabled Owner even if
+  // duplicate system roles predate reconciliation.
   async countOwners(orgId: string): Promise<number> {
-    const ownerRoleId = await this.getOwnerRoleId();
-    if (!ownerRoleId) {
-      return 0;
-    }
     return this._userOrganization.model.userOrganization.count({
-      where: { organizationId: orgId, roleId: ownerRoleId, disabled: false },
+      where: {
+        organizationId: orgId,
+        disabled: false,
+        roleRef: { organizationId: null, key: 'owner', isSystem: true },
+      },
     });
   }
 

@@ -10,6 +10,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useReplicateStore } from './replicate.store';
 import { VideoPlayer } from './players/video-player';
 import { EditorShell, toolbarBtn, toolbarPrimary } from './editor-shell';
+import { throttledMessage } from '../throttled-reason';
 
 interface MergeClip {
   url?: string;
@@ -207,7 +208,12 @@ export function MergeEditor() {
         body: JSON.stringify({ clips, transitions, folderId: saveFolderId }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || t('merge_failed', 'Merge failed'));
+      if (!res.ok) {
+        const reason = data.message || data.error;
+        throw new Error(
+          throttledMessage(res.status, reason) || reason || t('merge_failed', 'Merge failed')
+        );
+      }
       setJobId(data.jobId);
     } catch (err: any) {
       setError(err.message);

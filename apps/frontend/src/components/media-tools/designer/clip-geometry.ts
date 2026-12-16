@@ -57,9 +57,17 @@ export const canDropClipOnTrack = (
 export interface ClipInterval {
   startMs: number;
   endMs: number;
+  /**
+   * Freeze hold past `endMs`. The clip is still visible through
+   * `endMs + freezeAtMs`, so placement must treat that tail as occupied.
+   */
+  freezeAtMs?: number;
   /** A clip is never its own obstacle: the dragged clip matches by id. */
   clipId?: string;
 }
+
+const intervalEffectiveEnd = (interval: ClipInterval): number =>
+  interval.endMs + Math.max(0, interval.freezeAtMs ?? 0);
 
 export const resolveClipPlacement = (
   clips: ClipInterval[],
@@ -69,6 +77,7 @@ export const resolveClipPlacement = (
 ): { startMs: number; endMs: number } | null => {
   const duration = proposed.endMs - proposed.startMs;
   if (duration <= 0) return null;
+  const freeze = Math.max(0, proposed.freezeAtMs ?? 0);
   const obstacles = clips
     .filter(
       (c) =>
@@ -78,10 +87,15 @@ export const resolveClipPlacement = (
         !(proposed.clipId !== undefined && c.clipId === proposed.clipId)
     )
     .sort((a, b) => a.startMs - b.startMs);
+  // Collision and bounds use the freeze-inclusive interval; the returned
+  // startMs/endMs stay the base interval so the caller's freeze tail rides
+  // along unchanged.
   const collides = (startMs: number, endMs: number) =>
-    obstacles.some((c) => startMs < c.endMs && endMs > c.startMs);
+    obstacles.some(
+      (c) => startMs < intervalEffectiveEnd(c) && endMs + freeze > c.startMs
+    );
   const inBounds = (startMs: number, endMs: number) =>
-    startMs >= 0 && (maxEndMs === undefined || endMs <= maxEndMs);
+    startMs >= 0 && (maxEndMs === undefined || endMs + freeze <= maxEndMs);
 
   if (!collides(proposed.startMs, proposed.endMs)) {
     return inBounds(proposed.startMs, proposed.endMs)
@@ -90,11 +104,17 @@ export const resolveClipPlacement = (
   }
 
   // The proposal overlaps. Candidate placements sit flush against gap edges:
-  // right after or right before each obstacle, plus the timeline origin.
+  // right after or right before each obstacle, plus the timeline origin. The
+  // left-edge candidate accounts for the proposal's freeze tail as well, so
+  // its effective end lands exactly on the obstacle's start.
+  const span = duration + freeze;
   let best: { startMs: number; shift: number } | null = null;
   for (const startMs of [
     0,
-    ...obstacles.flatMap((c) => [c.endMs, c.startMs - duration]),
+    ...obstacles.flatMap((c) => [
+      intervalEffectiveEnd(c),
+      c.startMs - span,
+    ]),
   ]) {
     const endMs = startMs + duration;
     if (!inBounds(startMs, endMs) || collides(startMs, endMs)) continue;
@@ -117,6 +137,8 @@ export interface TrackDropMember {
   origEnd: number;
   startMs: number;
   endMs: number;
+  /** Freeze hold past endMs — part of the visible landing window. */
+  freezeAtMs?: number;
 }
 
 export interface PlannedTrackMove {
@@ -163,17 +185,27 @@ export const planTrackDrop = (
     if (!srcTrack || !target || target.locked) return null;
     if (!canDropClipOnTrack(srcTrack.type, target.type)) return null;
     let { startMs, endMs } = m;
+    const freezeAtMs = Math.max(0, m.freezeAtMs ?? 0);
     if (!opts.allowOverlap) {
       const resolved = resolveClipPlacement(
         target.clips
           .filter((c) => !memberIds.has(c.id))
-          .map((c) => ({ startMs: c.startMs, endMs: c.endMs, clipId: c.id })),
-        { startMs, endMs, clipId: m.clipId },
+          .map((c) => ({
+            startMs: c.startMs,
+            endMs: c.endMs,
+            freezeAtMs: c.freezeAtMs,
+            clipId: c.id,
+          })),
+        { startMs, endMs, freezeAtMs, clipId: m.clipId },
         opts.snapThresholdMs,
         opts.maxEndMs
       );
       if (!resolved) return null;
       ({ startMs, endMs } = resolved);
+    } else if (startMs < 0 || endMs <= startMs || endMs + freezeAtMs > opts.maxEndMs) {
+      // Alt only allows overlap — it never waives the output bounds. A freeze
+      // tail past maxEndMs would be silently cut off at export.
+      return null;
     }
     moves.push({ trackId: m.trackId, clipId: m.clipId, toTrackId: target.id, startMs, endMs });
   }

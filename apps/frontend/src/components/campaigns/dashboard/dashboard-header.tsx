@@ -1,10 +1,11 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Button } from '@postmill-ai/react/form/button';
 import Link from 'next/link';
@@ -55,8 +56,14 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const toast = useToaster();
   const t = useT();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
+  const [shareBusy, setShareBusy] = useState(false);
+  const sharePending = useRef(false);
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
 
   const publicUrl = useMemo(() => {
@@ -92,60 +99,99 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   }, [modal, t, campaign]);
 
   const archiveCampaign = useCallback(async () => {
-    await fetch(`/campaigns/${campaign.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ archived: !campaign.archived }),
-    });
-    toast.show(
-      campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
-      'success'
-    );
-    onMutate();
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archived: !campaign.archived }),
+      });
+      if (!res.ok) throw new Error('Failed to update campaign');
+      toast.show(
+        campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
+        'success'
+      );
+      onMutate();
+    } catch {
+      toast.show(t('action_failed', 'Action failed'), 'warning');
+    }
   }, [fetch, toast, t, campaign, onMutate]);
 
   const removeCampaign = useCallback(async () => {
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
-      await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
-      toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
-      onMutate();
+      try {
+        const res = await fetch(`/campaigns/${campaign.id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error('Failed to delete campaign');
+        toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
+        onMutate();
+      } catch {
+        toast.show(t('action_failed', 'Action failed'), 'warning');
+      }
     }
   }, [fetch, toast, t, campaign, onMutate]);
 
   const shareCampaign = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-    if (!r.ok) {
+    // A ref guards against a second click landing before React re-renders the
+    // disabled/loading button; two inflight enables would otherwise race.
+    if (sharePending.current) return;
+    sharePending.current = true;
+    setShareBusy(true);
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!r.ok) {
+        toast.show(t('share_failed', 'Failed to create share link'), 'warning');
+        return;
+      }
+      const updated = await r.json();
+      setShareEnabled(true);
+      setShareToken(updated.shareToken || '');
+      onMutate();
+      toast.show(t('share_enabled', 'Public share link created'), 'success');
+    } catch {
+      // A rejected request (offline, DNS, connection reset) must not escape as
+      // an unhandled rejection or leave the user without feedback.
       toast.show(t('share_failed', 'Failed to create share link'), 'warning');
-      return;
+    } finally {
+      sharePending.current = false;
+      setShareBusy(false);
     }
-    const updated = await r.json();
-    setShareEnabled(true);
-    setShareToken(updated.shareToken || '');
-    onMutate();
-    toast.show(t('share_enabled', 'Public share link created'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
   const deleteShare = useCallback(async () => {
-    const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
-    if (!r.ok) {
+    try {
+      const r = await fetch(`/campaigns/${campaign.id}/share`, { method: 'DELETE' });
+      if (!r.ok) {
+        toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
+        return;
+      }
+      setShareEnabled(false);
+      setShareToken('');
+      onMutate();
+      toast.show(t('share_removed', 'Public share link removed'), 'success');
+    } catch {
       toast.show(t('share_delete_failed', 'Failed to remove share link'), 'warning');
-      return;
     }
-    setShareEnabled(false);
-    setShareToken('');
-    onMutate();
-    toast.show(t('share_removed', 'Public share link removed'), 'success');
   }, [fetch, toast, t, campaign, onMutate]);
 
-  const copyPublicUrl = useCallback(() => {
+  const copyPublicUrl = useCallback(async () => {
     if (!publicUrl) return;
-    navigator.clipboard.writeText(publicUrl);
-    toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    // navigator.clipboard is undefined on non-HTTPS origins, and writeText can
+    // reject when the browser denies permission — report success only after
+    // the write actually resolves.
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(publicUrl);
+      toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    } catch {
+      toast.show(
+        t('link_copy_manual', 'Could not copy automatically — select the link and copy it manually'),
+        'warning'
+      );
+    }
   }, [publicUrl, toast, t]);
 
   const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
 
-  const createdByName = campaign.createdBy?.name || campaign.createdBy?.email || t('unknown', 'Unknown');
+  const createdByName = campaign.createdBy?.name || t('team_member_fallback', 'Team member');
   const createdByElement = campaign.createdBy?.id ? (
     <Link
       href={`/profile/${campaign.createdBy.id}`}
@@ -160,37 +206,46 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   return (
     <div className="relative flex flex-col gap-[16px] p-[16px] border border-newTableBorder rounded-[12px] bg-newBgColor">
       <div className="flex flex-wrap items-center justify-end gap-[8px]">
-        <Button
-          secondary
-          onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
-          className="h-[36px]! px-[12px]! text-[13px]"
-        >
-          {t('share_report', 'Share report')}
-        </Button>
-        <Button
-          onClick={onNewPost}
-          loading={newPostLoading}
-          className="h-[36px]! px-[12px]! text-[13px]"
-        >
-          <span aria-hidden="true">+&nbsp;</span>
-          {t('campaign_new_post', 'New post')}
-        </Button>
+        {(canUpdate || (shareEnabled && publicUrl)) && (
+          <Button
+            secondary
+            loading={shareBusy}
+            onClick={shareEnabled && publicUrl ? copyPublicUrl : shareCampaign}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            {t('share_report', 'Share report')}
+          </Button>
+        )}
+        {canCreate && (
+          <Button
+            onClick={onNewPost}
+            loading={newPostLoading}
+            className="h-[36px]! px-[12px]! text-[13px]"
+          >
+            <span aria-hidden="true">+&nbsp;</span>
+            {t('campaign_new_post', 'New post')}
+          </Button>
+        )}
         <KebabMenu
           ariaLabel={t('campaign_actions', 'Campaign actions')}
           width={190}
           items={[
-            { label: t('edit', 'Edit'), onClick: openEditModal },
-            { label: t('copy', 'Copy'), onClick: openCopyModal },
-            { label: t('replies', 'Replies'), href: `/replies?campaignId=${campaign.id}` },
-            { label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign },
-            ...(shareEnabled && publicUrl
+            ...(canUpdate ? [{ label: t('edit', 'Edit'), onClick: openEditModal }] : []),
+            ...(canCreate ? [{ label: t('copy', 'Copy'), onClick: openCopyModal }] : []),
+            { label: t('inbox', 'Inbox'), href: `/replies?campaignId=${campaign.id}` },
+            ...(canUpdate
+              ? [{ label: campaign.archived ? t('unarchive', 'Unarchive') : t('archive', 'Archive'), onClick: archiveCampaign }]
+              : []),
+            ...(canUpdate && shareEnabled && publicUrl
               ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
               : []),
             { divider: true },
             { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
             { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
             { divider: true },
-            { label: t('delete', 'Delete'), onClick: removeCampaign, danger: true },
+            ...(canDelete
+              ? [{ label: t('delete', 'Delete'), onClick: removeCampaign, danger: true }]
+              : []),
           ]}
         />
       </div>

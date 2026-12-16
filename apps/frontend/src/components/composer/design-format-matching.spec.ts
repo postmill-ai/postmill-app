@@ -3,6 +3,7 @@ import type { DesignExportedFormatsResponse } from '@postmill-ai/nestjs-librarie
 import {
   applyDesignFormatMatches,
   designAttachmentKey,
+  designProviderName,
   designSelectionKey,
   matchDesignFormat,
 } from './design-format-matching';
@@ -145,5 +146,11 @@ describe('Designer format matching', () => {
     const values = [{ id: 'value-1', media: [{ id: 'plain', path: '/plain.png' }] }];
     expect(applyDesignFormatMatches(values, {}, 'channel', 'instagram', 'post', {})[0].media)
       .toEqual(values[0].media);
+  });
+
+  it('names X without the retired Twitter suffix', () => {
+    expect(designProviderName('x')).toBe('X');
+    expect(designProviderName('instagram-standalone')).toBe('Instagram');
+    expect(designProviderName('linkedin-page')).toBe('LinkedIn');
   });
 });

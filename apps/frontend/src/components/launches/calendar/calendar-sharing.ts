@@ -2,11 +2,8 @@
 
 import { useCallback } from 'react';
 import useSWR from 'swr';
-import dayjs from 'dayjs';
-import localizedFormat from 'dayjs/plugin/localizedFormat';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-
-dayjs.extend(localizedFormat);
 
 export type CalendarShareScope = 'CAMPAIGN' | 'BRAND' | 'ALL';
 
@@ -32,6 +29,7 @@ export interface PublicCalendarPost {
   publishDate: string;
   state: 'QUEUE' | 'PUBLISHED' | 'ERROR' | 'DRAFT' | 'PUBLISHING';
   approvalStatus: 'pending' | 'approved' | 'rejected' | null;
+  paused: boolean;
   reviewable: boolean;
   clientApprovedBy: string | null;
   clientApprovedAt: string | null;
@@ -61,7 +59,8 @@ export const calendarShareTargetQuery = (
 export const clientCalendarShareUrl = (token: string, origin: string) =>
   new URL(`/share/calendar/${encodeURIComponent(token)}`, origin).toString();
 
-export const formatCalendarShareDate = (value: string) => dayjs(value).format('LLL');
+export const formatCalendarShareDate = (value: string) =>
+  formatDateForLanguage(value, 'LLL');
 
 export const useCalendarShare = (query: string | null) => {
   const fetch = useFetch();

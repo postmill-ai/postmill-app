@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { parseCsv, BulkImport } from './bulk.import';
 import { parseSpreadsheetText } from '@postmill-ai/frontend/components/shared/csv';
 
@@ -13,7 +13,9 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/data-table', () => ({
-  DataTable: () => <div data-testid="data-table" />,
+  DataTable: ({ data }: any) => (
+    <div data-testid="data-table" data-rows={JSON.stringify(data)} />
+  ),
 }));
 
 vi.mock('./useBulkImport', () => ({
@@ -26,7 +28,10 @@ vi.mock('./useBulkImport', () => ({
   }),
 }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('parseCsv (RFC-4180 quoted fields)', () => {
   it('preserves a comma inside a quoted field', () => {
@@ -85,5 +90,58 @@ describe('BulkImport upload validation', () => {
     const { container } = render(<BulkImport />);
     await uploadFile(container, '\n\n');
     expect(await screen.findByText(/file is empty/i)).toBeTruthy();
+  });
+
+  it('ignores stale load and error callbacks after a newer file is selected', () => {
+    const readers: any[] = [];
+    class MockFileReader {
+      onload: any = null;
+      onerror: any = null;
+
+      constructor() {
+        readers.push(this);
+      }
+
+      readAsText() {}
+    }
+    vi.stubGlobal('FileReader', MockFileReader);
+    const { container } = render(<BulkImport />);
+    const input = container.querySelector('input[type="file"]')!;
+    const select = (name: string) => {
+      fireEvent.change(input, {
+        target: { files: [new File(['csv'], name, { type: 'text/csv' })] },
+      });
+    };
+
+    select('older.csv');
+    select('newer.csv');
+    expect(readers).toHaveLength(2);
+
+    act(() => {
+      readers[1].onload({
+        target: {
+          result: 'content,channel,schedule_at\nNewest,x,2026-07-06T10:00',
+        },
+      });
+    });
+    expect(screen.getByTestId('data-table').getAttribute('data-rows')).toContain(
+      'Newest'
+    );
+
+    act(() => {
+      readers[0].onerror();
+      readers[0].onload({
+        target: {
+          result: 'content,channel,schedule_at\nOlder,x,2026-07-06T10:00',
+        },
+      });
+    });
+    expect(screen.getByTestId('data-table').getAttribute('data-rows')).toContain(
+      'Newest'
+    );
+    expect(screen.getByTestId('data-table').getAttribute('data-rows')).not.toContain(
+      'Older'
+    );
+    expect(screen.queryByText('Could not read the file.')).toBeNull();
   });
 });

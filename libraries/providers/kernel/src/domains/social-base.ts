@@ -184,11 +184,22 @@ const CREDENTIAL_HEADER_NAMES = [
   'x-amz-security-token',
 ];
 
-// Return the caller's headers without the credential-class entries. Accepts the
-// same shapes as fetch: a `Headers` instance, an array of pairs, or a plain
-// object (case-insensitive match on the header name).
+// Request-body header names fetch drops when a redirect turns the request into
+// a body-less GET.
+const REQUEST_BODY_HEADER_NAMES = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+];
+
+// Return the caller's headers without the named entries. Accepts the same
+// shapes as fetch: a `Headers` instance, an array of pairs, or a plain object
+// (case-insensitive match on the header name).
 function stripCredentialHeaders(
-  headers: HeadersInit | undefined | null
+  headers: HeadersInit | undefined | null,
+  names: string[] = CREDENTIAL_HEADER_NAMES
 ): Record<string, string> | undefined {
   if (!headers) {
     return undefined;
@@ -201,7 +212,7 @@ function stripCredentialHeaders(
         ? (headers as [string, string][])
         : Object.entries(headers as Record<string, string>);
   for (const [key, value] of entries) {
-    if (!CREDENTIAL_HEADER_NAMES.includes(key.toLowerCase())) {
+    if (!names.includes(key.toLowerCase())) {
       out[key] = value as string;
     }
   }
@@ -220,6 +231,79 @@ function safeStringify(obj: any) {
     }
     return value;
   });
+}
+
+// Meta Graph reports throttling as an HTTP 400 with a numeric error code, not a
+// 429, so the generic status check misses it. Confirmed against Meta's current
+// rate-limit reference (https://developers.facebook.com/docs/graph-api/overview/rate-limiting):
+//   4     - Application request limit reached
+//   17    - User request limit reached (older Ads API uses subcode 2446079)
+//   32    - Page request limit reached
+//   613   - Custom rate limit reached (subcode 1996 means inconsistent volume)
+//   80001 - Business Use Case (Pages API) limit: too many calls to this Page
+//   80002 - Business Use Case (Instagram) limit: too many calls to this account
+// Threads, Instagram and Facebook all extend this class, so the detection lives
+// here rather than in each provider's handleErrors.
+const GRAPH_THROTTLE_ERROR_CODES = new Set([4, 17, 32, 613, 80001, 80002]);
+const GRAPH_THROTTLE_ERROR_SUBCODES = new Set([1996, 2446079]);
+
+function numericCode(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function isGraphThrottle(body: string): boolean {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  const error = parsed?.error;
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = numericCode(error.code);
+  if (code !== undefined && GRAPH_THROTTLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const subcode = numericCode(error.error_subcode);
+  return subcode !== undefined && GRAPH_THROTTLE_ERROR_SUBCODES.has(subcode);
+}
+
+// 429, the Graph throttle codes/subcodes above, or any response whose body
+// mentions a rate limit regardless of casing ("rate_limit", "Rate Limit", …).
+function isRateLimited(status: number, body: string): boolean {
+  return (
+    status === 429 ||
+    /rate[_ -]?limit/i.test(body) ||
+    isGraphThrottle(body)
+  );
+}
+
+/**
+ * Thrown when a provider keeps throttling after the in-transport retries are
+ * exhausted. Unlike `BadBodyError` this is retriable, so Inngest backs off and
+ * runs the step again. `status` keeps the HTTP classification available to
+ * callers such as remote deletion, which maps it to its `rate_limited` code.
+ */
+export class SocialRateLimitError extends Error {
+  readonly retryable = true;
+
+  constructor(
+    public readonly identifier: string,
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialRateLimitError';
+  }
 }
 
 export abstract class SocialAbstract {
@@ -354,6 +438,16 @@ export abstract class SocialAbstract {
     return value;
   }
 
+  /**
+   * The per-channel VPN dispatcher for the current async call tree, when one is
+   * active. Adapters that wrap an SDK which cannot accept an undici Dispatcher
+   * (e.g. the X adapter's `twitter-api-v2` clients) use this to decide whether
+   * to install a transport shim that routes through `fetch()`.
+   */
+  protected getVpnDispatcher(): any | undefined {
+    return _ports?.getVpnDispatcher();
+  }
+
   protected async fetchRaw(
     url: string,
     options: RequestInit = {},
@@ -368,12 +462,16 @@ export abstract class SocialAbstract {
     // When a per-channel VPN dispatcher is active (set by PostActivity for a
     // VPN-enabled channel), it replaces the SSRF Agent for this leg. Proxying
     // bypasses the connect-time DNS pin, so restore the guarantee the proxy
-    // stripped by pre-validating the destination is public HTTPS before dispatch.
-    const validateRedirects = (options as any).validateRedirects === true;
+    // stripped by pre-validating the destination AND every redirect hop as
+    // public HTTPS before dispatch.
     const vpnDispatcher = (options as any).dispatcher ? undefined : _ports!.getVpnDispatcher();
-    if (vpnDispatcher && !validateRedirects && !(await _ports!.isSafePublicHttpsUrl(url))) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', 'Blocked non-public destination over VPN');
-    }
+    // A VPN dispatcher skips the connect-time DNS pin (the proxy resolves the
+    // destination), so redirects MUST be followed manually and every hop
+    // re-validated even when the caller did not ask for `validateRedirects`.
+    // Otherwise undici auto-follows a 30x and the proxy connects to the new
+    // (possibly private) destination unchecked.
+    const validateRedirects =
+      (options as any).validateRedirects === true || !!vpnDispatcher;
     // D1: bound every outbound provider call by a timeout so one slow platform
     // can't hang the publish concurrency pool. Default OUTBOUND_HTTP_TIMEOUT_MS
     // (30s), merged with any caller-supplied signal. A per-call `timeoutMs`
@@ -416,17 +514,29 @@ export abstract class SocialAbstract {
           'content-type': multipart.contentType,
         } as any;
       }
+      let method = requestOptions.method;
       let currentUrl = url;
       for (let redirectCount = 0; ; redirectCount++) {
         if (
           validateRedirects &&
           !(await _ports!.isSafePublicHttpsUrl(currentUrl))
         ) {
+          // Preserve the established initial-URL error for VPN egress; a
+          // blocked redirect hop keeps the generic manual-redirect error.
+          if (vpnDispatcher && redirectCount === 0) {
+            throw new _ports!.BadBodyError(
+              identifier,
+              '{}',
+              options.body || '{}',
+              'Blocked non-public destination over VPN'
+            );
+          }
           throw new Error('Blocked URL');
         }
         request = (await _ports!.undiciFetch(currentUrl, {
           ...(requestOptions as any),
           ...(validateRedirects ? { redirect: 'manual' } : {}),
+          ...(method ? { method } : {}),
           body,
           headers,
           signal,
@@ -457,6 +567,18 @@ export abstract class SocialAbstract {
         if (new URL(currentUrl).origin !== new URL(url).origin) {
           headers = stripCredentialHeaders(headers);
         }
+        // Keep fetch's method rules for a followed redirect (undici applies
+        // them when it follows redirects itself): a 303, or a 301/302 after a
+        // POST, continues as a GET without the request body.
+        const verb = (method ?? 'GET').toUpperCase();
+        if (
+          (request.status === 303 && verb !== 'GET' && verb !== 'HEAD') ||
+          ((request.status === 301 || request.status === 302) && verb === 'POST')
+        ) {
+          method = 'GET';
+          body = undefined;
+          headers = stripCredentialHeaders(headers, REQUEST_BODY_HEADER_NAMES);
+        }
       }
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
@@ -466,6 +588,39 @@ export abstract class SocialAbstract {
     }
 
     return request;
+  }
+
+  /**
+   * Run work that follows a successful platform write: a permalink/metadata
+   * lookup, a media upload for an already-created post, or a publish-status
+   * poll.
+   *
+   * The write has already happened, so a failure here must NEVER escape as a
+   * retriable error — Inngest would re-run the whole step and the post/comment
+   * would be duplicated. Convert every failure to the non-retriable
+   * `BadBodyError` that release already raised for these lookups. Callers that
+   * can publish without the result should catch it and fall back to the id they
+   * already have.
+   */
+  protected async fetchAfterWrite<T>(
+    lookup: () => Promise<T>,
+    message?: string
+  ): Promise<T> {
+    try {
+      return await lookup();
+    } catch (err) {
+      if (err instanceof _ports!.BadBodyError) {
+        throw err;
+      }
+      const status =
+        err instanceof SocialRateLimitError ? err.status : undefined;
+      const failureMessage =
+        message ??
+        (err instanceof SocialRateLimitError
+          ? err.message
+          : 'The content was published, but the follow-up lookup failed');
+      throw new _ports!.BadBodyError('', '{}', '{}', failureMessage, status);
+    }
   }
 
   async fetch(
@@ -484,10 +639,6 @@ export abstract class SocialAbstract {
       return request;
     }
 
-    if (totalRetries > 2) {
-      throw new _ports!.BadBodyError(identifier, '{}', options.body || '{}', message, request.status);
-    }
-
     let json = '{}';
     try {
       json = await request.text();
@@ -496,25 +647,37 @@ export abstract class SocialAbstract {
     }
 
     const handleError = this.handleErrors(json || '{}', request.status);
+    const rateLimited = isRateLimited(request.status, json);
 
     if (
-      request.status === 429 ||
+      rateLimited ||
       (request.status === 500 && !handleError) ||
-      json.includes('rate_limit_exceeded') ||
-      json.includes('Rate limit')
+      handleError?.type === 'retry'
     ) {
-      await _ports!.timer(5000);
-      return this.fetch(
-        url,
-        options,
-        identifier,
-        totalRetries + 1,
-        ignoreConcurrency,
-        handleError?.value || 'Unknown Error'
-      );
-    }
-
-    if (handleError?.type === 'retry') {
+      if (totalRetries > 2) {
+        // Throttling is transient. A BadBodyError is a NonRetriableError, which
+        // makes Inngest drop the post permanently; surface a retriable error
+        // instead so Inngest's own backoff can publish it later.
+        if (rateLimited) {
+          const detail = handleError?.value || message;
+          throw new SocialRateLimitError(
+            identifier,
+            request.status,
+            `${identifier || 'Provider'} is rate-limiting requests after ${totalRetries} retries (HTTP ${request.status}): ${
+              detail && detail !== 'Unknown Error'
+                ? detail
+                : 'rate limit exceeded'
+            }`
+          );
+        }
+        throw new _ports!.BadBodyError(
+          identifier,
+          '{}',
+          options.body || '{}',
+          message,
+          request.status
+        );
+      }
       await _ports!.timer(5000);
       return this.fetch(
         url,

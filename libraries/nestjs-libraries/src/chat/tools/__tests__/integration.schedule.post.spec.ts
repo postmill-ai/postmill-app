@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { HttpStatus } from '@nestjs/common';
+import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationSchedulePostTool } from '../integration.schedule.post';
 import { executeTool, makeUser, makeOrganization } from './tool-test.harness';
 
@@ -23,14 +25,13 @@ function makeServices(overrides: {
   posts?: Record<string, any>;
   integration?: Record<string, any>;
   guardrail?: Record<string, any>;
-  subscription?: Record<string, any>;
 } = {}) {
   const postsService = {
     validatePosts: vi.fn().mockResolvedValue([
       { name: 'Int One', emptyContent: false, valid: true, errors: true, tooLong: false },
     ]),
     createPost: vi.fn().mockResolvedValue([{ postId: 'p-1', integration: 'int-1' }]),
-    countPostsFromDay: vi.fn().mockResolvedValue(0),
+    enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
     ...overrides.posts,
   };
   const integrationService = {
@@ -47,14 +48,50 @@ function makeServices(overrides: {
     checkOutput: vi.fn().mockImplementation(async (c: string) => c),
     ...overrides.guardrail,
   };
-  const subscriptionService = {
-    getSubscriptionByOrganizationId: vi
-      .fn()
-      .mockResolvedValue({ subscriptionTier: 'STARTER' }),
-    getSubscription: vi.fn().mockResolvedValue({ createdAt: new Date() }),
-    ...overrides.subscription,
+  return { postsService, integrationService, guardrailService };
+}
+
+function makeBudgetPostsService(used: number) {
+  const postRepository = {
+    countPostsFromDay: vi.fn().mockResolvedValue(used),
+    countExistingPostsByIds: vi.fn().mockResolvedValue(0),
+    createOrUpdatePost: vi.fn().mockResolvedValue({
+      posts: [{
+        id: 'p-1',
+        state: 'QUEUE',
+        integration: { providerVersion: 'v1' },
+      }],
+    }),
   };
-  return { postsService, integrationService, guardrailService, subscriptionService };
+  const subscriptionService = {
+    getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
+    getOrganizationCreatedAt: vi.fn().mockResolvedValue(new Date()),
+  };
+  const service = new PostsService(
+    postRepository as any,
+    {} as any,
+    {
+      getSocialIntegration: vi.fn().mockResolvedValue({
+        stripLinks: vi.fn().mockReturnValue(false),
+      }),
+    } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    { enqueueIndexJob: vi.fn() } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    subscriptionService as any
+  );
+  vi.spyOn(service, 'validatePosts').mockResolvedValue([
+    { name: 'Int One', emptyContent: false, valid: true, errors: true, tooLong: false },
+  ] as any);
+  vi.spyOn(service, 'startWorkflow').mockResolvedValue(undefined);
+
+  return { service, postRepository, subscriptionService };
 }
 
 describe('IntegrationSchedulePostTool', () => {
@@ -65,13 +102,12 @@ describe('IntegrationSchedulePostTool', () => {
   });
 
   it('throws via parseOrg when the org context has no id (fail-closed) and never touches any service', async () => {
-    const { postsService, integrationService, guardrailService, subscriptionService } =
+    const { postsService, integrationService, guardrailService } =
       makeServices();
     const tool = new IntegrationSchedulePostTool(
       postsService as any,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
     await expect(
@@ -89,49 +125,42 @@ describe('IntegrationSchedulePostTool', () => {
     expect(postsService.createPost).not.toHaveBeenCalled();
   });
 
-  it('1.3 — returns a quota error and never creates when the org is at its POSTS_PER_MONTH cap', async () => {
+  it('1.3 — refuses with the shared 402 message when an org without a subscription is at its cap', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
-    const { postsService, integrationService, guardrailService, subscriptionService } =
-      makeServices({
-        posts: { countPostsFromDay: vi.fn().mockResolvedValue(400) }, // STANDARD limit = 400
-      });
+    const message = 'Posts per month limit reached (100). This request would create 1 post(s).';
+    const { service: postsService, postRepository, subscriptionService } =
+      makeBudgetPostsService(100);
+    const { integrationService, guardrailService } = makeServices();
     const tool = new IntegrationSchedulePostTool(
-      postsService as any,
+      postsService,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
-    const result = await executeTool(tool, {
-      inputData: baseInput,
-      organization: makeOrganization(),
-      user,
-      access: { mode: 'user' },
+    await expect(
+      executeTool(tool, {
+        inputData: baseInput,
+        organization: makeOrganization(),
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({
+      status: HttpStatus.PAYMENT_REQUIRED,
+      response: { message },
     });
-
-    // The tool surfaces the error to the model (schema wraps a bare `{ errors }`
-    // return, but the quota text is always present in the payload).
-    expect(JSON.stringify(result)).toMatch(/Monthly post limit/i);
-    expect(postsService.createPost).not.toHaveBeenCalled();
+    expect(subscriptionService.getSubscriptionByOrganizationId).toHaveBeenCalledWith('org-test-1');
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
-  it('1.3 — allows creation when under the cap', async () => {
+  it('1.3 — allows an org without a subscription to create when under the cap', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
-    const { postsService, integrationService, guardrailService, subscriptionService } =
-      makeServices({
-        posts: {
-          countPostsFromDay: vi.fn().mockResolvedValue(5),
-          validatePosts: vi.fn().mockResolvedValue([
-            { name: 'Int One', emptyContent: false, valid: true, errors: true, tooLong: false },
-          ]),
-          createPost: vi.fn().mockResolvedValue([{ postId: 'p-1', integration: 'int-1' }]),
-        },
-      });
+    const { service: postsService, postRepository, subscriptionService } =
+      makeBudgetPostsService(5);
+    const { integrationService, guardrailService } = makeServices();
     const tool = new IntegrationSchedulePostTool(
-      postsService as any,
+      postsService,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
     const result = await executeTool(tool, {
@@ -142,11 +171,39 @@ describe('IntegrationSchedulePostTool', () => {
     });
 
     expect(result.output).toBeTruthy();
-    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.getSubscriptionByOrganizationId).toHaveBeenCalledWith('org-test-1');
+    expect(postRepository.createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('1.3 — checks the whole non-draft batch before creating anything', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const message = 'Posts per month limit reached (100). This request would create 2 post(s).';
+    const { service: postsService, postRepository } = makeBudgetPostsService(99);
+    const { integrationService, guardrailService } = makeServices();
+    const tool = new IntegrationSchedulePostTool(
+      postsService,
+      integrationService as any,
+      guardrailService as any
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: {
+          socialPost: [baseInput.socialPost[0], baseInput.socialPost[0]],
+        },
+        organization: makeOrganization(),
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({
+      status: HttpStatus.PAYMENT_REQUIRED,
+      response: { message },
+    });
+    expect(postRepository.createOrUpdatePost).not.toHaveBeenCalled();
   });
 
   it('4.2d — refuses to schedule onto a disabled/refresh-needed channel', async () => {
-    const { postsService, integrationService, guardrailService, subscriptionService } =
+    const { postsService, integrationService, guardrailService } =
       makeServices({
         integration: {
           getIntegrationById: vi.fn().mockResolvedValue({
@@ -161,8 +218,7 @@ describe('IntegrationSchedulePostTool', () => {
     const tool = new IntegrationSchedulePostTool(
       postsService as any,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
     const result = await executeTool(tool, {
@@ -179,12 +235,11 @@ describe('IntegrationSchedulePostTool', () => {
 
 describe('IntegrationSchedulePostTool — settings.__type is server-owned', () => {
   it('overrides a model-supplied __type with the resolved channel provider in validation AND creation', async () => {
-    const { postsService, integrationService, guardrailService, subscriptionService } = makeServices();
+    const { postsService, integrationService, guardrailService } = makeServices();
     const tool = new IntegrationSchedulePostTool(
       postsService as any,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
     // gpt-4.1-mini live: sent `__type: "post"` → validatePosts 404'd "Unknown integration: post".
     const input = {

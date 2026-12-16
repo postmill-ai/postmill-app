@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SocialAbstract, setSocialFetchPorts } from './social-base';
+import {
+  SocialAbstract,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from './social-base';
 
 class TestProvider extends SocialAbstract {
   identifier = 'test';
@@ -57,6 +61,91 @@ describe('SocialAbstract.fetch', () => {
     await expect(
       new TestProvider().fetch('https://api.example.com/x')
     ).rejects.toBeInstanceOf(TestBadBodyError);
+  });
+
+  it.each([
+    [
+      'Graph code 4 (application request limit)',
+      { error: { code: 4, message: 'Application request limit reached' } },
+    ],
+    [
+      'Graph code 613 with lowercase rate limit text',
+      {
+        error: {
+          code: 613,
+          message: 'Calls to this api have exceeded the rate limit.',
+        },
+      },
+    ],
+    [
+      'a Graph throttle error_subcode',
+      { error: { code: 80004, error_subcode: 2446079 } },
+    ],
+    [
+      'Graph code 80001 (Pages BUC limit) without rate-limit text',
+      {
+        error: {
+          code: 80001,
+          message:
+            'There have been too many calls to this Page account. Wait a bit and try again.',
+        },
+      },
+    ],
+    [
+      'Graph code 80002 (Instagram BUC limit) without rate-limit text',
+      {
+        error: {
+          code: 80002,
+          message:
+            'There have been too many calls to this Instagram account. Wait a bit and try again.',
+        },
+      },
+    ],
+    [
+      'mixed-case rate limit text on a non-throttle code',
+      { error: { code: 80004, message: 'RATE LIMIT exceeded' } },
+    ],
+  ])('retries a 400 reporting %s', async (_label, body) => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(body), { status: 400 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://graph.facebook.com/v20.0/me/feed'
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up on persistent Graph throttling with a retriable error, not BadBodyError', async () => {
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 4, message: 'Application request limit reached' },
+          }),
+          { status: 400 }
+        )
+    );
+    setPorts(undiciFetch);
+
+    const error = await new TestProvider()
+      .fetch('https://graph.facebook.com/v20.0/me/feed')
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect((error as SocialRateLimitError).status).toBe(400);
+    expect((error as SocialRateLimitError).retryable).toBe(true);
+    expect(error.message).toContain('rate-limiting');
+    expect(error.message.toLowerCase()).toContain('rate limit');
+    // The initial attempt plus three in-transport retries.
+    expect(undiciFetch).toHaveBeenCalledTimes(4);
   });
 
   it('preserves non-2xx responses for SDK transports', async () => {
@@ -142,6 +231,125 @@ describe('SocialAbstract.fetch', () => {
       expect(init.validateRedirects).toBeUndefined();
     }
     expect(undiciFetch.mock.calls[1][0]).toBe(targetUrl);
+  });
+
+  it('validates every redirect hop for VPN requests without validateRedirects', async () => {
+    const vpnDispatcher = { vpn: true };
+    const privateUrl = 'https://service.vpn.internal/internal';
+    const isSafePublicHttpsUrl = vi.fn(
+      async (url: string) => url !== privateUrl
+    );
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: privateUrl },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher, isSafePublicHttpsUrl);
+
+    await expect(
+      new TestProvider().fetch('https://attacker.example/api/v1/statuses', {
+        method: 'POST',
+        body: 'hello',
+      })
+    ).rejects.toThrow('Blocked URL');
+
+    // The initial request must be manual and the private hop must never be sent.
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(undiciFetch.mock.calls[0][1]).toMatchObject({
+      dispatcher: vpnDispatcher,
+      redirect: 'manual',
+    });
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(
+      1,
+      'https://attacker.example/api/v1/statuses'
+    );
+    expect(isSafePublicHttpsUrl).toHaveBeenNthCalledWith(2, privateUrl);
+  });
+
+  it.each([
+    [303, 'POST'],
+    [302, 'POST'],
+    [301, 'POST'],
+    [303, 'PUT'],
+  ])(
+    'follows a VPN %i after %s as a body-less GET, like fetch',
+    async (status, method) => {
+      const vpnDispatcher = { vpn: true };
+      const targetUrl = 'https://api.example.com/next';
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status,
+            headers: { location: targetUrl },
+          })
+        )
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+      setPorts(undiciFetch, vpnDispatcher);
+
+      await new TestProvider().fetch('https://api.example.com/start', {
+        method,
+        body: '{"status":"hi"}',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer t',
+        },
+      } as any);
+
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+      expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+        method: 'GET',
+        body: undefined,
+      });
+      expect(undiciFetch.mock.calls[1][1].headers).toEqual({
+        Authorization: 'Bearer t',
+      });
+    }
+  );
+
+  it('keeps the method and body on a VPN 307', async () => {
+    const vpnDispatcher = { vpn: true };
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: 'https://api.example.com/next' },
+        })
+      )
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await new TestProvider().fetch('https://api.example.com/start', {
+      method: 'POST',
+      body: 'hello',
+    } as any);
+
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+    expect(undiciFetch.mock.calls[1][1]).toMatchObject({
+      method: 'POST',
+      body: 'hello',
+    });
+  });
+
+  it('stops a VPN redirect chain after five hops', async () => {
+    const vpnDispatcher = { vpn: true };
+    let hop = 0;
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `https://api.example.com/hop-${++hop}` },
+        })
+    );
+    setPorts(undiciFetch, vpnDispatcher);
+
+    await expect(
+      new TestProvider().fetch('https://api.example.com/start')
+    ).rejects.toThrow('Too many redirects');
+    expect(undiciFetch).toHaveBeenCalledTimes(6);
   });
 
   it('strips credential headers on a cross-origin redirect hop', async () => {

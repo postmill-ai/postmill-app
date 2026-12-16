@@ -60,6 +60,32 @@ describe('DigestActivity', () => {
     expect(digestService.deleteByIds).toHaveBeenCalledWith(['q-1']);
   });
 
+  it('KAN-1401: escapes queued title and message markup in the digest HTML', async () => {
+    vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
+      { userId: 'user-1', user: { email: 'a@b.com' } },
+    ]);
+    vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
+    vi.mocked(digestService.getPendingForUser).mockResolvedValue([
+      {
+        id: 'q-1',
+        title: '<img src="https://attacker.example/p">',
+        message: '<script>alert(1)</script> & more',
+        html: null,
+        category: 'channels',
+        createdAt: new Date(),
+      },
+    ] as any);
+
+    await activity.sendPendingDigests('daily');
+
+    const body = vi.mocked(emailService.sendEmail).mock.calls[0][2] as string;
+    expect(body).toBe(
+      '<p><strong>&lt;img src=&quot;https://attacker.example/p&quot;&gt;</strong><br/>&lt;script&gt;alert(1)&lt;/script&gt; &amp; more</p>'
+    );
+    expect(body).not.toContain('<img');
+    expect(body).not.toContain('<script>');
+  });
+
   it('uses html when present', async () => {
     vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
       { userId: 'user-1', user: { email: 'a@b.com' } },

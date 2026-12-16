@@ -95,11 +95,9 @@ export class PinterestProvider
   override async checkValidity(
     [firstItem]: Array<ValidityMedia[]>
   ): Promise<string | true> {
-    const isMp4 = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) > -1
-    );
+    const isMp4 = firstItem?.find((item) => hasExtension(item?.path, 'mp4'));
     const isPicture = firstItem?.find(
-      (item) => (item?.path?.indexOf?.('mp4') ?? -1) === -1
+      (item) => !hasExtension(item?.path, 'mp4')
     );
     if ((firstItem?.length ?? 0) === 0) {
       return 'Requires at least one media';
@@ -107,16 +105,18 @@ export class PinterestProvider
     if ((firstItem?.length ?? 0) > 5) {
       return 'You can only have up to 5 media items';
     }
-    if (isMp4 && firstItem?.length !== 2 && !isPicture) {
-      return 'If posting a video you have to also include a cover image as second media';
-    }
     if (isMp4 && (firstItem?.length ?? 0) > 2) {
       return 'If posting a video you can only have two media items';
+    }
+    // A video needs exactly one cover image next to it — this also rejects two
+    // videos, which previously passed and silently dropped the second one.
+    if (isMp4 && ((firstItem?.length ?? 0) !== 2 || !isPicture)) {
+      return 'If posting a video you have to also include a cover image as second media';
     }
 
     if (
       (firstItem?.length ?? 0) > 1 &&
-      firstItem?.every((p) => (p?.path?.indexOf?.('mp4') ?? -1) === -1)
+      firstItem?.every((p) => !hasExtension(p?.path, 'mp4'))
     ) {
       const loadAll = await Promise.all(
         firstItem?.map((p) => this.getImageDimensions(p?.path)) ?? []
@@ -396,9 +396,9 @@ export class PinterestProvider
       // Download the source media through safeFetch (SSRF-validated). safeFetch
       // returns non-2xx responses without throwing, so guard `ok` before reading
       // (otherwise a 404/403 body would be uploaded as the "video").
-      const mediaResponse = await safeFetch(
-        postDetails?.[0]?.media?.[0]?.path!
-      );
+      // Download the MP4 itself — never media[0], which is the cover image when
+      // the cover is attached first (KAN-1225).
+      const mediaResponse = await safeFetch(findMp4.path!);
       if (!mediaResponse.ok) {
         throw new BadBody(
           'pinterest',
@@ -589,7 +589,9 @@ export class PinterestProvider
         if (typeof item.metrics.PIN_CLICK_RATE !== 'undefined') {
           acc[0].data.push({
             date: item.date,
-            total: item.metrics.PIN_CLICK_RATE,
+            // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction while the
+            // percent metric formatters expect 0–100.
+            total: Math.round(Number(item.metrics.PIN_CLICK_RATE) * 10000) / 100,
           });
 
           acc[1].data.push({

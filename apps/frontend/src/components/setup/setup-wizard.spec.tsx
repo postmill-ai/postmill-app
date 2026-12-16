@@ -54,9 +54,18 @@ vi.mock('./steps/step-channels', () => ({ StepChannels: () => <div data-testid="
 vi.mock('./steps/step-brand', () => ({ StepBrand: () => <div data-testid="step-brand" /> }));
 vi.mock('./steps/step-extras', () => ({ StepExtras: () => <div data-testid="step-extras" /> }));
 vi.mock('./setup-stepper', () => ({
-  SetupStepper: ({ steps, currentStep }: any) => (
+  SetupStepper: ({ steps, currentStep, completedSteps, skippedSteps }: any) => (
     <div data-testid={`stepper-${currentStep}`}>
-      {steps.map((step: any) => <span key={step.id} data-step-id={step.id}>{step.label}</span>)}
+      {steps.map((step: any, index: number) => (
+        <span
+          key={step.id}
+          data-step-id={step.id}
+          data-completed={completedSteps.has(index)}
+          data-skipped={skippedSteps.has(index)}
+        >
+          {step.label}
+        </span>
+      ))}
     </div>
   ),
 }));
@@ -98,15 +107,42 @@ describe('SetupWizard', () => {
     expect(screen.queryByTestId('step-import')).toBeNull();
   });
 
+  it('keeps the footer and its action row wrapping on narrow screens', () => {
+    summaryData = { aiProviderActive: true };
+    window.sessionStorage.setItem('setup:step', 'extras');
+    renderWizard();
+
+    // The fixed 64px bar used to squeeze its links and buttons into one
+    // unreadable row on phones. The footer must grow into rows instead, and
+    // the actions must wrap so a long (localized) label can never push the
+    // row past the viewport.
+    const back = screen.getByRole('button', { name: 'Back' });
+    const leftGroup = back.parentElement as HTMLElement;
+    const footer = leftGroup.parentElement as HTMLElement;
+    const actions = screen.getByRole('button', { name: 'Finish setup' })
+      .parentElement as HTMLElement;
+
+    expect(footer.className).toContain('mobile:h-auto');
+    expect(footer.className).toContain('mobile:flex-col');
+    expect(footer.className).toContain('mobile:items-stretch');
+    expect(leftGroup.className).toContain('mobile:flex-col');
+    expect(back.className).toContain('mobile:self-start');
+    expect(actions.className).toContain('mobile:justify-end');
+    expect(actions.className).toContain('mobile:flex-wrap');
+  });
+
   it('opens the guide beside the current step and updates it when the step changes', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     const trigger = screen.getByRole('button', { name: 'Setup guide' });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(trigger);
 
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe('setup-guide-panel');
+    expect(document.getElementById('setup-guide-panel')).not.toBeNull();
     expect(screen.getByRole('complementary')).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Connect your accounts' })).toBeDefined();
     expect(screen.getByText('Choose the social channel you want to connect.')).toBeDefined();
@@ -220,6 +256,21 @@ describe('SetupWizard', () => {
     expect(mockFetch).not.toHaveBeenCalledWith('/settings/setup/complete', { method: 'POST' });
   });
 
+  it('clears skipped state after the user revisits and completes the step', () => {
+    renderWizard();
+    const channelsStep = () => document.querySelector('[data-step-id="channels"]') as HTMLElement;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    expect(channelsStep().getAttribute('data-skipped')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(screen.getByTestId('stepper-1')).toBeDefined();
+    expect(channelsStep().getAttribute('data-skipped')).toBe('false');
+    expect(channelsStep().getAttribute('data-completed')).toBe('true');
+  });
+
   it.each([
     ['0', 0],
     ['1', 2],
@@ -271,7 +322,7 @@ describe('SetupWizard', () => {
 
   it('redirects a completed organization away from the one-time wizard', async () => {
     setupCompleted = true;
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/dashboard'));
   });
@@ -290,14 +341,14 @@ describe('SetupWizard', () => {
   });
 
   it('opens Import in a modal for owners', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     fireEvent.click(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' }));
     expect(mockOpenModal).toHaveBeenCalledWith(expect.objectContaining({ id: 'setup-import' }));
   });
 
   it('shows Import to an organization admin', () => {
-    permissionsData = { role: 'admin', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'admin', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     expect(screen.getByRole('button', { name: 'Moving from another Postmill workspace? Import it' })).toBeDefined();
   });
@@ -326,7 +377,7 @@ describe('SetupWizard', () => {
   });
 
   it('does not eject an owner while permissions resolve', () => {
-    permissionsData = { role: 'owner', permissions: [], isSuperAdmin: false };
+    permissionsData = { role: 'owner', isSystem: true, permissions: [], isSuperAdmin: false };
     renderWizard();
     expect(mockReplace).not.toHaveBeenCalled();
   });

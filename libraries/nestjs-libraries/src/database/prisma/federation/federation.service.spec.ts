@@ -15,6 +15,48 @@ const s256Challenge = (verifier: string) =>
 const REDIRECT_URI = 'https://store.example.com/cb';
 const ISSUER = 'https://instance.example.com';
 
+// In-memory stand-in for the InstanceIdentity table, including the DB-level
+// guarantees the migration adds: one row per singleton key (the column defaults
+// to 'instance', so even a caller that omits it collides), and a unique kid.
+// The setImmediate yields make two callers interleave exactly like two replicas
+// that both read an empty table before either insert commits.
+const identityStore = () => {
+  const rows: Array<Record<string, any>> = [];
+  let sequence = 0;
+  const singletonKey = (row: Record<string, any>) => row.singletonKey ?? 'instance';
+  return {
+    rows,
+    async getIdentity() {
+      await new Promise((resolve) => setImmediate(resolve));
+      return (
+        [...rows].sort(
+          (a, b) =>
+            a.createdAt.getTime() - b.createdAt.getTime() ||
+            String(a.id).localeCompare(String(b.id))
+        )[0] ?? null
+      );
+    },
+    async createIdentity(data: Record<string, any>) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (rows.some((row) => singletonKey(row) === singletonKey(data))) {
+        throw new Error(
+          'Unique constraint failed on the fields: (`singletonKey`)'
+        );
+      }
+      if (rows.some((row) => row.kid === data.kid)) {
+        throw new Error('Unique constraint failed on the fields: (`kid`)');
+      }
+      const row = {
+        ...data,
+        id: `identity-${++sequence}`,
+        createdAt: new Date(Date.now() + sequence),
+      };
+      rows.push(row);
+      return row;
+    },
+  };
+};
+
 const makeGrant = (overrides: Record<string, unknown> = {}) => ({
   id: 'grant-1',
   userId: 'user-1',
@@ -30,7 +72,9 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
     id: 'user-1',
     email: 'jane@acme.com',
     activated: true,
-    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+    organizations: [
+      { organizationId: 'org-1', disabled: false, roleRef: { key: 'owner' } },
+    ],
     profile: {
       name: 'Jane',
       lastName: 'Doe',
@@ -45,6 +89,7 @@ describe('FederationService (Postmill ID)', () => {
   let repository: any;
   let encryption: any;
   let designService: any;
+  let roles: any;
   let service: FederationService;
   let storedPrivateKeyPem: string;
 
@@ -61,7 +106,7 @@ describe('FederationService (Postmill ID)', () => {
       }),
       upsertGrant: vi.fn().mockResolvedValue({}),
       findByCode: vi.fn(),
-      markCodeExchanged: vi.fn().mockResolvedValue({}),
+      markCodeExchanged: vi.fn().mockResolvedValue({ count: 1 }),
       findByAccessToken: vi.fn(),
       getGrantsForUser: vi.fn().mockResolvedValue([]),
       revoke: vi.fn().mockResolvedValue({}),
@@ -73,7 +118,14 @@ describe('FederationService (Postmill ID)', () => {
     designService = {
       importDesign: vi.fn().mockResolvedValue({ id: 'design-1' }),
     };
-    service = new FederationService(repository, encryption, designService);
+    // Consent + install both resolve the granting member's CURRENT effective
+    // permissions through RolesService (the same path OrgRbacGuard uses).
+    roles = {
+      getEffectivePermissions: vi
+        .fn()
+        .mockResolvedValue({ role: 'editor', permissions: ['media:create'] }),
+    };
+    service = new FederationService(repository, encryption, designService, roles);
   });
 
   afterEach(() => {
@@ -92,6 +144,9 @@ describe('FederationService (Postmill ID)', () => {
       expect(repository.createIdentity).toHaveBeenCalledOnce();
       const stored = repository.createIdentity.mock.calls[0][0];
       expect(stored.privateKeyEnc).toMatch(/^enc:/);
+      // The singleton key is what makes concurrent first use collide; the random
+      // row id and per-key kid never did.
+      expect(stored.singletonKey).toBe('instance');
       expect(stored.kid).toMatch(/^[0-9a-f]{16}$/);
       expect(jwks.keys).toHaveLength(1);
       expect(jwks.keys[0]).toMatchObject({
@@ -150,6 +205,75 @@ describe('FederationService (Postmill ID)', () => {
       await expect(service.getJwks()).rejects.toThrow('db down');
       // One create attempt only — no retry loop, no stack growth.
       expect(repository.createIdentity).toHaveBeenCalledTimes(1);
+    });
+
+    // Regression guard for the divergent-signing-key bug: independent random row
+    // ids + a kid unique per generated key meant two empty-table inserts both
+    // succeeded, so the catch-based winner reread never ran.
+    describe('concurrent first use', () => {
+      const useStore = () => {
+        const store = identityStore();
+        repository.getIdentity.mockImplementation(() => store.getIdentity());
+        repository.createIdentity.mockImplementation((data: any) =>
+          store.createIdentity(data)
+        );
+        return store;
+      };
+
+      const replica = () =>
+        new FederationService(repository, encryption, designService);
+
+      it('converges two replicas racing their first JWKS on one identity', async () => {
+        const store = useStore();
+
+        const jwks = await Promise.all([replica().getJwks(), replica().getJwks()]);
+
+        expect(jwks[0].keys[0].kid).toBe(jwks[1].keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+        // The loser adopted the winner's row through the constraint, it did not
+        // overwrite the cache with its own generated key.
+        expect(jwks[0].keys[0].kid).toBe(store.rows[0].kid);
+      });
+
+      it('converges two concurrent first requests inside one replica', async () => {
+        const store = useStore();
+        const jwks = await Promise.all([service.getJwks(), service.getJwks()]);
+
+        expect(jwks[0].keys[0].kid).toBe(jwks[1].keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+      });
+
+      it('signs id_tokens with a kid every replica advertises', async () => {
+        const store = useStore();
+        repository.findByCode.mockResolvedValue(makeGrant());
+
+        const token = await replica().exchangeCode(
+          'the-code',
+          REDIRECT_URI,
+          'verifier-1'
+        );
+        const jwks = await replica().getJwks();
+
+        const header = JSON.parse(
+          Buffer.from(token.id_token.split('.')[0], 'base64url').toString()
+        ) as { kid: string };
+        expect(header.kid).toBe(jwks.keys[0].kid);
+        expect(store.rows).toHaveLength(1);
+        expect(
+          verify(
+            token.id_token,
+            crypto.createPublicKey({
+              key: {
+                kty: jwks.keys[0].kty,
+                n: jwks.keys[0].n,
+                e: jwks.keys[0].e,
+              },
+              format: 'jwk',
+            }),
+            { algorithms: ['RS256'], audience: FEDERATION_AUDIENCE, issuer: ISSUER }
+          )
+        ).toMatchObject({ sub: 'user-1' });
+      });
     });
   });
 
@@ -269,6 +393,76 @@ describe('FederationService (Postmill ID)', () => {
       );
     });
 
+    it('rejects templates:install for a read-only member and stores no grant (403)', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await expect(
+        service.createAuthorizationCode('user-1', 'org-1', {
+          redirectUri: REDIRECT_URI,
+          scope: 'profile email org templates:install',
+          ...pkce,
+        })
+      ).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+
+      expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(repository.upsertGrant).not.toHaveBeenCalled();
+    });
+
+    it('accepts media:manage as the grant-level capability', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'admin',
+        permissions: ['media:manage'],
+      });
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile templates:install',
+        ...pkce,
+      });
+
+      expect(repository.upsertGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'profile templates:install' })
+      );
+    });
+
+    it('lets a platform super-admin consent to templates:install without an org media permission', async () => {
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile templates:install',
+        isSuperAdmin: true,
+        ...pkce,
+      });
+
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(repository.upsertGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'profile templates:install' })
+      );
+    });
+
+    it('does not require media permissions for identity-only consent', async () => {
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      await service.createAuthorizationCode('user-1', 'org-1', {
+        redirectUri: REDIRECT_URI,
+        scope: 'profile email org',
+        ...pkce,
+      });
+
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(repository.upsertGrant).toHaveBeenCalled();
+    });
+
     it('never grants templates:install by DEFAULT — an omitted scope is identity-only', async () => {
       // Regression guard for the first write-capable federation scope: a client
       // that predates it (or omits `scope`) must not silently gain it.
@@ -324,15 +518,47 @@ describe('FederationService (Postmill ID)', () => {
       expect(repository.markCodeExchanged).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        'a disabled membership',
+        { organizations: [{ organizationId: 'org-1', disabled: true }] },
+      ],
+      ['a removed membership', { organizations: [] }],
+      [
+        'an enabled membership only in another org',
+        { organizations: [{ organizationId: 'org-2', disabled: false }] },
+      ],
+      ['a deactivated user', { activated: false }],
+    ])(
+      'rejects a code whose granting user has %s (400) and signs nothing',
+      async (_name, userOverride) => {
+        repository.findByCode.mockResolvedValue(
+          makeGrant({ user: { ...makeGrant().user, ...userOverride } })
+        );
+
+        await expect(exchange()).rejects.toMatchObject({
+          status: 400,
+          response: { error: 'invalid_grant' },
+        });
+        expect(repository.markCodeExchanged).not.toHaveBeenCalled();
+        // Signing (and therefore the identity keypair) is never reached.
+        expect(repository.getIdentity).not.toHaveBeenCalled();
+      }
+    );
+
     it('returns a posf_ access token and a verifiable RS256 id_token with full claims', async () => {
       const result = await exchange();
 
       expect(result.access_token).toMatch(/^posf_/);
       expect(result.expires_in).toBe(3600);
-      expect(repository.markCodeExchanged).toHaveBeenCalledWith('grant-1', {
-        accessToken: sha256Lookup(result.access_token),
-        tokenExpiresAt: expect.any(Date),
-      });
+      expect(repository.markCodeExchanged).toHaveBeenCalledWith(
+        'grant-1',
+        sha256Lookup('the-code'),
+        {
+          accessToken: sha256Lookup(result.access_token),
+          tokenExpiresAt: expect.any(Date),
+        }
+      );
 
       const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
       const claims = verify(result.id_token, publicKey, {
@@ -348,6 +574,17 @@ describe('FederationService (Postmill ID)', () => {
       expect(claims.email).toBe('jane@acme.com');
       expect(claims.email_verified).toBe(true);
       expect(claims.org).toEqual({ id: 'org-1', name: 'Acme', role: 'owner' });
+    });
+
+    it('rejects a concurrent loser without returning an access token', async () => {
+      // Both requests read the same grant; the conditional UPDATE only claims
+      // the row while the presented code hash is still present.
+      repository.markCodeExchanged.mockResolvedValue({ count: 0 });
+
+      await expect(exchange()).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
     });
 
     it('omits email and org claims when those scopes were not granted', async () => {
@@ -368,7 +605,7 @@ describe('FederationService (Postmill ID)', () => {
   });
 
   describe('getUserInfo', () => {
-    it('returns null for an unknown or expired token', async () => {
+    it('returns null for a rejected token', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
       await expect(service.getUserInfo('posf_nope')).resolves.toBeNull();
       expect(repository.findByAccessToken).toHaveBeenCalledWith(
@@ -482,7 +719,7 @@ describe('FederationService (Postmill ID)', () => {
       });
     });
 
-    it('401s an unknown or expired token (the repository fails closed on both)', async () => {
+    it('401s a rejected token without importing a design', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
 
       await expect(service.installTemplate('posf_nope', file)).rejects.toMatchObject({
@@ -502,6 +739,68 @@ describe('FederationService (Postmill ID)', () => {
         response: expect.objectContaining({ error: 'insufficient_scope' }),
       });
       expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('403s without importing when the granting member was downgraded after consent', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'viewer',
+        permissions: ['media:read'],
+      });
+
+      await expect(service.installTemplate('posf_valid', file)).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+
+      expect(roles.getEffectivePermissions).toHaveBeenCalledWith('org-1', 'user-1');
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('403s without importing when the granting membership was removed', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      await expect(service.installTemplate('posf_valid', file)).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'access_denied' }),
+      });
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('installs when the granting member has media:manage', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({ scope: 'profile email org templates:install' })
+      );
+      roles.getEffectivePermissions.mockResolvedValue({
+        role: 'admin',
+        permissions: ['media:manage'],
+      });
+
+      const out = await service.installTemplate('posf_valid', file);
+
+      expect(out.designId).toBe('design-1');
+      expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
+    });
+
+    it('lets a platform super-admin install without an org media permission', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        makeGrant({
+          scope: 'profile email org templates:install',
+          user: { ...makeGrant().user, isSuperAdmin: true },
+        })
+      );
+      roles.getEffectivePermissions.mockResolvedValue(null);
+
+      const out = await service.installTemplate('posf_valid', file);
+
+      expect(out.designId).toBe('design-1');
+      expect(roles.getEffectivePermissions).not.toHaveBeenCalled();
+      expect(designService.importDesign).toHaveBeenCalledWith('org-1', 'user-1', file);
     });
 
     it('the scope survives the full authorize → token → install arc', async () => {

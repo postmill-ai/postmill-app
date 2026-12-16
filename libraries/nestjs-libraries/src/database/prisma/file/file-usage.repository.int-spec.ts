@@ -15,6 +15,7 @@ const makeRepositories = (prisma: ReturnType<typeof getTestPrisma>) => {
     files: new FileRepository(
       new PrismaRepository<'file'>(service),
       new PrismaRepository<'fileFolder'>(service),
+      new PrismaTransaction(service),
     ),
     usage: new FileUsageRepository(
       new PrismaRepository<'file'>(service),

@@ -78,9 +78,7 @@ export class BitlyAdapter extends BaseShortLinkAdapter {
     return `${this.apiBase}/user`;
   }
 
-  // Canonical per-link click count (base linkStatistics contract). Bitly keeps its own
-  // linkStatistics override below to preserve skip-on-non-ok semantics, so this is the
-  // single-link helper used when the base's loop is in play.
+  // Canonical per-link click count used by the base linkStatistics loop.
   protected async _clicksFor(ctx: ShortLinkContext, shortUrl: string): Promise<number> {
     const linkId = shortUrl.replace('https://', '');
     const response = await this._fetch(`${this.apiBase}/bitlinks/${linkId}/clicks/summary`, {
@@ -129,32 +127,6 @@ export class BitlyAdapter extends BaseShortLinkAdapter {
     }
     const data = await response.json() as any;
     return data.long_url;
-  }
-
-  async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {
-    const results: ShortLinkStat[] = [];
-    for (const link of links) {
-      try {
-        const linkId = link.replace('https://', '');
-        const response = await this._fetch(`${this.apiBase}/bitlinks/${linkId}/clicks/summary`, {
-          method: 'GET',
-          headers: {
-            'Authorization': `Bearer ${ctx.credentials.accessToken}`,
-            'Content-Type': 'application/json',
-          },
-        });
-        if (response.ok) {
-          const data = await response.json() as any;
-          results.push({ short: link, original: '', clicks: String(data.total_clicks || 0) });
-        } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
-        }
-      } catch {
-        results.push({ short: link, original: '', clicks: '0' });
-      }
-    }
-    return results;
   }
 
   async listLinks(ctx: ShortLinkContext, page: number): Promise<ShortLinkStat[]> {

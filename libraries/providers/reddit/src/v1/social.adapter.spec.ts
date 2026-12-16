@@ -1,5 +1,51 @@
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('@postmill-ai/helpers/utils/timer', () => ({
+  timer: vi.fn(async () => {}),
+}));
+
+import {
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '@postmill-ai/provider-kernel';
 import { RedditProvider } from './social.adapter';
+
+class NonRetriableBadBodyError extends Error {
+  override name = 'BadBodyError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+  }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+function setupPorts(undiciFetch: (url: string) => Promise<Response>) {
+  setSocialFetchPorts({
+    getVpnDispatcher: () => undefined,
+    ssrfSafeDispatcher: undefined,
+    isSafePublicHttpsUrl: async () => true,
+    undiciFetch: undiciFetch as any,
+    RefreshTokenError: class extends Error {},
+    BadBodyError: NonRetriableBadBodyError,
+    timer: vi.fn(async () => {}),
+    sharp: undefined as any,
+    readOrFetch: vi.fn(async () => Buffer.from('')),
+    safeFetch: vi.fn() as any,
+  } as any);
+}
 
 const makeProvider = (children: any[], capture?: (url: string) => void) => {
   const provider = new RedditProvider();
@@ -15,7 +61,7 @@ const makeProvider = (children: any[], capture?: (url: string) => void) => {
 const child = (data: Record<string, unknown>) => ({ kind: 't3', data });
 
 describe('RedditProvider.postAnalytics', () => {
-  it('aggregates all children of a multi-subreddit post (sum score/comments, average ratio)', async () => {
+  it('aggregates all children of a multi-subreddit post (sum score/comments, average ratio in percent)', async () => {
     let calledUrl = '';
     const provider = makeProvider(
       [
@@ -35,7 +81,7 @@ describe('RedditProvider.postAnalytics', () => {
     );
     expect(byLabel['Score']).toBe('500');
     expect(byLabel['Comments']).toBe('15');
-    expect(byLabel['Upvote Ratio']).toBe('0.85');
+    expect(byLabel['Upvote Ratio']).toBe('85');
   });
 
   it('handles a single-child post identically to before', async () => {
@@ -49,12 +95,311 @@ describe('RedditProvider.postAnalytics', () => {
     );
     expect(byLabel['Score']).toBe('42');
     expect(byLabel['Comments']).toBe('3');
-    expect(byLabel['Upvote Ratio']).toBe('0.95');
+    // 0.95 (fraction) → 95 (percent), matching the percent KPI formatters.
+    expect(byLabel['Upvote Ratio']).toBe('95');
   });
 
   it('returns [] when no children are present', async () => {
     const provider = makeProvider([]);
     const result = await provider.postAnalytics('int', 'token', 't3_none', 0);
     expect(result).toEqual([]);
+  });
+});
+
+describe('RedditProvider.post — multiple subreddits in one call', () => {
+  const details = [
+    {
+      id: 'post-1',
+      message: 'hello',
+      media: [],
+      settings: {
+        subreddit: [
+          { value: { type: 'self', title: 'one', subreddit: '/r/one' } },
+          { value: { type: 'self', title: 'two', subreddit: '/r/two' } },
+        ],
+      },
+    },
+  ] as any;
+
+  it('does not let a throttled later submit become retriable', async () => {
+    let submits = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        submits += 1;
+        if (submits === 1) {
+          return jsonResponse({
+            json: {
+              data: {
+                id: 'aaa',
+                name: 't3_aaa',
+                url: 'https://redd.it/aaa',
+              },
+            },
+          });
+        }
+        return jsonResponse(
+          {
+            error: { code: 4, message: 'Application request limit reached' },
+          },
+          400
+        );
+      }
+      return jsonResponse({});
+    });
+
+    const provider = new RedditProvider();
+    const error = await provider
+      .post('post-1', 'token', details)
+      .catch((err) => err);
+
+    // The first subreddit submits once; the second's four attempts are the
+    // only retries.
+    expect(submits).toBe(5);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
+
+describe('RedditProvider.post — 200 responses with json.errors', () => {
+  const details = (subreddits: string[]) =>
+    [
+      {
+        id: 'post-1',
+        message: 'hello',
+        media: [],
+        settings: {
+          subreddit: subreddits.map((name) => ({
+            value: { type: 'self', title: name, subreddit: `/r/${name}` },
+          })),
+        },
+      },
+    ] as any;
+
+  it('maps a first-submit RATELIMIT body to a retriable rate-limit error', async () => {
+    let submits = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        submits += 1;
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .post('post-1', 'token', details(['one']))
+      .catch((err) => err);
+
+    expect(submits).toBe(1);
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('does not resubmit the first subreddit when a later one is ratelimited', async () => {
+    let submits = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        submits += 1;
+        if (submits === 1) {
+          return jsonResponse({
+            json: {
+              data: { id: 'aaa', name: 't3_aaa', url: 'https://redd.it/aaa' },
+            },
+          });
+        }
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .post('post-1', 'token', details(['one', 'two']))
+      .catch((err) => err);
+
+    expect(submits).toBe(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
+
+describe('RedditProvider.fetchComments', () => {
+  const commentChild = (id: string, parentId: string) => ({
+    kind: 't1',
+    data: {
+      id,
+      parent_id: parentId,
+      author: 'alice',
+      body: `${id} body`,
+      created_utc: 1,
+      score: 1,
+      replies: { data: { children: [] } },
+    },
+  });
+
+  const listing = (children: any[], after: string | null = null) => [
+    {},
+    { data: { children, after } },
+  ];
+
+  const postChild = (id: string, subreddit: string) => ({
+    kind: 't3',
+    data: { id, subreddit },
+  });
+
+  const providerWith = (
+    handler: (url: string) => any
+  ): RedditProvider => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => ({
+      json: async () => handler(url),
+    }));
+    return provider;
+  };
+
+  it('reads comments from every subreddit post, never a joined id', async () => {
+    const urls: string[] = [];
+    const provider = providerWith((url) => {
+      urls.push(url);
+      if (url.includes('/api/info')) {
+        return {
+          data: {
+            children: [postChild('aaa', 'one'), postChild('bbb', 'two')],
+          },
+        };
+      }
+      if (url.includes('/r/one/comments/aaa')) {
+        return listing([commentChild('c1', 't3_aaa')]);
+      }
+      if (url.includes('/r/two/comments/bbb')) {
+        return listing([commentChild('c2', 't3_bbb')]);
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const result = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+
+    expect(urls[0]).toBe(
+      'https://oauth.reddit.com/api/info?id=t3_aaa,t3_bbb'
+    );
+    expect(urls.some((url) => url.includes('/comments/aaa,bbb'))).toBe(false);
+    expect(urls.some((url) => url.includes('/r/one/comments/aaa'))).toBe(true);
+    expect(urls.some((url) => url.includes('/r/two/comments/bbb'))).toBe(true);
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    expect(result.nextCursor).toBeUndefined();
+  });
+
+  it('paginates each subreddit post independently', async () => {
+    const urls: string[] = [];
+    let page = 1;
+    const provider = providerWith((url) => {
+      urls.push(url);
+      if (url.includes('/api/info')) {
+        return {
+          data: {
+            children: [postChild('aaa', 'one'), postChild('bbb', 'two')],
+          },
+        };
+      }
+      if (url.includes('/r/one/comments/aaa')) {
+        return page === 1
+          ? listing([commentChild('c1', 't3_aaa')], 'a1')
+          : listing([commentChild('c3', 't3_aaa')]);
+      }
+      if (url.includes('/r/two/comments/bbb')) {
+        return page === 1
+          ? listing([commentChild('c2', 't3_bbb')], 'b1')
+          : listing([commentChild('c4', 't3_bbb')]);
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    const first = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+    expect(first.comments.map((c) => c.platformCommentId)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    expect(JSON.parse(first.nextCursor as string)).toEqual({
+      aaa: 'a1',
+      bbb: 'b1',
+    });
+
+    page = 2;
+    const second = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      first.nextCursor,
+      {} as any
+    );
+
+    expect(urls.some((url) => url.includes('after=a1'))).toBe(true);
+    expect(urls.some((url) => url.includes('after=b1'))).toBe(true);
+    expect(second.comments.map((c) => c.platformCommentId)).toEqual([
+      'c3',
+      'c4',
+    ]);
+    expect(second.nextCursor).toBeUndefined();
+  });
+
+  it('skips an id that no longer resolves and keeps the live one', async () => {
+    const provider = providerWith((url) => {
+      if (url.includes('/api/info')) {
+        return { data: { children: [postChild('aaa', 'one')] } };
+      }
+      return listing([commentChild('c1', 't3_aaa')]);
+    });
+
+    const result = await provider.fetchComments(
+      'int',
+      'token',
+      'aaa,bbb',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual(['c1']);
+  });
+
+  it('throws when no post id resolves on the first page', async () => {
+    const provider = providerWith(() => ({ data: { children: [] } }));
+
+    await expect(
+      provider.fetchComments('int', 'token', 'aaa,bbb', undefined, {} as any)
+    ).rejects.toThrow('Reddit post metadata response is malformed');
+  });
+
+  it('throws when a later page lookup resolves no post', async () => {
+    const provider = providerWith(() => ({ data: { children: [] } }));
+
+    await expect(
+      provider.fetchComments(
+        'int',
+        'token',
+        'aaa,bbb',
+        JSON.stringify({ aaa: 'a1' }),
+        {} as any
+      )
+    ).rejects.toThrow('Reddit post metadata response is malformed');
   });
 });

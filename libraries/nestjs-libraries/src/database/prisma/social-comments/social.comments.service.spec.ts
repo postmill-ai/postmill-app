@@ -1,19 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 
-const { mockRedisSet, mockRedisDel } = vi.hoisted(() => ({
+const { mockRedisSet, mockRedisDel, mockRedisGet } = vi.hoisted(() => ({
   mockRedisSet: vi.fn(),
   mockRedisDel: vi.fn(),
+  mockRedisGet: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
-  ioRedis: { set: mockRedisSet, del: mockRedisDel },
+  ioRedis: { set: mockRedisSet, del: mockRedisDel, get: mockRedisGet },
 }));
 
 import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import {
+  NotEnoughScopes,
+  RefreshToken,
+} from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import dayjs from 'dayjs';
 
 describe('SocialCommentsService — controller-moved logic', () => {
   let service: SocialCommentsService;
@@ -21,6 +28,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
   let repository: any;
   let postsService: any;
   let integrationManager: any;
+  let rolesService: any;
 
   const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
   const mockUser = { id: 'user-1', name: 'Test User' } as any;
@@ -29,6 +37,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     vi.clearAllMocks();
     mockRedisSet.mockResolvedValue('OK');
     mockRedisDel.mockResolvedValue(1);
+    mockRedisGet.mockResolvedValue(null);
 
     guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
@@ -36,6 +45,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     repository = {
       getInbox: vi.fn().mockResolvedValue({ comments: [], nextCursor: undefined }),
+      getCommentById: vi.fn(),
       createSavedReply: vi.fn(),
       updateSavedReply: vi.fn(),
     };
@@ -43,6 +53,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
     postsService = {};
     integrationManager = {
       getSocialProviderName: vi.fn().mockReturnValue('X'),
+    };
+    rolesService = {
+      canReadTeam: vi.fn().mockResolvedValue(false),
     };
 
     service = new SocialCommentsService(
@@ -56,7 +69,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
       guardrails as any,
       { getBrand: vi.fn() } as any,
       undefined,
-      undefined
+      undefined,
+      undefined,
+      rolesService
     );
   });
 
@@ -83,6 +98,352 @@ describe('SocialCommentsService — controller-moved logic', () => {
         providerName: 'X',
       });
     });
+
+    it('omits handledBy email for callers without team-read permission', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            handledBy: {
+              id: 'user-2',
+              email: 'private@example.com',
+              profile: { name: null },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(repository.getInbox).toHaveBeenCalledWith('org-1', 'user-1', {}, false);
+      expect(result.comments[0].handledBy).toEqual({
+        id: 'user-2',
+        profile: { name: null },
+      });
+      expect(JSON.stringify(result)).not.toContain('private@example.com');
+    });
+
+    it('retains handledBy email for callers with team-read permission', async () => {
+      rolesService.canReadTeam.mockResolvedValue(true);
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            handledBy: {
+              id: 'user-2',
+              email: 'team@example.com',
+              profile: { name: null },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(repository.getInbox).toHaveBeenCalledWith('org-1', 'user-1', {}, true);
+      expect(result.comments[0].handledBy).toHaveProperty('email', 'team@example.com');
+    });
+  });
+
+  describe('getCommentReplyCapability', () => {
+    const post = {
+      releaseId: 'release-1',
+      integration: {
+        providerIdentifier: 'devto',
+        providerVersion: 'v1',
+        name: 'My Dev.to blog',
+      },
+    } as any;
+
+    it('reports unsupported when the provider advertises reply:false', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'Dev.to',
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: false, like: false },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('Dev.to');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: false,
+        channelName: 'Dev.to',
+      });
+    });
+
+    it('reports unsupported when the provider has no replyToComment method', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'Dev.to',
+        commentsCapabilities: { read: true, reply: true, like: false },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('Dev.to');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: false,
+        channelName: 'Dev.to',
+      });
+    });
+
+    it('reports supported when the provider can reply', async () => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        name: 'X',
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: true, like: true },
+      });
+      integrationManager.getSocialProviderName = vi.fn().mockReturnValue('X');
+
+      await expect(service.getCommentReplyCapability('org-1', 'post-1')).resolves.toEqual({
+        canReply: true,
+        channelName: 'X',
+      });
+    });
+  });
+
+  describe('reply dispatch capability', () => {
+    it('refuses replyToComment with a machine-readable unsupported code', async () => {
+      const provider = {
+        replyToComment: vi.fn(),
+        commentsCapabilities: { read: true, reply: false, like: false },
+      };
+      repository.getCommentById = vi
+        .fn()
+        .mockResolvedValue({ postId: 'post-1', platformCommentId: 'platform-1' });
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        releaseId: 'release-1',
+        integration: { providerIdentifier: 'devto', providerVersion: 'v1' },
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue(provider);
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'hi')
+      ).rejects.toMatchObject({
+        response: { code: 'comment_reply_unsupported' },
+      });
+      expect(provider.replyToComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('likeComment', () => {
+    it('refuses a legacy LinkedIn reply when the channel cannot like comments', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'urn:li:share:parent',
+      });
+      const localPostsService = {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'urn:li:share:parent',
+          integration: {
+            providerIdentifier: 'linkedin',
+            providerVersion: 'v1',
+            organizationId: 'org-1',
+            providerConfigId: null,
+          },
+        }),
+      };
+      const localIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn(),
+      };
+      const localService = new SocialCommentsService(
+        repository,
+        localPostsService as any,
+        localIntegrationManager as any,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(
+        localIntegrationManager.getSocialIntegrationUnchecked
+      ).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('likeComment', () => {
+    const legacyComment = {
+      id: 'comment-1',
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'urn:li:share:parent',
+      authorId: 'person-1',
+      authorName: 'Postmill',
+      content: 'Legacy reply',
+      likeCount: 0,
+      isOwn: true,
+      platformCreatedAt: new Date('2024-01-01T00:00:00.000Z'),
+    };
+    const linkedinPost = {
+      id: 'post-1',
+      releaseId: 'urn:li:share:parent',
+      integration: {
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        organizationId: 'org-1',
+        providerConfigId: null,
+        internalId: 'person-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    };
+
+    const buildLikeService = (provider: any) => {
+      const localIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      const localService = new SocialCommentsService(
+        repository,
+        { getPostById: vi.fn().mockResolvedValue(linkedinPost) } as any,
+        localIntegrationManager as any,
+        {},
+        {},
+        {},
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+      return { localService, localIntegrationManager };
+    };
+
+    it('resolves a legacy own reply by author and text before liking it', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn().mockResolvedValue({});
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: '456',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true }),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).resolves.toEqual({ liked: true });
+      expect(provider.likeComment).toHaveBeenCalledWith(
+        'person-1',
+        'token',
+        'urn:li:share:parent',
+        '456',
+        true,
+        linkedinPost.integration,
+        undefined
+      );
+    });
+
+    it('does not resolve another author\'s identical reply', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: 'comment-someone-else',
+              author: { id: 'urn:li:person:someone-else', username: 'someone-else' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
+    it('keeps refusing a legacy reply without a unique author-and-text match', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: 'comment-someone-else',
+              author: { id: 'urn:li:person:someone-else', username: 'someone-else' },
+              content: 'Legacy reply',
+            },
+            {
+              platformCommentId: 'comment-duplicate-1',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+            {
+              platformCommentId: 'comment-duplicate-2',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
+    it('refuses a legacy reply that is not our own without fetching remote comments', async () => {
+      repository.getCommentById.mockResolvedValue({ ...legacyComment, isOwn: false });
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn(),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.fetchComments).not.toHaveBeenCalled();
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
   });
 
   describe('parseInboxFilters', () => {
@@ -97,9 +458,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
-    it('validates assigneeId as cuid', () => {
+    it('accepts a real user UUID as assigneeId', () => {
+      const assigneeId = '123e4567-e89b-42d3-a456-426614174000';
+      const result = service.parseInboxFilters({ assigneeId } as any);
+      expect(result.assigneeId).toBe(assigneeId);
+    });
+
+    it('rejects malformed assigneeId values', () => {
       expect(() =>
-        service.parseInboxFilters({ assigneeId: 'not-a-cuid' } as any)
+        service.parseInboxFilters({ assigneeId: 'not-a-uuid' } as any)
       ).toThrow(BadRequestException);
     });
 
@@ -227,6 +594,29 @@ describe('SocialCommentsService — controller-moved logic', () => {
         aiSuggestionsEnabled: false,
       });
     });
+
+    it('marks inbox comments as unlikeable when the provider turns likes off', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: { name: 'Dev.to', providerIdentifier: 'devto', providerVersion: 'v1' },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: false } });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(result.comments[0].canLike).toBe(false);
+      expect(result.comments[0].canReply).toBe(false);
+    });
   });
 
   describe('saved replies', () => {
@@ -323,7 +713,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'org-1',
         'user-1',
         'post-1',
-        'hello'
+        'hello',
+        false,
+        expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'c1' });
     });
@@ -364,6 +756,75 @@ describe('SocialCommentsService — controller-moved logic', () => {
         service.addComment('org-1', 'user-1', 'post-1', 'hi', mockOrg, mockUser, 'idem-key')
       ).rejects.toThrow('provider down');
       expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:idem-key');
+    });
+
+    it('keeps the claim after the outward write succeeds even if persistence then fails', async () => {
+      (service as any).replyToPost = vi
+        .fn()
+        .mockImplementation(
+          async (
+            _orgId: string,
+            _userId: string,
+            _postId: string,
+            _message: string,
+            _retried: boolean,
+            onOutboundWritten: (result: unknown) => Promise<void>
+          ) => {
+            await onOutboundWritten({ platformCommentId: 'c1' });
+            throw new Error('db down');
+          }
+        );
+
+      await expect(
+        service.addComment('org-1', 'user-1', 'post-1', 'hi', mockOrg, mockUser, 'idem-key')
+      ).rejects.toThrow('db down');
+
+      // The public reply exists — releasing the key would let the retry re-post it.
+      expect(mockRedisDel).not.toHaveBeenCalled();
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'idem:org-1:idem-key',
+        JSON.stringify({ result: { platformCommentId: 'c1' } }),
+        'EX',
+        86400
+      );
+    });
+
+    it('replays the stored receipt on a same-key retry instead of dispatching again', async () => {
+      mockRedisSet.mockResolvedValueOnce(null);
+      mockRedisGet.mockResolvedValueOnce(
+        JSON.stringify({ result: { platformCommentId: 'c1' } })
+      );
+      (service as any).replyToPost = vi.fn();
+
+      const result = await service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        mockOrg,
+        mockUser,
+        'idem-key'
+      );
+
+      expect(result).toEqual({ platformCommentId: 'c1' });
+      expect((service as any).replyToPost).not.toHaveBeenCalled();
+    });
+
+    it('returns duplicate without a receipt when the key is claimed but still in flight', async () => {
+      mockRedisSet.mockResolvedValueOnce(null);
+      mockRedisGet.mockResolvedValueOnce('1');
+
+      const result = await service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        mockOrg,
+        mockUser,
+        'idem-key'
+      );
+
+      expect(result).toEqual({ duplicate: true });
     });
 
     it('fails open when Redis is unavailable', async () => {
@@ -411,9 +872,302 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'user-1',
         'post-1',
         'comment-1',
-        'reply text'
+        'reply text',
+        false,
+        expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'reply-1' });
+    });
+  });
+
+  describe('refresh-token recovery for comment actions', () => {
+    let refreshRepository: any;
+    let refreshPostsService: any;
+    let refreshProvider: any;
+    let refreshService: any;
+    let integrationService: any;
+    let commentService: SocialCommentsService;
+    const integration = {
+      id: 'integration-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      providerConfigId: null,
+      internalId: 'internal-1',
+      token: 'revoked-token',
+      // Stored expiry is still in the future, so the expiry-only pre-check
+      // would hand a retry the same revoked token.
+      tokenExpiration: new Date(Date.now() + 60 * 60 * 1000),
+      refreshNeeded: false,
+    } as any;
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration,
+    } as any;
+    const comment = {
+      id: 'comment-1',
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'platform-comment-1',
+    } as any;
+    const replyResult = {
+      platformCommentId: 'platform-reply-1',
+      parentPlatformCommentId: 'platform-comment-1',
+      author: { id: 'author-1', name: 'Author' },
+      content: 'reply',
+      createdAt: new Date().toISOString(),
+    };
+    const likeResult = { liked: true, likeCount: 2 };
+
+    const refreshTokenError = () =>
+      new RefreshToken('integration-1', '{}', '{}', 'refresh required');
+
+    beforeEach(() => {
+      refreshProvider = {
+        replyToComment: vi.fn(),
+        likeComment: vi.fn(),
+      };
+      refreshRepository = {
+        getCommentById: vi.fn().mockResolvedValue(comment),
+        upsertComment: vi.fn().mockResolvedValue(undefined),
+      };
+      refreshPostsService = {
+        getPostById: vi.fn().mockResolvedValue(post),
+      };
+      const refreshIntegrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(refreshProvider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      refreshService = { refresh: vi.fn() };
+      integrationService = {
+        disconnectChannel: vi.fn().mockResolvedValue(undefined),
+      };
+
+      commentService = new SocialCommentsService(
+        refreshRepository,
+        refreshPostsService,
+        refreshIntegrationManager,
+        refreshService,
+        integrationService,
+        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+      );
+    });
+
+    it('refreshes and retries a reply with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.replyToComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(replyResult);
+
+      await expect(
+        commentService.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'reply'
+        )
+      ).resolves.toEqual(replyResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshService.refresh).toHaveBeenCalledWith(integration);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.replyToComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.replyToComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('refreshes and retries a like with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.likeComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(likeResult);
+
+      await expect(
+        commentService.likeComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          true
+        )
+      ).resolves.toEqual(likeResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.likeComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.likeComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.likeComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('refreshes and retries a top-level comment with the new token when expiry is still in the future', async () => {
+      refreshService.refresh.mockResolvedValue({ accessToken: 'fresh-token' });
+      refreshProvider.replyToComment
+        .mockRejectedValueOnce(refreshTokenError())
+        .mockResolvedValueOnce(replyResult);
+
+      await expect(
+        commentService.replyToPost('org-1', 'user-1', 'post-1', 'comment')
+      ).resolves.toEqual(replyResult);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(refreshProvider.replyToComment.mock.calls[0][1]).toBe('revoked-token');
+      expect(refreshProvider.replyToComment.mock.calls[1][1]).toBe('fresh-token');
+    });
+
+    it('surfaces the reconnect requirement without retrying the unchanged token when refresh fails', async () => {
+      refreshService.refresh.mockResolvedValue(false);
+      refreshProvider.replyToComment.mockRejectedValue(refreshTokenError());
+
+      await expect(
+        commentService.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'reply'
+        )
+      ).rejects.toThrow(BadRequestException);
+
+      expect(refreshService.refresh).toHaveBeenCalledTimes(1);
+      expect(refreshProvider.replyToComment).toHaveBeenCalledTimes(1);
+      expect(integrationService.disconnectChannel).toHaveBeenCalledWith(
+        'org-1',
+        integration
+      );
+    });
+  });
+
+  describe('comment.reply webhooks', () => {
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    const postedReply = {
+      platformCommentId: 'platform-reply-1',
+      content: 'Thanks for the feedback!',
+      author: {
+        id: 'author-1',
+        name: 'Test Org',
+        username: 'test-org',
+        picture: null,
+      },
+      likeCount: 0,
+      replyCount: 0,
+      likedByMe: false,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    } as any;
+
+    let provider: any;
+    let webhooks: { dispatchEvent: ReturnType<typeof vi.fn> };
+
+    beforeEach(() => {
+      provider = {
+        replyToComment: vi.fn().mockResolvedValue(postedReply),
+      };
+      webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      service = new SocialCommentsService(
+        repository,
+        postsService,
+        integrationManager,
+        {},
+        {},
+        webhooks,
+        {},
+        guardrails as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined
+      );
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-parent-1',
+      });
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi
+        .fn()
+        .mockResolvedValue(undefined);
+    });
+
+    it('dispatches comment.reply for a reply to an existing comment', async () => {
+      await service.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'Thanks for the feedback!'
+      );
+
+      expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.reply',
+        {
+          postId: 'post-1',
+          commentId: 'platform-reply-1',
+          content: 'Thanks for the feedback!',
+          authorName: 'Test Org',
+        }
+      );
+    });
+
+    it('still dispatches comment.reply for a top-level reply', async () => {
+      await service.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'Thanks for the feedback!'
+      );
+
+      expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.reply',
+        {
+          postId: 'post-1',
+          commentId: 'platform-reply-1',
+          content: 'Thanks for the feedback!',
+          authorName: 'Test Org',
+        }
+      );
+    });
+
+    it('keeps the reply successful when the webhook dispatch throws', async () => {
+      webhooks.dispatchEvent.mockRejectedValueOnce(new Error('webhook down'));
+
+      await expect(
+        service.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'Thanks for the feedback!'
+        )
+      ).resolves.toBe(postedReply);
     });
   });
 
@@ -465,6 +1219,54 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
       expect(classifyRepo.getUnclassifiedComments).not.toHaveBeenCalled();
       expect(aiModelProvider.generateObjectWithModel).not.toHaveBeenCalled();
+    });
+
+    it('classifies comments when the low-reasoning default resolves', async () => {
+      // The resolver filters providers by metadata.modelCategories, so a
+      // category outside the catalog (e.g. the old `low_reasoning`) resolves
+      // nothing. Only resolve for canonical categories to prove the requested
+      // value — this fails on the underscore spelling instead of passing
+      // because the mock resolved unconditionally.
+      defaultsResolution.resolve.mockImplementation(
+        (_domain: string, category: string) =>
+          (AI_MODEL_CATEGORIES as readonly string[]).includes(category)
+            ? Promise.resolve({
+                providerId: 'openai',
+                version: 'v1',
+                model: 'gpt-4.1',
+              })
+            : Promise.resolve(null),
+      );
+      classifyRepo.getUnclassifiedComments.mockResolvedValue([
+        { id: 'c1', platformCommentId: 'pc1', content: 'Where is my order?' },
+      ]);
+      aiModelProvider.generateObjectWithModel.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'pc1',
+            sentiment: 'negative',
+            priority: 'high',
+            confidence: 0.9,
+          },
+        ],
+      });
+
+      await classifyService.classifyPostComments('org-1', makePost());
+
+      expect(classifyRepo.getUnclassifiedComments).toHaveBeenCalledWith(
+        'org-1',
+        'post-1',
+        100,
+      );
+      expect(aiModelProvider.generateObjectWithModel).toHaveBeenCalledTimes(1);
+      expect(classifyRepo.updateSentimentForIds).toHaveBeenCalledWith('org-1', [
+        {
+          id: 'c1',
+          sentiment: 'negative',
+          priority: 'high',
+          sentimentConfidence: 0.9,
+        },
+      ]);
     });
 
     it('persists sentiment, priority, and confidence returned by the AI', async () => {
@@ -546,12 +1348,20 @@ describe('SocialCommentsService — controller-moved logic', () => {
     let syncRepository: any;
     let syncPostsService: any;
     let integrationService: any;
+    let syncWebhooksService: any;
     let syncService: SocialCommentsService;
+    let syncRefresh: ReturnType<typeof vi.fn>;
+    let syncEgressConfig: {
+      getVpnSelectionForIntegration: ReturnType<typeof vi.fn>;
+    };
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
     const post = {
       id: 'post-1',
       organizationId: 'org-1',
       integrationId: 'integration-1',
       releaseId: 'release-1',
+      publishDate: new Date(),
+      settings: JSON.stringify({ channel: 'C_STORED' }),
       integration: {
         id: 'integration-1',
         organizationId: 'org-1',
@@ -577,28 +1387,154 @@ describe('SocialCommentsService — controller-moved logic', () => {
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
         countComments: vi.fn().mockResolvedValue(0),
         upsertComment: vi.fn(),
+        getKnownCommentIds: vi.fn().mockResolvedValue([
+          { platformCommentId: 'platform-old' },
+        ]),
       };
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
         disconnectChannel: vi.fn().mockResolvedValue(undefined),
       };
       const integrationManager = {
         getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        invalidateIntegrationListCache: vi.fn().mockResolvedValue(undefined),
+      };
+      syncWebhooksService = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      syncRefresh = vi.fn();
+      syncEgressConfig = {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(null),
       };
       syncService = new SocialCommentsService(
         syncRepository,
         syncPostsService,
         integrationManager,
-        { refresh: vi.fn() },
+        { refresh: syncRefresh },
         integrationService,
-        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        syncWebhooksService,
         {},
         guardrails as any,
         { getBrand: vi.fn() } as any,
         undefined,
         undefined,
+        new ChannelEgressService(
+          syncEgressConfig as any,
+          {
+            resolveProxyForChannel: vi
+              .fn()
+              .mockResolvedValue({ region: { id: 'region-1' } }),
+          } as any,
+          { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+        )
+      );
+    });
+
+    it('fetches comments on the channel VPN dispatcher', async () => {
+      syncEgressConfig.getVpnSelectionForIntegration.mockResolvedValue({
+        identifier: 'custom-proxy',
+        regionId: 'region-1',
+        vpnVersion: 'v1',
+      });
+      let refreshSeenDispatcher: unknown;
+      let fetchSeenDispatcher: unknown;
+      syncRefresh.mockImplementation(async () => {
+        refreshSeenDispatcher = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      provider.fetchComments.mockImplementation(async () => {
+        fetchSeenDispatcher = getVpnDispatcher();
+        return { comments: [] };
+      });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          tokenExpiration: new Date(Date.now() - 60_000),
+        },
+      });
+
+      expect(refreshSeenDispatcher).toBe(vpnDispatcher);
+      expect(fetchSeenDispatcher).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('passes the decrypted access token to fetchComments and persists new comments', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-new',
+            author: {
+              id: 'author-1',
+              name: 'Comment Author',
+              username: 'author',
+              picture: null,
+            },
+            content: 'New platform comment',
+            likeCount: 0,
+            replyCount: 0,
+            likedByMe: false,
+            createdAt: new Date('2026-12-10T12:00:00.000Z'),
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+        },
+      });
+
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'decrypted-access-token',
+        'release-1',
+        undefined,
+        expect.objectContaining({ token: 'decrypted-access-token' }),
+        undefined,
+        { channel: 'C_STORED' },
+      );
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'platform-new',
+          content: 'New platform comment',
+        }),
+      );
+    });
+
+    it('refreshes with the decrypted integration credentials', async () => {
+      syncRefresh.mockResolvedValue({ accessToken: 'refreshed-access-token' });
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+
+      await syncService.syncComments('org-1', {
+        ...post,
+        integration: {
+          ...post.integration,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+          tokenExpiration: new Date(Date.now() - 60_000),
+        },
+      });
+
+      expect(syncRefresh).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+        }),
+      );
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'refreshed-access-token',
+        'release-1',
+        undefined,
+        expect.objectContaining({ refreshToken: 'decrypted-refresh-token' }),
+        undefined,
+        { channel: 'C_STORED' },
       );
     });
 
@@ -631,15 +1567,366 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
 
+    it('persists the fetched replied-to parent during sync', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'reply-1',
+            parentPlatformCommentId: 'parent-1',
+            author: { id: 'user-2', name: 'Reply User' },
+            content: 'A reply',
+            createdAt: '2024-01-02T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'reply-1',
+          parentPlatformCommentId: 'parent-1',
+        })
+      );
+    });
+
     it('reconciles deletions after a successful authoritative empty response', async () => {
       provider.fetchComments.mockResolvedValue({ comments: [] });
 
       await syncService.syncComments('org-1', post);
 
+      expect(syncRepository.getActiveCommentIds).toHaveBeenCalledWith(
+        'post-1',
+        'org-1',
+        expect.any(Date),
+      );
       expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
         ['stored-comment'],
         'org-1',
+        expect.any(Date),
       );
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'internal-1',
+        'token',
+        'release-1',
+        undefined,
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('pauses comment sync without blocking publishing when history scopes are missing', async () => {
+      provider.fetchComments.mockRejectedValue(new NotEnoughScopes());
+
+      await syncService.syncComments('org-1', post);
+
+      expect(integrationService.commentsRefreshNeeded).toHaveBeenCalledWith(
+        'org-1',
+        'integration-1',
+      );
+      expect(integrationService.refreshNeeded).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('emits webhooks and returns IDs only for newly inserted comments', async () => {
+      const comment = (platformCommentId: string) => ({
+        platformCommentId,
+        author: { id: 'author-1', name: 'Author', username: 'author' },
+        content: platformCommentId,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      provider.fetchComments.mockResolvedValue({
+        comments: [comment('platform-old'), comment('platform-new')],
+      });
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-comment', platformCommentId: 'platform-old' },
+        { id: 'stored-new', platformCommentId: 'platform-new' },
+      ]);
+
+      await expect(syncService.syncComments('org-1', post)).resolves.toEqual(['platform-new']);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledTimes(2);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith('org-1', 'comment.new', {
+        postId: 'post-1',
+        commentId: 'platform-new',
+        content: 'platform-new',
+        authorName: 'Author',
+        integrationId: 'integration-1',
+      });
+    });
+
+    it('keeps paging when a page is empty but returns a next cursor', async () => {
+      provider.fetchComments
+        .mockResolvedValueOnce({ comments: [], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({
+          comments: [
+            {
+              platformCommentId: 'platform-new',
+              author: { id: 'author-1', name: 'Author' },
+              content: 'from the second page',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(provider.fetchComments).toHaveBeenCalledTimes(2);
+      expect(provider.fetchComments.mock.calls[1][3]).toBe('page-2');
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+        expect.any(Date),
+      );
+    });
+
+    it('keeps a stored own nested reply that a full sync returns by bare id', async () => {
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-own-reply', platformCommentId: '789', isOwn: true },
+      ]);
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: '456',
+            parentPlatformCommentId: undefined,
+            author: { id: 'urn:li:person:parent', name: 'Parent' },
+            content: 'parent',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            platformCommentId: '789',
+            parentPlatformCommentId: '456',
+            author: { id: 'urn:li:person:us', name: 'Us' },
+            content: 'reply',
+            createdAt: '2026-01-01T00:00:01.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.getActiveCommentIds).toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        [],
+        'org-1',
+        expect.any(Date),
+      );
+    });
+
+    it('passes the provider time through and leaves a missing one undefined', async () => {
+      provider.fetchComments
+        .mockResolvedValueOnce({
+          comments: [
+            { platformCommentId: 'c-1', author: { id: 'a-1', name: 'A' }, content: 'x', createdAt: '' },
+            { platformCommentId: 'c-2', author: { id: 'a-2', name: 'B' }, content: 'y', createdAt: '2026-01-02T03:04:05.000Z' },
+          ],
+        })
+        .mockResolvedValue({ comments: [] });
+
+      await syncService.syncComments('org-1', post);
+
+      // An empty time must not become "now": the update would re-stamp the row.
+      expect(syncRepository.upsertComment.mock.calls[0][0].platformCreatedAt).toBeUndefined();
+      expect(syncRepository.upsertComment.mock.calls[1][0].platformCreatedAt).toEqual(
+        new Date('2026-01-02T03:04:05.000Z'),
+      );
+    });
+
+    it('captures the reconciliation snapshot before the provider fetch', async () => {
+      const fetchStartedAt: Date[] = [];
+      provider.fetchComments.mockImplementation(async () => {
+        fetchStartedAt.push(new Date());
+        return { comments: [] };
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      const activeSnapshot = syncRepository.getActiveCommentIds.mock.calls[0][2];
+      const deleteSnapshot = syncRepository.softDeleteCommentsByIds.mock.calls[0][2];
+      expect(activeSnapshot).toBeInstanceOf(Date);
+      expect(deleteSnapshot).toBe(activeSnapshot);
+      expect(activeSnapshot.getTime()).toBeLessThanOrEqual(fetchStartedAt[0].getTime());
+    });
+
+    it('keeps stored comments when the provider reports incomplete coverage', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-new',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'partial page',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        complete: false,
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledTimes(1);
+      expect(syncRepository.getActiveCommentIds).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('does not reconcile an empty response from a time-bounded reader once the post is outside its window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
+
+      expect(syncRepository.getActiveCommentIds).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('still upserts comments returned for a post outside a time-bounded reader window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'new-comment',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'still here',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({ platformCommentId: 'new-comment' }),
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('reconciles a time-bounded reader inside its window', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const recentPost = { ...post, publishDate: dayjs().subtract(1, 'day').toDate() };
+
+      await syncService.syncComments('org-1', recentPost);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+        expect.any(Date),
+      );
+    });
+
+    it('does not reconcile a time-bounded reader when the post date is unknown', async () => {
+      provider.commentsCapabilities.readWindowDays = 7;
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const undatedPost = { ...post, publishDate: null };
+
+      await syncService.syncComments('org-1', undatedPost);
+
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('reconciles old posts for readers without a time window', async () => {
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      const oldPost = { ...post, publishDate: dayjs().subtract(8, 'day').toDate() };
+
+      await syncService.syncComments('org-1', oldPost);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+        expect.any(Date),
+      );
+    });
+
+    it('dispatches comment.new once per comment across repeated syncs', async () => {
+      const comment = {
+        platformCommentId: 'platform-existing',
+        author: { id: 'author-1', name: 'Author', username: 'author' },
+        content: 'hello',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      };
+      provider.fetchComments.mockResolvedValue({ comments: [comment] });
+      // First sync: the comment is unknown. Second sync: the first sync inserted it.
+      syncRepository.getKnownCommentIds
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ platformCommentId: 'platform-existing' }]);
+
+      await syncService.syncComments('org-1', post);
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        {
+          postId: 'post-1',
+          commentId: 'platform-existing',
+          content: 'hello',
+          authorName: 'Author',
+          integrationId: 'integration-1',
+        },
+      );
+      expect(syncRepository.getKnownCommentIds).toHaveBeenCalledWith(
+        'integration-1',
+        ['platform-existing'],
+        'org-1',
+      );
+    });
+
+    it('keys novelty by integration so a reply fetched by a sibling thread post does not re-fire', async () => {
+      const postWithoutReply = { ...post, id: 'post-2' };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-reply',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'thread reply',
+          },
+        ],
+      });
+      // The reply row belongs to whichever thread post synced first; the sibling
+      // post must still recognise it through the integration-keyed lookup.
+      syncRepository.getKnownCommentIds
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ platformCommentId: 'platform-reply' }]);
+
+      await syncService.syncComments('org-1', post);
+      await syncService.syncComments('org-1', postWithoutReply);
+
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(syncRepository.getKnownCommentIds).toHaveBeenNthCalledWith(
+        1,
+        'integration-1',
+        ['platform-reply'],
+        'org-1',
+      );
+      expect(syncRepository.getKnownCommentIds).toHaveBeenNthCalledWith(
+        2,
+        'integration-1',
+        ['platform-reply'],
+        'org-1',
+      );
+    });
+
+    it('does not dispatch comment.new for known or previously soft-deleted rows', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-old',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'already reported',
+          },
+        ],
+      });
+      syncRepository.getKnownCommentIds.mockResolvedValue([
+        { platformCommentId: 'platform-old' },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
 
     it('skips providers without comment read support', async () => {
@@ -649,6 +1936,1152 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(provider.fetchComments).not.toHaveBeenCalled();
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+    });
+
+    it('marks a fetched comment authored by the connected account as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-comment',
+            author: { id: 'internal-1', name: 'Connected account' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-comment',
+          isOwn: true,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('matches a LinkedIn page actor URN against the bare internal id', async () => {
+      const linkedinPagePost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'linkedin-page',
+          internalId: '123',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-linkedin-comment',
+            author: { id: 'urn:li:organization:123', name: 'Our page' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', linkedinPagePost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-linkedin-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('does not mark an external author as own', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'external-comment',
+            author: { id: 'someone-else', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'external-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
+
+    it('stores a Discord thread message from the bot as own without firing the webhook', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-bot-follow-up',
+            parentPlatformCommentId: 'post-1',
+            // `internalId` is the guild id, so the author id cannot match it;
+            // the adapter asserts ownership after checking `author.bot` and
+            // the bot's `/users/@me` id.
+            author: { id: 'bot-user', name: 'Postmill' },
+            content: 'Follow-up posted by the bot',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+            raw: {
+              channel_id: 'thread-1',
+              author: { id: 'bot-user', bot: true },
+            },
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-bot-follow-up',
+          authorId: 'bot-user',
+          isOwn: true,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('fires the comment.new webhook for an incoming Discord comment', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-customer-comment',
+            author: { id: 'customer-1', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({
+          commentId: 'discord-customer-comment',
+        }),
+      );
+    });
+
+    it('does not match a WordPress guest who uses the channel name', async () => {
+      const wordpressPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'wordpress',
+          internalId: 'example.com_1',
+          profile: 'admin',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'guest-comment',
+            author: { id: '', name: 'admin', username: 'admin' },
+            content: 'Guest comment',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', wordpressPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'guest-comment',
+          isOwn: undefined,
+        }),
+      );
+    });
+
+    it('matches a Threads comment by handle when the reply has no author id', async () => {
+      const threadsPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'threads',
+          internalId: 'threads-self',
+          profile: '@brand',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'threads-own-comment',
+            author: { id: '', name: 'Brand', username: 'Brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', threadsPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'threads-own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('matches a Reddit fullname against the bare internal id', async () => {
+      const redditPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'reddit',
+          internalId: 'abc12',
+          profile: 'someone-else',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'reddit-own-comment',
+            author: { id: 't2_abc12', name: 'Brand', username: 'brand' },
+            content: 'Reply made outside Postmill',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', redditPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'reddit-own-comment',
+          isOwn: true,
+        }),
+      );
+    });
+
+    it('stores a comment the adapter marks own as isOwn without firing comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'own-follow-up',
+            author: { id: 'did:plc:abc', name: 'Connected account' },
+            content: 'Part 2 of the thread',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'own-follow-up',
+          isOwn: true,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('leaves a third-party comment unchanged and fires comment.new', async () => {
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'customer-comment',
+            author: { id: 'did:plc:customer', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({ commentId: 'customer-comment' }),
+      );
+    });
+  });
+
+  describe('comment likes capability', () => {
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'devto',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    beforeEach(() => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      repository.getComments = vi.fn().mockResolvedValue([]);
+      repository.getUnreadCount = vi.fn().mockResolvedValue(0);
+    });
+
+    it('tells the UI when the provider cannot like comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canLike: false,
+      });
+    });
+
+    it('keeps likes enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canLike: true,
+      });
+    });
+
+    it('tells the UI when the provider cannot reply to comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: false,
+      });
+    });
+
+    it('keeps replies enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: true,
+      });
+    });
+
+    it('rejects a reply request when the provider turns replies off', async () => {
+      const replyToComment = vi.fn();
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: false, like: false },
+        replyToComment,
+      });
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Hello'),
+      ).rejects.toThrow('Replying to comments is not supported for this channel');
+      expect(replyToComment).not.toHaveBeenCalled();
+    });
+
+    it('rejects a like request when the provider turns likes off', async () => {
+      const likeComment = vi.fn();
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+        likeComment,
+      });
+
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Liking comments is not supported for this channel');
+      expect(likeComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Discord comment target', () => {
+    const makePost = (
+      providerIdentifier = 'discord',
+      settings: string | null = JSON.stringify({ channel: 'channel-9' }),
+    ) =>
+      ({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integrationId: 'integration-1',
+        releaseId: 'message-1',
+        settings,
+        integration: {
+          id: 'integration-1',
+          organizationId: 'org-1',
+          providerIdentifier,
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'guild-1',
+          token: 'token',
+          tokenExpiration: null,
+          refreshNeeded: false,
+          name: 'Postmill',
+          profile: 'postmill',
+          picture: null,
+        },
+      }) as any;
+
+    const makeComment = (raw: string | null = JSON.stringify({ channel_id: 'thread-9' })) =>
+      ({
+        id: 'comment-row-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'comment-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        authorUsername: 'author',
+        authorPicture: null,
+        content: 'hello',
+        raw,
+      }) as any;
+
+    const makeService = () => {
+      const commentRepository = {
+        getCommentById: vi.fn(),
+        upsertComment: vi.fn(),
+        getActiveCommentIds: vi.fn().mockResolvedValue([]),
+        getKnownCommentIds: vi.fn().mockResolvedValue([]),
+        softDeleteCommentsByIds: vi.fn(),
+        countComments: vi.fn().mockResolvedValue(0),
+      };
+      const posts = {
+        getPostById: vi.fn(),
+        updateCommentCount: vi.fn(),
+      };
+      const provider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
+        fetchComments: vi.fn().mockResolvedValue({ comments: [] }),
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'new-comment',
+          author: { id: 'bot', name: 'Postmill' },
+          content: 'reply',
+          createdAt: new Date().toISOString(),
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true }),
+      };
+      const integrationManager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue({ token: 'bot-token' }),
+      };
+      const socialCommentsService = new SocialCommentsService(
+        commentRepository,
+        posts,
+        integrationManager,
+        { refresh: vi.fn() },
+        { refreshNeeded: vi.fn(), disconnectChannel: vi.fn() },
+        { dispatchEvent: vi.fn() },
+        {},
+        { checkOutput: vi.fn() } as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+      );
+      (socialCommentsService as any).refreshTokenIfExpired = vi
+        .fn()
+        .mockResolvedValue({ token: 'token' });
+
+      return { socialCommentsService, commentRepository, posts, provider };
+    };
+
+    it('syncs Discord comments from the post channel, not the guild id', async () => {
+      const { socialCommentsService, provider } = makeService();
+      const post = makePost();
+
+      await socialCommentsService.syncComments('org-1', post);
+
+      expect(provider.fetchComments).toHaveBeenCalledWith(
+        'channel-9',
+        'token',
+        'message-1',
+        undefined,
+        post.integration,
+        { token: 'bot-token' },
+        { channel: 'channel-9' },
+      );
+    });
+
+    it('replies in the channel the Discord comment lives in', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment());
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'thread-9',
+        'token',
+        'message-1',
+        'comment-1',
+        'reply',
+        post.integration,
+        { token: 'bot-token' },
+        { channel: 'channel-9' },
+      );
+    });
+
+    it('likes in the channel the Discord comment lives in', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment());
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.likeComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        true,
+      );
+
+      expect(provider.likeComment).toHaveBeenCalledWith(
+        'thread-9',
+        'token',
+        'message-1',
+        'comment-1',
+        true,
+        post.integration,
+        { token: 'bot-token' },
+      );
+    });
+
+    it('falls back to the post channel when the comment has no raw channel', async () => {
+      const { socialCommentsService, commentRepository, posts, provider } =
+        makeService();
+      const post = makePost();
+      commentRepository.getCommentById.mockResolvedValue(makeComment(null));
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-row-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
+    });
+
+    it('replies to a Discord post in the post channel', async () => {
+      const { socialCommentsService, posts, provider } = makeService();
+      const post = makePost();
+      posts.getPostById.mockResolvedValue(post);
+
+      await socialCommentsService.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'reply',
+      );
+
+      expect(provider.replyToComment.mock.calls[0][0]).toBe('channel-9');
+      expect(provider.replyToComment.mock.calls[0][3]).toBe('message-1');
+    });
+
+    it('keeps integration.internalId for non-Discord providers', async () => {
+      const { socialCommentsService, provider } = makeService();
+      await socialCommentsService.syncComments('org-1', makePost('linkedin'));
+
+      expect(provider.fetchComments.mock.calls[0][0]).toBe('guild-1');
+    });
+  });
+
+  describe('inbox replies VPN egress', () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+
+    const build = () => {
+      const seen: {
+        refresh?: unknown;
+        reply?: unknown;
+        like?: unknown;
+      } = {};
+      const integration = {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'x',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: new Date(Date.now() - 60_000),
+      };
+      const provider = {
+        refreshWait: false,
+        replyToComment: vi.fn(async () => {
+          seen.reply = getVpnDispatcher();
+          return {
+            platformCommentId: 'platform-new',
+            author: {
+              id: 'me',
+              name: 'Me',
+              username: 'me',
+              picture: null,
+            },
+            content: 'reply',
+            likeCount: 0,
+            replyCount: 0,
+            likedByMe: false,
+            createdAt: new Date(),
+          };
+        }),
+        likeComment: vi.fn(async () => {
+          seen.like = getVpnDispatcher();
+          return { liked: true, likeCount: 1 };
+        }),
+      };
+      const repository = {
+        getCommentById: vi.fn().mockResolvedValue({
+          id: 'c-1',
+          postId: 'post-1',
+          integrationId: 'int-1',
+          platformCommentId: 'platform-1',
+          authorId: 'author-1',
+          authorName: 'Author',
+          authorPicture: null,
+          content: 'hello',
+          likeCount: 0,
+          platformCreatedAt: new Date(),
+        }),
+        upsertComment: vi.fn().mockResolvedValue({}),
+      };
+      const posts = {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'release-1',
+          integrationId: 'int-1',
+          integration,
+        }),
+      };
+      const manager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      const refresh = vi.fn(async () => {
+        seen.refresh = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      const egress = new ChannelEgressService(
+        {
+          getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }),
+        } as any,
+        {
+          resolveProxyForChannel: vi
+            .fn()
+            .mockResolvedValue({ region: { id: 'region-1' } }),
+        } as any,
+        { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+      );
+      const egressService = new SocialCommentsService(
+        repository,
+        posts,
+        manager,
+        { refresh },
+        { disconnectChannel: vi.fn() },
+        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        {},
+        {
+          checkOutput: vi.fn().mockImplementation((message: string) => Promise.resolve(message)),
+        } as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+        egress
+      );
+      return { service: egressService, seen };
+    };
+
+    it('runs an inbox comment reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'c-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('runs an inbox post reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToPost('org-1', 'user-1', 'post-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+    });
+
+    it('runs an inbox comment like on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.likeComment('org-1', 'user-1', 'post-1', 'c-1', true);
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.like).toBe(vpnDispatcher);
+    });
+  });
+});
+
+// These cases deliberately run the real reply methods (no replyToPost /
+// replyToComment stub) so they fail if the service stops signalling the
+// outward-write boundary to the idempotency wrapper.
+describe('reply idempotency across a post-dispatch persistence failure (KAN-1155)', () => {
+  const org = { id: 'org-1', name: 'Test Org' } as any;
+  const user = { id: 'user-1', name: 'Test User' } as any;
+
+  const reply = {
+    platformCommentId: 'reply-1',
+    content: 'hi',
+    author: { id: 'a', name: 'A', username: 'a', picture: '' },
+  };
+
+  let replyService: SocialCommentsService;
+  let replyRepository: any;
+  let replyProvider: { replyToComment: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRedisSet.mockResolvedValue('OK');
+    mockRedisDel.mockResolvedValue(1);
+    mockRedisGet.mockResolvedValue(null);
+
+    replyRepository = {
+      getCommentById: vi.fn().mockResolvedValue({
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'parent-1',
+      }),
+      upsertComment: vi.fn().mockRejectedValue(new Error('db down')),
+    };
+    replyProvider = {
+      replyToComment: vi.fn().mockResolvedValue(reply),
+    };
+    const postsService = {
+      getPostById: vi.fn().mockResolvedValue({
+        id: 'post-1',
+        releaseId: 'release-1',
+        integrationId: 'integration-1',
+        integration: {
+          id: 'integration-1',
+          organizationId: 'org-1',
+          providerIdentifier: 'x',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          internalId: 'internal-1',
+          token: 'token',
+          tokenExpiration: null,
+        },
+      }),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(replyProvider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const guardrails = {
+      checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
+    };
+
+    replyService = new SocialCommentsService(
+      replyRepository,
+      postsService,
+      integrationManager,
+      {
+        refresh: vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' }),
+      } as any,
+      { disconnectChannel: vi.fn() } as any,
+      { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
+      {} as any,
+      guardrails as any,
+      { getBrand: vi.fn() } as any,
+      undefined,
+      undefined,
+    );
+  });
+
+  it('keeps the claim and records the receipt when replyToPost persistence fails', async () => {
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('db down');
+
+    // The public reply exists — releasing the key would let the retry re-post it.
+    expect(mockRedisDel).not.toHaveBeenCalled();
+    expect(mockRedisSet).toHaveBeenCalledWith(
+      'idem:org-1:k',
+      JSON.stringify({ result: reply }),
+      'EX',
+      86400,
+    );
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the claim and replays the receipt after a refresh-token retry in replyToCommentGuarded', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+    );
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('db down');
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+    expect(mockRedisDel).not.toHaveBeenCalled();
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases the claim when the provider fails before writing', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(new Error('provider 500'));
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('provider 500');
+
+    expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:k');
+    expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+  });
+
+  describe('inbox replies VPN egress', () => {
+    const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+
+    const build = () => {
+      const seen: {
+        refresh?: unknown;
+        reply?: unknown;
+        like?: unknown;
+      } = {};
+      const integration = {
+        id: 'int-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'x',
+        providerVersion: 'v1',
+        providerConfigId: 'cfg-1',
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: new Date(Date.now() - 60_000),
+      };
+      const provider = {
+        refreshWait: false,
+        replyToComment: vi.fn(async () => {
+          seen.reply = getVpnDispatcher();
+          return {
+            platformCommentId: 'platform-new',
+            author: {
+              id: 'me',
+              name: 'Me',
+              username: 'me',
+              picture: null,
+            },
+            content: 'reply',
+            likeCount: 0,
+            replyCount: 0,
+            likedByMe: false,
+            createdAt: new Date(),
+          };
+        }),
+        likeComment: vi.fn(async () => {
+          seen.like = getVpnDispatcher();
+          return { liked: true, likeCount: 1 };
+        }),
+      };
+      const repository = {
+        getCommentById: vi.fn().mockResolvedValue({
+          id: 'c-1',
+          postId: 'post-1',
+          integrationId: 'int-1',
+          platformCommentId: 'platform-1',
+          authorId: 'author-1',
+          authorName: 'Author',
+          authorPicture: null,
+          content: 'hello',
+          likeCount: 0,
+          platformCreatedAt: new Date(),
+        }),
+        upsertComment: vi.fn().mockResolvedValue({}),
+      };
+      const posts = {
+        getPostById: vi.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'release-1',
+          integrationId: 'int-1',
+          integration,
+        }),
+      };
+      const manager = {
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        requireClientInformation: vi.fn().mockResolvedValue(undefined),
+      };
+      const refresh = vi.fn(async () => {
+        seen.refresh = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      const egress = new ChannelEgressService(
+        {
+          getVpnSelectionForIntegration: vi.fn().mockResolvedValue({
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }),
+        } as any,
+        {
+          resolveProxyForChannel: vi
+            .fn()
+            .mockResolvedValue({ region: { id: 'region-1' } }),
+        } as any,
+        { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
+      );
+      const egressService = new SocialCommentsService(
+        repository,
+        posts,
+        manager,
+        { refresh },
+        { disconnectChannel: vi.fn() },
+        { dispatchEvent: vi.fn().mockResolvedValue(undefined) },
+        {},
+        {
+          checkOutput: vi.fn().mockImplementation((message: string) => Promise.resolve(message)),
+        } as any,
+        { getBrand: vi.fn() } as any,
+        undefined,
+        undefined,
+        egress
+      );
+      return { service: egressService, seen };
+    };
+
+    it('runs an inbox comment reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'c-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('runs an inbox post reply on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.replyToPost('org-1', 'user-1', 'post-1', 'reply');
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.reply).toBe(vpnDispatcher);
+    });
+
+    it('runs an inbox comment like on the channel dispatcher', async () => {
+      const { service, seen } = build();
+
+      await service.likeComment('org-1', 'user-1', 'post-1', 'c-1', true);
+
+      expect(seen.refresh).toBe(vpnDispatcher);
+      expect(seen.like).toBe(vpnDispatcher);
+    });
+  });
+
+  describe('replyToComment Slack context', () => {
+    let provider: any;
+    let repository: any;
+    let integrationService: any;
+    let service: SocialCommentsService;
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      settings: JSON.stringify({ channel: 'C_STORED' }),
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'slack',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'T_TEAM',
+        token: 'token',
+        tokenExpiration: null,
+        commentsRefreshNeeded: false,
+      },
+    } as any;
+    const comment = {
+      postId: 'post-1',
+      integrationId: 'integration-1',
+      platformCommentId: 'parent-1',
+    };
+
+    beforeEach(() => {
+      provider = { replyToComment: vi.fn() };
+      repository = {
+        getCommentById: vi.fn().mockResolvedValue(comment),
+        upsertComment: vi.fn().mockResolvedValue(undefined),
+      };
+      integrationService = {
+        refreshNeeded: vi.fn().mockResolvedValue(undefined),
+        commentsRefreshNeeded: vi.fn().mockResolvedValue(undefined),
+      };
+      service = new SocialCommentsService(
+        repository,
+        { getPostById: vi.fn().mockResolvedValue(post) } as any,
+        {
+          getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+          requireClientInformation: vi.fn().mockResolvedValue(undefined),
+        } as any,
+        {} as any,
+        integrationService,
+        { dispatchEvent: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+    });
+
+    it('passes the stored conversation settings to the provider', async () => {
+      provider.replyToComment.mockResolvedValue({
+        platformCommentId: 'reply-1',
+        author: { id: 'bot', name: 'Postmill' },
+        content: 'Thanks!',
+        createdAt: new Date().toISOString(),
+      });
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!');
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'T_TEAM',
+        'token',
+        'release-1',
+        'parent-1',
+        'Thanks!',
+        post.integration,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('rejects replies while comment sync is paused for missing scopes', async () => {
+      post.integration.commentsRefreshNeeded = true;
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Thanks!'),
+      ).rejects.toBeInstanceOf(NotEnoughScopes);
+
+      expect(provider.replyToComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });
 });

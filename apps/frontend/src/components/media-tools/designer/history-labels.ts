@@ -120,6 +120,7 @@ export const HISTORY_LABEL_DEFAULTS = {
   mark_slot: 'Mark slot',
   move_clip: 'Move clip',
   move_layer: 'Move layer',
+  move_layers: 'Move layers',
   move_motion_path_point: 'Move motion path point',
   mute_track: 'Mute track',
   new: 'New',

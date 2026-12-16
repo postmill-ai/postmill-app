@@ -7,12 +7,17 @@ import Link from 'next/link';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
+import i18next from 'i18next';
 import { useClickAway } from '@uidotdev/usehooks';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { Button } from '@postmill-ai/react/form/button';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 
 dayjs.extend(relativeTime);
+dayjs.extend(localizedFormat);
 
 export interface NotificationItem {
   id: string;
@@ -40,9 +45,13 @@ export const NotificationRow: FC<{
   onDelete: (id: string) => void;
 }> = ({ notification, onMarkRead, onDelete }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const createdAt = dayjs(notification.createdAt);
   const isWithin24h = dayjs().diff(createdAt, 'hour') < 24;
-  const fullDate = createdAt.format(t('notification_full_date_format', 'MMM D, YYYY h:mm A'));
+  // Format the full date with the selected UI language on its own instance:
+  // Dayjs's global locale is shared with the calendar and only changes once it
+  // has been visited, so `format('lll')` would otherwise use English month names.
+  const fullDate = dayjsForLanguage(notification.createdAt, language).format('lll');
   const isUnread = !notification.readAt;
 
   return (
@@ -79,32 +88,32 @@ export const NotificationRow: FC<{
             </a>
           )}
         </div>
-        <div className="flex items-center gap-[4px] shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-[4px] shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
           {isUnread && (
-            <button
-              type="button"
+            <Button
+              size="compact"
+              secondary
               onClick={() => onMarkRead(notification.id)}
-              className="text-[11px] text-btnPrimaryAccent hover:underline px-[6px] py-[2px]"
               title={t('mark_as_read', 'Mark as read')}
             >
               {t('read', 'Read')}
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            size="compact"
+            danger
             onClick={() => onDelete(notification.id)}
-            className="text-[11px] text-red-600 dark:text-red-500 hover:underline px-[6px] py-[2px]"
             title={t('delete', 'Delete')}
           >
             {t('delete', 'Delete')}
-          </button>
+          </Button>
         </div>
       </div>
       <div
         className="text-[11px] mt-[4px] opacity-60 font-normal"
         title={isWithin24h ? fullDate : undefined}
       >
-        {isWithin24h ? createdAt.fromNow() : fullDate}
+        {isWithin24h ? dayjsForLanguage(createdAt, language).fromNow() : fullDate}
       </div>
     </div>
   );

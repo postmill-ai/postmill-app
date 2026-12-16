@@ -33,6 +33,12 @@ export interface ShortlinkProviderInfo {
   customDomain: string;
   configName: string;
   accountFingerprint: string;
+  /** Saved OAuth client id (non-secret), empty when none is stored. */
+  oauthClientId?: string;
+  /** Whether a non-empty OAuth client secret is stored (the secret is never exposed). */
+  oauthClientSecretConfigured?: boolean;
+  /** True only when both the OAuth client id and secret are saved. */
+  oauthClientConfigured?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   configs: ShortlinkAccountConfig[];

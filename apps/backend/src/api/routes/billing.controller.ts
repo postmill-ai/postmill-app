@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { PaymentsService } from '@postmill-ai/nestjs-libraries/payments/payments.service';
@@ -24,6 +24,7 @@ import { Request } from 'express';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
+import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-admin.guard';
 
 @ApiTags('Billing')
 @Controller('/billing')
@@ -35,13 +36,25 @@ export class BillingController {
     private _cancellation: BillingCancellationService
   ) {}
 
+  // Plan grants and refunds move money / open paid capacity, so they are platform-operator
+  // operations, not tenant self-service. `@RequirePermission('billing', 'manage')` only proves
+  // the caller owns the org; it does not make them an operator. SuperAdminGuard is the
+  // structural gate; this explicit check is the in-handler defense in depth.
+  private _assertSuperAdmin(user: User) {
+    if (!user?.isSuperAdmin) {
+      throw new ForbiddenException('Super admin access required');
+    }
+  }
+
   /** Deployment + org payment configuration the billing UI branches on (no secrets). */
   @Get('/config')
+  @RequirePermission('billing', 'read')
   getConfig(@GetOrgFromRequest() org: Organization) {
     return this._payments.getConfig(org);
   }
 
   @Get('/check/:id')
+  @RequirePermission('billing', 'read')
   async checkId(
     @GetOrgFromRequest() org: Organization,
     @Param('id') body: string,
@@ -55,6 +68,7 @@ export class BillingController {
   }
 
   @Get('/check-discount')
+  @RequirePermission('billing', 'read')
   async checkDiscount(@GetOrgFromRequest() org: Organization) {
     return {
       offerCoupon: !(await this._payments.checkDiscount(org))
@@ -64,21 +78,27 @@ export class BillingController {
   }
 
   @Post('/apply-discount')
+  @RequirePermission('billing', 'manage')
   async applyDiscount(@GetOrgFromRequest() org: Organization) {
-    await this._payments.applyDiscount(org);
+    if (!(await this._payments.applyDiscount(org))) {
+      throw new BadRequestException('Discount is not available for this subscription');
+    }
   }
 
   @Post('/finish-trial')
+  @RequirePermission('billing', 'manage')
   async finishTrial(@GetOrgFromRequest() org: Organization) {
-    try {
-      await this._payments.finishTrial(org);
-    } catch (err) {}
+    // Only acknowledge once the provider has actually ended the trial. Let
+    // config/provider errors reach the client instead of reporting success for
+    // an unchanged subscription.
+    await this._payments.finishTrial(org);
     return {
       finish: true,
     };
   }
 
   @Get('/is-trial-finished')
+  @RequirePermission('billing', 'read')
   async isTrialFinished(@GetOrgFromRequest() org: Organization) {
     return {
       finished: !org.isTrailing,
@@ -86,6 +106,7 @@ export class BillingController {
   }
 
   @Post('/embedded')
+  @RequirePermission('billing', 'manage')
   embedded(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -104,6 +125,7 @@ export class BillingController {
   }
 
   @Post('/subscribe')
+  @RequirePermission('billing', 'manage')
   subscribe(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -122,11 +144,13 @@ export class BillingController {
   }
 
   @Get('/portal')
+  @RequirePermission('billing', 'manage')
   async modifyPayment(@GetOrgFromRequest() org: Organization) {
     return this._payments.portalUrl(org.id);
   }
 
   @Get('/')
+  @RequirePermission('billing', 'read')
   getCurrentBilling(@GetOrgFromRequest() org: Organization) {
     return this._subscriptionService.getSubscriptionByOrganizationId(org.id);
   }
@@ -158,6 +182,7 @@ export class BillingController {
   }
 
   @Post('/prorate')
+  @RequirePermission('billing', 'manage')
   prorate(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BillingSubscribeDto
@@ -184,10 +209,13 @@ export class BillingController {
 
   @Post('/refund-charges')
   @RequirePermission('billing', 'manage')
+  @UseGuards(SuperAdminGuard)
   async refundCharges(
+    @GetUserFromRequest() user: User,
     @GetOrgFromRequest() org: Organization,
     @Body() body: RefundChargesDto
   ) {
+    this._assertSuperAdmin(user);
     return this._payments.refundCharges(org.id, body.chargeIds);
   }
 
@@ -201,11 +229,13 @@ export class BillingController {
 
   @Post('/add-subscription')
   @RequirePermission('billing', 'manage')
+  @UseGuards(SuperAdminGuard)
   async addSubscription(
     @Body() body: AddSubscriptionDto,
     @GetUserFromRequest() user: User,
     @GetOrgFromRequest() org: Organization
   ) {
+    this._assertSuperAdmin(user);
     await this._subscriptionService.addSubscription(
       org.id,
       user.id,

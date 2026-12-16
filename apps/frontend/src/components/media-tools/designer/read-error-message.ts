@@ -1,3 +1,5 @@
+import i18next from '@postmill-ai/react/translation/i18next';
+
 /**
  * Read the real failure reason out of a non-OK API response.
  *
@@ -32,6 +34,12 @@ const GENERIC_REASONS = new Set([
   'Gateway Timeout',
 ]);
 
+// Nest's ThrottlerGuard body, with or without the exception class prefix. It is
+// framework internals, never a user-facing reason: the shared response handler
+// already shows the localized rate-limit notice, so echoing this text replaces
+// that notice with untranslated internals.
+const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
+
 export async function readErrorMessage(
   res: Response,
   fallback: string
@@ -51,12 +59,20 @@ export async function readErrorMessage(
     })();
     const error =
       typeof body?.error === 'string' && body.error ? body.error : null;
-    if (message && error) {
-      return GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
-        ? error
-        : message;
+    const reason =
+      message && error
+        ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
+          ? error
+          : message
+        : message || error;
+    const throttled = res.status === 429 || body?.statusCode === 429;
+    if (throttled && reason && THROTTLER_REASON.test(reason.trim())) {
+      return i18next.t(
+        'rate_limited',
+        'Too many requests. Please slow down and try again in a moment.'
+      );
     }
-    return message || error || fallback;
+    return reason || fallback;
   } catch {
     return fallback;
   }

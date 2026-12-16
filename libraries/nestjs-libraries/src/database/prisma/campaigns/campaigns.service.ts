@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
@@ -16,10 +16,14 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import { randomBytes } from 'crypto';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { z } from 'zod';
+
+dayjs.extend(utc);
 
 export const CampaignGoalSchema = z.object({
   metric: z.enum(CAMPAIGN_GOAL_METRICS),
@@ -46,6 +50,8 @@ export class CampaignsService {
     private _fileService: FileService,
     private _analyticsService: AnalyticsService,
     private _brandsService: BrandsService,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -118,11 +124,19 @@ export class CampaignsService {
   }
 
   private _validateDateOrder(startDate?: Date | null, endDate?: Date | null) {
-    if (
-      startDate &&
-      endDate &&
-      new Date(endDate).getTime() <= new Date(startDate).getTime()
-    ) {
+    if (!startDate || !endDate) return;
+
+    const startDay = Date.UTC(
+      startDate.getUTCFullYear(),
+      startDate.getUTCMonth(),
+      startDate.getUTCDate(),
+    );
+    const endDay = Date.UTC(
+      endDate.getUTCFullYear(),
+      endDate.getUTCMonth(),
+      endDate.getUTCDate(),
+    );
+    if (endDay < startDay) {
       throw new BadRequestException('endDate must be after startDate');
     }
   }
@@ -174,8 +188,23 @@ export class CampaignsService {
         data.brandId,
       );
     }
-    this._validateDateOrder(data.startDate, data.endDate);
-    return this._campaignsRepository.update(id, organizationId, { ...data, goals });
+    const changesDates = data.startDate !== undefined || data.endDate !== undefined;
+    const campaign = changesDates
+      ? await this._campaignsRepository.findById(id, organizationId)
+      : null;
+    if (changesDates && !campaign) {
+      throw new NotFoundException('Campaign not found');
+    }
+    this._validateDateOrder(
+      data.startDate === undefined ? campaign?.startDate : data.startDate,
+      data.endDate === undefined ? campaign?.endDate : data.endDate,
+    );
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   remove(id: string, organizationId: string) {
@@ -213,8 +242,8 @@ export class CampaignsService {
     try {
       return await this._analyticsService.getOverview(
         { id: organizationId } as any,
-        dayjs(window.from).format('YYYY-MM-DD'),
-        dayjs(window.to).format('YYYY-MM-DD'),
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
         [],
         false,
         { campaignIds: [campaign.id] },
@@ -325,12 +354,29 @@ export class CampaignsService {
       const taggedItems = hasFollowerGoal
         ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
         : [];
+      const taggedIntegrationIds = taggedItems
+        .filter((item) => item.entityType === 'INTEGRATION')
+        .map((item) => item.entityId);
+      // Resolve tagged channels through the shared resolver so a soft-deleted
+      // channel drops out here exactly as it does on the dashboard and report.
+      const resolvedTaggedIntegrationIds = taggedIntegrationIds.length
+        ? await this._campaignItemResolver.resolveBatch(
+            organizationId,
+            'INTEGRATION',
+            taggedIntegrationIds,
+          )
+        : new Map<string, unknown>();
+      // A disconnected channel keeps its historical posts and analytics
+      // snapshots. The summary goal must only follow channels that are still
+      // connected, matching the dashboard/report channel set.
+      const livePostChannelIds = campaignPosts
+        .filter((post) => post.integration?.deletedAt == null)
+        .map((post) => post.integrationId)
+        .filter((id): id is string => typeof id === 'string');
       const integrationIds = [
         ...new Set([
-          ...campaignPosts.map((post) => post.integrationId),
-          ...taggedItems
-            .filter((item) => item.entityType === 'INTEGRATION')
-            .map((item) => item.entityId),
+          ...livePostChannelIds,
+          ...resolvedTaggedIntegrationIds.keys(),
         ]),
       ];
       const goalWindow = resolveCampaignGoalWindow(
@@ -367,9 +413,16 @@ export class CampaignsService {
     }));
   }
 
-  async getDashboard(id: string, organizationId: string) {
+  async getDashboard(
+    id: string,
+    organizationId: string,
+    user?: { id: string; isSuperAdmin?: boolean }
+  ) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
+    const canReadTeam = user
+      ? (await this._rolesService?.canReadTeam(organizationId, user.id, user.isSuperAdmin)) ?? false
+      : false;
 
     const [
       engagement,
@@ -425,13 +478,28 @@ export class CampaignsService {
     const names = userIds.length ? await this._usersService.getNamesByIds(userIds as string[]) : new Map<string, string>();
     const changelog = recentChangelog.map((l: any) => ({
       ...l,
-      user: l.userId ? { name: names.get(l.userId) || l.userId } : null,
+      user: l.userId ? { name: names.get(l.userId) ?? null } : null,
     }));
 
     // Channels the campaign actually uses = union of (a) channels its posts publish
     // to and (b) explicitly-tagged INTEGRATION items. Deduped by integration id; the
     // dedicated Channels section renders this (the tagged-items panel no longer shows
     // channels). postCount comes from the already-loaded posts (no extra query).
+    //
+    // Resolve the full tagged set rather than the 10-item itemPanels slice: the
+    // Channels panel caps its own display, but the follower goal must see every
+    // tagged channel so it agrees with the summary widget and report.
+    const allTaggedItems = await this._campaignItems.listByCampaign(id, organizationId);
+    const taggedChannelIds = allTaggedItems
+      .filter((item) => item.entityType === 'INTEGRATION')
+      .map((item) => item.entityId);
+    const resolvedTaggedChannels = taggedChannelIds.length
+      ? await this._campaignItemResolver.resolveBatch(
+          organizationId,
+          'INTEGRATION',
+          taggedChannelIds
+        )
+      : new Map<string, { id: string; name: string; icon?: string; subtitle?: string }>();
     const channelMap = new Map<
       string,
       { id: string; name: string; picture: string | null; providerIdentifier: string; postCount: number }
@@ -452,7 +520,7 @@ export class CampaignsService {
         });
       }
     }
-    for (const tagged of itemPanels['channel'] || []) {
+    for (const tagged of resolvedTaggedChannels.values()) {
       if (!channelMap.has(tagged.id)) {
         channelMap.set(tagged.id, {
           id: tagged.id,
@@ -490,11 +558,19 @@ export class CampaignsService {
 
     // Resolve the creator into a display object the header can link to.
     let createdBy:
-      | { id: string; name: string; email: string; avatarUrl: string | null }
+      | { id: string; name: string | null; email?: string; avatarUrl: string | null }
       | null = null;
     if (campaign.createdById) {
-      const profiles = await this._usersService.getPublicProfilesByIds([campaign.createdById]);
-      createdBy = profiles.get(campaign.createdById) || null;
+      const profiles = await this._usersService.getPublicProfilesByIds(
+        [campaign.createdById],
+        canReadTeam
+      );
+      const profile = profiles.get(campaign.createdById);
+      createdBy = profile
+        ? canReadTeam
+          ? profile
+          : { id: profile.id, name: profile.name, avatarUrl: profile.avatarUrl }
+        : null;
     }
 
     // NOTE: shareToken/shareEnabled are intentionally KEPT here — this is the authenticated,
@@ -593,15 +669,25 @@ export class CampaignsService {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const token = randomBytes(32).toString('hex');
-    return this._campaignsRepository.update(id, organizationId, {
-      shareToken: token,
-      shareEnabled: true,
-    });
+    // Enabling is idempotent: only mint when the campaign has no live link.
+    // The conditional write lets concurrent requests converge on one token, so
+    // every successful response carries the token that is actually persisted.
+    await this._campaignsRepository.enableShare(
+      id,
+      organizationId,
+      randomBytes(32).toString('hex'),
+    );
+    const shared = await this._campaignsRepository.findById(id, organizationId);
+    if (!shared) throw new NotFoundException('Campaign not found');
+    return shared;
   }
 
   async disableShare(id: string, organizationId: string) {
-    return this._campaignsRepository.update(id, organizationId, { shareEnabled: false });
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      shareEnabled: false,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return updated;
   }
 
   async findByShareToken(token: string) {

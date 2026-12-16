@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { LayersActions } from './panels/layers-actions';
@@ -189,6 +189,53 @@ describe('LayersActions', () => {
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toHaveProperty('disabled', true);
   });
 
+  it('does not expose page-1-only linking on a later page', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({ ...shape('page-2-shape'), originId: undefined });
+    store.getState().setSelectedIds(['page-2-shape']);
+    render(<LayersActions store={store} />);
+
+    expect(screen.queryByRole('button', { name: 'Link' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+  });
+
+  it('normalizes a mixed-opacity selection even when the primary already matches', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.change(opacity, { target: { value: '5' } });
+    fireEvent.change(opacity, { target: { value: '50' } });
+    fireEvent.blur(opacity);
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 0.5]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    fireEvent.blur(opacity);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('leaves a mixed-opacity selection unchanged when the field is focused and blurred without an edit', () => {
+    const store = withLayers(2);
+    const [first, second] = store.getState().doc.outputs[0].children;
+    store.getState().updateElement(first.id, { opacity: 0.5 });
+    store.getState().setSelectedIds([first.id, second.id]);
+    const historyLength = store.getState().history.length;
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' });
+
+    fireEvent.focus(opacity);
+    fireEvent.blur(opacity);
+    fireEvent.keyDown(opacity, { key: 'Enter' });
+
+    expect(store.getState().doc.outputs[0].children.map((child) => child.opacity)).toEqual([0.5, 1]);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
   it('commits opacity on blur without stacking no-op history', () => {
     const store = withLayers(1);
     const [element] = store.getState().doc.outputs[0].children;
@@ -202,6 +249,38 @@ describe('LayersActions', () => {
     expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.45);
     expect(store.getState().history).toHaveLength(historyLength + 1);
     fireEvent.blur(opacity);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+  });
+
+  it('synchronizes opacity after Inspector edits and Undo without recommitting stale values', () => {
+    const store = withLayers(1);
+    const [element] = store.getState().doc.outputs[0].children;
+    store.getState().setSelectedIds([element.id]);
+    render(<LayersActions store={store} />);
+    const opacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    const historyLength = store.getState().history.length;
+
+    act(() => {
+      store.getState().updateElementsSilent([element.id], { opacity: 0.35 });
+      store.getState().pushHistory('change_opacity');
+    });
+    expect(opacity.value).toBe('35');
+
+    fireEvent.focus(opacity);
+    fireEvent.blur(opacity);
+    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(0.35);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+
+    act(() => store.getState().undo());
+    const undoneOpacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    expect(undoneOpacity.value).toBe('100');
+
+    act(() => store.getState().setSelectedIds([element.id]));
+    const restoredOpacity = screen.getByRole('spinbutton', { name: 'Opacity' }) as HTMLInputElement;
+    expect(restoredOpacity.value).toBe('100');
+    fireEvent.focus(restoredOpacity);
+    fireEvent.blur(restoredOpacity);
+    expect(store.getState().doc.outputs[0].children[0].opacity).toBe(1);
     expect(store.getState().history).toHaveLength(historyLength + 1);
   });
 });
