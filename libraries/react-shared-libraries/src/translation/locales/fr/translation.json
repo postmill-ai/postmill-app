@@ -8969,5 +8969,11 @@
   "designer_submenu_sharpen": "Netteté",
   "designer_submenu_stylize": "Esthétique",
   "designer_submenu_video": "Vidéo",
-"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai."
+"billing_finish_trial_manager_required": "Seul un propriétaire ou un responsable de la facturation peut terminer l'essai.",
+  "current_key": "Clé actuelle",
+  "current_expiry": "Expiration actuelle",
+  "no_expiry": "Sans expiration",
+  "replacement_expires_on": "La clé de remplacement expirera le {{date}}.",
+  "replacement_no_expiry": "La clé de remplacement n'expirera pas.",
+  "rotation_expiry_required": "Choisissez une date d'expiration pour la clé de remplacement"
 }

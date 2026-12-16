@@ -8961,5 +8961,11 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử."
+"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "current_key": "Khóa hiện tại",
+  "current_expiry": "Ngày hết hạn hiện tại",
+  "no_expiry": "Không có ngày hết hạn",
+  "replacement_expires_on": "Khóa thay thế sẽ hết hạn vào {{date}}.",
+  "replacement_no_expiry": "Khóa thay thế sẽ không hết hạn.",
+  "rotation_expiry_required": "Chọn ngày hết hạn cho khóa thay thế"
 }

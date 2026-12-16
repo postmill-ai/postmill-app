@@ -9137,5 +9137,11 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny."
+"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "current_key": "Bieżący klucz",
+  "current_expiry": "Bieżąca data wygaśnięcia",
+  "no_expiry": "Bez wygaśnięcia",
+  "replacement_expires_on": "Klucz zastępczy wygaśnie {{date}}.",
+  "replacement_no_expiry": "Klucz zastępczy nie wygaśnie.",
+  "rotation_expiry_required": "Wybierz datę wygaśnięcia klucza zastępczego"
 }

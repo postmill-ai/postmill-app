@@ -8969,5 +8969,11 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba."
+"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "current_key": "Clave actual",
+  "current_expiry": "Caducidad actual",
+  "no_expiry": "Sin caducidad",
+  "replacement_expires_on": "La clave de reemplazo caducará el {{date}}.",
+  "replacement_no_expiry": "La clave de reemplazo no caducará.",
+  "rotation_expiry_required": "Elige una fecha de caducidad para la clave de reemplazo"
 }
