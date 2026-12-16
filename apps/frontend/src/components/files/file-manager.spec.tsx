@@ -5,6 +5,7 @@ import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
+const mockUploaderProps = vi.hoisted(() => ({ current: null as any }));
 let mockPermissionAllowed = true;
 let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
@@ -46,9 +47,12 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 }));
 // The uploader pulls in Uppy, which is heavy and irrelevant here.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: ({ label }: { label?: string }) => (
-    <div data-testid={label ? 'empty-uploader' : 'uploader'}>{label}</div>
-  ),
+  FileUploader: (props: any) => {
+    mockUploaderProps.current = props;
+    return (
+      <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>
+    );
+  },
 }));
 
 import { FileManager } from './file-manager';
@@ -120,6 +124,7 @@ beforeEach(() => {
   localStorage.clear();
   mockFetch.mockReset();
   mockReplace.mockReset();
+  mockUploaderProps.current = null;
   mockPermissionAllowed = true;
   mockPermissionOverrides = null;
   mockPushState.mockClear();
@@ -543,6 +548,44 @@ describe('FileManager ?highlight= deep link', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
     expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f9');
+  });
+});
+
+describe('FileManager upload destination labels', () => {
+  it('labels the root uploader All Files at /files', async () => {
+    renderManager();
+    await waitFor(() => expect(mockUploaderProps.current).toBeTruthy());
+
+    expect(mockUploaderProps.current.folderId).toBeNull();
+    expect(mockUploaderProps.current.folderName).toBeNull();
+    expect(mockUploaderProps.current.folderHref).toBe('/files');
+  });
+
+  it('passes the full folder path and deep link to the uploader', async () => {
+    navigation.pathname = '/files/Brand%20assets/Logos';
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(mockUploaderProps.current?.folderName).toBe('Brand assets / Logos')
+    );
+    expect(mockUploaderProps.current.folderId).toBe('d1a');
+    expect(mockUploaderProps.current.folderHref).toBe(
+      '/files/Brand%20assets/Logos'
+    );
+  });
+
+  it('updates the uploader destination when the user opens another folder', async () => {
+    renderManager();
+    await waitFor(() => expect(mockUploaderProps.current).toBeTruthy());
+    expect(mockUploaderProps.current.folderId).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
+
+    await waitFor(() =>
+      expect(mockUploaderProps.current.folderId).toBe('d1')
+    );
+    expect(mockUploaderProps.current.folderName).toBe('Brand assets');
+    expect(mockUploaderProps.current.folderHref).toBe('/files/Brand%20assets');
   });
 });
 

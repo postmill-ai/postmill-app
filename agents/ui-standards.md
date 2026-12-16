@@ -206,7 +206,7 @@ openModal({
 
 ## Feedback
 
-- **Toasts**: `useToaster().show(text, 'success' | 'warning')` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`.
+- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky?)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. Pass `sticky = true` only for an outcome whose sole other record is a passive list row (e.g. an upload that finished after its Files page/picker closed or that landed in a folder no longer on screen); sticky notices stay until the user dismisses them. If part of that outcome failed, show the sticky notice as `'warning'` and name the unsaved files so a partial batch cannot read as a clean save. A sticky notice is never replaced by transient feedback — later notices wait in a short queue and appear after dismissal (a second sticky notice is queued the same way).
 - **Tooltips**: one global `react-tooltip` instance (`components/layout/top.tip.tsx`, `<Tooltip id="tooltip"/>`). Attach with attributes on the element: `data-tooltip-id="tooltip"` + `data-tooltip-content="..."`. Do not mount additional `Tooltip` instances.
 
 ## State conventions per context

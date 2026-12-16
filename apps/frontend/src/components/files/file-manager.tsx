@@ -18,7 +18,7 @@ import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { ancestorsOf, childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
@@ -140,7 +140,11 @@ export const FileManager: FC<{
   standalone?: boolean;
   onSelect?: (items: FileItem[]) => void;
   onFileDragStart?: (file: FileItem, event: React.DragEvent) => void;
-  onFolderChange?: (folderId: string | null) => void;
+  onFolderChange?: (
+    folderId: string | null,
+    folderName: string | null,
+    folderHref: string
+  ) => void;
   refreshKey?: number | string;
   /**
    * `inline` keeps the 240px folder column beside the grid (the /files page);
@@ -285,6 +289,21 @@ export const FileManager: FC<{
       : null
     : manualFolderId;
 
+  // The full path labels an upload destination after its page/picker is gone.
+  // `null` means All Files; the href mirrors the /files URL shape.
+  const selectedFolderPath = useMemo(
+    () => ancestorsOf(foldersData || [], selectedFolderId),
+    [foldersData, selectedFolderId]
+  );
+  const selectedFolderName = selectedFolderPath.length
+    ? selectedFolderPath.map((folder) => folder.name).join(' / ')
+    : null;
+  const selectedFolderHref = selectedFolderPath.length
+    ? `${FILES_ROUTE}/${folderPathSegments(foldersData || [], selectedFolderId)
+        .map((segment) => encodeURIComponent(segment))
+        .join('/')}`
+    : FILES_ROUTE;
+
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
   // effect) keeps the request that follows from ever using the old page.
@@ -297,8 +316,8 @@ export const FileManager: FC<{
   }
 
   useEffect(() => {
-    onFolderChange?.(selectedFolderId);
-  }, [selectedFolderId, onFolderChange]);
+    onFolderChange?.(selectedFolderId, selectedFolderName, selectedFolderHref);
+  }, [selectedFolderId, selectedFolderName, selectedFolderHref, onFolderChange]);
 
   // A path that no longer resolves — the folder was renamed or deleted — shows
   // the root, so don't leave the dead path in the address bar.
@@ -764,6 +783,8 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
+                  folderHref={selectedFolderHref}
                   onUploadComplete={refresh}
                   variant="header"
                 />
@@ -932,6 +953,8 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
+                  folderName={selectedFolderName}
+                  folderHref={selectedFolderHref}
                   onUploadComplete={refresh}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
