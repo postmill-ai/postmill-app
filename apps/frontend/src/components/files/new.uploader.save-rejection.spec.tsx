@@ -275,9 +275,11 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
       'Saved 1 of 2 files. Could not save: a.png',
       'warning'
     );
-    // The warning must not be suppressed or overwritten by a host callback.
-    expect(h.toast.mock.invocationCallOrder[0]).toBeLessThan(
-      onUploadSuccess.mock.invocationCallOrder[0]
+    // The warning is emitted after the host callbacks inside the completion
+    // finally block, so a throwing callback cannot suppress it and a host
+    // success toast cannot overwrite it.
+    expect(onUploadSuccess.mock.invocationCallOrder[0]).toBeLessThan(
+      h.toast.mock.invocationCallOrder[0]
     );
     expect(h.locked).toBe(false);
     expect(onEnd).toHaveBeenCalled();
