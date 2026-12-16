@@ -783,6 +783,8 @@ export class FileRepository {
         organizationId: true,
         folderId: true,
         path: true,
+        thumbnail: true,
+        metadata: true,
       },
       orderBy: { id: 'asc' },
       take,
