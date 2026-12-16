@@ -11,6 +11,7 @@ import {
   AuthService as AuthChecker,
   AUTH_TOKEN_PURPOSE,
 } from '@postmill-ai/helpers/auth/auth.service';
+import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
@@ -769,6 +770,16 @@ export class AuthService {
     } catch (error) {
       const providerError = (error as { response?: { data?: { error?: string } } })
         ?.response?.data?.error;
+      // A callback whose one-time login state is missing, forged, expired or
+      // reused is a recoverable user error, not a 500.
+      if (
+        error instanceof OAuthLoginStateError ||
+        (error as { code?: string })?.code === 'OAUTH_LOGIN_STATE_INVALID'
+      ) {
+        throw new BadRequestException(
+          'Sign-in could not be completed. Please restart the sign-in and try again.'
+        );
+      }
       if (
         providerError === 'invalid_grant' ||
         (error instanceof Error && error.message === 'invalid_grant')
