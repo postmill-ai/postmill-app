@@ -5,6 +5,17 @@ import { SWRConfig } from 'swr';
 import { createDesignerStore } from './designer.store';
 import { ExportDialog, outputExportFileBases } from './export-dialog';
 import { DesignerExportError } from './export-format';
+import {
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_SAVED_MEDIA_KEY,
+  beginNoWorkspaceBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
+  markNoWorkspaceRedirectPending,
+  readNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -13,6 +24,14 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   toast: vi.fn(),
   picks: vi.fn(),
+  permissions: { isAdmin: true },
+  brandViolations: [] as Array<{ key: string; text: string }>,
+  navigate: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/no.workspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@postmill-ai/frontend/components/layout/no.workspace')>(),
+  navigateToNoWorkspace: mocks.navigate,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -29,8 +48,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
     );
   return { useT: () => translate };
 });
-vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => null,
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   const state: any = {
@@ -79,7 +98,7 @@ vi.mock('./export-format', async (importOriginal) => ({
 }));
 vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
 vi.mock('./panels/use-brand-fonts', () => ({ useBrandFonts: () => [] }));
-vi.mock('./brand-compliance', () => ({ getBrandViolations: () => [] }));
+vi.mock('./brand-compliance', () => ({ getBrandViolations: () => mocks.brandViolations }));
 vi.mock('./design-preflight', () => ({
   analyzeDesignerPreflight: () => ({ findings: [], unassessed: { contrast: 0, text: 0, geometry: 0 } }),
 }));
@@ -112,6 +131,40 @@ const exportError = (stage: 'preview' | 'render' | 'upload', kind: 'http' | 'net
     kind,
     status: status ?? kind,
   });
+
+const noWorkspaceError = () =>
+  new DesignerExportError(
+    {
+      stage: 'upload',
+      output: 2,
+      page: 1,
+      format: 'jpeg',
+      scale: 1,
+      kind: 'http',
+      status: 403,
+    },
+    undefined,
+    true,
+    'Your account is not a member of an active workspace',
+    'NO_WORKSPACE',
+  );
+
+const makeStoreWithOutputs = (count: number) => {
+  const store = createDesignerStore();
+  const first = store.getState().doc.outputs[0];
+  store.setState((state) => ({
+    doc: {
+      ...state.doc,
+      outputs: Array.from({ length: count }, (_, index) => ({
+        ...first,
+        id: `out-${index}`,
+        name: String.fromCharCode(65 + index),
+      })),
+    },
+  }));
+  store.getState().setDesignName('Test');
+  return store;
+};
 
 const makeStore = () => {
   const store = createDesignerStore();
@@ -166,6 +219,8 @@ const startVideoRender = () => {
 };
 
 beforeEach(() => {
+  mocks.permissions.isAdmin = true;
+  mocks.brandViolations = [];
   mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async () => [] }));
   mocks.render.mockReset().mockImplementation(async (_doc, output, format, quality, scale) => ({
     blob: new Blob([output.id]),
@@ -177,6 +232,8 @@ beforeEach(() => {
   mocks.upload.mockReset();
   mocks.toast.mockReset();
   mocks.picks.mockReset();
+  mocks.navigate.mockReset();
+  window.sessionStorage.clear();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(URL, {
     createObjectURL: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -186,6 +243,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Pending redirects and expired batch flushers are module state; a failed
+  // assertion must not leak one into the next test.
+  flushExpiredNoWorkspaceBatchNotices();
+  consumeNoWorkspaceRedirectPending();
+  window.sessionStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -207,6 +269,43 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog brand override permissions', () => {
+  beforeEach(() => {
+    mocks.brandViolations = [{ key: 'off_brand', text: 'Off-brand element' }];
+  });
+
+  const renderBrandOverrideDialog = async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setBrandEnforcement(true);
+    await act(async () => {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+        </SWRConfig>,
+      );
+    });
+    return store;
+  };
+
+  it.each(['owner', 'admin'])('shows the override to an %s with admin permission', async () => {
+    const store = await renderBrandOverrideDialog();
+
+    const override = screen.getByRole('checkbox', { name: 'Admin override — allow export' });
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
+    fireEvent.click(override);
+    expect(store.getState().brandAdminOverride).toBe(true);
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', false);
+  });
+
+  it('hides the override from an editor without admin permission', async () => {
+    mocks.permissions.isAdmin = false;
+    await renderBrandOverrideDialog();
+
+    expect(screen.queryByRole('checkbox', { name: 'Admin override — allow export' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
   });
 });
 
@@ -565,6 +664,192 @@ describe('ExportDialog static export recovery', () => {
     expect(mocks.render).toHaveBeenCalledTimes(1);
     expect(URL.createObjectURL).toHaveBeenCalledTimes(objectUrlsBeforeSettle);
   });
+
+  it('reports the outputs already in Files and stops when the workspace is lost mid-export', async () => {
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockRejectedValueOnce(noWorkspaceError());
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(3)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(3));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 3 file' }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    // The second output was refused with NO_WORKSPACE: the third is not even
+    // rendered, and the output that did land is reported for /no-workspace.
+    expect(mocks.upload).toHaveBeenCalledTimes(2);
+    expect(mocks.render).toHaveBeenCalledTimes(2);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(
+      JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY)!),
+    ).toMatchObject({ count: 1 });
+    // No in-dialog completion UI can survive the redirect.
+    expect(screen.queryByText('Some exports need attention')).toBeNull();
+    expect(screen.queryByText('Saved to /files')).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('routes with every completed export when a poll noticed the lost workspace first', async () => {
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockResolvedValueOnce({ id: 'file-b', path: '/files/b.png' });
+    // The app-wide poll answered NO_WORKSPACE while the batch was saving: the
+    // layout deferred its redirect, so this batch must route once it settles.
+    markNoWorkspaceRedirectPending();
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    // Both uploads finished, so both are reported — not just the one that
+    // happened to be last.
+    expect(mocks.upload).toHaveBeenCalledTimes(2);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+    expect(screen.queryByText('Saved to /files')).toBeNull();
+  });
+
+  it('reports uploaded exports when a slow upload outlives the export deferral cap', async () => {
+    // One output lands, the next upload never settles. The batch never
+    // returns, so only the layout's cap-triggered redirect can report the
+    // file already in the library.
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
+
+    // Still inside the export bound: nothing is reported or redirected.
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // The bound lapses while the second upload is still in flight and a
+    // background request then loses the workspace. The layout flushes the
+    // expired batch's notice before it unloads the tab.
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+    );
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(
+      JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY)!),
+    ).toMatchObject({ count: 1 });
+  });
+
+  it('reports uploaded exports when a slow upload outlives the export deferral cap and another batch routes', async () => {
+    // The same overrun as above, but the redirect is performed by an
+    // overlapping media-save batch that settles last. That batch's consume path
+    // must report the export's files before the tab leaves.
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
+
+    // An overlapping save batch is in flight and the workspace is lost.
+    beginNoWorkspaceBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+      vi.spyOn(Date, 'now').mockReturnValue(
+        Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+      );
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+    } finally {
+      // The save batch settles last on disk; the export is still hung.
+      endNoWorkspaceBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reports uploaded exports when a slow render outlives the export deferral cap', async () => {
+    // The first output uploads; the second render hangs past the bound before
+    // it can settle, so the batch never records its count itself.
+    mocks.upload.mockResolvedValue({ id: 'file-a', path: '/files/a.png' });
+    mocks.render
+      .mockResolvedValueOnce({
+        blob: new Blob(['a']),
+        usedFormat: 'png',
+        usedQuality: 1,
+        usedScale: 1,
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+    // Re-apply the slow second render after the preview phase consumed the
+    // one-shot implementations above.
+    mocks.render
+      .mockResolvedValueOnce({
+        blob: new Blob(['a']),
+        usedFormat: 'png',
+        usedQuality: 1,
+        usedScale: 1,
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+    );
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+  });
 });
 
 
@@ -902,6 +1187,184 @@ describe('ExportDialog video render recovery', () => {
   });
 });
 
+describe('ExportDialog video render billing', () => {
+  const capMessage = 'Your plan has reached its video export limit.';
+
+  const makeVideoStore = (names: string[] = ['Square', 'Story']) => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: names.map((name, index) => ({
+          id: `video-${String.fromCharCode(97 + index)}`,
+          formatId: 'custom',
+          name,
+          width: 400,
+          height: 400,
+          fps: 30,
+          durationMs: 2000,
+          tracks: [],
+        })),
+      } as any,
+    });
+    return store;
+  };
+
+  const renderCalls = () =>
+    mocks.fetch.mock.calls.filter(([url]) => url === '/media/designs/render-video');
+
+  const startThreeOutputBatch = async (names: string[]) => {
+    const state = { credits: 2, jobs: 0 };
+    const store = makeVideoStore(names);
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        if (state.credits <= 0) {
+          return { ok: false, status: 402, json: async () => ({ message: capMessage }) };
+        }
+        state.credits--;
+        state.jobs++;
+        return { ok: true, status: 200, json: async () => ({ id: `job-${state.jobs}` }) };
+      }
+      if (url.startsWith('/media/designs/render-video/')) {
+        const id = url.split('/').pop();
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'completed',
+            progress: 100,
+            artifactUrl: `/files/${id}.mp4`,
+            thumbnailUrl: `/files/${id}.jpg`,
+            fileId: `file-${id}`,
+          }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+    return { grantCredits: (credits: number) => { state.credits = credits; } };
+  };
+
+  const enqueuedOutputIndexes = () =>
+    renderCalls().map(([, options]) => JSON.parse(String(options?.body)).outputIndex);
+
+  it('stops at a 402 and keeps the outputs enqueued before the cap polling', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        // First output enqueues; the second hits the video-export cap.
+        return renderCalls().length === 1
+          ? { ok: true, status: 200, json: async () => ({ id: 'job-a' }) }
+          : { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      if (url === '/media/designs/render-video/job-a') {
+        return { ok: true, status: 200, json: async () => ({ status: 'rendering', progress: 10 }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    // The batch stops at the cap instead of posting the remaining output again.
+    await waitFor(() => expect(renderCalls()).toHaveLength(2));
+    expect(await screen.findByText('Rendering Video')).toBeTruthy();
+    // The output enqueued before the cap is recorded and keeps polling.
+    await waitFor(() =>
+      expect(
+        mocks.fetch.mock.calls.some(([url]) => url === '/media/designs/render-video/job-a'),
+      ).toBe(true),
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('leaves the user on Start Render when the first output hits the cap', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(1));
+    const start = await screen.findByRole('button', { name: 'Start Render' });
+    expect(start).toHaveProperty('disabled', false);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('records the outputs refused at the cap as skipped instead of Render Complete', async () => {
+    await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+    expect(screen.getByText('1 of 3 renders skipped')).toBeTruthy();
+    expect(screen.getByText(capMessage)).toBeTruthy();
+    expect(await screen.findByRole('link', { name: 'Square' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Story' })).toBeTruthy();
+    expect(screen.queryByText('Render Complete')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Banner' })).toBeNull();
+  });
+
+  it('retries only the output refused at the cap and keeps the completed renders', async () => {
+    const { grantCredits } = await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+
+    grantCredits(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry skipped' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(4));
+    // The only extra POST is the skipped third output; A and B were not
+    // re-enqueued (which would have charged them twice).
+    expect(enqueuedOutputIndexes()).toEqual([0, 1, 2, 2]);
+    expect(await screen.findByText('Render Complete', {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Square' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Story' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Banner' })).toBeTruthy();
+  });
+
+  it('resumes only the skipped output from Back then Start Render', async () => {
+    const { grantCredits } = await startThreeOutputBatch(['Square', 'Story', 'Banner']);
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(3));
+    expect(await screen.findByText('Render Partially Complete')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    grantCredits(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(renderCalls()).toHaveLength(4));
+    expect(enqueuedOutputIndexes()).toEqual([0, 1, 2, 2]);
+    expect(await screen.findByText('Render Complete', {}, { timeout: 4000 })).toBeTruthy();
+  });
+});
+
 describe('ExportDialog duplicate output names', () => {
   it('keeps unique basenames unchanged and disambiguates sanitized collisions', () => {
     expect(outputExportFileBases([
@@ -1086,5 +1549,51 @@ describe('ExportDialog video format selection', () => {
       expect(screen.getByRole('button', { name: 'GIF', exact: true }).className).toContain('bg-designerAccent');
       expect(screen.getByRole('button', { name: 'MP4', exact: true }).className).not.toContain('bg-designerAccent');
     });
+  });
+});
+
+describe('ExportDialog video render billing', () => {
+  const makeVideoStore = () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [
+          { id: 'video-a', formatId: 'custom', name: 'Square', width: 400, height: 400, fps: 30, durationMs: 2000, tracks: [] },
+          { id: 'video-b', formatId: 'custom', name: 'Story', width: 400, height: 400, fps: 30, durationMs: 2000, tracks: [] },
+        ],
+      } as any,
+    });
+    return store;
+  };
+
+  it('stops the batch at a 402 instead of re-prompting once per output', async () => {
+    const store = makeVideoStore();
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return { ok: false, status: 402, json: async () => ({ message: 'Your plan has reached its video export limit.' }) };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    // One POST hits the cap; the second output is never posted, and the app-wide
+    // dialog owns the message instead of a per-output toast.
+    const renderCalls = () =>
+      mocks.fetch.mock.calls.filter(([url]) => url === '/media/designs/render-video');
+    await waitFor(() => expect(renderCalls()).toHaveLength(1));
+    expect(mocks.toast).not.toHaveBeenCalled();
+    // The user stays on the options step so they can resume after upgrading.
+    expect(await screen.findByRole('button', { name: 'Start Render' })).toHaveProperty('disabled', false);
   });
 });

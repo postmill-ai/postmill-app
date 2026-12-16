@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { CampaignEntityType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 // Polymorphic campaign↔entity tags for the 8 non-post types. The POST type is
 // special-cased onto Post.campaignId (this repo also owns that write, since a
@@ -94,10 +95,10 @@ export class CampaignItemRepository {
     return result.count;
   }
 
-  // Daily purge: drop tags whose campaign ended more than `days` ago. Ongoing
-  // campaigns (endDate null) are never purged.
+  // Daily purge: drop tags whose campaign's last UTC day ended more than `days`
+  // ago. Ongoing campaigns (endDate null) are never purged.
   deleteExpired(days: number, now: Date) {
-    const cutoff = new Date(now.getTime() - days * 86400000);
+    const cutoff = new Date(now.getTime() - (days + 1) * 86400000);
     return this._item.model.campaignItem.deleteMany({
       where: { campaign: { endDate: { not: null, lt: cutoff } } },
     });
@@ -114,7 +115,10 @@ export class CampaignItemRepository {
   ) {
     return this._post.model.post.updateMany({
       where: { id: postId, organizationId, deletedAt: null },
-      data: { campaignId },
+      data: {
+        campaignId,
+        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+      },
     });
   }
 
@@ -122,8 +126,10 @@ export class CampaignItemRepository {
     organizationId: string,
     postId: string
   ): Promise<string | null> {
+    // `deletedAt: null` matches every other post/campaign read: a soft-deleted
+    // post has no visible campaign, so it must not report one to the untag path.
     const post = await this._post.model.post.findFirst({
-      where: { id: postId, organizationId },
+      where: { id: postId, organizationId, deletedAt: null },
       select: { campaignId: true },
     });
     return post?.campaignId ?? null;

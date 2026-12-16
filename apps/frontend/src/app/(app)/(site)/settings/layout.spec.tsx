@@ -38,6 +38,7 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
     role: 'owner',
+    isSystem: true,
     hasPermission: (resource: string, action: string) =>
       mockHasPermission(resource, action),
     isResolved: true,

@@ -76,7 +76,7 @@ const openAiMenu = () => {
 
 const expectThemedMenuItem = (name: string) => {
   openAiMenu();
-  const trigger = screen.getByRole('button', { name });
+  const trigger = screen.getByRole('menuitem', { name });
   const row = trigger.closest('.tb-menu-item');
 
   // The trigger must be the node the nested-menu rule targets (the row's first

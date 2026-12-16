@@ -19,8 +19,11 @@ vi.mock('../media-picker-uppy-locale', () => ({
   getMediaPickerUppyLocale: () => ({}),
 }));
 
+const toasterShow = vi.hoisted(() => vi.fn());
+
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toasterShow }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -37,6 +40,11 @@ const paintMocks = vi.hoisted(() => ({
   closePolygonalLasso: vi.fn(),
   runObjectSelection: vi.fn(),
   clearSelection: vi.fn(),
+}));
+
+const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
+  useImportStockMedia: () => mediaImportMocks.importStock,
 }));
 
 vi.mock('./use-paint-tools', async (importOriginal) => {
@@ -62,6 +70,8 @@ let offsetHeight: number;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mediaImportMocks.importStock.mockReset();
+  toasterShow.mockClear();
   frames = new Map();
   resizeCallbacks = [];
   offsetWidth = 500;
@@ -205,6 +215,21 @@ const renderCanvas = async (
   return Konva.stages[Konva.stages.length - 1];
 };
 
+/**
+ * Konva ignores the promise returned by an event handler, so a throw inside the
+ * async transform commit surfaces only as an unhandled rejection (which is what
+ * Sentry captured). Collect them so a spec can assert there were none.
+ */
+const captureUnhandledRejections = () => {
+  const rejections: unknown[] = [];
+  const listener = (reason: unknown) => rejections.push(reason);
+  process.on('unhandledRejection', listener);
+  return {
+    rejections,
+    stop: () => process.off('unhandledRejection', listener),
+  };
+};
+
 const imageCropStore = () => {
   const store = createDesignerStore(500, 400);
   store.getState().addElement({
@@ -223,6 +248,46 @@ const imageCropStore = () => {
     hidden: false,
   });
   store.getState().setActiveTool('crop');
+  return store;
+};
+
+const pathStore = ({ locked = false, grouped = false }: { locked?: boolean; grouped?: boolean } = {}) => {
+  const store = createDesignerStore(500, 400);
+  if (grouped) {
+    store.getState().addElement({
+      id: 'path-group',
+      type: 'group',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      opacity: 1,
+      locked: true,
+      hidden: false,
+    });
+  }
+  store.getState().addElement({
+    id: 'path',
+    type: 'path',
+    x: 10,
+    y: 20,
+    width: 120,
+    height: 80,
+    rotation: 0,
+    opacity: 1,
+    locked,
+    hidden: false,
+    ...(grouped ? { parentId: 'path-group' } : {}),
+    nodes: [
+      { x: 0, y: 0 },
+      { x: 40, y: 20 },
+      { x: 80, y: 0 },
+    ],
+    stroke: '#000000',
+    strokeWidth: 2,
+  } as DesignerElement);
+  store.getState().setSelectedIds(['path']);
   return store;
 };
 
@@ -322,6 +387,27 @@ describe('DesignerCanvas crop session', () => {
     expect(store.getState().history).toHaveLength(depthAfterCrop);
   });
 
+  it('does not expose crop editing for a member of a locked group', async () => {
+    const store = imageCropStore();
+    store.getState().addElement({
+      id: 'crop-group',
+      type: 'group',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      opacity: 1,
+      locked: true,
+      hidden: false,
+    });
+    store.getState().updateElement('crop-image', { parentId: 'crop-group' });
+    store.getState().setSelectedIds(['crop-image']);
+    store.getState().setActiveTool('crop');
+    await renderCanvas(store);
+    expect(document.querySelector('[data-testid="crop-actions"]')).toBeNull();
+  });
+
   it('does not expose crop editing for frozen, locked, or non-image targets', async () => {
     const frozen = imageCropStore();
     frozen.getState().setOutputFrozen(0, true);
@@ -340,6 +426,80 @@ describe('DesignerCanvas crop session', () => {
       );
     });
     expect(shape.getState().selectedIds).toEqual([]);
+  });
+});
+
+describe('DesignerCanvas locked path editing', () => {
+  const dragAnchor = async (stage: Konva.Stage) => {
+    const anchor = stage.findOne('.path-anchor') as Konva.Rect;
+    expect(anchor).toBeTruthy();
+    expect(anchor.draggable()).toBe(false);
+    await act(async () => {
+      anchor.position({ x: 140, y: 120 });
+      anchor.fire('dragend', { target: anchor }, true);
+    });
+  };
+
+  it('refuses to drag a Direct Selection anchor on a path locked by its own flag', async () => {
+    const store = pathStore({ locked: true });
+    store.getState().setActiveTool('direct-select');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+
+    await dragAnchor(stage);
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(store.getState().historyLabels).not.toContain('edit_path');
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
+  it('refuses to drag a Direct Selection anchor on a path in a locked group', async () => {
+    const store = pathStore({ grouped: true });
+    store.getState().setActiveTool('direct-select');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+
+    await dragAnchor(stage);
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
+  const expectPenRefusal = async (options: { locked?: boolean; grouped?: boolean }) => {
+    const store = pathStore(options);
+    store.getState().setActiveTool('pen-add-anchor');
+    const stage = await renderCanvas(store);
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    vi.spyOn(stage, 'getRelativePointerPosition').mockReturnValue({ x: 50, y: 60 });
+
+    await act(async () => {
+      stage.fire(
+        'mousedown',
+        { target: stage, evt: new MouseEvent('mousedown') },
+        true
+      );
+    });
+
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyBefore);
+    expect(toasterShow).toHaveBeenCalledWith('Layer is locked', 'warning');
+    expect(toasterShow).not.toHaveBeenCalledWith(
+      'Select a path first to edit its anchors',
+      'warning'
+    );
+  };
+
+  it('refuses the anchor pens on a path with its own lock', async () => {
+    await expectPenRefusal({ locked: true });
+  });
+
+  it('refuses the anchor pens on a path in a locked group', async () => {
+    await expectPenRefusal({ grouped: true });
   });
 });
 
@@ -515,6 +675,91 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(store.getState().doc.outputs[0].children[0].rotation).toBe(35);
     expect(store.getState().historyLabels.at(-1)).toBe('rotate_layer');
   });
+  it('ends a transformend with no target or transformer nodes without throwing', async () => {
+    const store = shapeStore();
+    const stage = await renderCanvas(store);
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+
+    await act(async () => {
+      // Begin the gesture directly so onTransformStart never captures nodes.
+      // This test exercises the empty-target/empty-nodes guard; the captured
+      // node fallback is covered by the unmount spec below.
+      store.getState().beginGesture();
+    });
+    // Spy after beginGesture: beginGesture replaces the store state object.
+    const endGesture = vi.spyOn(store.getState(), 'endGesture');
+    const updateElement = vi.spyOn(store.getState(), 'updateElement');
+    const doc = store.getState().doc;
+    const historyDepth = store.getState().history.length;
+    const unhandled = captureUnhandledRejections();
+
+    try {
+      await act(async () => {
+        // Konva's Transformer.destroy() detaches its nodes before emitting the
+        // final transformend, so the event reaches us with target: undefined.
+        // `fire()` would replace a falsy target with the Transformer itself,
+        // hence `_fire`, exactly as `_removeEvents` dispatches it.
+        transformer.nodes([]);
+        (transformer as unknown as {
+          _fire: (type: string, evt: Record<string, unknown>) => void;
+        })._fire('transformend', { target: undefined });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      unhandled.stop();
+    }
+
+    expect(unhandled.rejections).toEqual([]);
+    expect(endGesture).toHaveBeenCalledTimes(1);
+    expect(store.getState().doc).toBe(doc);
+    expect(store.getState().history).toHaveLength(historyDepth);
+    expect(updateElement).not.toHaveBeenCalled();
+    expect(store.getState().gestureDepth).toBe(0);
+  });
+
+  it('commits in-flight geometry when the Transformer unmounts mid-drag', async () => {
+    const store = shapeStore();
+    const stage = await renderCanvas(store);
+    const node = stage.findOne('#moving')!;
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    const historyDepth = store.getState().history.length;
+    const unhandled = captureUnhandledRejections();
+
+    try {
+      await act(async () => {
+        transformer.fire('transformstart');
+        node.scale({ x: 2, y: 1.5 });
+        transformer.fire('transform');
+        // Flush the throttled ephemeral write, as a live drag frame would.
+        const callbacks = [...frames.values()];
+        frames.clear();
+        callbacks.forEach((callback) => callback(0));
+        // An anchor drag sets this private flag; destroy() only emits its final
+        // transformend while the Transformer believes a gesture is in progress.
+        (transformer as unknown as { _transforming: boolean })._transforming = true;
+        // Clearing the selection unmounts the Transformer while the gesture is
+        // still active. Its destroy() fires transformend with no live nodes and
+        // no target; the nodes captured at transformstart must still commit.
+        store.getState().setSelectedIds([]);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      unhandled.stop();
+    }
+
+    expect(unhandled.rejections).toEqual([]);
+    const element = store.getState().doc.outputs[0].children[0];
+    expect(element).toMatchObject({ width: 200, height: 120 });
+    expect(node.scaleX()).toBe(1);
+    expect(node.scaleY()).toBe(1);
+    expect(store.getState().history).toHaveLength(historyDepth + 1);
+    expect(store.getState().gestureDepth).toBe(0);
+    expect(stage.findOne('Transformer')).toBeUndefined();
+  });
 
   it('binds a selected group to its leaf Transformer nodes', async () => {
     const store = groupedStore();
@@ -539,6 +784,21 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(outlines[0].x()).toBeCloseTo(20 - 4 / zoom);
     expect(outlines[0].y()).toBeCloseTo(30 - 4 / zoom);
     expect(store.getState().doc).toBe(before);
+  });
+
+  it('does not bind Transformer handles to members of a locked group', async () => {
+    const store = groupedStore();
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { locked: true });
+    const stage = await renderCanvas(store);
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    expect(transformer.nodes()).toEqual([]);
+
+    // Unlocking the parent restores the normal leaf binding.
+    await act(async () => {
+      store.getState().updateElement(group.id, { locked: false });
+    });
+    expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
   });
 
   it('does not snap a selected group to its own members or containers', async () => {
@@ -775,7 +1035,81 @@ describe('DesignerCanvas stock drops', () => {
       id: 'target-image', src: 'https://cdn.example.test/replacement.png',
       naturalWidth: 1600, naturalHeight: 800,
     });
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
     expect(onInsertMedia).not.toHaveBeenCalled();
+  });
+
+  it('mints a content-pack image before replacing a compatible target', async () => {
+    const store = imageStore();
+    const onInsertMedia = vi.fn().mockResolvedValue(undefined);
+    mediaImportMocks.importStock.mockResolvedValue({
+      source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+      width: 1600, height: 800, type: 'image',
+    });
+    const stage = await renderCanvas(store, onInsertMedia);
+    const node = stage.findOne('#target-image')!;
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
+    const data = new Map<string, string>();
+    writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
+      id: 'vecteezy-1', url: 'https://cdn.example.test/preview.png', width: 1600, height: 800,
+      type: 'image', source: 'vecteezy', stockType: 'photo',
+    });
+
+    await act(async () => {
+      fireEvent.drop(document.querySelector('.designer-canvas-container')!, {
+        clientX: 100,
+        clientY: 100,
+        dataTransfer: {
+          getData: (mime: string) => data.get(mime) || '',
+          files: [],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'stock', id: 'vecteezy-1', stockSource: 'vecteezy', stockType: 'photo',
+    }));
+    expect(store.getState().doc.outputs[0].children).toHaveLength(1);
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      id: 'target-image', src: '/uploads/licensed.png', fileId: 'licensed-1',
+      naturalWidth: 1600, naturalHeight: 800,
+    });
+    expect(onInsertMedia).not.toHaveBeenCalled();
+  });
+
+  it('leaves the target untouched when a content-pack replacement import fails', async () => {
+    const store = imageStore();
+    const onInsertMedia = vi.fn().mockResolvedValue(undefined);
+    mediaImportMocks.importStock.mockRejectedValue(new Error('Import unavailable'));
+    const stage = await renderCanvas(store, onInsertMedia);
+    const node = stage.findOne('#target-image')!;
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
+    const data = new Map<string, string>();
+    writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
+      id: 'vecteezy-1', url: 'https://cdn.example.test/preview.png', width: 1600, height: 800,
+      type: 'image', source: 'vecteezy', stockType: 'photo',
+    });
+
+    await act(async () => {
+      fireEvent.drop(document.querySelector('.designer-canvas-container')!, {
+        clientX: 100,
+        clientY: 100,
+        dataTransfer: {
+          getData: (mime: string) => data.get(mime) || '',
+          files: [],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      id: 'target-image', src: '/old.png', fileId: 'old-file',
+    });
   });
 
   it('Shift-drop inserts a still image over a compatible target', async () => {

@@ -19,10 +19,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const setLocked = vi.fn();
+const acquireLock = vi.fn();
+const releaseLock = vi.fn();
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: typeof setLocked }) => unknown) =>
-    selector({ setLocked }),
+  useLaunchStore: (
+    selector: (state: {
+      acquireLock: typeof acquireLock;
+      releaseLock: typeof releaseLock;
+    }) => unknown
+  ) => selector({ acquireLock, releaseLock }),
 }));
 
 const openModal = vi.fn();
@@ -57,7 +62,8 @@ beforeEach(() => {
   toastShow.mockClear();
   fetchMock.mockReset();
   openModal.mockClear();
-  setLocked.mockClear();
+  acquireLock.mockClear();
+  releaseLock.mockClear();
 });
 
 afterEach(cleanup);
@@ -74,8 +80,9 @@ describe('AiImage generation failures', () => {
         'warning'
       )
     );
-    // The composer lock is released either way.
-    expect(setLocked).toHaveBeenLastCalledWith(false);
+    // The composer lock is acquired and released for this modal only.
+    expect(acquireLock).toHaveBeenCalledWith(expect.any(String));
+    expect(releaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it('keeps the generic failure message for any other error status', async () => {
@@ -86,5 +93,32 @@ describe('AiImage generation failures', () => {
     await waitFor(() =>
       expect(toastShow).toHaveBeenCalledWith('Failed to generate image', 'warning')
     );
+  });
+});
+
+describe('AiImage style selection', () => {
+  it('renders style choices as focusable buttons that update the selected style', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'file-1', path: '/uploads/image.png' }),
+    } as Response);
+    await openImageModal();
+
+    const realistic = screen.getByRole('button', { name: 'Realistic' });
+    const cartoon = screen.getByRole('button', { name: 'Cartoon' });
+    expect(realistic.getAttribute('aria-pressed')).toBe('true');
+    expect(cartoon.getAttribute('aria-pressed')).toBe('false');
+
+    cartoon.focus();
+    expect(document.activeElement).toBe(cartoon);
+    fireEvent.click(cartoon);
+    expect(realistic.getAttribute('aria-pressed')).toBe('false');
+    expect(cartoon.getAttribute('aria-pressed')).toBe('true');
+
+    await submitPrompt();
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const request = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(request.body as string).prompt).toContain('Cartoon');
   });
 });

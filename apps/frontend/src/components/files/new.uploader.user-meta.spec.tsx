@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   instances: [] as any[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
-  setLocked: vi.fn(),
+  acquireLock: vi.fn(),
+  releaseLock: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -108,7 +109,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({ acquireLock: h.acquireLock, releaseLock: h.releaseLock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -211,7 +212,8 @@ const saveMediaBodies = () =>
 
 beforeEach(() => {
   h.instances = [];
-  h.setLocked.mockReset();
+  h.acquireLock.mockReset();
+  h.releaseLock.mockReset();
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/files/limits') {
@@ -233,6 +235,14 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     const uppy = h.instances[0];
 
     await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 10,
+      });
+    });
+    await act(async () => {
       await uppy.emit(
         'complete',
         transloaditComplete([{ id: 'file-1', name: 'a.png', userMeta: null }])
@@ -252,7 +262,7 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
     ]);
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it('saves a result whose user_meta object is empty', async () => {

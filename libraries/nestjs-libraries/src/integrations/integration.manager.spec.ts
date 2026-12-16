@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import {
   BadBodyError,
   RefreshTokenError,
@@ -647,6 +647,18 @@ describe('IntegrationManager', () => {
       expect(telegram.isChromeExtension).toBe(false);
     });
 
+    it('exposes the setupDescriptor authType so Add Channel can hide settings-only channels', async () => {
+      const result = await manager.getAllIntegrations();
+
+      const x = result.social.find((s: any) => s.identifier === 'x');
+      expect(x.authType).toBe('oauth1');
+
+      const discord = result.social.find(
+        (s: any) => s.identifier === 'discord'
+      );
+      expect(discord.authType).toBeNull();
+    });
+
     it('org context: no org configs and no env apps → all providers listed', async () => {
       mockOrgPcm.getEnabledIdentifiers.mockResolvedValue([]);
       mockOrgPcm.getAllConfigs.mockResolvedValue([]);
@@ -1249,6 +1261,67 @@ describe('IntegrationManager', () => {
         version: 'v1',
       });
     });
+
+    it("attaches this org's telegram comms webhook token so channel polling can scope its self-heal", async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockResolvedValue({ webhookToken: 'org-a-token' }),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).toHaveBeenCalledWith('org-1', 'telegram');
+      expect(result?.commsWebhookToken).toBe('org-a-token');
+    });
+
+    it('does not look up a comms webhook for non-telegram providers', async () => {
+      stubEnvApp('x');
+      const commsConfigs = { getByIdentifier: vi.fn() };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('x', 'org-1');
+
+      expect(commsConfigs.getByIdentifier).not.toHaveBeenCalled();
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
+
+    it('keeps the credentials when the comms lookup fails (no token, no detach)', async () => {
+      stubEnvApp('telegram');
+      const commsConfigs = {
+        getByIdentifier: vi.fn().mockRejectedValue(new Error('db down')),
+      };
+      const scoped = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        {} as any,
+        {} as any,
+        {} as any,
+        commsConfigs as any,
+      );
+
+      const result = await scoped.getClientInformation('telegram', 'org-1');
+
+      expect(result?.token).toBe('telegram-id');
+      expect(result?.commsWebhookToken).toBeUndefined();
+    });
   });
 
   describe('requireClientInformation', () => {
@@ -1295,6 +1368,82 @@ describe('IntegrationManager', () => {
       await expect(
         manager.requireClientInformation('x', 'org-1', 'cfg-1', false)
       ).resolves.toMatchObject({ client_id: 'named-id' });
+    });
+  });
+
+  describe('callTool', () => {
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'discord',
+      internalId: 'guild-1',
+      token: 'acct-token',
+      providerConfigId: 'cfg-second',
+    } as any;
+    let repo: { getIntegrationById: ReturnType<typeof vi.fn> };
+
+    const makeManager = () =>
+      new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        repo as any,
+        {} as any,
+        { resolve: vi.fn().mockResolvedValue(undefined) } as any
+      );
+
+    const boundConfigClientInfo = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+
+    beforeEach(() => {
+      repo = { getIntegrationById: vi.fn().mockResolvedValue(integration) };
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      mockOrgPcm.getConfigById.mockResolvedValue({ version: 'v1' } as any);
+      mockOrgPcm.getClientInfoById.mockResolvedValue(boundConfigClientInfo);
+    });
+
+    afterEach(() => {
+      const discord = providerById.get('discord') as any;
+      delete discord.channels;
+      delete discord.mention;
+    });
+
+    it('resolves the channel-bound config and forwards its bot token to a tool', async () => {
+      const channels = vi.fn().mockResolvedValue([]);
+      (providerById.get('discord') as any).channels = channels;
+      setToolMetadata('discord', [
+        { description: 'Channels', dataSchema: [], methodName: 'channels' },
+      ]);
+
+      await makeManager().callTool('org-1', 'int-1', 'channels', {});
+
+      expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith('org-1', 'cfg-second');
+      expect(channels).toHaveBeenCalledWith(
+        'acct-token',
+        {},
+        'guild-1',
+        integration,
+        expect.objectContaining({ token: 'second-bot-token' })
+      );
+    });
+
+    it('forwards the channel-bound credentials to the mention helper', async () => {
+      const mention = vi.fn().mockResolvedValue([]);
+      (providerById.get('discord') as any).mention = mention;
+
+      await makeManager().callTool('org-1', 'int-1', 'mention', { query: 'test' });
+
+      expect(mention).toHaveBeenCalledWith(
+        'acct-token',
+        { query: 'test' },
+        'guild-1',
+        integration,
+        expect.objectContaining({ token: 'second-bot-token' })
+      );
     });
   });
 
@@ -1538,6 +1687,89 @@ describe('IntegrationManager', () => {
 
   // ---- generateAuthUrl: externalUrl dynamic credential merge ----
 
+  // ---- channel credential staging ----
+
+  describe('channel credential staging', () => {
+    beforeEach(() => {
+      redisStore.clear();
+    });
+
+    it('stores validated direct credentials under state+provider and consumes them once', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        customFields: async () => [
+          { key: 'apiKey', label: 'API key', validation: '/^.{3,}$/' },
+        ],
+      } as any);
+      redisStore.set('organization:state-cred', 'org-1');
+
+      await manager.prepareChannelCredentials('devto', 'org-1', 'state-cred', {
+        apiKey: 'key+密码',
+      });
+
+      const stored = redisStore.get('custom:state-cred:devto');
+      expect(stored).toMatch(/^v2:/);
+
+      const code = await manager.consumeChannelCredentials(
+        'state-cred',
+        'devto'
+      );
+      expect(
+        JSON.parse(Buffer.from(code as string, 'base64').toString('utf8'))
+      ).toEqual({ apiKey: 'key+密码' });
+      expect(redisStore.has('custom:state-cred:devto')).toBe(false);
+      expect(
+        await manager.consumeChannelCredentials('state-cred', 'devto')
+      ).toBeUndefined();
+    });
+
+    it('stages and consumes a web3 connect code verbatim', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        usesStagedConnectCode: true,
+      } as any);
+      redisStore.set('organization:state-web3', 'org-1');
+
+      const payload = Buffer.from(
+        JSON.stringify({ fid: 9, signer_uuid: 'signer+uuid=密码' }),
+        'utf8'
+      ).toString('base64');
+
+      await manager.prepareChannelCredentials('wrapcast', 'org-1', 'state-web3', {
+        code: payload,
+      });
+
+      const stored = redisStore.get('custom:state-web3:wrapcast');
+      expect(stored).toMatch(/^v2:/);
+
+      await expect(
+        manager.consumeChannelCredentials('state-web3', 'wrapcast')
+      ).resolves.toBe(payload);
+      expect(redisStore.has('custom:state-web3:wrapcast')).toBe(false);
+    });
+
+    it('rejects a state minted for another organization', async () => {
+      redisStore.set('organization:state-other-org', 'org-2');
+
+      await expect(
+        manager.prepareChannelCredentials('devto', 'org-1', 'state-other-org', {
+          apiKey: 'valid-key',
+        })
+      ).rejects.toThrow('Invalid or expired state');
+    });
+
+    it('rejects providers that do not accept direct credentials', async () => {
+      vi.spyOn(manager, 'getSocialIntegration').mockResolvedValue({
+        customFields: false,
+      } as any);
+      redisStore.set('organization:state-oauth', 'org-1');
+
+      await expect(
+        manager.prepareChannelCredentials('x', 'org-1', 'state-oauth', {
+          apiKey: 'valid-key',
+        })
+      ).rejects.toThrow('Integration does not accept direct credentials');
+    });
+  });
+
   describe('generateAuthUrl (externalUrl dynamic registration)', () => {
     const discord = () => providerById.get('discord')!;
 
@@ -1640,6 +1872,9 @@ describe('IntegrationManager', () => {
 
       await expect(
         m.generateAuthUrl('discord', 'org-1', undefined, {})
+      ).rejects.toBeInstanceOf(BadRequestException);
+      await expect(
+        m.generateAuthUrl('discord', 'org-1', undefined, {})
       ).rejects.toThrow('Missing external url');
     });
 
@@ -1718,7 +1953,8 @@ describe('IntegrationManager', () => {
         'xoxb-token',
         {},
         'team-1',
-        integrationRow
+        integrationRow,
+        undefined
       );
     });
 
@@ -1809,6 +2045,281 @@ describe('IntegrationManager', () => {
       await expect(
         manager.callTool('org-1', 'int-slack', 'deleteEverything', {})
       ).rejects.toThrow('Unknown provider function: deleteEverything');
+    });
+  });
+
+  // ---- callTool refresh-token retry bound ----
+  describe('callTool refresh-token retry bound (KAN-2020)', () => {
+    const baseIntegration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+      providerVersion: 'v1',
+      token: 'tok',
+      internalId: 'iid',
+      name: 'X',
+      picture: null,
+    };
+
+    afterEach(() => {
+      delete providerById.get('x')!.search;
+    });
+
+    function makeManager(
+      search: ReturnType<typeof vi.fn>,
+      refresh: ReturnType<typeof vi.fn> = vi
+        .fn()
+        .mockResolvedValue({ accessToken: 'fresh-token' }),
+      repository: { getIntegrationById: ReturnType<typeof vi.fn> } = {
+        getIntegrationById: vi.fn().mockResolvedValue({ ...baseIntegration }),
+      }
+    ) {
+      const refreshService = { refresh };
+      const m = new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        repository as any,
+        refreshService as any,
+        { resolve: vi.fn().mockResolvedValue(undefined) } as any
+      );
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      providerById.get('x')!.search = search;
+      setToolMetadata('x', [
+        { methodName: 'search', description: 'Search', dataSchema: {} },
+      ]);
+      return { m, repository, refreshService };
+    }
+
+    it('caps token refreshes at the public route bound (initial + 2)', async () => {
+      // A provider keeps rejecting the token while refresh keeps handing one
+      // back. It would succeed on the 6th call, so an unbounded retry loop
+      // returns that late success instead of terminating at the cap.
+      let calls = 0;
+      const search = vi.fn(async () => {
+        calls++;
+        if (calls <= 5) {
+          throw new RefreshTokenError('x', '{}', {} as any);
+        }
+        return 'late-success';
+      });
+      const { m, refreshService } = makeManager(search);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'auth',
+        reconnect: true,
+        provider: 'x',
+      });
+
+      expect(search).toHaveBeenCalledTimes(3);
+      expect(refreshService.refresh).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries with the token persisted by the refresh', async () => {
+      let stored = { ...baseIntegration };
+      const repository = {
+        getIntegrationById: vi.fn(async () => ({ ...stored })),
+      };
+      const refresh = vi.fn(async () => {
+        stored = { ...stored, token: 'fresh-token' };
+        return { accessToken: 'fresh-token' };
+      });
+      const search = vi.fn(async (token: string) => {
+        if (token === 'tok') {
+          throw new RefreshTokenError('x', '{}', {} as any);
+        }
+        return 'refreshed-ok';
+      });
+      const { m } = makeManager(search, refresh, repository);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).resolves.toBe('refreshed-ok');
+
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(search.mock.calls[1][0]).toBe('fresh-token');
+    });
+
+    it('does not retry methods that fail without a RefreshToken', async () => {
+      const search = vi.fn().mockRejectedValue(new Error('provider exploded'));
+      const { m, refreshService } = makeManager(search);
+
+      await expect(
+        m.callTool('org-1', 'int-1', 'search', {})
+      ).rejects.toMatchObject({
+        name: 'ToolCallError',
+        reason: 'unknown',
+        retryable: true,
+        provider: 'x',
+      });
+
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(refreshService.refresh).not.toHaveBeenCalled();
+    });
+
+  });
+
+  // ---- callTool: channel-bound credentials (KAN-1556) ----
+
+  describe('callTool channel-bound credentials', () => {
+    const boundClientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      version: 'v1',
+    };
+
+    const makeManager = (integration: any) =>
+      new IntegrationManager(
+        mockOrgPcm as any,
+        fakeKernel,
+        fakeResolutionService(fakeKernel),
+        { getIntegrationById: vi.fn().mockResolvedValue(integration) } as any,
+        {} as any,
+        { resolve: vi.fn().mockResolvedValue(undefined) } as any
+      );
+
+    const integration = (providerIdentifier: string, providerConfigId: string | null) => ({
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier,
+      internalId: 'internal-1',
+      token: 'access-token',
+      providerConfigId,
+    });
+
+    beforeEach(() => {
+      mockOrgPcm.isEnabled.mockResolvedValue(true);
+      mockOrgPcm.getConfigById.mockResolvedValue({ version: 'v1' } as any);
+      mockOrgPcm.getClientInfoById.mockResolvedValue({
+        ...boundClientInformation,
+        version: undefined,
+      });
+    });
+
+    it('resolves the bound X config and forwards it to mention search', async () => {
+      const row = integration('x', 'cfg-second');
+      const mention = vi.fn().mockResolvedValue([]);
+      const xProvider = providerById.get('x') as any;
+      xProvider.mention = mention;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'mention', {
+          query: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(mention).toHaveBeenCalledWith(
+          'access-token',
+          { query: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({
+            client_id: 'second-id',
+            client_secret: 'second-secret',
+          })
+        );
+      } finally {
+        delete xProvider.mention;
+      }
+    });
+
+    it('resolves the bound MeWe config and forwards it to group listing', async () => {
+      setToolMetadata('mewe', [
+        { description: 'Groups', dataSchema: [], methodName: 'groups' },
+      ]);
+      const row = integration('mewe', 'cfg-second');
+      const groups = vi.fn().mockResolvedValue([]);
+      const meweProvider = providerById.get('mewe') as any;
+      meweProvider.groups = groups;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'groups', {});
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(groups).toHaveBeenCalledWith(
+          'access-token',
+          {},
+          'internal-1',
+          row,
+          expect.objectContaining({ client_id: 'second-id' })
+        );
+      } finally {
+        delete meweProvider.groups;
+      }
+    });
+
+    it('resolves the bound Wrapcast config and forwards it to channel search', async () => {
+      // This spec registers the Farcaster/Wrapcast mock under the identifier
+      // `farcaster`; the production provider identifier is `wrapcast`.
+      setToolMetadata('farcaster', [
+        {
+          description: 'Search channels',
+          dataSchema: [],
+          methodName: 'subreddits',
+        },
+      ]);
+      const row = integration('farcaster', 'cfg-second');
+      const subreddits = vi.fn().mockResolvedValue([]);
+      const farcasterProvider = providerById.get('farcaster') as any;
+      farcasterProvider.subreddits = subreddits;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'subreddits', {
+          word: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).toHaveBeenCalledWith(
+          'org-1',
+          'cfg-second'
+        );
+        expect(subreddits).toHaveBeenCalledWith(
+          'access-token',
+          { word: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({ client_secret: 'second-secret' })
+        );
+      } finally {
+        delete farcasterProvider.subreddits;
+      }
+    });
+
+    it('falls back to the platform env app for an unbound channel', async () => {
+      stubEnvApp('x');
+      const row = integration('x', null);
+      const mention = vi.fn().mockResolvedValue([]);
+      const xProvider = providerById.get('x') as any;
+      xProvider.mention = mention;
+
+      try {
+        await makeManager(row).callTool('org-1', 'int-1', 'mention', {
+          query: 'test',
+        });
+
+        expect(mockOrgPcm.getClientInfoById).not.toHaveBeenCalled();
+        expect(mention).toHaveBeenCalledWith(
+          'access-token',
+          { query: 'test' },
+          'internal-1',
+          row,
+          expect.objectContaining({
+            client_id: 'x-id',
+            client_secret: 'x-secret',
+          })
+        );
+      } finally {
+        delete xProvider.mention;
+      }
     });
   });
 });
