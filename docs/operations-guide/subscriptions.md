@@ -329,8 +329,9 @@ unpaid.
 ### Terminal cancellation
 
 `customer.subscription.deleted` downgrades the org to `STARTER` and prunes excess channels/team
-members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:70-76`, via
-`deleteMany`); the `deletedAt` column exists but is not used for cancellation.
+members. The `Subscription` row is **hard-deleted** (`deleteSubscriptionByCustomerId` in
+`subscription.repository.ts`, via `deleteMany`); the `deletedAt` column exists but is not used for
+cancellation.
 
 ### Plan changes
 

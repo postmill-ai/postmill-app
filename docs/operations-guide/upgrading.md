@@ -114,11 +114,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v1.7.0
 
-- **Migrations.** v1.7.0 adds twenty-three additive migrations since v1.6.0. None drops or rewrites
-  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically before it
-  starts serving traffic; if one fails it exits rather than serving the v1.6.x schema. Run the
-  duplicate release-id check below before you upgrade, and see
-  [Verify migrations](#_5-verify-migrations) for the log line and manual recovery commands.
+- **Migrations.** v1.7.0 adds fifty-four migrations since v1.6.0. They are schema-additive or
+  scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
+  without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
+  before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
+  Take a full backup before upgrading, run the duplicate release-id check below, review the data
+  migrations listed here, and see [Verify migrations](#_5-verify-migrations) for the log line and
+  manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -154,6 +156,81 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `Subscription.staleStripeCheckedAt`.
   - `20261208222653_inbox_phase1` adds nullable `SocialComment.handledAt` and `handledById` and
     creates `InboxSavedReply`.
+  - `20261210121500_repeat_execution_claims` adds `Post.repeatGeneration` (default `0`) and nullable
+    `Post.lastRepeatOccurrence`.
+  - `20261210123200_add_comment_digest_high_water` adds nullable
+    `Organization.commentDigestLastNotifiedAt`.
+  - `20261210124000_resume_dispatch_recovery` adds nullable `Organization.resumeDispatchPausedAt`,
+    `resumeDispatchPendingAt`, and `resumeDispatchClaimedAt`.
+  - `20261210150000_oauth_refresh_token_reuse` adds nullable `OAuthAuthorization.previousRefreshToken`
+    plus an index for refresh-token reuse detection.
+  - `20261210180957_add_template_store_cleanup_error_code` adds nullable
+    `TemplateStoreSubmission.cleanupErrorCode`.
+  - `20261210195000_video_render_idempotency` adds nullable `AIMediaJob.idempotencyKey` and a unique
+    `(organizationId, idempotencyKey)` index.
+  - `20261210200000_rename_reserved_custom_role_keys` renames existing custom roles whose keys collide
+    with reserved system keys (`owner`, `admin`, `editor`, `member`, `viewer`) to `custom-<key>`
+    (adding a numeric suffix on an organization collision); see Permission changes below.
+  - `20261211000000_add_integration_comments_refresh_needed` adds `Integration.commentsRefreshNeeded`
+    (default `false`) and an index.
+  - `20261211120000_used_codes_unique_code` deletes duplicate `UsedCodes` rows (keeping the earliest
+    redemption per code), drops the old non-unique lookup index, and makes `UsedCodes.code` unique.
+  - `20261211150000_add_publish_claim_marker` adds nullable `Post.publishClaimedAt`, `Post.publishRunId`,
+    and `Post.publishAttemptedAt`.
+  - `20261211170000_redeemed_lifetime_code` creates `RedeemedLifetimeCode` and backfills every code
+    previously recorded in `UsedCodes` with its earliest redemption time.
+  - `20261212000000_reconcile_system_roles` collapses duplicate system roles per key onto the oldest
+    row (merging grants and moving memberships), then adds a partial unique index on
+    `AppRole(key) WHERE organizationId IS NULL AND isSystem = true`.
+  - `20261212000001_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
+    Knowledge index jobs.
+  - `20261212000002_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
+    `0`).
+  - `20261212000003_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
+    storage-object deletions after organization/account erasure. (Renamed from
+    `20261212000000_storage_cleanup_tasks` before release to avoid a timestamp collision.)
+  - `20261212000004_user_provider_identity_unique` normalizes blank `User.providerId` to `NULL`,
+    unlinks duplicate provider identities (keeping the oldest account linked and setting newer
+    duplicates to `NULL`), and adds a unique `(providerName, providerId)` index. (Renamed from
+    `20261212000000_user_provider_identity_unique` before release to avoid a timestamp collision.)
+  - `20261212020000_provider_config_single_active` locks `AIOrgProviderConfig`, `MediaProviderConfig`,
+    and `OrgShortLinkConfig`, deactivates duplicate active configs per organization (keeping the most
+    recently updated row), and adds partial unique indexes on active configs for each table.
+  - `20261212020001_add_digest_delivery_retry` adds nullable `NotificationDigestQueue.deliveryId` and
+    `deliveryEnqueuedAt` plus an index on `deliveryId`.
+  - `20261212090000_add_payment_event_lease` adds nullable `StripeEvent.leaseUntil`.
+  - `20261212091500_instance_identity_singleton` keeps the oldest `InstanceIdentity` as the single
+    signing identity (other rows stay with `singletonKey = NULL` and are ignored), adds
+    `singletonKey` with default `'instance'`, and a unique index.
+  - `20261212100000_template_store_reserved_artifact_bytes` adds
+    `TemplateStoreSubmission.reservedBytes` (default `0`).
+  - `20261212120000_analytics_org_cascade` deletes orphan `AnalyticsShare` and `AnalyticsAlertRule`
+    rows whose organization no longer exists, and makes their organization foreign keys
+    `ON DELETE CASCADE`.
+  - `20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable, adds
+    `deletedAt`, and materializes `NotificationRead` rows for every current organization member for
+    existing notifications.
+  - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
+    leases.
+  - `20261212120003_template_store_submission_destination` adds nullable
+    `TemplateStoreSubmission.storeOrigin` and `storeAccountId`, backfilling them from each
+    organization's current `TemplateStorePairing`.
+  - `20261212120004_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
+    `OrgDefaultModel` and clears `defaultModel`/`reasoningModel` on `AIOrgProviderConfig` rows that
+    reference `whisper-1`.
+  - `20261212120005_backfill_upvote_ratio_percent` multiplies historical `upvote_ratio` values that
+    are still in the old 0–1 range by 100 in `PostAnalyticsSnapshot`, `AnalyticsSnapshot`, and
+    `AnalyticsAnomaly`.
+  - `20261212130000_brand_default_singleton` keeps the earliest default brand per organization,
+    demotes extra defaults, and promotes the earliest brand for organizations with brands but no
+    default.
+  - `20261213150000_notification_target_user` adds nullable `Notifications.targetUserId` and an
+    `(organizationId, targetUserId, createdAt)` index.
+  - `20261214100000_audit_log_org_deletion_tombstone` drops `NOT NULL` from `AuditLog.organizationId`
+    so an organization-deletion tombstone can be inserted.
+  - `20261215000000_media_job_credit_metering` adds nullable `AIMediaJob.creditDueAt` and
+    `Credits.jobId`, an index on `(status, creditDueAt)`, and a unique `(jobId, type)` index on
+    `Credits`.
   - Six index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -282,6 +359,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     against a loopback HTTP `TEMPLATE_STORE_URL`. Public HTTP origins are still rejected.
   - `TEMPLATE_RESEED_BACKUP_DIRECTORY` (default `postmill-template-reseed` in the system temp
     directory) is where the template-format reseed command backs up documents before rewriting them.
+  - `AI_BUDGET_RESERVATION_USD` (default `1`) and `AI_BUDGET_RESERVATION_TTL_MS` (default `1800000`,
+    30 minutes) set the in-flight AI budget lease size and abandonment timeout.
+  - `SENTRY_RELEASE` (optional, recommended) tags backend and source-built frontend Sentry events with
+    the deployed SHA or release tag. It must change on every deploy; see `CONTRIBUTING.md` § Releasing.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.
@@ -309,6 +390,14 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
     settings read but not member read lose the roster (and the teammate email/account metadata it
     returns); `members:manage` still implies read access.
+  - Public API API-key and OAuth credentials now enforce the granting member's current RBAC
+    permissions (and OAuth scopes) on every route that declares one; role changes apply without
+    reissuing credentials. Every `/public/v1` route outside `/public/v1/analytics/*` requires the
+    plan's API entitlement, as do API-key creation and rotation; keys remain listable and revocable.
+    Analytics keeps its throttled read parity with entitlement waived on reads.
+  - Media Defaults and Content Packs require `media-config:manage`; stock-import controls require
+    `media:create`; campaign Files controls and Designer brand overrides enforce their resource
+    permissions, and agent/comms tools enforce per-tool RBAC.
 - **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
   Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See
@@ -330,6 +419,32 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   old behaviour. See [Video rendering](./video-rendering.md).
 - **Build from source as the service user.** See [Building from source](#building-from-source) for
   the `EACCES` recovery when a build ran as root.
+- **Email readiness and SES webhooks.** Email is treated as off unless an adapter is configured,
+  `EMAIL_FROM_ADDRESS` and `EMAIL_FROM_NAME` are set, and `USE_INNGEST=true`; otherwise LOCAL users
+  activate automatically without an activation mail. `EMAIL_WEBHOOK_SECRET` must now hold the SNS
+  `TopicArn` for SES, and SES webhooks fail closed when it is unset. See
+  [Configuration → Email](./configuration.md#email).
+- **Slack comment sync needs history scopes.** Slack now requests `channels:history` and
+  `groups:history`. Existing Slack channels must reconnect before comment sync and inbox replies
+  resume; publishing continues meanwhile. A missing scope marks the channel `commentsRefreshNeeded`
+  and surfaces a reconnect prompt.
+- **In-app notifications are recipient-scoped.** New notifications are visible only to their actual
+  recipients (personal job notices go to the initiating member); the migration backfills
+  `NotificationRead` rows for every current organization member so existing notifications keep their
+  previous visibility. Broadcasts override both category and master channel toggles.
+- **Storage requirements and quotas.** Storj now requires a Public URL like R2 and MediaLocker.
+  Per-organization `LOCAL` storage can no longer be mounted (the platform base remains available via
+  `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
+  synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
+  that connected bucket. See [Storage Setup](./storage.md).
+- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+  revokes every session, and password change keeps only the identified current session. Purpose-scoped
+  reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
+  expiry are rejected.
+- **`SENTRY_RELEASE` and production checks.** Set `SENTRY_RELEASE` in the backend environment on
+  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. `NOT_SECURED` no
+  longer bypasses the production fail-fast configuration exit, and a production browser-extension
+  build requires `NEXT_PUBLIC_BACKEND_URL`.
 
 ## v1.6.0
 
