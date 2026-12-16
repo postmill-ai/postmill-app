@@ -219,6 +219,7 @@ export class FileRepository {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      jobId?: string;
       // MIME detected from the uploaded bytes (upload endpoints). Preferred
       // over the extension map so a normalized storage filename cannot
       // downgrade a known type to application/octet-stream.
@@ -251,6 +252,7 @@ export class FileRepository {
       if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
     }
     if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
+    if (options?.jobId) meta.jobId = options.jobId;
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -1509,6 +1511,18 @@ export class FileRepository {
         metadata: { path: ['mediaJobId'], equals: jobId },
         AND: [{ metadata: { path: ['internal'], equals: 'design-submission' } }],
       },
+    });
+  }
+
+  /** Live artifacts stamped with a Bulk Create media-job id (row files + imported row images). */
+  findFilesByJobId(org: string, jobId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        metadata: { path: ['jobId'], equals: jobId },
+      },
+      select: { id: true },
     });
   }
 

@@ -2117,6 +2117,59 @@ describe('AiMediaService', () => {
 
       expect(saveFile.mock.calls[0][6]).toEqual({ internal: 'design-asset' });
     });
+
+    it('passes Bulk Create source and job id provenance to the saved file', async () => {
+      const service = bareService();
+      const { saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1' },
+      );
+
+      expect(saveFile.mock.calls[0][6]).toEqual({
+        internal: undefined,
+        source: 'design-bulk-create',
+        jobId: 'job-1',
+      });
+    });
+
+    it('serializes the paid write and row insert through the caller write guard', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const guard = vi.fn(async (write: () => Promise<any>) => write());
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1', writeGuard: guard },
+      )).resolves.toEqual({ id: 'image-file', path: '/uploads/org/image.png', name: 'image.png' });
+
+      expect(guard).toHaveBeenCalledOnce();
+      expect(writeBuffer).toHaveBeenCalledOnce();
+      expect(saveFile).toHaveBeenCalledOnce();
+    });
+
+    it('does not write or save when the write guard rejects', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { jobId: 'job-1', writeGuard: async () => { throw new Error('cancelled'); } },
+      )).rejects.toThrow('cancelled');
+
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
   });
 
   describe('saveUrlToFile storage accounting', () => {

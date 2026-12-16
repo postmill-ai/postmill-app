@@ -441,6 +441,31 @@ describe('FileRepository — metadata storage', () => {
     }));
   });
 
+  it('stamps a Bulk Create job id and finds job files scoped to the organization', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'bulk-file' });
+    model.file.findMany.mockResolvedValue([{ id: 'bulk-file' }]);
+
+    await repo.saveFile(
+      'org-1', 'row.png', '/uploads/row.png', 'row.png', undefined, 1000,
+      { source: 'design-bulk-create', jobId: 'job-1' },
+    );
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      source: 'design-bulk-create',
+      jobId: 'job-1',
+    }));
+
+    await expect(repo.findFilesByJobId('org-1', 'job-1')).resolves.toEqual([{ id: 'bulk-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        metadata: { path: ['jobId'], equals: 'job-1' },
+      },
+      select: { id: true },
+    });
+  });
+
   it('stores the source design name on Designer exports', async () => {
     const { repo, model } = makeRepo();
     model.file.create.mockResolvedValue({ id: 'design-export' });
