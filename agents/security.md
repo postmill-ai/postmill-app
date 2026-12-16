@@ -697,12 +697,17 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   webhook, public share/report links and Meta data-deletion codes) from `request.url`,
   `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
   `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
-  URLs and messages, plus any Postmill token prefix in a path; every embedded URL in
-  exception values, `event.message`, `logentry`, request URLs, header values, `extra`
-  strings, breadcrumbs, replay frames, span data and trace-context data is reduced to
-  scheme + host, and Sentry's split outgoing-fetch `http.query`/`http.fragment`/
-  `url.query`/`url.fragment` fields are dropped, so signed query credentials, userinfo,
-  path and fragment tokens never reach Sentry (KAN-1200);
+  URLs and messages, plus any Postmill token prefix in a path; structured URL fields
+  (`request.url`, the `referer` header, breadcrumb URLs, Replay navigation/breadcrumb
+  URLs, span/trace URL fields and `http.url` log attributes) keep the path and safe query
+  parameters while credential query values (including `X-Amz-*`/`X-Goog-*` and
+  signed-asset `sig`, `key`, `se`, `sp`, `sr`, `skoid` params), userinfo and credential
+  path segments are redacted; every embedded URL in
+  free-form text (exception values, `event.message`, `logentry`, `extra` strings and
+  breadcrumb messages) is reduced to scheme + host, and Sentry's split outgoing-fetch
+  `http.query`/`http.fragment`/`url.query`/`url.fragment` fields are dropped, so signed
+  query credentials, userinfo, path and fragment tokens never reach Sentry (KAN-1200,
+  KAN-2210);
   handshake request bodies are narrower: `code`/`state` are scrubbed only when the
   event route is an OAuth handshake or the account activation submission
   (`/integrations/social*`, `/integrations/(public/)provider/*/connect`,
@@ -714,8 +719,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Sentry Replay is masked at capture: the client `replayIntegration`
   (`libraries/react-shared-libraries/src/sentry/initialize.sentry.client.ts`) sets
   `maskAllText: true` and `maskAllInputs: true`, and `beforeAddRecordingEvent` runs
-  `scrubReplayEvent` from the shared helper to redact `code`/`state`/`token` query values
-  in later replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
+  `scrubReplayEvent` from the shared helper to redact credential query values and signed
+  asset params: structured Replay URL fields (navigation/resource span `description`/`name`
+  and breadcrumb `data.url`/`from`/`to`/`previous`/`route`) keep path and safe query
+  context, while free-form messages and console arguments reduce embedded URLs to origin
+  (relative paths still have credential query values redacted) and mask inline tokens.
+  Replay frames never pass
   through `beforeSend`, so they need this separate hook. Replay is not started at all on a
   page load whose URL carries a credential (`shouldRecordSentryReplay`): any page load
   whose query carries a credential parameter (OAuth callbacks on `/integrations/social/*`,
