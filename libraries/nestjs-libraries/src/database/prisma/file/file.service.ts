@@ -1057,6 +1057,41 @@ export class FileService {
   }
 
   /**
+   * The library URL that opens a folder: `/files/<parent>/<folder>`, one
+   * URL-encoded segment per folder *name*.
+   *
+   * The Files route ignores a `?folderId=` (it derives the open folder from the
+   * pathname alone — see `FileManager`), so a notification or any other
+   * "open in Files" link has to carry the ancestor names. Unknown or deleted
+   * folders, and the root, fall back to `/files`.
+   *
+   * Sibling names are not unique in the tree, so a name path can in principle
+   * resolve to the first sibling with that name; that is the same rule the
+   * Files page itself applies to its own links.
+   */
+  async getFolderUrl(org: string, folderId?: string | null): Promise<string> {
+    const FILES_ROUTE = '/files';
+    const MAX_DEPTH = 20;
+    const names: string[] = [];
+    const visited = new Set<string>();
+    let currentId: string | null = folderId || null;
+    while (currentId && names.length < MAX_DEPTH) {
+      // A parent cycle would otherwise loop forever on corrupt data.
+      if (visited.has(currentId)) return FILES_ROUTE;
+      visited.add(currentId);
+      const folder = await this._fileRepository.getFolder(org, currentId);
+      if (!folder) return FILES_ROUTE;
+      names.unshift(folder.name);
+      currentId = folder.parentId || null;
+    }
+    if (!names.length) return FILES_ROUTE;
+    // Still walking means the tree is deeper than MAX_DEPTH; a truncated path
+    // would open the wrong folder, so fall back rather than guess.
+    if (currentId) return FILES_ROUTE;
+    return `${FILES_ROUTE}/${names.map((name) => encodeURIComponent(name)).join('/')}`;
+  }
+
+  /**
    * 1.3 — Validate a client-supplied `folderId` belongs to `org`. Returns the
    * id when owned, otherwise `undefined` (caller falls back to the org's
    * standard/default folder). Non-throwing so a foreign/bogus id can't 500 a

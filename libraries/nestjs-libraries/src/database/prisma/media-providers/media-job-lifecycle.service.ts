@@ -1764,7 +1764,11 @@ export class MediaJobLifecycleService {
     message: string,
     linkOrExtra?:
       | string
-      | { link?: string; metadata?: Record<string, unknown> },
+      | {
+          link?: string;
+          targetUserIds?: string[];
+          metadata?: Record<string, unknown>;
+        },
   ): Promise<void> {
     const extra =
       typeof linkOrExtra === 'string' ? { link: linkOrExtra } : linkOrExtra;
@@ -1782,13 +1786,22 @@ export class MediaJobLifecycleService {
     type: 'success' | 'fail',
     subject: string,
     message: string,
-    extra?: { link?: string; metadata?: Record<string, unknown> },
+    extra?: {
+      link?: string;
+      targetUserIds?: string[];
+      metadata?: Record<string, unknown>;
+    },
   ): Promise<void> {
     // The ready/failure notice belongs to the member who started the job (and,
     // for failures, can name the operation, provider and provider error). A job
     // with no initiating user — e.g. a system-triggered render — has no safe
     // recipient, so never fall back to an org-wide fan-out.
-    if (!job.userId) return;
+    const targets = extra?.targetUserIds?.length
+      ? extra.targetUserIds
+      : job.userId
+        ? [job.userId]
+        : null;
+    if (!targets) return;
     try {
       await this._notificationService.notify({
         orgId: job.organizationId,
@@ -1797,7 +1810,7 @@ export class MediaJobLifecycleService {
         message,
         ...(extra?.link ? { link: extra.link } : {}),
         metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
-        targetUserIds: [job.userId],
+        targetUserIds: targets,
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

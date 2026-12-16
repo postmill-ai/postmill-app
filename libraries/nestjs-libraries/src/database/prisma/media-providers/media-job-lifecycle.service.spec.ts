@@ -3374,6 +3374,35 @@ describe('MediaJobLifecycleService.notifyMediaJob', () => {
     });
   });
 
+  it('restricts delivery to the initiator and merges caller metadata when asked', async () => {
+    const { service, notificationService } = makeService();
+
+    await service.notifyMediaJob(
+      makeJob({ operation: 'design-bulk-create' }),
+      'Bulk Create ready',
+      'Your batch is ready.',
+      {
+        link: '/files/Brand%20assets',
+        targetUserIds: ['user-1'],
+        metadata: { batchId: 'batch-1', designCount: 2 },
+      },
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetUserIds: ['user-1'],
+        link: '/files/Brand%20assets',
+        metadata: {
+          mediaJobId: 'job-1',
+          operation: 'design-bulk-create',
+          batchId: 'batch-1',
+          designCount: 2,
+        },
+        channels: { email: false, push: false, inApp: true },
+      }),
+    );
+  });
+
   it('swallows notification failures so a landed artifact is never reported as failed', async () => {
     const { service, notificationService } = makeService();
     notificationService.notify.mockRejectedValueOnce(new Error('notification transport down'));
