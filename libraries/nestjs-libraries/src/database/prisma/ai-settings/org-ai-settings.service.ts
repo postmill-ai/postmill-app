@@ -114,7 +114,11 @@ export class OrgAiSettingsService {
       type: adapter.type,
       capabilities: adapter.capabilities,
       credentialFields: adapter.credentialFields,
-      enabled: config.enabled,
+      // `Boolean(...)` keeps the returned flag typed as `boolean`: after the
+      // disabled-row guard above, TypeScript narrows `config.enabled` to the
+      // literal `true`, which makes callers' defensive `enabled === false`
+      // checks compile as impossible comparisons.
+      enabled: Boolean(config.enabled),
       isActive: config.isActive,
       defaultModel: config.defaultModel,
       reasoningModel: config.reasoningModel,

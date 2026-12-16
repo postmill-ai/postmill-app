@@ -26,7 +26,6 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { DefaultsResolutionService } from './defaults/defaults-resolution.service';
 import { getOrCacheModelList } from './defaults/defaults-cache';
 import { SCOPE_TO_CATEGORY } from './defaults/default-categories';
-import { getOrCacheModelList } from './defaults/defaults-cache';
 
 import { AiConfigurationError, CapabilityNotAvailable, BudgetExceeded, GuardrailViolation } from './governance/errors';
 import { TelemetryService } from './governance/telemetry.service';
