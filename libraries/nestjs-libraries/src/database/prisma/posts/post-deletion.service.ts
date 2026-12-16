@@ -16,7 +16,12 @@ import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-
 import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/refresh-token.error';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
+import { SocialRateLimitError } from '@postmill-ai/provider-kernel';
 import { SocialProvider } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  isLegacyLinkedinCommentId,
+  LEGACY_LINKEDIN_COMMENT_DELETE_REASON,
+} from '@postmill-ai/provider-kernel/domains/social-legacy-comments';
 import type { Dispatcher } from 'undici';
 
 export type RemoteDeletionErrorCode =
@@ -30,7 +35,9 @@ export type RemoteDeletionErrorCode =
 export type RemoteDeletionReasonCode =
   | 'no_releases'
   | 'missing_release_id'
-  | 'unsupported_provider';
+  | 'recurring_series'
+  | 'unsupported_provider'
+  | 'legacy_comment_id';
 
 export type RemoteDeletionChannel = {
   integrationId: string;
@@ -69,6 +76,8 @@ export type RemoteDeletionResult = {
 };
 
 type PostWithIntegration = Post & { integration: Integration };
+
+type ChannelRefreshState = { attempted: boolean };
 
 class RemoteDeletionError extends Error {
   constructor(public readonly code: RemoteDeletionErrorCode, message: string) {
@@ -134,6 +143,11 @@ export class PostDeletionService {
       )!;
       const dispatcher = await this._channelEgressService.resolve(integration);
       const releases: ReleaseResult[] = [];
+      // One token refresh per channel: a group can publish several releases
+      // (thread root, replies, multi-subreddit posts) from the same channel.
+      // Refreshing per release would rotate the stored refresh token again for
+      // every post, so later releases could fail after the first rotation.
+      const refreshState: ChannelRefreshState = { attempted: false };
 
       for (const post of posts.filter(
         (candidate) =>
@@ -141,8 +155,19 @@ export class PostDeletionService {
           !candidate.deletedAt &&
           this._hasReleaseId(candidate)
       )) {
+        if (this._isLegacyLinkedinComment(post, channel.providerIdentifier)) {
+          releases.push({ postId: post.id, status: 'already_deleted' });
+          continue;
+        }
         releases.push(
-          await this._deleteRelease(post, posts, provider, dispatcher)
+          await this._deleteRelease(
+            post,
+            posts,
+            provider,
+            dispatcher,
+            integration,
+            refreshState
+          )
         );
       }
 
@@ -218,19 +243,37 @@ export class PostDeletionService {
         (post) =>
           !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
       );
+      const recurring = integrationPosts.some(
+        (post) =>
+          !post.deletedAt &&
+          post.intervalInDays !== null &&
+          post.intervalInDays !== undefined
+      );
+      const legacyComment =
+        !this._hasLiveRoot(integrationPosts) &&
+        integrationPosts.some((post) =>
+          this._isLegacyLinkedinComment(post, integration.providerIdentifier)
+        );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
         integration.providerVersion ?? 'v1'
       );
       const supported =
-        !missingRelease && (releases.length === 0 || !!provider?.deletePost);
+        !missingRelease &&
+        !recurring &&
+        !legacyComment &&
+        (releases.length === 0 || !!provider?.deletePost);
       const reasonCode: RemoteDeletionReasonCode | undefined = supported
         ? undefined
-        : missingRelease
-          ? 'missing_release_id'
-          : releases.length === 0
-            ? 'no_releases'
-            : 'unsupported_provider';
+        : recurring
+          ? 'recurring_series'
+          : legacyComment
+            ? 'legacy_comment_id'
+            : missingRelease
+              ? 'missing_release_id'
+              : releases.length === 0
+                ? 'no_releases'
+                : 'unsupported_provider';
 
       return {
         integrationId,
@@ -242,11 +285,15 @@ export class PostDeletionService {
         reasonCode,
         reason: supported
           ? undefined
-          : missingRelease
-            ? 'A published release has no platform ID'
-            : releases.length === 0
-              ? 'No published releases are available to delete'
-              : 'Platform deletion is unavailable for this channel version',
+          : recurring
+            ? 'Delete everywhere is unavailable for recurring series because earlier occurrences may still be online'
+            : legacyComment
+              ? LEGACY_LINKEDIN_COMMENT_DELETE_REASON
+              : missingRelease
+                ? 'A published release has no platform ID'
+                : releases.length === 0
+                  ? 'No published releases are available to delete'
+                  : 'Platform deletion is unavailable for this channel version',
       };
     });
 
@@ -264,41 +311,37 @@ export class PostDeletionService {
     return !!post.releaseId && post.releaseId !== 'missing';
   }
 
+  private _hasLiveRoot(posts: Post[]) {
+    return posts.some(
+      (post) => !post.parentPostId && !post.deletedAt && this._hasReleaseId(post)
+    );
+  }
+
+  private _isLegacyLinkedinComment(
+    post: Post,
+    providerIdentifier: string
+  ): boolean {
+    return (
+      !post.deletedAt &&
+      !!post.parentPostId &&
+      (providerIdentifier === 'linkedin' ||
+        providerIdentifier === 'linkedin-page') &&
+      isLegacyLinkedinCommentId(post.releaseId)
+    );
+  }
+
   private async _deleteRelease(
     post: PostWithIntegration,
     posts: PostWithIntegration[],
     provider: SocialProvider,
     dispatcher: Dispatcher | undefined,
-    hasRefreshed = false
+    integration: Integration,
+    refreshState: ChannelRefreshState,
+    canRetry = true
   ): Promise<ReleaseResult> {
     try {
       const result = await runWithVpnDispatcher(dispatcher, async () => {
-        const integration = post.integration;
-        if (
-          hasRefreshed ||
-          (integration.tokenExpiration &&
-            integration.tokenExpiration.getTime() <= Date.now())
-        ) {
-          const refreshed = await this._refreshIntegrationService.refresh(integration);
-          if (!refreshed) {
-            throw new RemoteDeletionError(
-              'reconnect_required',
-              ERROR_MESSAGES.reconnect_required
-            );
-          }
-          if (!refreshed.accessToken) {
-            await this._integrationService.disconnectChannel(
-              integration.organizationId,
-              integration
-            );
-            throw new RemoteDeletionError(
-              'reconnect_required',
-              ERROR_MESSAGES.reconnect_required
-            );
-          }
-          integration.token = refreshed.accessToken;
-          hasRefreshed = true;
-        }
+        await this._refreshChannelTokenIfNeeded(integration, refreshState);
 
         const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
           integration,
@@ -312,6 +355,10 @@ export class PostDeletionService {
           ? posts.find((candidate) => candidate.id === post.parentPostId)?.releaseId ??
             undefined
           : undefined;
+        const rootReleaseId = posts.find(
+          (candidate) =>
+            candidate.integrationId === post.integrationId && !candidate.parentPostId
+        )?.releaseId ?? undefined;
 
         return provider.deletePost!(
           integration.internalId,
@@ -320,6 +367,7 @@ export class PostDeletionService {
             id: post.id,
             releaseId: post.releaseId!,
             parentReleaseId,
+            rootReleaseId,
             settings: this._parseSettings(post.settings),
             releaseURL: post.releaseURL,
           },
@@ -330,12 +378,38 @@ export class PostDeletionService {
 
       return { postId: post.id, status: result.status };
     } catch (error) {
-      if (error instanceof RefreshTokenError && !hasRefreshed) {
-        return this._deleteRelease(post, posts, provider, dispatcher, true);
+      if (
+        canRetry &&
+        !refreshState.attempted &&
+        (error instanceof RefreshTokenError ||
+          (this._errorStatus(error) === 401 && !!post.integration.refreshToken))
+      ) {
+        try {
+          await runWithVpnDispatcher(dispatcher, () =>
+            this._refreshChannelToken(integration, refreshState)
+          );
+        } catch (refreshError) {
+          const code = this._errorCode(refreshError);
+          return {
+            postId: post.id,
+            status: 'failed',
+            code,
+            message: ERROR_MESSAGES[code],
+          };
+        }
+        return this._deleteRelease(
+          post,
+          posts,
+          provider,
+          dispatcher,
+          integration,
+          refreshState,
+          false
+        );
       }
       const code = this._errorCode(error);
       this._logger.warn(
-        `Remote deletion failed for post ${post.id} (${post.integration.providerIdentifier}): ${code}`
+        `Remote deletion failed for post ${post.id} (${integration.providerIdentifier}): ${code}`
       );
       return {
         postId: post.id,
@@ -343,6 +417,52 @@ export class PostDeletionService {
         code,
         message: ERROR_MESSAGES[code],
       };
+    }
+  }
+
+  private async _refreshChannelTokenIfNeeded(
+    integration: Integration,
+    refreshState: ChannelRefreshState
+  ): Promise<void> {
+    if (refreshState.attempted) return;
+    if (
+      integration.tokenExpiration &&
+      integration.tokenExpiration.getTime() <= Date.now()
+    ) {
+      await this._refreshChannelToken(integration, refreshState);
+    }
+  }
+
+  private async _refreshChannelToken(
+    integration: Integration,
+    refreshState: ChannelRefreshState
+  ): Promise<void> {
+    refreshState.attempted = true;
+    const refreshed = await this._refreshIntegrationService.refresh(integration);
+    if (!refreshed) {
+      throw new RemoteDeletionError(
+        'reconnect_required',
+        ERROR_MESSAGES.reconnect_required
+      );
+    }
+    if (!refreshed.accessToken) {
+      await this._integrationService.disconnectChannel(
+        integration.organizationId,
+        integration
+      );
+      throw new RemoteDeletionError(
+        'reconnect_required',
+        ERROR_MESSAGES.reconnect_required
+      );
+    }
+    integration.token = refreshed.accessToken;
+    if (refreshed.refreshToken) {
+      integration.refreshToken = refreshed.refreshToken;
+    }
+    if (refreshed.expiresIn) {
+      integration.tokenExpiration = new Date(
+        Date.now() + refreshed.expiresIn * 1000
+      );
     }
   }
 
@@ -355,16 +475,33 @@ export class PostDeletionService {
     }
   }
 
+  private _errorStatus(error: unknown): number | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const candidate = error as {
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      response?: { status?: unknown; statusCode?: unknown };
+    };
+    return [
+      candidate.status,
+      candidate.statusCode,
+      candidate.code,
+      candidate.response?.status,
+      candidate.response?.statusCode,
+    ].find((value): value is number => typeof value === 'number');
+  }
+
   private _errorCode(error: unknown): RemoteDeletionErrorCode {
     if (error instanceof RemoteDeletionError) return error.code;
+    if (error instanceof SocialRateLimitError) return 'rate_limited';
     if (error instanceof RefreshTokenError) return 'reconnect_required';
-    if (error instanceof BadBodyError) {
-      if (error.status === 401) return 'reconnect_required';
-      if (error.status === 403) return 'permission_denied';
-      if (error.status === 429) return 'rate_limited';
-      if (error.status && error.status >= 500) return 'provider_unavailable';
-      return 'provider_rejected';
-    }
+    const status = this._errorStatus(error);
+    if (status === 401) return 'reconnect_required';
+    if (status === 403) return 'permission_denied';
+    if (status === 429) return 'rate_limited';
+    if (status && status >= 500) return 'provider_unavailable';
+    if (error instanceof BadBodyError) return 'provider_rejected';
     if (error instanceof Error && error.name === 'TimeoutError') {
       return 'provider_unavailable';
     }

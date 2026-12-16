@@ -51,6 +51,11 @@ const DEFAULT_CHUNK_OVERLAP = 100;
 const MAX_CHUNKS = 2000;
 const BACKFILL_BATCH_SIZE = 20;
 const SEARCH_DEFAULT_LIMIT = 5;
+// A failed external-store probe is cached only for this window. After it
+// elapses the next resolution re-probes, so a recovered store is picked up
+// without a restart or a settings change (an admin backfill re-probes
+// immediately — see backfill()).
+const EXTERNAL_PROBE_RETRY_MS = 30_000;
 
 interface RagHit {
   text: string;
@@ -225,6 +230,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const allContent = chunks.join('\n---CHUNK---\n');
     const contentHash = this._simpleHash(allContent);
 
+    // Capture a submission-ordered version before reading the stored hash and
+    // before queueing. Workers may finish out of order, so the repository uses
+    // this to discard stale replacements. Allocating first also invalidates any
+    // older queued job when the user re-submits the currently stored content:
+    // the job queued with that older content must not apply just because this
+    // submission happened to match what was already committed.
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      params.organizationId,
+      params.sourceType,
+      sourceId,
+    );
+
     const existing = await this._aiRagRepository.findContentHash(
       params.organizationId,
       params.sourceType,
@@ -243,6 +260,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         sourceId,
         chunks,
         contentHash,
+        indexVersion: indexVersion.toString(),
         brandProfileId: params.brandProfileId,
       });
       await ioRedis.lpush('rag:index:queue', queueItem);
@@ -255,6 +273,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
             sourceId,
             chunks,
             contentHash,
+            indexVersion,
             'utility',
             undefined,
             params.brandProfileId,
@@ -274,6 +293,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     sourceId: string,
     chunks: string[],
     contentHash: string,
+    indexVersion: bigint | string,
     scope: string = 'utility',
     userId?: string,
     brandProfileId?: string,
@@ -290,17 +310,27 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
     }
 
-    const created = await this._aiRagRepository.replaceSourceChunks({
+    const replacement = await this._aiRagRepository.replaceSourceChunks({
       organizationId,
       sourceType,
       sourceId,
       contentHash,
+      indexVersion,
       chunks,
       embeddings,
       pgvectorAvailable,
       brandProfileId,
       formatVector: (arr) => this._formatVector(arr),
     });
+
+    if (!replacement.applied) {
+      this._logger.debug(
+        `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+      );
+      return;
+    }
+
+    const created = replacement.rows;
 
     if (useExternal && embeddings.length === created.length) {
       const points = created
@@ -317,7 +347,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     this._logger.log(
-      `Indexed ${chunks.length} chunks for ${sourceType}:${sourceId}`,
+      `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
   }
 
@@ -399,6 +429,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private _externalAdapter: VectorStoreAdapter | null = null;
   private _externalKey: string | null = null;
   private _externalProbed: boolean | null = null;
+  private _externalProbeRetryAt = 0;
 
   // Build the configured remote adapter, or null when its required settings are
   // missing. Returns null for the built-in pgvector default.
@@ -464,6 +495,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       this._externalAdapter = this._buildExternalAdapter(rag);
       this._externalKey = signature;
       this._externalProbed = null;
+      this._externalProbeRetryAt = 0;
     }
 
     if (!this._externalAdapter) {
@@ -471,17 +503,34 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      if (this._externalProbed === null) {
+      const retryDue =
+        this._externalProbed === false && Date.now() >= this._externalProbeRetryAt;
+      if (this._externalProbed === null || retryDue) {
         this._externalProbed = await this._externalAdapter.probe();
+        // Cache a healthy store until the settings change, but only cache a
+        // failure for a bounded window so recovery does not require a restart.
+        this._externalProbeRetryAt = this._externalProbed
+          ? 0
+          : Date.now() + EXTERNAL_PROBE_RETRY_MS;
       }
       if (this._externalProbed) {
         return { kind: 'external', adapter: this._externalAdapter };
       }
       this._logger.warn(`${rag.vectorStore} selected but unreachable — falling back to pgvector/text`);
     } catch (err) {
+      this._externalProbed = false;
+      this._externalProbeRetryAt = Date.now() + EXTERNAL_PROBE_RETRY_MS;
       this._logger.warn(`${rag.vectorStore} store resolution failed: ` + (err as Error).message);
     }
     return { kind: 'local', adapter: this._pgVectorAdapter };
+  }
+
+  // An admin-triggered backfill is the recovery path for an external store that
+  // was unreachable during an earlier run: forget the cached failure so the next
+  // resolution probes the configured store again.
+  private _resetExternalProbe(): void {
+    this._externalProbed = null;
+    this._externalProbeRetryAt = 0;
   }
 
   // §3.6 — BM25 (Okapi) arm fused with the vector arm via reciprocal-rank fusion
@@ -655,6 +704,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       await this._brands.getBrandStrict(organizationId, brandProfileId);
     }
 
+    // Re-probe the configured external store: an admin rerun is the recovery
+    // path after an outage, and the previous run may have cached a failure.
+    this._resetExternalProbe();
+
     let indexed = 0;
 
     const posts = await this._aiRagRepository.findPostsForBackfill(organizationId, brandProfileId);
@@ -665,7 +718,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [post.title, post.description, post.content].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'post', post.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, posts.length)}/${posts.length} posts (${indexed} indexed)`,
+      );
     }
 
     if (brandProfileId) return { indexed };
@@ -680,7 +735,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         const content = [m.alt, m.name, m.originalName].filter(Boolean).join('\n\n');
         indexed += await this._backfillOne(organizationId, 'media', m.id, content, userId, brandProfileId);
       }
-      this._logger.log(`Backfill: indexed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media`);
+      this._logger.log(
+        `Backfill: processed ${Math.min(i + BACKFILL_BATCH_SIZE, media.length)}/${media.length} media (${indexed} indexed)`,
+      );
     }
 
     return { indexed };
@@ -719,7 +776,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
     if (existing && existing.contentHash === contentHash) return 0;
 
-    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, 'backfill', userId, brandProfileId);
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      storedSourceId,
+    );
+
+    await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
     return 1;
   }
 
@@ -825,12 +888,23 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       const job = JSON.parse(item);
       try {
+        // Jobs queued before this fix have no captured version. Treat them as
+        // the oldest possible submission (version 0) instead of allocating a
+        // fresh version while processing: a pre-deploy job must never outrank a
+        // submission made after the upgrade. With no version row it still
+        // applies (as it did before this fix); once any version row exists, it
+        // came from a post-upgrade submission and wins.
+        const indexVersion =
+          job.indexVersion !== undefined && job.indexVersion !== null
+            ? BigInt(job.indexVersion)
+            : BigInt(0);
         await this._doIndex(
           job.organizationId,
           job.sourceType,
           job.sourceId,
           job.chunks,
           job.contentHash,
+          indexVersion,
           'utility',
           undefined,
           job.brandProfileId,
@@ -913,7 +987,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       if (existing && existing.contentHash === contentHash) continue;
 
-      await this._doIndex(organizationId, 'brand_memory', post.id, chunks, contentHash, 'brand_memory', userId);
+      const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+        organizationId,
+        'brand_memory',
+        post.id,
+      );
+
+      await this._doIndex(organizationId, 'brand_memory', post.id, chunks, contentHash, indexVersion, 'brand_memory', userId);
       indexed++;
     }
 

@@ -10,9 +10,12 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { CHANNEL_METRICS } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 
-const KNOWN_METRICS = Object.keys(METRIC_REGISTRY);
+// Alert rules are evaluated against channel snapshots only, so post-only
+// metrics (e.g. Reddit's upvote_ratio) would be accepted but never fire.
+// Validate against the channel-level subset instead of every registry key.
+const KNOWN_METRICS = CHANNEL_METRICS;
 const COMPARATORS = ['gte', 'lte', 'change_pct'] as const;
 const DIRECTIONS = ['up', 'down'] as const;
 
@@ -38,7 +41,7 @@ export class CreateAlertRuleDto {
 
   @IsString()
   @IsIn(KNOWN_METRICS, {
-    message: `metric must be one of: ${KNOWN_METRICS.join(', ')}`,
+    message: `metric must be a channel-level metric; one of: ${KNOWN_METRICS.join(', ')}`,
   })
   metric!: string;
 
@@ -74,7 +77,7 @@ export class UpdateAlertRuleDto {
   @IsOptional()
   @IsString()
   @IsIn(KNOWN_METRICS, {
-    message: `metric must be one of: ${KNOWN_METRICS.join(', ')}`,
+    message: `metric must be a channel-level metric; one of: ${KNOWN_METRICS.join(', ')}`,
   })
   metric?: string;
 

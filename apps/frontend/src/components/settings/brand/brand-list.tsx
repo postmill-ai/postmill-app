@@ -184,7 +184,7 @@ export const BrandList = () => {
             </div>
           ))}
         </div>
-      ) : error && !brands ? (
+      ) : error && !brands?.length ? (
         <div role="alert" className="flex flex-col items-start gap-[12px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[24px]">
           <span className="text-[14px] text-dangerText">{loadError || t('failed_to_load_brands', 'Failed to load brands')}</span>
           <Button secondary onClick={() => refetchBrands()}>{t('try_again', 'Try again')}</Button>
@@ -290,7 +290,7 @@ export const BrandList = () => {
                           className="h-[22px] w-[22px] shrink-0 rounded-[6px] border border-newTableBorder"
                           style={{ backgroundColor: color }}
                         />
-                      )) : <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colours yet')}</span>}
+                      )) : <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colors yet')}</span>}
                       {(brand.palette?.length || 0) > 6 ? <span className="text-[11px] text-newTableText">+{brand.palette!.length - 6}</span> : null}
                     </div>
                     <div className="truncate text-[12px] text-newTableText" style={primaryFont ? { fontFamily: `"${primaryFont}"` } : undefined}>

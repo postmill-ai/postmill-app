@@ -151,6 +151,19 @@ describe('resolveCampaignGoalWindow', () => {
     expect(to.toISOString()).toBe('2026-06-15T23:59:59.999Z');
   });
 
+  it('keeps the full campaign span for goal counts', () => {
+    // Click, published-post and follower goals are single aggregates, not
+    // per-day work, so the window must stay the whole campaign. Only the
+    // per-day overview aggregation is bounded (in AnalyticsOverviewService).
+    const { from, to } = resolveCampaignGoalWindow(
+      new Date('1900-01-01T00:00:00.000Z'),
+      null,
+      now,
+    );
+    expect(to.toISOString()).toBe('2026-06-15T23:59:59.999Z');
+    expect(from.toISOString()).toBe('1900-01-01T00:00:00.000Z');
+  });
+
   it.each([
     new Date('2026-07-31T00:00:00.000Z'),
     null,

@@ -2,9 +2,11 @@
 
 import React, { useCallback, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
+import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { useOverview } from '@postmill-ai/frontend/components/analytics/hooks/useOverview';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { useDashboardSummary } from './hooks/useDashboardSummary';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
@@ -15,6 +17,7 @@ import { DashboardHeader } from './dashboard.header';
 import { DashboardSectionMeta } from './customize.popover';
 import { greetingForUser } from './dashboard.utils';
 import { dayjsForLanguage } from './dayjs-locale';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { KpiStrip } from './widgets/kpi.strip';
 import { ScheduleTimeline } from './widgets/schedule.timeline';
 import { CampaignsWidget } from './widgets/campaigns.widget';
@@ -33,6 +36,8 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { HelpCircleIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { ANALYTICS_USAGE_HREF, MEDIA_QUEUE_HREF } from './destinations';
+
+dayjs.extend(localizedFormat);
 
 export { greetingForUser };
 
@@ -118,10 +123,17 @@ export const DashboardComponent = () => {
     [integrations]
   );
 
-  const from = dayjs().subtract(7, 'day').format('YYYY-MM-DD');
-  const to = dayjs().format('YYYY-MM-DD');
+  // Home and Analytics share one "today": the configured timezone, not the
+  // browser's. The brief window resolves the same zone server-side.
+  const from = newDayjs().subtract(6, 'day').format('YYYY-MM-DD');
+  const to = newDayjs().format('YYYY-MM-DD');
 
-  const { data: overviewData, isLoading: overviewLoading } = useOverview({
+  const {
+    data: overviewData,
+    error: overviewError,
+    isLoading: overviewLoading,
+    mutate: retryOverview,
+  } = useOverview({
     from,
     to,
     integrations: activeIntegrationIds,
@@ -136,13 +148,17 @@ export const DashboardComponent = () => {
 
   const hasOverview = !!overviewData && series.length > 0;
 
-  // Keep the series ISO (KAN-396: the year must not be guessed) and localize
-  // only the displayed tick/tooltip text with the catalog's chart format.
+  // Keep the series ISO (KAN-396: the year must not be guessed), with short
+  // catalog-formatted ticks and a localized year-bearing full date.
   const chartDateFormat = t('chart_date_format', 'MMM D');
   const formatChartDate = useCallback(
     (date: string) =>
       dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
     [chartDateFormat]
+  );
+  const formatChartTooltipDate = useCallback(
+    (date: string) => dayjsForLanguage(date, i18next.resolvedLanguage).format('ll'),
+    []
   );
 
   return (
@@ -234,9 +250,20 @@ export const DashboardComponent = () => {
           >
             {overviewLoading ? (
               <div className="h-[240px] bg-newTableHeader rounded-[12px] animate-pulse" />
+            ) : overviewError && !overviewData ? (
+              <ErrorState
+                title={t('overview_fetch_failed', 'Failed to fetch overview')}
+                onRetry={() => retryOverview()}
+              />
             ) : hasOverview ? (
               <div className="h-[240px] relative w-full min-w-0">
-                <LineChart series={series} height={240} format={mainKPI?.format} formatDate={formatChartDate} />
+                <LineChart
+                  series={series}
+                  height={240}
+                  format={mainKPI?.format}
+                  formatDate={formatChartDate}
+                  formatTooltipDate={formatChartTooltipDate}
+                />
               </div>
             ) : (
               <OnboardingEmptyState

@@ -13,12 +13,14 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import {
   CalendarShareRepository,
+  PENDING_REVIEW_PAGE_SIZE,
   type CalendarShareTarget,
 } from './calendar-share.repository';
 
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
-const MAX_RANGE_MS = 92 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
+const MAX_EXPIRY_MS = 365 * DAY_MS;
+const MAX_RANGE_MS = 92 * DAY_MS;
 
 export interface CalendarShareInput {
   scope: CalendarShareScope;
@@ -40,6 +42,7 @@ interface ShareRecord extends CalendarShareTarget {
   expiresAt: Date;
   campaign: { id: string; name: string; deletedAt: Date | null } | null;
   brand: { id: string; name: string | null } | null;
+  organization: { pausedAt: Date | null };
 }
 
 interface PostRecord {
@@ -48,8 +51,10 @@ interface PostRecord {
   content: string;
   image: string | null;
   publishDate: Date;
+  intervalInDays: number | null;
   state: State;
   approvalStatus: string | null;
+  pausedAt: Date | null;
   clientApprovedBy: string | null;
   clientApprovedAt: Date | null;
   clientChangesRequestedBy: string | null;
@@ -151,15 +156,72 @@ export class CalendarShareService {
 
   async saveShare(organizationId: string, input: SaveCalendarShareInput) {
     const target = await this._target(organizationId, input);
-    const existing = await this._repository.findShare(organizationId, target.scopeKey) as ShareRecord | null;
-    const rotating = !!existing && !existing.enabled && input.enabled === true;
-    const share = await this._repository.saveShare(target, {
-      token: rotating || !existing ? randomBytes(32).toString('hex') : existing.token,
-      enabled: input.enabled ?? existing?.enabled ?? true,
-      approvalsEnabled: input.approvalsEnabled ?? existing?.approvalsEnabled ?? false,
-      expiresAt: this._expiry(input.expiresAt, existing?.expiresAt),
-    });
-    return this._managementShare(share as ShareRecord);
+    const existing = await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    const enabled = input.enabled ?? existing?.enabled ?? true;
+    const approvalsEnabled = input.approvalsEnabled ?? existing?.approvalsEnabled ?? false;
+    const expiresAt = this._expiry(input.expiresAt, existing?.expiresAt);
+    // A settings save writes `enabled` only to disable. The update below runs
+    // only while the row read was enabled (re-enabling rotates through
+    // rotateTokenIfDisabled), so writing `true` could only resurrect a link a
+    // concurrent request just disabled, on its old token.
+    const settings = {
+      approvalsEnabled,
+      expiresAt,
+      ...(input.enabled === false ? { enabled: false } : {}),
+    };
+
+    // First save: create once. A concurrent request may win the unique
+    // (organizationId, scopeKey) race; we then reuse its row instead of
+    // replacing the token its successful response already returned.
+    if (!existing) {
+      const created = await this._repository.createShareIfAbsent(target, {
+        token: randomBytes(32).toString('hex'),
+        enabled,
+        approvalsEnabled,
+        expiresAt,
+      });
+      if (created) return this._managementShare(created as ShareRecord);
+    }
+
+    const current = existing ?? await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    if (!current) throw new NotFoundException('Calendar share not found');
+
+    // Re-enable rotates the token exactly once. If a concurrent re-enable wins
+    // the conditional write, fall through and return the token it persisted so
+    // both successful responses contain a link that resolves.
+    if (!current.enabled && enabled) {
+      const rotated = await this._repository.rotateTokenIfDisabled(
+        organizationId,
+        target.scopeKey,
+        {
+          token: randomBytes(32).toString('hex'),
+          enabled: true,
+          approvalsEnabled,
+          expiresAt,
+        },
+      );
+      if (rotated) return this._managementShare(rotated as ShareRecord);
+    } else {
+      const updated = await this._repository.updateShare(
+        organizationId,
+        target.scopeKey,
+        settings,
+      );
+      if (updated) return this._managementShare(updated as ShareRecord);
+    }
+
+    const persisted = await this._repository.findShare(
+      organizationId,
+      target.scopeKey,
+    ) as ShareRecord | null;
+    if (!persisted) throw new NotFoundException('Calendar share not found');
+    return this._managementShare(persisted);
   }
 
   async disableShare(organizationId: string, input: CalendarShareInput) {
@@ -217,6 +279,13 @@ export class CalendarShareService {
   }
 
   private _publicPost(share: ShareRecord, post: PostRecord) {
+    const state =
+      post.state === 'PUBLISHED' &&
+      !!post.intervalInDays &&
+      post.intervalInDays > 0 &&
+      post.publishDate.getTime() > Date.now()
+        ? 'QUEUE'
+        : post.state;
     return {
       reference: this._reference(share.token, post.id),
       content: sanitizePostContent(post.content),
@@ -227,8 +296,9 @@ export class CalendarShareService {
         picture: this._assetPath(post.integration.picture),
       } : null,
       publishDate: post.publishDate,
-      state: post.state,
+      state,
       approvalStatus: post.approvalStatus,
+      paused: state === 'QUEUE' && !!(post.pausedAt || share.organization.pausedAt),
       reviewable: post.state === 'DRAFT' && post.approvalStatus === 'pending' && !!post.campaignId,
       clientApprovedBy: post.clientApprovedBy,
       clientApprovedAt: post.clientApprovedAt,
@@ -238,16 +308,45 @@ export class CalendarShareService {
     };
   }
 
+  private _occurrencesInRange(posts: PostRecord[], start: Date, end: Date) {
+    return posts.flatMap((post) => {
+      if (!post.intervalInDays || post.intervalInDays <= 0) {
+        return [post];
+      }
+
+      const intervalMs = post.intervalInDays * DAY_MS;
+      const baseTime = post.publishDate.getTime();
+      const firstIndex = Math.max(
+        0,
+        Math.ceil((start.getTime() - baseTime) / intervalMs),
+      );
+      const occurrences = [];
+      for (let index = firstIndex; ; index++) {
+        const occurrenceTime = baseTime + index * intervalMs;
+        if (occurrenceTime > end.getTime()) break;
+        occurrences.push({ ...post, publishDate: new Date(occurrenceTime) });
+      }
+      return occurrences;
+    }).sort((a, b) =>
+      a.publishDate.getTime() - b.publishDate.getTime() || a.id.localeCompare(b.id)
+    );
+  }
+
   async getPublicCalendar(token: string, startDate: string, endDate: string) {
     const share = await this._activeShare(token);
     const { start, end } = this._range(startDate, endDate);
     const posts = await this._repository.listPublicPosts(share, start, end);
+    const occurrences = this._occurrencesInRange(
+      posts as unknown as PostRecord[],
+      start,
+      end,
+    );
     return {
       title: share.campaign?.name || share.brand?.name || 'All posts',
       scope: share.scope,
       expiresAt: share.expiresAt,
       approvalsEnabled: share.approvalsEnabled,
-      posts: (posts as unknown as PostRecord[]).map((post) => this._publicPost(share, post)),
+      posts: occurrences.map((post) => this._publicPost(share, post)),
     };
   }
 
@@ -258,23 +357,31 @@ export class CalendarShareService {
     return name;
   }
 
-  private _resolveReviewPost(
+  private async _resolveReviewPost(
     share: ShareRecord,
     reference: string,
   ): Promise<{ id: string; campaignId: string; campaignName?: string }> {
-    return this._repository.listPendingReviewPosts(share).then((posts) => {
-      const expected = Buffer.from(reference);
+    const expected = Buffer.from(reference);
+    let cursor: string | undefined;
+
+    for (;;) {
+      const posts = await this._repository.listPendingReviewPosts(share, cursor);
       const match = posts.find((post) => {
         const actual = Buffer.from(this._reference(share.token, post.id));
         return actual.length === expected.length && timingSafeEqual(actual, expected);
       });
-      if (!match?.campaignId) throw new NotFoundException('Post unavailable');
-      return {
-        id: match.id,
-        campaignId: match.campaignId,
-        campaignName: match.campaign?.name,
-      };
-    });
+      if (match?.campaignId) {
+        return {
+          id: match.id,
+          campaignId: match.campaignId,
+          campaignName: match.campaign?.name,
+        };
+      }
+      if (posts.length < PENDING_REVIEW_PAGE_SIZE) {
+        throw new NotFoundException('Post unavailable');
+      }
+      cursor = posts[posts.length - 1].id;
+    }
   }
 
   async reviewPost(

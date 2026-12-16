@@ -1,11 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
 } from './org-portability.types';
@@ -15,6 +26,7 @@ import {
   unwrapOrgArchiveKey,
   wrapOrgArchiveKey,
 } from './org-portability.crypto';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 const redis = new Map<string, string>();
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -83,6 +95,10 @@ const makeService = () => {
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    spoolPaths: vi.fn(async () => []),
+    expiredArchives: vi.fn(async () => []),
+    clearExpiredArchive: vi.fn(async () => ({ count: 1 })),
+    recordExpiredArchiveFailure: vi.fn(async () => ({ count: 1 })),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -111,7 +127,11 @@ const makeService = () => {
   };
   const encryption = {
     encrypt: vi.fn((value: string) => value),
-    decrypt: vi.fn((value: string) => value === 'v2:encrypted-provider-token' ? 'plain-provider-token' : value),
+    decrypt: vi.fn((value: string) => {
+      if (value === 'v2:encrypted-provider-token') return 'plain-provider-token';
+      if (value === 'v2:unreadable') throw new Error('decrypt failed');
+      return value;
+    }),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const service = new OrgPortabilityService(
@@ -120,7 +140,7 @@ const makeService = () => {
     encryption as any,
     audit as any,
   );
-  return { service, repository, adapter, job, audit };
+  return { service, repository, adapter, job, audit, encryption };
 };
 
 beforeEach(() => {
@@ -177,6 +197,87 @@ describe('OrgPortabilityService export', () => {
     expect((await service.consumeDownload(token)).id).toBe(job.id);
     await expect(service.consumeDownload(token)).rejects.toThrow('expired or already used');
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('builds the File domain and asset inventory from one files snapshot', async () => {
+    const { service, repository, adapter, job } = makeService();
+    const snapshot = [{
+      id: 'file-snapshot',
+      organizationId: 'org-1',
+      type: 'image',
+      path: 'https://cdn.example.test/snapshot.png',
+      fileSize: 11,
+      folderId: null,
+      metadata: { mime: 'image/png' },
+    }];
+    repository.files.mockResolvedValue(snapshot);
+    repository.modelBatch.mockImplementation(async (model: string) => {
+      if (model === 'file') {
+        return [...snapshot, {
+          id: 'file-uploaded-later',
+          organizationId: 'org-1',
+          type: 'image',
+          path: 'https://cdn.example.test/later.png',
+          fileSize: 11,
+          folderId: null,
+          metadata: { mime: 'image/png' },
+        }];
+      }
+      return [];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    const fileDomain = strFromU8(entries['domains/File.ndjson']).trim().split('\n').map((line) => JSON.parse(line));
+    expect(fileDomain.map((row) => row.id)).toEqual(['file-snapshot']);
+    expect(manifest.counts.File).toBe(1);
+    expect(Object.keys(manifest.assets)).toEqual(['file-snapshot']);
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(repository.modelBatch.mock.calls.filter(([model]) => model === 'file')).toHaveLength(0);
+  });
+
+  it('recovers a legacy Skool cookie JWT and skips unreadable secrets instead of failing', async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'org-export-legacy-secret';
+    try {
+      const { service, repository, job } = makeService();
+      const legacyJwt = AuthService.signJWT({
+        client_id: 'client-1',
+        auth_token: 'cookie-secret',
+      });
+      repository.modelBatch.mockImplementation(async (model: string) => {
+        if (model !== 'integration') return [];
+        return [{
+          id: 'integration-1',
+          organizationId: 'org-1',
+          name: 'Skool',
+          token: 'v2:unreadable',
+          refreshToken: '',
+          customInstanceDetails: legacyJwt,
+        }];
+      });
+
+      await service.processExport(job.id);
+
+      expect(repository.failExportJob).not.toHaveBeenCalled();
+      expect(repository.completeExportJob).toHaveBeenCalled();
+      const entries = unzipSync(readFileSync(job.spoolPath));
+      const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+      expect(manifest.counts.Integration).toBe(1);
+      const archiveKey = unwrapOrgArchiveKey(manifest.crypto, passphrase);
+      expect(decryptOrgSecretRefs(manifest.crypto.secrets, archiveKey)).toEqual([{
+        model: 'Integration',
+        id: 'integration-1',
+        field: 'customInstanceDetails',
+        value: JSON.stringify({ client_id: 'client-1', auth_token: 'cookie-secret' }),
+      }]);
+      expect(strFromU8(entries['domains/Integration.ndjson'])).not.toContain('cookie-secret');
+    } finally {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = previousSecret;
+    }
   });
 
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {
@@ -257,24 +358,77 @@ describe('OrgPortabilityService export', () => {
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
 
-  it('purges only the archives of rows the sweep actually expired', async () => {
+  it('does not purge archives that no expiry sweep has claimed', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([]);
 
     await expect(service.purgeExpired()).resolves.toBe(0);
 
     expect(existsSync(job.spoolPath)).toBe(true);
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
   });
 
-  it('purges expired private archives', async () => {
+  it('purges expired private archives and clears their pointers', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([job]);
+    job.status = 'expired';
+    repository.expiredArchives.mockResolvedValue([job]);
 
     await expect(service.purgeExpired()).resolves.toBe(1);
 
     expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('retries an expired archive after a failed deletion until it is actually removed', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    job.status = 'expired';
+    // rmSync without `recursive` fails on a directory, standing in for a transient
+    // filesystem error (EACCES/EPERM/EIO) that leaves the archive behind.
+    rmSync(job.spoolPath, { force: true });
+    mkdirSync(job.spoolPath);
+    writeFileSync(path.join(job.spoolPath, 'archive'), 'still here');
+    repository.expiredArchives.mockResolvedValue([job]);
+
+    await expect(service.purgeExpired()).rejects.toThrow('Failed to purge 1 expired organization archive');
+    expect(existsSync(path.join(job.spoolPath, 'archive'))).toBe(true);
+    expect(repository.recordExpiredArchiveFailure).toHaveBeenCalledWith(
+      job.id,
+      job.spoolPath,
+      expect.stringContaining('ERR_FS_EISDIR'),
+    );
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
+
+    rmSync(job.spoolPath, { recursive: true, force: true });
+    writeFileSync(job.spoolPath, 'archive');
+
+    await expect(service.purgeExpired()).resolves.toBe(1);
+
+    expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('sweeps old unreferenced spool files but keeps referenced and fresh ones', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    const spoolDir = process.env.ORG_PORTABILITY_SPOOL_DIR!;
+    const orphan = path.join(spoolDir, 'orphaned-job.zip');
+    const fresh = path.join(spoolDir, 'fresh-orphan.zip');
+    writeFileSync(orphan, 'orphan', { mode: 0o600 });
+    writeFileSync(fresh, 'fresh', { mode: 0o600 });
+    const stale = new Date(
+      Date.now() - (ORG_PORTABILITY_JOB_TTL_HOURS + 1) * 3_600_000,
+    );
+    utimesSync(orphan, stale, stale);
+    utimesSync(job.spoolPath, stale, stale);
+    repository.spoolPaths.mockResolvedValue([{ spoolPath: job.spoolPath }]);
+
+    await expect(service.purgeExpired()).resolves.toBe(0);
+
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(job.spoolPath)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
   });
 
   it('removes partial output and records a sanitized failure', async () => {
@@ -320,5 +474,17 @@ describe('OrgPortabilityService export', () => {
       if (previous === undefined) delete process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES;
       else process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES = previous;
     }
+  });
+
+  it('lists only export jobs on the organization export surface', async () => {
+    const { service, repository, job } = makeService();
+    repository.listOwnedJobs.mockResolvedValueOnce([
+      job,
+      { ...job, id: 'import-1', kind: 'import', status: 'completed', spoolPath: null },
+    ]);
+
+    const jobs = await service.listJobs('org-1', 'owner-1');
+
+    expect(jobs.map((listed: any) => listed.id)).toEqual(['job-1']);
   });
 });

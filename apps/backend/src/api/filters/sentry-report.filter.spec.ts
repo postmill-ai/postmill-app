@@ -60,6 +60,31 @@ describe('SentryReportFilter', () => {
     expect(reply).toHaveBeenCalledWith('response', expect.anything(), 403);
   });
 
+  it('does not report a budget refusal rendered as 429', () => {
+    const refusal = new HttpException(
+      { statusCode: 429, error: 'BudgetExceeded', message: 'org_budget_exceeded' },
+      429,
+    );
+    filter.catch(refusal, makeHost());
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(reply).toHaveBeenCalledWith(
+      'response',
+      expect.objectContaining({ statusCode: 429, error: 'BudgetExceeded' }),
+      429,
+    );
+  });
+
+  it.each([409, 422, 429])(
+    'does not report the deliberate %i answers the AI user routes now return',
+    (status) => {
+      filter.catch(new HttpException('AI is not configured', status), makeHost());
+
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(reply).toHaveBeenCalledWith('response', expect.anything(), status);
+    },
+  );
+
   it('reports 5xx HttpExceptions (controllers wrap root causes into 500 envelopes)', () => {
     filter.catch(new HttpException('Cannot read private member …', 500), makeHost());
 

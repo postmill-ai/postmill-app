@@ -112,6 +112,7 @@ class ProviderWorkflowMocks {
       const request = route.request();
       const method = request.method();
       const url = new URL(request.url());
+      const rawPathname = url.pathname;
       const pathname = apiPath(request.url());
 
       if (
@@ -392,9 +393,9 @@ class ProviderWorkflowMocks {
       }
 
       const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
-      if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
+      if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !rawPathname.startsWith('/api/')) {
         const frontend = new URL(frontendOrigin);
-        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+        if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
           throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };
@@ -422,7 +423,7 @@ class ProviderWorkflowMocks {
       const backendOrigin = process.env.E2E_BACKEND_ORIGIN;
       const backend = backendOrigin ? new URL(backendOrigin) : null;
       if (backend && (url.origin === 'https://api.postmill.ai' || url.origin === backend.origin)) {
-        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(backend.hostname)) {
+        if (backend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(backend.hostname)) {
           throw new Error('E2E_BACKEND_ORIGIN must be a loopback HTTP origin');
         }
         const headers = { ...request.headers() };
@@ -972,11 +973,13 @@ test.describe('Provider video workflows (network stubbed)', () => {
     const body = mocks.bodies('/media/replicate/run/async')[0];
     expect(body).toMatchObject({
       modelId: 'google/veo-3.1',
-      versionId: 'veo-e2e-version',
       operation: 'video',
       folderId: null,
       input: { prompt: PROMPT, aspect_ratio: '16:9', duration: 8 },
     });
+    // The run endpoints resolve the model version server-side; the client must
+    // not send one (a version hash selects a whole different model — KAN-1622).
+    expect(body).not.toHaveProperty('versionId');
     const input = body.input as Record<string, unknown>;
     expect(Array.isArray(input.reference_images), 'reference_images must remain an array').toBe(true);
     expect(input.reference_images).toEqual([

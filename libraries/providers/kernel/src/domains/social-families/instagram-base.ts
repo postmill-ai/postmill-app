@@ -11,6 +11,7 @@ import { makeId, makeOauthState } from '../social-make-id';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import dayjs from 'dayjs';
 import {
+  BadBody,
   SocialAbstract,
   ValidityMedia,
 } from '../social-base';
@@ -19,6 +20,7 @@ import { Integration } from '@prisma/client';
 import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
+import { isMetaGraphTokenError } from '../meta-graph-errors';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -26,6 +28,15 @@ export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
 export const INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS = 60;
 /** Maximum pagination depth for page / Business Manager discovery. */
 export const INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH = 100;
+
+/**
+ * Facebook-login Instagram stores its credential as `pageToken___userToken`
+ * (see `fetchPageInformation`). Comment APIs act on the Page's Instagram
+ * account, so they must send the page-token component alone. Standalone
+ * Instagram credentials have no delimiter and pass through unchanged.
+ */
+const instagramPageAccessToken = (token: string): string =>
+  token.split('___')[0];
 
 export const instagramOAuthErrorDetail = (body: string): string | undefined => {
   try {
@@ -96,7 +107,7 @@ export class InstagramProvider
         return 'Trial Reels can only have one video';
       }
       const hasVideo = firstPost?.some(
-        (f) => (f?.path?.indexOf?.('mp4') ?? -1) > -1
+        (f) => hasExtension(f?.path, 'mp4')
       );
       if (!hasVideo) {
         return 'Trial Reels must be a video';
@@ -126,6 +137,17 @@ export class InstagramProvider
         value: string;
       }
     | undefined {
+    // Any Graph OAuthException with code 190 means the token is dead (expired,
+    // revoked, or unparsable) — the channel must reconnect. Graph varies the
+    // message, so match the code instead of a specific string.
+    if (isMetaGraphTokenError(body)) {
+      return {
+        type: 'refresh-token' as const,
+        value:
+          'Your Instagram access token is invalid or has expired, please re-authenticate',
+      };
+    }
+
     if (body.indexOf('An unknown error occurred') > -1) {
       return {
         type: 'retry' as const,
@@ -379,14 +401,6 @@ export class InstagramProvider
       return {
         type: 'bad-body' as const,
         value: 'Aspect ratio not supported, must be between 4:5 to 1.91:1',
-      };
-    }
-
-    if (body.indexOf('190,') > -1) {
-      return {
-        type: 'bad-body' as const,
-        value:
-          'The account is missing some permissions to perform this action, please re-add the account and allow all permissions',
       };
     }
 
@@ -675,6 +689,25 @@ export class InstagramProvider
     };
   }
 
+  /**
+   * Read a permalink after a publish/comment has already succeeded. The write
+   * is public at this point, so a failed or timed-out read must never fail the
+   * step (Inngest would re-run the publish). Return an empty URL instead.
+   */
+  private async fetchPermalinkAfterPublish(url: string): Promise<string> {
+    try {
+      const { permalink } = await (await this.fetch(url)).json();
+      return permalink || '';
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL,
+      // and the URL carries the access token.
+      this.logger.warn(
+        'Instagram published content, but its permalink could not be read'
+      );
+      return '';
+    }
+  }
+
   async post(
     id: string,
     token: string,
@@ -689,49 +722,58 @@ export class InstagramProvider
     const isTrialReel = !!firstPost.settings.is_trial_reel;
     const medias = await Promise.all(
       firstPost?.media?.map(async (m) => {
-        const caption =
-          firstPost.media?.length === 1
-            ? `&caption=${encodeURIComponent(firstPost.message)}`
-            : ``;
-        const isCarousel =
-          (firstPost?.media?.length || 0) > 1 && !isStory
-            ? `&is_carousel_item=true`
-            : ``;
-        const mediaType = hasExtension(m.path, 'mp4')
-          ? firstPost?.media?.length === 1
-            ? isStory
-              ? `video_url=${m.path}&media_type=STORIES`
-              : `video_url=${m.path}&media_type=REELS&thumb_offset=${
-                  m?.thumbnailTimestamp || 0
-                }`
-            : isStory
-            ? `video_url=${m.path}&media_type=STORIES`
-            : `video_url=${m.path}&media_type=VIDEO&thumb_offset=${
-                m?.thumbnailTimestamp || 0
-              }`
-          : isStory
-          ? `image_url=${m.path}&media_type=STORIES`
-          : `image_url=${m.path}`;
+        const params = new URLSearchParams();
+        if (hasExtension(m.path, 'mp4')) {
+          params.set('video_url', m.path);
+          params.set(
+            'media_type',
+            isStory
+              ? 'STORIES'
+              : firstPost?.media?.length === 1
+              ? 'REELS'
+              : 'VIDEO'
+          );
+          if (!isStory) {
+            params.set('thumb_offset', String(m?.thumbnailTimestamp || 0));
+          }
+        } else {
+          params.set('image_url', m.path);
+          if (isStory) {
+            params.set('media_type', 'STORIES');
+          }
+        }
 
-        const trialParams = isTrialReel
-          ? `&trial_params=${encodeURIComponent(
-              JSON.stringify({
-                graduation_strategy:
-                  firstPost.settings.graduation_strategy || 'MANUAL',
-              })
-            )}`
-          : ``;
+        if ((firstPost?.media?.length || 0) > 1 && !isStory) {
+          params.set('is_carousel_item', 'true');
+        }
 
-        const collaborators =
-          firstPost?.settings?.collaborators?.length && !isStory
-            ? `&collaborators=${JSON.stringify(
-                firstPost?.settings?.collaborators.map((p) => p.label)
-              )}`
-            : ``;
+        if (firstPost?.settings?.collaborators?.length && !isStory) {
+          params.set(
+            'collaborators',
+            JSON.stringify(
+              firstPost.settings.collaborators.map((p) => p.label)
+            )
+          );
+        }
+
+        if (isTrialReel) {
+          params.set(
+            'trial_params',
+            JSON.stringify({
+              graduation_strategy:
+                firstPost.settings.graduation_strategy || 'MANUAL',
+            })
+          );
+        }
+
+        params.set('access_token', accessToken);
+        if (firstPost.media?.length === 1) {
+          params.set('caption', firstPost.message);
+        }
 
         const { id: photoId } = await (
           await this.fetch(
-            `https://${type}/v20.0/${id}/media?${mediaType}${isCarousel}${collaborators}${trialParams}&access_token=${accessToken}${caption}`,
+            `https://${type}/v20.0/${id}/media?${params.toString()}`,
             {
               method: 'POST',
             }
@@ -774,25 +816,35 @@ export class InstagramProvider
       // Stories don't support carousels - publish each media as a separate story
       let lastMediaId = '';
       let lastPermalink = '';
+      let published = false;
       for (const mediaCreationId of medias) {
-        const { id: mediaId } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
-            {
-              method: 'POST',
-            }
-          )
-        ).json();
+        const publishStory = async () => {
+          const { id: mediaId } = await (
+            await this.fetch(
+              `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
+              {
+                method: 'POST',
+              }
+            )
+          ).json();
+          return mediaId;
+        };
+        // Only the first story may surface a retriable throttle: once a story
+        // is live, a later retriable error would make Inngest replay the loop
+        // and publish the earlier stories again.
+        const mediaId = published
+          ? await this.fetchAfterWrite(publishStory)
+          : await publishStory();
+        published = true;
         lastMediaId = mediaId;
 
-        const { permalink } = await (
-          await this.fetch(
-            `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-              userToken || accessToken
-            }`
-          )
-        ).json();
-        lastPermalink = permalink;
+        // The story is already published. A failed permalink read must not
+        // fail the step and replay media_publish.
+        lastPermalink = await this.fetchPermalinkAfterPublish(
+          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+            userToken || accessToken
+          }`
+        );
       }
 
       return [
@@ -813,13 +865,11 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchPermalinkAfterPublish(
+        `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+          userToken || accessToken
+        }`
+      );
 
       return [
         {
@@ -881,13 +931,11 @@ export class InstagramProvider
         )
       ).json();
 
-      const { permalink } = await (
-        await this.fetch(
-          `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
-            userToken || accessToken
-          }`
-        )
-      ).json();
+      const permalink = await this.fetchPermalinkAfterPublish(
+        `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
+          userToken || accessToken
+        }`
+      );
 
       return [
         {
@@ -913,9 +961,15 @@ export class InstagramProvider
     const [accessToken, userToken] = token.split('___');
     const [commentPost] = postDetails;
 
+    // A thread follow-up replies to the previous comment; the first one
+    // comments on the post itself.
+    const endpoint = lastCommentId
+      ? `https://${type}/v20.0/${lastCommentId}/replies`
+      : `https://${type}/v20.0/${postId}/comments`;
+
     const { id: commentId } = await (
       await this.fetch(
-        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+        `${endpoint}?message=${encodeURIComponent(
           commentPost.message
         )}&access_token=${accessToken}`,
         {
@@ -924,14 +978,13 @@ export class InstagramProvider
       )
     ).json();
 
-    // Get the permalink from the parent post
-    const { permalink } = await (
-      await this.fetch(
-        `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
-          userToken || accessToken
-        }`
-      )
-    ).json();
+    // Get the permalink from the parent post. The comment is already public, so
+    // a failed read must not fail the step and duplicate it.
+    const permalink = await this.fetchPermalinkAfterPublish(
+      `https://${type}/v20.0/${postId}?fields=permalink&access_token=${
+        userToken || accessToken
+      }`
+    );
 
     return [
       {
@@ -1112,8 +1165,11 @@ export class InstagramProvider
     }
   }
 
+  // Instagram comments expose no likes edge (unlike Facebook Page comments), so
+  // the inbox must not offer a Like action that can only fail. Re-enable only if
+  // Meta documents a supported comment-like endpoint.
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    return { read: true, reply: true, like: false };
   }
 
   async fetchComments(
@@ -1121,10 +1177,14 @@ export class InstagramProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    _integration: Integration
+    _integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      const pageAccessToken = instagramPageAccessToken(accessToken);
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1132,7 +1192,31 @@ export class InstagramProvider
 
       const response = await this.fetch(url);
       const json = await response.json() as any;
-      const data = json?.data || [];
+
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real data array may produce one. A 2xx error envelope or a body without
+      // `data` must throw, otherwise the sync treats it as proof that every
+      // stored comment was deleted (agents/providers/social.md §7).
+      if (json?.error) {
+        const raw = JSON.stringify(json);
+        throw new BadBody(
+          this.identifier,
+          raw,
+          '{}',
+          instagramOAuthErrorDetail(raw) || 'Instagram comment fetch failed'
+        );
+      }
+
+      if (!Array.isArray(json?.data)) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram comment fetch returned a malformed response'
+        );
+      }
+
+      const data = json.data;
 
       const comments: SocialCommentDTO[] = data.map((item: any) => ({
         platformCommentId: item.id,
@@ -1166,11 +1250,15 @@ export class InstagramProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ) {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
+      const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://${host}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {
@@ -1207,36 +1295,6 @@ export class InstagramProvider
         content: message,
         createdAt: new Date().toISOString(),
       };
-    }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    _integration: Integration
-  ) {
-    try {
-      if (like) {
-        await this.fetch(
-          `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'POST' }
-        );
-
-        return { liked: true };
-      } else {
-        await this.fetch(
-          `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'DELETE' }
-        );
-
-        return { liked: false };
-      }
-    } catch (err) {
-      this.logger.error(`Instagram likeComment error: ${(err as Error)?.message || String(err)}`);
-      throw err;
     }
   }
 }

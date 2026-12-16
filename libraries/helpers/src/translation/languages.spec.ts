@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getLanguageDirection,
+  isRtlLanguage,
   normalizeSupportedLanguage,
   SUPPORTED_LANGUAGES,
 } from './languages';
@@ -26,4 +28,19 @@ describe('supported languages', () => {
       expect(normalizeSupportedLanguage(value)).toBeNull();
     }
   );
+});
+
+describe('language direction', () => {
+  it('marks Arabic as the only right-to-left locale', () => {
+    expect(isRtlLanguage('ar')).toBe(true);
+    for (const language of SUPPORTED_LANGUAGES.filter((l) => l !== 'ar')) {
+      expect(isRtlLanguage(language)).toBe(false);
+    }
+  });
+
+  it.each(SUPPORTED_LANGUAGES)('maps %s to a document direction', (language) => {
+    expect(getLanguageDirection(language)).toBe(
+      language === 'ar' ? 'rtl' : 'ltr'
+    );
+  });
 });

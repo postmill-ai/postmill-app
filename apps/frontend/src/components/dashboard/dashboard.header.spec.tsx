@@ -7,8 +7,12 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 
 const mockPush = vi.fn();
+const mockPermissions = vi.fn();
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => mockPermissions(),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
@@ -27,6 +31,10 @@ import { DashboardHeader } from './dashboard.header';
 
 beforeEach(() => {
   mockPush.mockClear();
+  mockPermissions.mockReturnValue({
+    isResolved: true,
+    hasPermission: () => true,
+  });
 });
 
 describe('DashboardHeader', () => {
@@ -75,6 +83,35 @@ describe('DashboardHeader', () => {
 
     rerender(<DashboardHeader sections={[]} showBriefButton />);
     expect(screen.getByLabelText('Daily brief')).toBeTruthy();
+  });
+
+  it.each([
+    { resource: 'posts', denied: ['New post', 'New campaign'], allowed: 'New design' },
+    { resource: 'media', denied: ['New design'], allowed: 'New post' },
+  ])('hides create actions when $resource:create is denied', ({ resource, denied, allowed }) => {
+    mockPermissions.mockReturnValue({
+      isResolved: true,
+      hasPermission: (current: string, action: string) =>
+        current !== resource || action !== 'create',
+    });
+    render(<DashboardHeader sections={[]} />);
+
+    for (const label of denied) {
+      expect(screen.queryByLabelText(label)).toBeNull();
+    }
+    expect(screen.getByLabelText(allowed)).toBeTruthy();
+  });
+
+  it('keeps create actions visible while permissions are unresolved', () => {
+    mockPermissions.mockReturnValue({
+      isResolved: false,
+      hasPermission: () => false,
+    });
+    render(<DashboardHeader sections={[]} />);
+
+    expect(screen.getByLabelText('New post')).toBeTruthy();
+    expect(screen.getByLabelText('New campaign')).toBeTruthy();
+    expect(screen.getByLabelText('New design')).toBeTruthy();
   });
 
   it('keeps the settings control grouped with the design action when actions wrap', () => {

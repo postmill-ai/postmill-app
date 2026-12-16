@@ -95,6 +95,10 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
   const currentFrameRef = useRef<ClipKeyframe>({ tMs: 0, props: {} });
   const movedRef = useRef(false);
   const justDraggedRef = useRef(false);
+  /** Whether this drag landed at least one silent write (its history peer). */
+  const dragWroteRef = useRef(false);
+  /** A curve-editor edit waiting for its single history commit. */
+  const graphWroteRef = useRef(false);
 
   // Switching clips (or losing the clip) drops lane-local interaction state —
   // the render-time adjust pattern, so no effect cascades.
@@ -117,11 +121,16 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
       const updated = ((clip.keyframes || []) as ClipKeyframe[]).map((kf) =>
         keyframeIdentityMatches(kf, currentFrameRef.current) ? { ...kf, tMs: next } : kf
       );
-      store
+      const landed = store
         .getState()
         .updateClipSilent(selectedClip.outputIndex, selectedClip.trackId, selectedClip.clipId, {
           keyframes: updated,
         });
+      // A refused write (the track was locked mid-drag) leaves the document
+      // alone; the lane must not pretend the frame moved, and release must not
+      // commit an empty undo entry.
+      if (!landed) return;
+      dragWroteRef.current = true;
       currentFrameRef.current = { ...currentFrameRef.current, tMs: next };
       setSelected((s) => (s ? { ...s, frame: { ...s.frame, tMs: next } } : s));
     };
@@ -132,8 +141,11 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
         setTimeout(() => {
           justDraggedRef.current = false;
         }, 0);
-        store.getState().pushHistory('retime_keyframe');
+        // Silent writes only commit when at least one actually landed. A
+        // locked/frozen target refuses every write, so it gets no undo entry.
+        if (dragWroteRef.current) store.getState().pushHistory('retime_keyframe');
       }
+      dragWroteRef.current = false;
       setDrag(null);
     };
     window.addEventListener('mousemove', onMove);
@@ -157,8 +169,16 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
         )
       : undefined;
 
+  /** The store's lock authority, not a lane-local guess. */
+  const canWrite = () => {
+    if (!selectedClip) return false;
+    return store
+      .getState()
+      .canWriteClip(selectedClip.outputIndex, selectedClip.trackId, selectedClip.clipId);
+  };
+
   const setEase = (target: ClipKeyframe, ease: KeyframeEase) => {
-    if (!clip || !selectedClip) return;
+    if (!clip || !selectedClip || !canWrite()) return;
     const updated = ((clip.keyframes || []) as ClipKeyframe[]).map((kf) =>
       keyframeIdentityMatches(kf, target) ? { ...kf, ease } : kf
     );
@@ -171,7 +191,7 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
 
   /** Delete drops the prop from its keyframe; an emptied keyframe goes away. */
   const removeDiamond = (prop: GraphProp, target: ClipKeyframe) => {
-    if (!clip || !selectedClip) return;
+    if (!clip || !selectedClip || !canWrite()) return;
     const updated = ((clip.keyframes || []) as ClipKeyframe[])
       .map((kf) => {
         if (!keyframeIdentityMatches(kf, target)) return kf;
@@ -189,7 +209,7 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
   };
 
   const retimeBy = (prop: GraphProp, target: ClipKeyframe, deltaMs: number) => {
-    if (!clip || !selectedClip) return;
+    if (!clip || !selectedClip || !canWrite()) return;
     const next = Math.max(0, Math.min(clipDurationMs, target.tMs + deltaMs));
     const updated = ((clip.keyframes || []) as ClipKeyframe[]).map((kf) =>
       keyframeIdentityMatches(kf, target) ? { ...kf, tMs: next } : kf
@@ -205,9 +225,11 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
   const openEaseMenu = (e: React.MouseEvent, prop: GraphProp, frame: ClipKeyframe) => {
     setSelected({ prop, frame });
     setCurveOpen(false);
+    graphWroteRef.current = false;
     setEaseMenu({ prop, frame, x: e.clientX, y: e.clientY });
   };
 
+  const writable = canWrite();
   const keyboardStep = Math.max(1, Math.round(clipDurationMs * 0.01));
   const easeMenuKf = easeMenu
     ? keyframes.find((kf) => keyframeIdentityMatches(kf, easeMenu.frame, 1))
@@ -288,12 +310,13 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
                         ms: Math.round(kf.tMs),
                       })}
                       aria-pressed={isSel}
+                      aria-disabled={!writable}
                       title={t('designer_kf_diamond_hint', '{{prop}}: {{value}} at {{ms}}ms — drag to retime, right-click for easing', {
                         prop,
                         value: formatValue(prop, kf.props[prop] as number),
                         ms: Math.round(kf.tMs),
                       })}
-                      className={`absolute top-1/2 w-2 h-2 rotate-45 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
+                      className={`absolute top-1/2 w-2 h-2 rotate-45 -translate-x-1/2 -translate-y-1/2 ${writable ? 'cursor-ew-resize' : 'cursor-default'} focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
                         isSel ? 'ring-2 ring-white' : ''
                       }`}
                       style={{
@@ -303,9 +326,14 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.stopPropagation();
+                        setSelected({ prop, frame: kf });
+                        // A locked track stays selectable/inspectable but the
+                        // retime gesture never starts, so no write happens and
+                        // no history entry can be left behind on release.
+                        if (!canWrite()) return;
                         currentFrameRef.current = kf;
                         movedRef.current = false;
-                        setSelected({ prop, frame: kf });
+                        dragWroteRef.current = false;
                         setDrag({ prop, frame: kf, startX: e.clientX });
                       }}
                       onClick={(e) => {
@@ -385,7 +413,10 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
                 <div className="border-t border-studioBorder my-1" />
                 <button
                   role="menuitem"
-                  onClick={() => setCurveOpen(true)}
+                  onClick={() => {
+                    graphWroteRef.current = false;
+                    setCurveOpen(true);
+                  }}
                   className="w-full text-left px-2 py-1 rounded-sm text-[12px] hover:bg-studioBorder/30 text-textColor"
                 >
                   {t('designer_edit_curve', 'Edit curve…')}
@@ -395,14 +426,21 @@ export const KeyframeLane: FC<KeyframeLaneProps> = ({
               <GraphEditor
                 clip={clip}
                 totalMs={clipDurationMs}
-                onChange={(next) =>
-                  store
+                onChange={(next) => {
+                  const landed = store
                     .getState()
                     .updateClipSilent(selectedClip.outputIndex, selectedClip.trackId, selectedClip.clipId, {
                       keyframes: next as VideoClip['keyframes'],
-                    })
-                }
-                onCommit={() => store.getState().pushHistory()}
+                    });
+                  if (landed) graphWroteRef.current = true;
+                }}
+                onCommit={() => {
+                  // Same rule as the drag: only a landed curve edit becomes an
+                  // undo entry; a locked/frozen refusal commits nothing.
+                  if (!graphWroteRef.current) return;
+                  graphWroteRef.current = false;
+                  store.getState().pushHistory();
+                }}
               />
             )}
           </div>

@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -42,6 +45,16 @@ vi.mock(
     METRIC_REGISTRY: {
       impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
       followers: { label: 'Followers', format: 'count', kind: 'stock' },
+      avg_view_percentage: {
+        label: 'Average View Percentage',
+        format: 'percent',
+        kind: 'flow',
+      },
+      pin_click_rate: {
+        label: 'Pin click rate',
+        format: 'percent',
+        kind: 'flow',
+      },
     },
   })
 );
@@ -85,12 +98,17 @@ import type { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/
 import type { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import type { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { AnalyticsDetailService } from '@postmill-ai/nestjs-libraries/analytics/analytics-detail.service';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
 describe('AnalyticsActivity', () => {
   let activity: AnalyticsActivity;
   let analyticsRepository: any;
+  const vpnDispatcher = { id: 'vpn-dispatcher-1' };
+  let egressConfig: { getVpnSelectionForIntegration: ReturnType<typeof vi.fn> };
   let integrationManager: Mocked<IntegrationManager>;
   let providerConfigManager: { ensureFresh: ReturnType<typeof vi.fn> };
   let organizationService: Mocked<OrganizationService>;
@@ -99,6 +117,16 @@ describe('AnalyticsActivity', () => {
   let webhooksService: any;
   let watchlistService: any;
   let notificationService: any;
+  let emailLogService: { prune: ReturnType<typeof vi.fn>; recordSent: ReturnType<typeof vi.fn> };
+  let shortLinkSettingsService: {
+    getActiveProvider: ReturnType<typeof vi.fn>;
+    getCollectionConfigs: ReturnType<typeof vi.fn>;
+    getLinksForOrg: ReturnType<typeof vi.fn>;
+    upsertSnapshotsBatch: ReturnType<typeof vi.fn>;
+  };
+  let providerResolutionService: {
+    resolveShortLink: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -127,12 +155,20 @@ describe('AnalyticsActivity', () => {
       getDayPostSnapshots: vi.fn().mockResolvedValue([]),
       getRecentAnomaly: vi.fn().mockResolvedValue(null),
       createAnomalies: vi.fn().mockResolvedValue({ count: 0 }),
-      createAnomaliesAndStampRules: vi.fn().mockResolvedValue({
-        created: { count: 0 },
+      // Mirror the repository's createManyAndReturn result: `created` contains
+      // only the rows actually inserted this run.
+      createAnomaliesAndStampRules: vi.fn().mockImplementation((rows: any[]) => ({
+        created: rows.map((row) => ({
+          integrationId: row.integrationId,
+          metric: row.metric,
+          date: row.date,
+          direction: row.direction,
+        })),
         stamped: { count: 0 },
-      }),
+      })),
       getSnapshots: vi.fn().mockResolvedValue([]),
       getMetricDetailTopPosts: vi.fn().mockResolvedValue([]),
+      getLatestPostSnapshotsBeforeByIntegrations: vi.fn().mockResolvedValue([]),
       listAnomalies: vi.fn().mockResolvedValue([]),
       getEnabledAlertRules: vi.fn().mockResolvedValue([]),
       updateAlertRule: vi.fn().mockResolvedValue({ count: 1 }),
@@ -172,6 +208,19 @@ describe('AnalyticsActivity', () => {
       probeAndRecord: vi.fn().mockResolvedValue(undefined),
       markProbeFailed: vi.fn().mockResolvedValue(undefined),
     };
+    emailLogService = {
+      prune: vi.fn().mockResolvedValue({ count: 0 }),
+      recordSent: vi.fn().mockResolvedValue(undefined),
+    };
+    shortLinkSettingsService = {
+      getActiveProvider: vi.fn().mockResolvedValue(null),
+      getCollectionConfigs: vi.fn().mockResolvedValue([]),
+      getLinksForOrg: vi.fn(),
+      upsertSnapshotsBatch: vi.fn(),
+    };
+    providerResolutionService = {
+      resolveShortLink: vi.fn().mockReturnValue(null),
+    };
 
     const analyticsService = new AnalyticsService(
       analyticsRepository as any,
@@ -179,12 +228,28 @@ describe('AnalyticsActivity', () => {
         getActiveProvider: vi.fn().mockResolvedValue(null),
       } as unknown as OrgShortLinkSettingsService,
       {} as any,
-      {} as any,
+      new AnalyticsDetailService(analyticsRepository as any, {
+        applyLiveFallbackIfNeeded: vi.fn().mockResolvedValue([]),
+      } as any),
       {} as any,
       {} as any,
       {} as any,
       webhooksService as any,
       notificationService as any,
+    );
+
+    egressConfig = {
+      // Default: no VPN selection, so every existing test keeps direct egress.
+      getVpnSelectionForIntegration: vi.fn().mockResolvedValue(null),
+    };
+    const channelEgressService = new ChannelEgressService(
+      egressConfig as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
     );
 
     activity = new AnalyticsActivity(
@@ -196,18 +261,20 @@ describe('AnalyticsActivity', () => {
       refreshIntegrationService as any,
       webhooksService as any,
       watchlistService,
-      {
-        getActiveProvider: vi.fn().mockResolvedValue(null),
-      } as unknown as OrgShortLinkSettingsService,
-      {
-        resolveShortLink: vi.fn().mockReturnValue(null),
-      } as unknown as ProviderResolutionService,
-      {
-        recordSent: vi.fn().mockResolvedValue(undefined),
-      } as unknown as EmailLogService,
-      notificationService as any
+      shortLinkSettingsService as unknown as OrgShortLinkSettingsService,
+      providerResolutionService as unknown as ProviderResolutionService,
+      emailLogService as unknown as EmailLogService,
+      notificationService as any,
+      channelEgressService
     );
   });
+
+  const enableVpnSelection = () =>
+    egressConfig.getVpnSelectionForIntegration.mockResolvedValue({
+      identifier: 'custom-proxy',
+      regionId: 'region-1',
+      vpnVersion: 'v1',
+    });
 
   // ---------------------------------------------------------------------------
   // getAllOrganizationIds
@@ -232,6 +299,39 @@ describe('AnalyticsActivity', () => {
       const result = await activity.getAllOrganizationIds();
 
       expect(result).toEqual([]);
+    });
+  });
+
+  describe('getChannelSnapshotIntegrationIds', () => {
+    it('returns only id and organizationId for active social integrations', async () => {
+      integrationService.getIntegrationsList.mockResolvedValue([
+        {
+          id: 'int-1',
+          organizationId: 'org-1',
+          type: 'social',
+          disabled: false,
+          deletedAt: null,
+          token: 'decrypted-access-token',
+          refreshToken: 'decrypted-refresh-token',
+          customInstanceDetails: 'decrypted-instance-secret',
+        },
+        {
+          id: 'int-2',
+          organizationId: 'org-1',
+          type: 'article',
+          disabled: false,
+          deletedAt: null,
+          token: 'other-token',
+          refreshToken: 'other-refresh-token',
+        },
+      ] as any);
+
+      const result = await activity.getChannelSnapshotIntegrationIds('org-1');
+
+      expect(result).toEqual([{ id: 'int-1', organizationId: 'org-1' }]);
+      expect(result[0]).not.toHaveProperty('token');
+      expect(result[0]).not.toHaveProperty('refreshToken');
+      expect(result[0]).not.toHaveProperty('customInstanceDetails');
     });
   });
 
@@ -348,6 +448,33 @@ describe('AnalyticsActivity', () => {
       await activity.collectChannelSnapshots(orgId, daysBack);
 
       expect(provider.analytics).toHaveBeenCalledWith('fb-page-1', 'access-token-1', 7, expect.anything());
+    });
+
+    it('re-reads an id-only integration ref before collecting its snapshot', async () => {
+      const integration = buildIntegration({
+        organizationId: orgId,
+        refreshToken: 'stored-refresh-token',
+      });
+      const provider = stubProvider();
+      analyticsRepository.findIntegrationByIdRaw.mockResolvedValue(integration);
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider);
+      provider.analytics.mockResolvedValue([]);
+
+      await activity.collectChannelSnapshotForIntegration(orgId, {
+        id: 'int-1',
+        organizationId: orgId,
+      });
+
+      expect(analyticsRepository.findIntegrationByIdRaw).toHaveBeenCalledWith(
+        'int-1',
+        orgId
+      );
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'access-token-1',
+        7,
+        expect.anything()
+      );
     });
 
     it('uses custom daysBack argument', async () => {
@@ -476,16 +603,16 @@ describe('AnalyticsActivity', () => {
       expect(timer).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const integrations = [buildIntegration()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
-      const date2 = dayjs().subtract(2, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
+      const date2 = new Date('2024-01-14T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 500 },
-          { date: dayjs(date2).toISOString(), total: 300 },
+          { date: '2024-01-15', total: 500 },
+          { date: '2024-01-14', total: 300 },
         ]),
         buildAnalyticsEntry('Page followers', [
           { date: dayjs(date1).toISOString(), total: 1200 },
@@ -947,17 +1074,17 @@ describe('AnalyticsActivity', () => {
       expect(provider.postAnalytics).not.toHaveBeenCalled();
     });
 
-    it('normalizes metrics and upserts into PostAnalyticsSnapshot', async () => {
+    it('normalizes metrics and upserts provider dates as UTC days', async () => {
       const posts = [buildPost()];
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.postAnalytics.mockResolvedValue([
         buildAnalyticsEntry('Likes', [
-          { date: dayjs(date1).toISOString(), total: 42 },
+          { date: '2024-01-15', total: 42 },
         ]),
         buildAnalyticsEntry('Comments', [
-          { date: dayjs(date1).toISOString(), total: 7 },
+          { date: '2024-01-15', total: 7 },
         ]),
       ]);
 
@@ -1250,14 +1377,14 @@ describe('AnalyticsActivity', () => {
       expect(timer).toHaveBeenCalledWith(10000);
     });
 
-    it('normalizes metrics and upserts into AnalyticsSnapshot', async () => {
+    it('normalizes metrics and backfills provider dates as UTC days', async () => {
       const integration = buildIntegration();
       const provider = stubProvider();
-      const date1 = dayjs().subtract(1, 'day').startOf('day').toDate();
+      const date1 = new Date('2024-01-15T00:00:00.000Z');
 
       provider.analytics.mockResolvedValue([
         buildAnalyticsEntry('Page Impressions', [
-          { date: dayjs(date1).toISOString(), total: 999 },
+          { date: '2024-01-15', total: 999 },
         ]),
       ]);
 
@@ -1365,9 +1492,63 @@ describe('AnalyticsActivity', () => {
       const cutoff = dayjs(call[2]);
       expect(dayjs().diff(cutoff, 'day')).toBeGreaterThanOrEqual(89);
       expect(dayjs().diff(cutoff, 'day')).toBeLessThanOrEqual(91);
-      expect(cutoff.diff(floor, 'day')).toBe(30);
+      // The floor is rounded down to its ISO week start so no boundary week
+      // straddles it (KAN-1137); 30 days back is within one week of a Monday.
+      expect(cutoff.diff(floor, 'day')).toBeGreaterThanOrEqual(30);
+      expect(cutoff.diff(floor, 'day')).toBeLessThanOrEqual(36);
+      const utcFloor = dayjs.utc(call[1]);
+      expect(utcFloor.isoWeekday()).toBe(1); // Monday
+      expect(utcFloor.format('HH:mm:ss.SSS')).toBe('00:00:00.000');
       // Post snapshots are rolled up now, not deleted.
       expect(analyticsRepository.deletePostSnapshotsBefore).not.toHaveBeenCalled();
+    });
+
+    it('aligns the post rollup floor to the ISO week start so no weekly row falls below it (KAN-1137)', async () => {
+      vi.useFakeTimers();
+      try {
+        // 2026-12-11 minus 90 days is 2026-09-12; the old floor (minus 30
+        // days) was Thursday 2026-08-13. Rounding down to the ISO week start
+        // moves it to Monday 2026-08-10 so the Tue/Fri rows below are in-window
+        // and their weekly row is dated on/after the floor.
+        vi.setSystemTime(new Date('2026-12-11T12:00:00.000Z'));
+        (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValue([
+          {
+            postId: 'p1',
+            integrationId: 'int-1',
+            metric: 'likes',
+            value: 5,
+            date: new Date('2026-08-11T00:00:00.000Z'),
+          },
+          {
+            postId: 'p1',
+            integrationId: 'int-1',
+            metric: 'likes',
+            value: 9,
+            date: new Date('2026-08-14T00:00:00.000Z'),
+          },
+        ]);
+
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const findCall = (analyticsRepository.findPostSnapshotsBefore as any)
+          .mock.calls[0];
+        expect(findCall[1].toISOString()).toBe('2026-08-10T00:00:00.000Z');
+
+        const [orgArg, floorArg, , weeklyRows] = (
+          analyticsRepository.replaceRolledUpPostSnapshots as any
+        ).mock.calls[0];
+        expect(orgArg).toBe('org-1');
+        expect(floorArg.toISOString()).toBe('2026-08-10T00:00:00.000Z');
+        expect(weeklyRows).toHaveLength(1);
+        expect(weeklyRows[0].value).toBe(9); // week's latest level (Fri)
+        for (const row of weeklyRows) {
+          expect(row.date.getTime()).toBeGreaterThanOrEqual(
+            floorArg.getTime()
+          );
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('honors env overrides for the retention windows', async () => {
@@ -1412,6 +1593,30 @@ describe('AnalyticsActivity', () => {
       }
     });
 
+    it('honours a fractional post-retention window in hours', async () => {
+      const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
+      const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
+      const now = dayjs('2026-12-11T09:00:00');
+      vi.useFakeTimers();
+      vi.setSystemTime(now.toDate());
+
+      try {
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const postCutoff = dayjs(
+          (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
+        );
+        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
+          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        );
+      } finally {
+        vi.useRealTimers();
+        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+      }
+    });
+
     it('no-ops the rollup when there are no rows beyond daily retention', async () => {
       (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([]);
 
@@ -1440,8 +1645,70 @@ describe('AnalyticsActivity', () => {
       const weekly = weeklyRows[0];
       expect(weekly.metric).toBe('impressions');
       expect(weekly.value).toBe(60); // 10 + 20 + 30
-      expect(dayjs(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
       expect(weekly.organizationId).toBe('org-1');
+    });
+
+    it('averages percent-format flow metrics per ISO week instead of summing', async () => {
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+        old('2023-01-03', 'avg_view_percentage', 50),
+        old('2023-01-04', 'avg_view_percentage', 60),
+        old('2023-01-06', 'avg_view_percentage', 70),
+        old('2023-01-03', 'pin_click_rate', 2),
+        old('2023-01-04', 'pin_click_rate', 4),
+        old('2023-01-06', 'pin_click_rate', 3),
+      ]);
+
+      await activity.pruneAndRollupSnapshots('org-1');
+
+      const weeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
+        .mock.calls[0][2];
+      const viewPercentage = weeklyRows.find(
+        (row: any) => row.metric === 'avg_view_percentage'
+      );
+      const clickRate = weeklyRows.find(
+        (row: any) => row.metric === 'pin_click_rate'
+      );
+      // 50%, 60%, 70% -> 60%, not 180%; 2%, 4%, 3% -> 3%, not 9%.
+      expect(viewPercentage.value).toBeCloseTo(60);
+      expect(clickRate.value).toBeCloseTo(3);
+    });
+
+    it('leaves the partial cutoff week daily so a re-roll never averages a weekly mean with raw days', async () => {
+      vi.useFakeTimers();
+      // Friday 2026-06-19 - 30 days => cutoff Wed 2026-05-20, so Mon/Tue
+      // 2026-05-18/19 are already older than the cutoff but their ISO week is
+      // incomplete.
+      vi.setSystemTime(new Date(2026, 5, 19, 12, 0, 0));
+      const prev = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+      process.env.ANALYTICS_DAILY_RETENTION_DAYS = '30';
+
+      try {
+        (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+          old('2026-05-11T12:00:00', 'avg_view_percentage', 50),
+          old('2026-05-18T12:00:00', 'avg_view_percentage', 70),
+          old('2026-05-19T12:00:00', 'avg_view_percentage', 90),
+        ]);
+
+        await activity.pruneAndRollupSnapshots('org-1');
+
+        const [, deleteCutoff, weeklyRows] = (
+          analyticsRepository.replaceRolledUpSnapshots as any
+        ).mock.calls[0];
+        // Only the completed week is compacted; the boundary week stays daily
+        // so its future weekly mean is computed from all of its days at once.
+        expect(weeklyRows).toHaveLength(1);
+        expect(weeklyRows[0].value).toBe(50);
+        expect(dayjs.utc(weeklyRows[0].date).format('YYYY-MM-DD')).toBe(
+          '2026-05-11'
+        );
+        expect(dayjs.utc(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
+      } finally {
+        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        vi.useRealTimers();
+      }
     });
 
     it('keeps the latest in-week value for stock metrics instead of summing', async () => {
@@ -1473,6 +1740,23 @@ describe('AnalyticsActivity', () => {
       expect(data).toHaveLength(3);
     });
 
+    it('buckets snapshot rows into UTC ISO weeks (a Monday row keeps its own week)', async () => {
+      // Snapshot dates are `@db.Date`/UTC days. A Monday row must not fall into
+      // the previous local week on servers west of UTC.
+      (analyticsRepository.findChannelSnapshotsBefore as any).mockResolvedValue([
+        old('2023-01-02', 'impressions', 10), // Monday 00:00Z
+        old('2023-01-04', 'impressions', 20), // same week
+      ]);
+
+      await activity.pruneAndRollupSnapshots('org-1');
+
+      const weeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any).mock
+        .calls[0][2];
+      expect(weeklyRows).toHaveLength(1);
+      expect(dayjs.utc(weeklyRows[0].date).format('YYYY-MM-DD')).toBe('2023-01-02');
+      expect(weeklyRows[0].value).toBe(30);
+    });
+
     it('rolls up old post snapshots into one weekly row per (postId, metric): LATEST level for every metric (R1.7)', async () => {
       // ~100-day-old daily rows for one post in a single ISO week
       // (Mon 2023-01-02 .. Sun 2023-01-08).
@@ -1494,7 +1778,11 @@ describe('AnalyticsActivity', () => {
         analyticsRepository.replaceRolledUpPostSnapshots as any
       ).mock.calls[0];
       expect(orgArg).toBe('org-1');
-      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBe(30);
+      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBeGreaterThanOrEqual(30);
+      expect(dayjs(cutoffArg).diff(dayjs(floorArg), 'day')).toBeLessThanOrEqual(36);
+      const utcFloor = dayjs.utc(floorArg);
+      expect(utcFloor.isoWeekday()).toBe(1); // Monday
+      expect(utcFloor.format('HH:mm:ss.SSS')).toBe('00:00:00.000');
       expect(weeklyRows).toHaveLength(2);
 
       // R1.7: post-snapshot values are cumulative LEVELS, so a weekly row is the
@@ -1504,7 +1792,9 @@ describe('AnalyticsActivity', () => {
       expect(impressions.postId).toBe('p1');
       expect(impressions.integrationId).toBe('int-1');
       expect(impressions.value).toBe(20); // latest in-week level (Jan 6), not 10+20
-      expect(dayjs(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
 
       const followers = weeklyRows.find((r: any) => r.metric === 'followers');
       expect(followers.value).toBe(540); // latest in-week level (Jan 6)
@@ -1567,19 +1857,23 @@ describe('AnalyticsActivity', () => {
   });
 
   describe('detectAnomalies (4.6)', () => {
-    // 28 flat baseline days for i1/impressions, then a large spike on day 29.
+    const dayAgo = (days: number) =>
+      dayjs().subtract(days, 'day').startOf('day').toDate();
+
+    // 28 flat baseline days for i1/impressions, then a large spike yesterday —
+    // the newest complete day the sweep may detect.
     const spikeSeries = () => {
       const rows = Array.from({ length: 28 }, (_, i) => ({
         integrationId: 'i1',
         metric: 'impressions',
         value: 100,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(29 - i),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 900,
-        date: new Date(2024, 5, 29),
+        date: dayAgo(1),
       });
       return rows;
     };
@@ -1599,6 +1893,7 @@ describe('AnalyticsActivity', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].direction).toBe('spike');
       expect(rows[0].notifiedAt).toBeInstanceOf(Date);
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0]).toMatchObject({
         orgId: 'org-1',
@@ -1619,6 +1914,102 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
       const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
       expect(rows[0].notifiedAt).toBeUndefined();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
+      // Cooldown gates every delivery channel, including webhooks.
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('does not re-detect a stale latest point once no new snapshot arrives', async () => {
+      // The channel stopped producing snapshots after the spike three days ago.
+      // That spike was already persisted/alerted; every later sweep must not
+      // treat it as a fresh anomaly again.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(31 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(3),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
+    });
+
+    it('still detects a lagged day when this sweep first wrote its snapshot', async () => {
+      // Some providers report D-2 data. The candidate is older than yesterday,
+      // but its row was freshly written today, so it is a new point.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(30 - i),
+        createdAt: dayAgo(30 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(2),
+        createdAt: new Date(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(persisted[0].date).toEqual(dayAgo(2));
+    });
+
+    it("detects a lagged day whose snapshot the channel sync wrote after yesterday's detection", async () => {
+      // Some providers report D-2 data. Yesterday's sweep saw only D-3 because
+      // the channel sync for D-2 finished after detection ran; D-2's row was
+      // written later that day. It must still be tested today, or it never is.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(31 - i),
+        createdAt: dayAgo(31 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(3),
+        createdAt: dayjs(dayAgo(1)).add(130, 'minute').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(persisted[0].date).toEqual(dayAgo(3));
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not dispatch side effects when the anomaly row already exists', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      // skipDuplicates would return an empty `created` set for a repeated key.
+      analyticsRepository.createAnomaliesAndStampRules.mockResolvedValue({
+        created: [],
+        stamped: { count: 0 },
+      });
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
       expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
     });
 
@@ -1649,13 +2040,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 500,
-        date: dayjs().subtract(28 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(28 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 40,
-        date: dayjs().startOf('day').toDate(), // today — partial
+        date: dayjs.utc().startOf('day').toDate(), // today — partial
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 
@@ -1670,13 +2061,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'impressions',
         value: 100,
-        date: dayjs().subtract(29 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(29 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 900,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(), // yesterday — complete
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
 
@@ -1696,7 +2087,7 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'followers',
         value,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(10 - i),
       }));
 
     const changingLikes = (trailingValue: number) =>
@@ -1704,7 +2095,7 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'likes',
         value: i < 7 ? 100 : trailingValue,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(14 - i),
       }));
 
     it('fires a gte rule once, writes an anomaly with ruleId, and stamps lastFiredAt', async () => {
@@ -1772,6 +2163,31 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.updateAlertRule).not.toHaveBeenCalled();
       // No auto-anomaly on a flat stock series and the rule is suppressed → nothing persisted.
       expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+    });
+
+    it('does NOT evaluate alert rules against a stale latest point', async () => {
+      const stale = flatFollowers(12000).map((row) => ({
+        ...row,
+        date: dayjs(row.date).subtract(2, 'day').toDate(),
+      }));
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(stale);
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-1',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
     });
 
     it('does NOT fire a gte rule when the latest value is below threshold', async () => {
@@ -1890,6 +2306,14 @@ describe('AnalyticsActivity', () => {
       // exactly one row for the shared key, and it carries the rule attribution
       expect(impressionRows).toHaveLength(1);
       expect(impressionRows[0].ruleId).toBe('rule-42');
+      // The merged row stores the RULE evaluation, not the detector's trailing
+      // mean: baseline 500 is the rule threshold, value 900 / deviation 0.8 are
+      // the rule's actual result. The card labels this row `vs 500 threshold`;
+      // keeping the detector baseline (100) would label it `vs 100 threshold`.
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
       // exactly one notification, carrying the rule result rather than the detector baseline
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
@@ -1908,6 +2332,116 @@ describe('AnalyticsActivity', () => {
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][3]
       ).toBeInstanceOf(Date);
     });
+
+    it('merges a change_pct rule onto a detector row with the prior-7-day sum as the stored baseline', async () => {
+      // 14 flat days of 100 likes, then a day-15 spike to 10,000. The detector
+      // fires on the raw spike; a change_pct rule on the SAME (integration,
+      // metric, day) also fires (trailing 7 days = 10,600 vs prior 7 = 700).
+      // The merged row must store the rule's 7-day sums, not a detector mean.
+      // Relative dates: the sweep only tests a fresh latest point (yesterday),
+      // so fixed historical dates would be skipped as stale.
+      const rows = Array.from({ length: 14 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 100,
+        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 10000,
+        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-change-merge',
+          integrationId: null,
+          metric: 'likes',
+          comparator: 'change_pct',
+          threshold: 20,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const likeRows = persisted.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'likes'
+      );
+      expect(likeRows).toHaveLength(1);
+      expect(likeRows[0].ruleId).toBe('rule-change-merge');
+      // The card resolves the rule comparator to `change_pct` and renders the
+      // baseline as `vs 700 prior 7 days`; a detector baseline here would be
+      // ~100 and mislabel the stored sum as an average.
+      expect(likeRows[0].value).toBe(10600);
+      expect(likeRows[0].baseline).toBe(700);
+      expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
+      expect(likeRows[0].direction).toBe('spike');
+    });
+  });
+
+  describe('collectShortLinkSnapshots', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        collectedAt: '2024-01-01T23:30:00.000Z',
+        expectedDay: '2024-01-01T00:00:00.000Z',
+      },
+      {
+        collectedAt: '2024-01-02T00:30:00.000Z',
+        expectedDay: '2024-01-02T00:00:00.000Z',
+      },
+    ])(
+      'dates snapshots by the UTC collection day at $collectedAt',
+      async ({ collectedAt, expectedDay }) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(collectedAt));
+        shortLinkSettingsService.getCollectionConfigs.mockResolvedValue([
+          {
+            identifier: 'bitly',
+            version: 'v1',
+            credentials: {},
+            isActive: true,
+          },
+        ]);
+        shortLinkSettingsService.getLinksForOrg.mockResolvedValue([
+          {
+            id: 'link-1',
+            shortUrl: 'https://bit.ly/abc',
+            provider: 'bitly',
+            providerVersion: 'v1',
+          },
+        ]);
+        providerResolutionService.resolveShortLink.mockReturnValue({
+          capabilities: { statistics: true },
+          credentialFields: [],
+          linkStatistics: vi.fn().mockResolvedValue([
+            { short: 'https://bit.ly/abc', clicks: '12' },
+          ]),
+        });
+
+        await activity.collectShortLinkSnapshots('org-1');
+
+        expect(
+          shortLinkSettingsService.upsertSnapshotsBatch,
+        ).toHaveBeenCalledWith([
+          {
+            shortLinkId: 'link-1',
+            organizationId: 'org-1',
+            date: new Date(expectedDay),
+            clicks: 12,
+          },
+        ]);
+      },
+    );
   });
 
   describe('buildWeeklySummary (6.9)', () => {
@@ -1938,8 +2472,30 @@ describe('AnalyticsActivity', () => {
           snap('i1', 'impressions', 60),
           snap('i2', 'impressions', 40),
         ]);
-      analyticsRepository.getMetricDetailTopPosts.mockResolvedValue([
-        { postId: 'p-top', value: 120, post: { content: '<p>Launch week!</p>' } },
+      // Post snapshots are lifetime levels: the old post has the larger raw
+      // value (1,001 vs 500) but only grew by 1 this week. The weekly digest
+      // must highlight the post that actually drove the week.
+      const weekDate = new Date();
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-old',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 1001,
+          date: weekDate,
+          post: { content: '<p>Old evergreen post</p>' },
+        },
+        {
+          postId: 'p-new',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 500,
+          date: weekDate,
+          post: { content: '<p>Launch week!</p>' },
+        },
+      ]);
+      analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations.mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
       ]);
 
       const summary = await activity.buildWeeklySummary('org-1');
@@ -1954,15 +2510,105 @@ describe('AnalyticsActivity', () => {
       // best channel = i1 (150 vs i2's 40)
       expect(summary!.bestChannel).toMatchObject({ integrationId: 'i1', name: 'Instagram', total: 150 });
 
-      // top post derived from the headline metric
-      expect(summary!.topPost).toMatchObject({ postId: 'p-top', metric: 'impressions', value: 120 });
+      // top post ranked by this week's contribution (500), not lifetime (1001)
+      expect(summary!.topPost).toMatchObject({ postId: 'p-new', metric: 'impressions', value: 500 });
       expect(summary!.topPost!.title).toContain('Launch week!');
 
       expect(summary!.hasData).toBe(true);
       expect(notificationService.notifyWeeklyAnalyticsSummary).toHaveBeenCalledTimes(1);
       const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
       expect(payload).toMatchObject({ orgId: 'org-1', bestChannelName: 'Instagram' });
-      expect(payload.metrics[0]).toMatchObject({ label: 'Impressions', thisWeek: 190, changePct: 90 });
+      expect(payload.metrics[0]).toMatchObject({
+        label: 'Impressions',
+        format: 'count',
+        thisWeek: 190,
+        changePct: 90,
+      });
+    });
+
+    it('reports percent metrics as a point difference, not a relative change', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([snap('i1', 'avg_view_percentage', 60)])
+        .mockResolvedValueOnce([snap('i1', 'avg_view_percentage', 50)]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      // 50% → 60% is +10 percentage points; a relative change would report +20%.
+      expect(percent).toMatchObject({
+        label: 'Average View Percentage',
+        format: 'percent',
+        thisWeek: 60,
+        lastWeek: 50,
+        changePct: 10,
+      });
+
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock
+        .calls[0][0];
+      expect(payload.metrics[0]).toMatchObject({
+        label: 'Average View Percentage',
+        format: 'percent',
+        thisWeek: 60,
+        changePct: 10,
+      });
+    });
+
+    it('compares only complete days, excluding the partial current day', async () => {
+      // Monday 02:00 — the local moment the weekly sweep fires. Today's rows
+      // are only ~2 hours old, so both windows must end yesterday on UTC days.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 0, 0, 0));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([]) // this week
+          .mockResolvedValueOnce([]); // last week
+
+        await activity.buildWeeklySummary('org-1');
+
+        const [thisCall, lastCall] =
+          analyticsRepository.getSnapshots.mock.calls;
+        // Two adjacent, equal 7-day windows, both of complete days.
+        expect(thisCall[2]).toEqual(new Date('2026-06-08T00:00:00.000Z'));
+        expect(thisCall[3]).toEqual(new Date('2026-06-14T23:59:59.999Z'));
+        expect(lastCall[2]).toEqual(new Date('2026-06-01T00:00:00.000Z'));
+        expect(lastCall[3]).toEqual(new Date('2026-06-07T23:59:59.999Z'));
+        // The current day (00:00 Monday onward) is never included.
+        expect(thisCall[3].getTime()).toBeLessThan(
+          new Date(2026, 5, 15).getTime()
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('averages multi-row percent metrics before computing the point difference', async () => {
+      // Three 60% rows this week against three 50% rows last week. Aggregation
+      // must average to 60 (not sum to 180) before the +10 point difference.
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 60),
+          snap('i2', 'avg_view_percentage', 60),
+          snap('i1', 'avg_view_percentage', 60),
+        ])
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 50),
+          snap('i2', 'avg_view_percentage', 50),
+          snap('i1', 'avg_view_percentage', 50),
+        ]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      expect(percent).toMatchObject({
+        format: 'percent',
+        thisWeek: 60,
+        lastWeek: 50,
+        changePct: 10,
+      });
     });
 
     it('yields null changePct when last week has no data', async () => {
@@ -1974,6 +2620,46 @@ describe('AnalyticsActivity', () => {
 
       const impressions = summary!.metrics.find((m) => m.metric === 'impressions');
       expect(impressions).toMatchObject({ thisWeek: 200, lastWeek: 0, changePct: null });
+    });
+
+    it('averages percent flow metrics for both weeks instead of summing them', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 50),
+          snap('i2', 'avg_view_percentage', 70),
+        ])
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 40),
+          snap('i2', 'avg_view_percentage', 60),
+        ]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      // avg(50, 70) = 60, never 120; avg(40, 60) = 50
+      expect(percent).toMatchObject({ thisWeek: 60, lastWeek: 50 });
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.metrics[0]).toMatchObject({ thisWeek: 60 });
+    });
+
+    it('leaves percent metrics out of the best-channel total', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'impressions', 100),
+          snap('i2', 'impressions', 50),
+          snap('i2', 'avg_view_percentage', 90),
+        ])
+        .mockResolvedValueOnce([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      // i2's 90% is a level, not 90 extra events, so i1 still wins.
+      expect(summary!.bestChannel).toMatchObject({
+        integrationId: 'i1',
+        total: 100,
+      });
     });
 
     it('adds an anomaly recap line when anomalies were flagged this week', async () => {
@@ -1990,6 +2676,32 @@ describe('AnalyticsActivity', () => {
       expect(summary!.anomalyRecap).toBe('2 analytics alerts flagged this week');
       const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
       expect(payload.anomalyRecap).toBe('2 analytics alerts flagged this week');
+    });
+
+    it("counts only this window's alerts in the anomaly recap", async () => {
+      // Monday 02:30 local — the weekly sweep. The daily sweep flagged the
+      // June 8 alert on June 9, so it belongs to last week's digest and must
+      // not be counted again now that thisFrom starts on June 8.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 30));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+        analyticsRepository.listAnomalies.mockResolvedValue([
+          { id: 'a1', createdAt: new Date(2026, 5, 15, 2, 10) },
+          { id: 'a2', createdAt: new Date(2026, 5, 14, 2, 10) },
+          { id: 'a3', createdAt: new Date(2026, 5, 8, 2, 10) },
+        ]);
+
+        const summary = await activity.buildWeeklySummary('org-1');
+
+        expect(summary!.anomalyRecap).toBe(
+          '2 analytics alerts flagged this week'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('returns null and does NOT notify when the org has no integrations', async () => {
@@ -2010,6 +2722,143 @@ describe('AnalyticsActivity', () => {
 
       expect(summary!.hasData).toBe(false);
       expect(notificationService.notifyWeeklyAnalyticsSummary).not.toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // VPN channel egress — the cron/backfill fetches must run on the channel proxy
+  // ---------------------------------------------------------------------------
+  describe('VPN channel egress', () => {
+    const vpnIntegration = {
+      id: 'int-vpn',
+      type: 'social',
+      disabled: false,
+      deletedAt: null,
+      providerIdentifier: 'instagram',
+      providerVersion: 'v1',
+      organizationId: 'org-1',
+      providerConfigId: 'cfg-1',
+      internalId: 'ig-1',
+      token: 'ig-token',
+      tokenExpiration: null,
+      refreshToken: 'ig-refresh',
+      name: 'VPN channel',
+      picture: null,
+      rootInternalId: 'ig-1',
+    } as any;
+
+    it('fetches channel analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      const provider = {
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      };
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue(provider);
+
+      await activity.collectChannelSnapshotForIntegration('org-1', {
+        ...vpnIntegration,
+      });
+
+      expect(seen).toBe(vpnDispatcher);
+      expect(getVpnDispatcher()).toBeUndefined();
+    });
+
+    it('refreshes an expired channel token inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      refreshIntegrationService.refresh.mockImplementation(async () => {
+        seen = getVpnDispatcher();
+        return { accessToken: 'fresh-token' };
+      });
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn().mockResolvedValue([]),
+      });
+
+      await activity.collectChannelSnapshotForIntegration('org-1', {
+        ...vpnIntegration,
+        tokenExpiration: dayjs().subtract(1, 'day').toDate(),
+      });
+
+      expect(seen).toBe(vpnDispatcher);
+    });
+
+    it('fetches post analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        postAnalytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      });
+      analyticsRepository.findPostsForSnapshots.mockResolvedValue([
+        {
+          id: 'post-1',
+          organizationId: 'org-1',
+          releaseId: 'release-1',
+          publishDate: new Date(),
+          integrationId: 'int-vpn',
+          integration: { ...vpnIntegration },
+        },
+      ]);
+
+      await activity.collectPostSnapshotsPage('org-1', 7);
+
+      expect(seen).toBe(vpnDispatcher);
+    });
+
+    it('backfills channel analytics inside the channel dispatcher', async () => {
+      enableVpnSelection();
+      let seen: any;
+      analyticsRepository.findIntegrationByIdRaw.mockResolvedValue({
+        ...vpnIntegration,
+      });
+      integrationManager.getSocialIntegrationUnchecked.mockReturnValue({
+        identifier: 'instagram',
+        refreshWait: false,
+        analytics: vi.fn(async () => {
+          seen = getVpnDispatcher();
+          return [];
+        }),
+      });
+
+      await activity.backfillIntegration({
+        integrationId: 'int-vpn',
+        organizationId: 'org-1',
+      });
+
+      expect(seen).toBe(vpnDispatcher);
+    });
+  });
+
+  describe('pruneEmailLogs', () => {
+    afterEach(() => {
+      delete process.env.EMAIL_LOG_RETENTION_DAYS;
+    });
+
+    it('passes a fractional retention window through instead of flooring it to zero', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.5';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(0.5);
+    });
+
+    it('falls back to 90 days for an unusable retention value', async () => {
+      process.env.EMAIL_LOG_RETENTION_DAYS = '0.000000001';
+
+      await activity.pruneEmailLogs();
+
+      expect(emailLogService.prune).toHaveBeenCalledWith(90);
     });
   });
 });

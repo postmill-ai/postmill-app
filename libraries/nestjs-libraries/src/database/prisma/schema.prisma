@@ -20,6 +20,9 @@ model Organization {
   updatedAt           DateTime             @updatedAt
   setupCompletedAt    DateTime?            // null = onboarding wizard not finished; additive, nullable
   pausedAt            DateTime?
+  resumeDispatchPausedAt DateTime?
+  resumeDispatchPendingAt DateTime?
+  resumeDispatchClaimedAt DateTime?
   pausedById          String?
   pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)
@@ -34,6 +37,7 @@ model Organization {
   fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
+  commentDigestLastNotifiedAt DateTime?
   plugs               Plugs[]
   post                Post[]               @relation("organization")
   socialComments      SocialComment[]
@@ -61,6 +65,7 @@ model Organization {
   aiMediaJobs         AIMediaJob[]
   aiPromptLibraryItems AIPromptLibraryItem[]
   aiContentIndexes    AIContentIndex[]
+  aiRagSourceVersions AIRagSourceVersion[]
   multipartUploads    MultipartUpload[]
   localStorageQuotaBytes BigInt @default(5368709120) // 5 GB default
   fileFolders         FileFolder[]
@@ -88,6 +93,8 @@ model Organization {
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
   calendarShares       CalendarShare[]
+  analyticsShares      AnalyticsShare[]
+  analyticsAlertRules  AnalyticsAlertRule[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -189,7 +196,7 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
 }
 
 model UserOrganization {
@@ -273,10 +280,15 @@ model Credits {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   type           String       @default("ai_images")
+  // Optional idempotency key for metering an operation identified by a job id.
+  // Legacy rows (and non-job credits) leave it NULL; PostgreSQL treats NULLs as
+  // distinct in a unique index, so they never collide.
+  jobId          String?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([createdAt])
+  @@unique([jobId, type])
 }
 
 model Subscription {
@@ -363,6 +375,7 @@ model Integration {
   updatedAt             DateTime?              @updatedAt
   inBetweenSteps        Boolean                @default(false)
   refreshNeeded         Boolean                @default(false)
+  commentsRefreshNeeded Boolean                @default(false)
   postingTimes          String                 @default("[{\"time\":120}, {\"time\":400}, {\"time\":700}]")
   customInstanceDetails String?
   rootInternalId        String?
@@ -389,6 +402,7 @@ model Integration {
   @@index([deletedAt])
   @@index([inBetweenSteps])
   @@index([refreshNeeded])
+  @@index([commentsRefreshNeeded])
   @@index([disabled])
   @@index([providerConfigId])
   @@index([organizationId, providerIdentifier, disabled])
@@ -463,6 +477,9 @@ model AnalyticsAlertRule {
   // (a dangling rule would silently never fire; SetNull would silently widen
   // the rule to every channel).
   integration     Integration? @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  // Org-scope is the lifetime owner: organization erasure must remove both
+  // channel-scoped and org-wide (integrationId = null) rules.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   metric          String
   comparator      String   // 'gte' | 'lte' | 'change_pct'
   threshold       Float
@@ -486,6 +503,10 @@ model AnalyticsShare {
   config          Json?    // { integrations?: string[], rangePreset?: string }
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  // The public token's lifetime is the organization's: erasure cascades the
+  // share row so the old URL becomes unknown (404), not an orphaned report.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }
 
 // Platform-wide (super-admin curated) list of "featured" providers. A provider
@@ -564,6 +585,8 @@ model Post {
   image                      String?
   creationMethod             CreationMethod            @default(UNKNOWN)
   intervalInDays             Int?
+  repeatGeneration           Int                       @default(0)
+  lastRepeatOccurrence       DateTime?
   error                      String?
   createdAt                  DateTime                  @default(now())
   updatedAt                  DateTime                  @updatedAt
@@ -717,6 +740,9 @@ model InboxSavedReply {
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
+  // Null = visible to the whole organization (legacy/default). A user id
+  // restricts the row to that member only (e.g. a user's own late export).
+  targetUserId   String?
   type           String       @default("general")
   title          String?
   content        String
@@ -729,15 +755,22 @@ model Notifications {
   reads          NotificationRead[]
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, targetUserId, createdAt])
   @@index([organizationId, type])
   @@index([deletedAt])
 }
 
+// Per-user delivery + read state for the shared in-app Notification row. A row
+// is created for every user the notification was delivered to (after target and
+// preference gating); readAt is null until that recipient reads it, and
+// deletedAt is the recipient's own soft delete so one member cannot dismiss the
+// notification for anyone else.
 model NotificationRead {
   id             String        @id @default(uuid())
   notificationId String
   userId         String
-  readAt         DateTime      @default(now())
+  readAt         DateTime?
+  deletedAt      DateTime?
   notification   Notifications @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -988,17 +1021,23 @@ model OrgProviderConfiguration {
 }
 
 // ── v3.6.0: DB-backed audit log for credential & storage mutations ──
+//
+// `organizationId` is nullable so the organization deletion tombstone
+// (`action = 'organization.delete'`) can be written after the organization row
+// is gone. Ordinary org-scoped audit rows are still erased explicitly by
+// DeletionService._teardownOrg; the tombstone keeps the deleted organization id
+// in `entityId` and `details`.
 model AuditLog {
-  id               String   @id @default(cuid())
-  organizationId   String
-  userId           String?
-  action           String   // 'create', 'update', 'delete', 'mount', 'unmount'
-  entity           String   // 'storage_provider', 'channel_provider'
-  entityId         String?  // provider config ID or provider identifier
-  entityName       String?  // display name
-  details          String?  // JSON-encoded context (never credentials)
-  createdAt        DateTime @default(now())
-  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  organizationId String?
+  userId         String?
+  action         String        // 'create', 'update', 'delete', 'mount', 'unmount'
+  entity         String        // 'storage_provider', 'channel_provider', 'organization'
+  entityId       String?       // provider config ID or provider identifier
+  entityName     String?       // display name
+  details        String?       // JSON-encoded context (never credentials)
+  createdAt      DateTime      @default(now())
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([organizationId, createdAt(sort: Desc)])
@@ -1147,6 +1186,7 @@ model OAuthAuthorization {
   scope                 String?      // requested scopes
   tokenExpiresAt        DateTime?    // access token expiry
   refreshToken          String?      // refresh token (encrypted)
+  previousRefreshToken  String?
   refreshTokenExpiresAt DateTime?    // refresh token expiry
   revokedAt             DateTime?
   createdAt             DateTime     @default(now())
@@ -1158,6 +1198,7 @@ model OAuthAuthorization {
   @@unique([oauthAppId, userId, organizationId])
   @@index([accessToken])
   @@index([authorizationCode])
+  @@index([previousRefreshToken])
   @@index([oauthAppId])
   @@index([userId])
   @@index([organizationId])
@@ -1171,6 +1212,12 @@ model OAuthAuthorization {
 model InstanceIdentity {
   id            String    @id @default(uuid())
   kid           String    @unique
+  // Singleton anchor: every insert carries this fixed key, so two replicas racing
+  // their first use collide on the unique index instead of persisting divergent
+  // signing keys. Nullable so rows written before the column existed (including
+  // divergent duplicates) stay valid — NULLs do not collide. Keep in sync with
+  // FEDERATION_IDENTITY_SINGLETON_KEY in federation.service.ts.
+  singletonKey  String?   @unique @default("instance")
   publicJwk     Json
   privateKeyEnc String
   createdAt     DateTime  @default(now())
@@ -1279,7 +1326,7 @@ model AIOrgProviderConfig {
   identifier             String
   version                String   @default("v1")
   enabled                Boolean  @default(false)
-  isActive               Boolean  @default(false) // only one can be active per org
+  isActive               Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials            String?
   defaultModel           String?
   reasoningModel         String?
@@ -1321,7 +1368,7 @@ model OrgShortLinkConfig {
   identifier     String
   version        String   @default("v1")
   enabled        Boolean  @default(false)
-  isActive       Boolean  @default(false)
+  isActive       Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials    String?
   customDomain   String?
   name           String?
@@ -1404,6 +1451,10 @@ model AppRole {
   permissions    AppRolePermission[]
   memberships    UserOrganization[]
 
+  // System-template rows (organizationId IS NULL AND isSystem = true) are also
+  // protected by the partial unique index `AppRole_system_key_unique` created in
+  // migration 20261212000000_reconcile_system_roles. Prisma cannot model partial
+  // indexes; `migrate diff` ignores it, so keep it in the migration only.
   @@unique([organizationId, key])
   @@index([organizationId])
 }
@@ -1444,13 +1495,17 @@ model TemplateStoreSubmission {
   mode                  String
   status                String       @default("queued")
   storeTemplateId       String?
+  storeOrigin           String?
+  storeAccountId        String?
   archivePath           String?
   archiveSha256         String?
   archiveBytes          Int          @default(0)
+  reservedBytes         Int          @default(0)
   listingJson           Json?
   listingEnrichedAt     DateTime?
   renders               Json         @default("[]")
   errorCode             String?
+  cleanupErrorCode      String?
   errorMessage          String?
   attempts              Int          @default(0)
   nextAttemptAt         DateTime?
@@ -1567,7 +1622,7 @@ model MediaProviderConfig {
   identifier          String
   version             String         @default("v1")
   enabled             Boolean        @default(false)
-  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); only one per org
+  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); at most one per org, DB partial unique index
   credentials         String?        // encrypted
   storageProviderId   String?        // null = LOCAL
   storageRootFolderId String?        // root folder in storage
@@ -1771,6 +1826,12 @@ model AIMediaJob {
   provenance     String?
   costUsd        Float        @default(0)
   creditType     String?
+  // Set before a chargeable local render starts and cleared after its usage
+  // credit is durably recorded. The reconciliation sweep selects completed jobs
+  // that still carry this flag, so a failed credit insert is retried without
+  // re-rendering or double-charging. Legacy jobs completed by an earlier build
+  // never carry it, so they are never retroactively charged.
+  creditDueAt    DateTime?
   error          String?
   folderId    String?
   model       String?
@@ -1780,17 +1841,20 @@ model AIMediaJob {
   // no backfill is required; existing rows default to "v1".
   version     String       @default("v1")
   inputJson   String?
+  idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User?        @relation(fields: [userId], references: [id])
 
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
+  @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])
   @@index([folderId])
@@ -1809,6 +1873,24 @@ model AIPromptLibraryItem {
 
   @@index([organizationId])
   @@index([organizationId, createdAt])
+}
+
+// Monotonic submission version per Knowledge source. Every index request bumps
+// `version` before it is queued; replaceSourceChunks locks this row and applies a
+// batch only when it is still the newest submitted version. This keeps concurrent
+// workers from letting an older (slower) indexing job overwrite newer content.
+model AIRagSourceVersion {
+  id             String       @id @default(cuid())
+  organizationId String
+  sourceType     String
+  sourceId       String
+  version        BigInt       @default(0)
+  updatedAt      DateTime     @updatedAt
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, sourceType, sourceId])
+  @@index([organizationId])
 }
 
 // RAG index — metadata + BM25-text row for each indexed chunk.
@@ -2219,6 +2301,10 @@ model DesignTemplate {
   category        String
   doc             Json
   thumbnailFileId String?
+  // Bumped on every saved doc revision. An animated preview render carries the
+  // revision it started from and only links its artifact while that is still
+  // current, so a late render of an older save cannot overwrite a newer preview.
+  previewRevision Int           @default(0)
   isSystem        Boolean       @default(false)
   folderId        String?
   brandProfileId  String?

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MetricDetailPanel } from './metric.detail.panel';
 import { MetricDetailResponse } from '../utils';
 
@@ -37,7 +37,6 @@ const fullData: MetricDetailResponse = {
       postId: 'p1',
       content: 'Top post content',
       integrationId: 'i1',
-      integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/tw.png' },
       publishedAt: '2024-01-01',
       value: 1000,
     },
@@ -52,6 +51,12 @@ const baseProps = {
   open: true,
   onClose: vi.fn(),
 };
+
+// The top-post row owns both the content line and the compact channel label.
+// Scope label assertions to it so a mover row (which can render the same
+// label) or the byChannel section cannot satisfy them.
+const topPostRow = (content = 'Top post content') =>
+  screen.getByText(content).parentElement as HTMLElement;
 
 describe('MetricDetailPanel', () => {
   it('renders nothing when closed', () => {
@@ -107,8 +112,32 @@ describe('MetricDetailPanel', () => {
     render(<MetricDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('Top Posts')).toBeTruthy();
     expect(screen.getByText('Top post content')).toBeTruthy();
-    expect(screen.getAllByText('X · Twitter').length).toBeGreaterThan(0);
+    // Resolved through the byChannel fallback: the service row carries only
+    // integrationId, so the panel must look the channel up itself.
+    expect(within(topPostRow()).getByText('X · Twitter')).toBeTruthy();
     expect(screen.getByText('1,000')).toBeTruthy();
+  });
+
+  it('renders a legacy top-post integration object when present', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      topPosts: [
+        {
+          ...fullData.topPosts[0],
+          integration: {
+            id: 'i1',
+            name: 'Legacy Twitter',
+            identifier: 'legacy-x',
+            providerName: 'X Legacy',
+            picture: '/tw.png',
+          },
+        },
+      ],
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    // Distinct from the byChannel entry (X · Twitter) so the fallback cannot
+    // stand in for the nested integration object.
+    expect(within(topPostRow()).getByText('X Legacy · Legacy Twitter')).toBeTruthy();
   });
 
   it('hides topPosts section when empty', () => {
@@ -181,6 +210,39 @@ describe('MetricDetailPanel', () => {
     expect(screen.getByText('$1,500.00')).toBeTruthy();
   });
 
+  it('formats percent by-channel, top-post, and mover values', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      format: 'percent',
+      total: 0.8,
+      byChannel: [{ ...fullData.byChannel[0], value: 0.7 }],
+      topPosts: [{ ...fullData.topPosts[0], value: 0.9 }],
+      movers: {
+        up: [{ ...fullData.movers.up[0], percentageChange: 2.1 }],
+        down: [],
+      },
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('0.8%')).toBeTruthy();
+    expect(screen.getByText('0.7%')).toBeTruthy();
+    expect(screen.getByText('0.9%')).toBeTruthy();
+    expect(screen.getByText('+2.1pp')).toBeTruthy();
+  });
+
+  it('formats currency by-channel and top-post values', () => {
+    const data: MetricDetailResponse = {
+      ...fullData,
+      format: 'currency',
+      total: 4000,
+      byChannel: [{ ...fullData.byChannel[0], value: 1500 }],
+      topPosts: [{ ...fullData.topPosts[0], value: 2500 }],
+    };
+    render(<MetricDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('$4,000.00')).toBeTruthy();
+    expect(screen.getByText('$1,500.00')).toBeTruthy();
+    expect(screen.getByText('$2,500.00')).toBeTruthy();
+  });
+
   it('hides percentage change when zero', () => {
     const data: MetricDetailResponse = {
       ...fullData,
@@ -188,5 +250,20 @@ describe('MetricDetailPanel', () => {
     };
     render(<MetricDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('0.0%')).toBeNull();
+  });
+
+  it('shows a retryable error instead of disappearing on failure', () => {
+    const onRetry = vi.fn();
+    render(
+      <MetricDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch metric drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReseedTemplateFormats } from './reseed-template-formats';
 import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -29,12 +29,16 @@ const sourceDoc = () => ({
   outputs: [output('primary', 'Primary', 'Original'), output('secondary', 'Secondary', 'Stale')],
 });
 
-const setup = (doc: unknown = sourceDoc()) => {
-  const row = { id: 'template-1', name: 'Pastry Green Christmas Special Menu', doc };
+const setupRows = (docs: unknown[]) => {
+  const rows = docs.map((doc, index) => ({
+    id: `template-${index + 1}`,
+    name: 'Pastry Green Christmas Special Menu',
+    doc,
+  }));
   const prisma = {
     designTemplate: {
-      findMany: vi.fn().mockResolvedValue([row]),
-      update: vi.fn().mockResolvedValue(row),
+      findMany: vi.fn().mockResolvedValue(rows),
+      update: vi.fn().mockResolvedValue(rows[0]),
     },
   };
   const designerDoc = { validate: vi.fn((doc) => doc) };
@@ -42,11 +46,23 @@ const setup = (doc: unknown = sourceDoc()) => {
     regenPreviews: vi.fn().mockResolvedValue({ templates: { failed: 0 } }),
   };
   const command = new ReseedTemplateFormats(prisma as never, designerDoc as never, designService as never);
-  return { command, prisma, designerDoc, designService, row };
+  return { command, prisma, designerDoc, designService, row: rows[0], rows };
 };
 
+const setup = (doc: unknown = sourceDoc()) => setupRows([doc]);
+
 describe('ReseedTemplateFormats', () => {
-  beforeEach(() => vi.clearAllMocks());
+  let originalExitCode: typeof process.exitCode;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    originalExitCode = process.exitCode;
+    process.exitCode = undefined;
+  });
+
+  afterEach(() => {
+    process.exitCode = originalExitCode;
+  });
 
   it('validates an exact-name dry run without writing, rendering, or backing up', async () => {
     await withBackupDirectory(async (directory) => {
@@ -72,6 +88,7 @@ describe('ReseedTemplateFormats', () => {
       });
       expect(result.templates[0].backupPath).toBeUndefined();
       expect(await readdir(directory)).toEqual([]);
+      expect(process.exitCode ?? 0).toBe(0);
     });
   });
 
@@ -116,6 +133,7 @@ describe('ReseedTemplateFormats', () => {
         includeSystemTemplates: true,
       });
       expect(result.templates[0].status).toBe('regenerated');
+      expect(process.exitCode ?? 0).toBe(0);
     });
   });
 
@@ -137,6 +155,7 @@ describe('ReseedTemplateFormats', () => {
         name: 'Pastry Green Christmas Special Menu',
         doc: previous,
       });
+      expect(process.exitCode ?? 0).toBe(0);
     });
   });
 
@@ -150,6 +169,75 @@ describe('ReseedTemplateFormats', () => {
       expect(result.failed).toBe(1);
       expect(result.templates[0].status).toBe('preview-failed');
       expect(result.templates[0].backupPath).toBeDefined();
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
+  it('continues with the remaining templates and exits nonzero when one fails', async () => {
+    await withBackupDirectory(async () => {
+      const { command, prisma, designerDoc, designService } = setupRows([sourceDoc(), sourceDoc()]);
+      designerDoc.validate.mockImplementationOnce(() => {
+        throw new Error('invalid template document');
+      });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+
+      expect(result).toMatchObject({ matched: 2, updated: 1, failed: 1 });
+      expect(result.templates.map((template) => template.status)).toEqual(['failed', 'regenerated']);
+      expect(prisma.designTemplate.update).toHaveBeenCalledTimes(1);
+      expect(prisma.designTemplate.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'template-2' } })
+      );
+      expect(designService.regenPreviews).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
+  it('exits nonzero when every selected template fails', async () => {
+    await withBackupDirectory(async () => {
+      const { command, prisma, designerDoc } = setupRows([sourceDoc(), sourceDoc()]);
+      designerDoc.validate.mockImplementation(() => {
+        throw new Error('invalid template document');
+      });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+
+      expect(result).toMatchObject({ matched: 2, updated: 0, failed: 2 });
+      expect(result.templates.map((template) => template.status)).toEqual(['failed', 'failed']);
+      expect(prisma.designTemplate.update).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
+  it('exits nonzero when every selected template ends in preview failure', async () => {
+    await withBackupDirectory(async () => {
+      const { command, designService } = setupRows([sourceDoc(), sourceDoc()]);
+      designService.regenPreviews.mockResolvedValue({ templates: { failed: 1 } });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1');
+
+      expect(result).toMatchObject({ matched: 2, updated: 2, failed: 2 });
+      expect(result.templates.map((template) => template.status)).toEqual([
+        'preview-failed',
+        'preview-failed',
+      ]);
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
+  it('exits nonzero when a dry run finds an invalid template', async () => {
+    await withBackupDirectory(async () => {
+      const { command, prisma, designerDoc } = setup();
+      designerDoc.validate.mockImplementationOnce(() => {
+        throw new Error('invalid template document');
+      });
+
+      const result = await command.run('Pastry Green Christmas Special Menu', 'org-1', 'dry-run');
+
+      expect(result).toMatchObject({ matched: 1, updated: 0, failed: 1, dryRun: true });
+      expect(result.templates[0].status).toBe('failed');
+      expect(prisma.designTemplate.update).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
     });
   });
 

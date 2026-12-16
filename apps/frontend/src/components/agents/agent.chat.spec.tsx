@@ -102,7 +102,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-import { AgentChat, LoadMessages, SPECIALIST_BY_TOOL, PendingApprovalCard } from './agent.chat';
+import {
+  AgentChat,
+  LoadMessages,
+  SPECIALIST_BY_TOOL,
+  PendingApprovalCard,
+  ConfirmCommentReplyCard,
+} from './agent.chat';
 import { fireEvent, waitFor } from '@testing-library/react';
 
 const msg = (content: string) => ({ role: 'user', content: { content } });
@@ -287,6 +293,91 @@ describe('PendingApprovalCard idempotency (3.2)', () => {
     expect(key2).toBe(key1);
     // Same outward route both times.
     expect(fetchMock.mock.calls[0][0]).toBe('/posts/p1/social-comments');
+  });
+});
+
+// KAN-925 — when the channel can't accept replies the REST route answers with a
+// machine code. The cards must show the translated copy, not the server's English
+// message.
+describe('comment approval cards localize channel reply failures', () => {
+  const unsupportedResponse = () => ({
+    ok: false,
+    status: 400,
+    text: async () =>
+      JSON.stringify({
+        statusCode: 400,
+        message: 'Replying to comments is not supported for this channel',
+        code: 'comment_reply_unsupported',
+      }),
+  });
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    toastShow.mockClear();
+  });
+
+  it('PendingApprovalCard shows translated text instead of the raw server message', async () => {
+    fetchMock.mockResolvedValueOnce(unsupportedResponse());
+
+    const view = render(
+      <PendingApprovalCard
+        pending={{
+          key: 'comment:p1:c1:0',
+          kind: 'comment',
+          draft: { action: 'replyToComment', postId: 'p1', commentId: 'c1', message: 'hi' },
+        }}
+      />
+    );
+
+    const approveBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => /approve|sending/i.test(b.textContent || '')
+    )!;
+    await act(async () => {
+      fireEvent.click(approveBtn);
+    });
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith(
+        "Replies aren't available for this channel yet",
+        'warning'
+      )
+    );
+    expect(toastShow).not.toHaveBeenCalledWith(
+      'Replying to comments is not supported for this channel',
+      'warning'
+    );
+  });
+
+  it('ConfirmCommentReplyCard shows translated text instead of the raw server message', async () => {
+    fetchMock.mockResolvedValueOnce(unsupportedResponse());
+    const onRespond = vi.fn();
+
+    const view = render(
+      <ConfirmCommentReplyCard
+        postId="p1"
+        commentId="c1"
+        message="hi"
+        onRespond={onRespond}
+      />
+    );
+
+    const approveBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => /approve|sending/i.test(b.textContent || '')
+    )!;
+    await act(async () => {
+      fireEvent.click(approveBtn);
+    });
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith(
+        "Replies aren't available for this channel yet",
+        'warning'
+      )
+    );
+    expect(toastShow).not.toHaveBeenCalledWith(
+      'Replying to comments is not supported for this channel',
+      'warning'
+    );
   });
 });
 

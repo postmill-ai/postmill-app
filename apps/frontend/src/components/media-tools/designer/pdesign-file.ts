@@ -4,6 +4,19 @@ export const replaceDesignerDesignId = (designId: string): void => {
   window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
 };
 
+/**
+ * The completed artifact could not be fetched. Deliberately message-less: the
+ * Designer renders its localized `designer_export_pdesign_failed` copy via the
+ * caller's `err.message || translate(...)` fallback, so a hard-coded English
+ * string must not short-circuit it.
+ */
+export class PdesignDownloadError extends Error {
+  constructor() {
+    super('');
+    this.name = 'PdesignDownloadError';
+  }
+}
+
 let pdesignDownloadAnchor: HTMLAnchorElement | null = null;
 
 export const downloadPdesignArtifact = async (
@@ -11,7 +24,7 @@ export const downloadPdesignArtifact = async (
   designName: string
 ): Promise<void> => {
   const response = await window.fetch(artifactUrl);
-  if (!response.ok) throw new Error('Download failed');
+  if (!response.ok) throw new PdesignDownloadError();
   const objectUrl = URL.createObjectURL(await response.blob());
   if (!pdesignDownloadAnchor?.isConnected) {
     pdesignDownloadAnchor = document.createElement('a');

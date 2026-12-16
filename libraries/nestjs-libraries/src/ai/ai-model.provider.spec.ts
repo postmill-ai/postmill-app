@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
-import { BudgetExceeded, GuardrailViolation } from './governance/errors';
+import { BudgetExceeded, GuardrailViolation, AiConfigurationError } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
 
 // AI SDK V2 result shape: text lives in a `content` array of parts, and usage uses
@@ -141,6 +142,7 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
 
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/guardrail.service', () => ({
   GuardrailService: class MockGuardrail {
+    hasActiveOutputGuardrails = vi.fn().mockResolvedValue(true);
     checkInput = vi.fn().mockImplementation(async (text: string) => text);
     checkOutput = vi.fn().mockImplementation(async (text: string) => text);
   },
@@ -392,6 +394,90 @@ describe('AIModelProvider', () => {
     });
   });
 
+  describe('resolution retry policy', () => {
+    it('fails immediately, with no retry sleep, when the org has no AI provider', async () => {
+      mockGetActiveProvider.mockResolvedValue(null);
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toBe(
+          'AI is not configured for this organization. Go to Settings → AI to configure a provider.',
+        );
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('fails immediately when the active provider adapter is not registered', async () => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'ghost',
+        defaultModel: 'ghost-1',
+        credentials: { apiKey: 'sk-ghost' },
+      });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toContain('is not registered');
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('fails immediately when the active provider is missing required credentials', async () => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        credentials: {},
+      });
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        let caught: unknown;
+        await provider.languageModel('utility', 'org-123').catch((err) => (caught = err));
+
+        expect(caught).toBeInstanceOf(AiConfigurationError);
+        expect((caught as Error).message).toContain('missing required credentials');
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+
+    it('still retries a transient resolution failure', async () => {
+      // First settings read fails like a transient DB blip; the second succeeds.
+      (settingsManager.getSettings as any)
+        .mockRejectedValueOnce(new Error('database temporarily unavailable'))
+        .mockResolvedValue(mockSettings);
+      // Skip the exponential backoff without depending on fake timers.
+      const setTimeoutSpy = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((callback: () => void) => {
+          callback();
+          return 0 as any;
+        }) as any);
+
+      try {
+        const model = await provider.languageModel('utility', 'org-123');
+
+        expect(model).toBeDefined();
+        expect(settingsManager.getSettings).toHaveBeenCalledTimes(2);
+        expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    });
+  });
+
   describe('langchainModel', () => {
     it('returns a langchain model', async () => {
       const model = await provider.langchainModel('generator', 'org-123');
@@ -577,6 +663,99 @@ describe('AIModelProvider', () => {
         { apiKey: 'sk-openai-own' },
         'chatgpt-image-latest',
       );
+    });
+
+    it('reports the fallback provider/model in generateWithMetadata so callers never misattribute the artifact', async () => {
+      const createFallbackImageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({ images: ['fallback-image'] }),
+      });
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey' }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey' }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o' }
+          : null,
+      );
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const generated = await model.generateWithMetadata('test prompt');
+
+      expect(generated).toEqual({
+        image: 'fallback-image',
+        providerId: 'openai',
+        modelId: 'chatgpt-image-latest',
+      });
+    });
+
+    it('does not construct an unconfigured fallback image model, even with OPENAI_API_KEY in the environment', async () => {
+      const createFallbackImageModel = vi.fn();
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      // The org has never configured OpenAI, so the platform fallback must not
+      // be built with empty credentials and pick up the deployment env key.
+      mockGetByIdentifier.mockResolvedValue(null);
+      const prev = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-deployment-env';
+      try {
+        await expect(provider.imageModel('utility', 'org-123')).rejects.toThrow(
+          'Image generation is not available',
+        );
+      } finally {
+        if (prev === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prev;
+      }
+
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
     });
 
     it('normalizes an upstream failure from the fallback image provider', async () => {
@@ -817,6 +996,90 @@ describe('AIModelProvider', () => {
       );
     });
 
+    it('does not let five auth failures for org A block org B', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(apiCallError(401, OPENAI_401));
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+
+      // Auth errors are the org's account problem, not a provider outage.
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+      // Org B still reaches the provider — on release this throws breaker-open.
+      await expect(provider.generateText('utility', 'Hello', { orgId: 'org-b' })).resolves.toBe(
+        'Generated response',
+      );
+    });
+
+    it('opens the breaker for the failing org only, after five unavailable failures', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(apiCallError(503, 'upstream overloaded'));
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+
+      // Org B still reaches the provider and its success does not close org A's breaker.
+      await expect(provider.generateText('utility', 'Hello', { orgId: 'org-b' })).resolves.toBe('Generated response');
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('counts timeouts toward the breaker but ignores rate limits', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          apiCallError(429, '{"error":{"message":"Rate limit reached, please retry later."}}'),
+        );
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+
+      for (let i = 0; i < 5; i++) {
+        const timeout = Object.assign(new Error('upstream timed out'), { name: 'TimeoutError' });
+        mockDoGenerate.mockRejectedValueOnce(timeout);
+        await provider.generateText('utility', 'Hello', { orgId: 'org-a' }).catch(() => undefined);
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('does not count a local invalid-JSON parse failure toward the breaker', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: 'this is not json' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+
+      await expect(
+        provider.generateObject<any>('utility', 'Extract', { title: 'x' }, { orgId: 'org-123' }),
+      ).rejects.toThrow('AI returned invalid JSON for structured output');
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+    });
+
     it('leaves governance and configuration errors untouched', async () => {
       mockDoGenerate.mockRejectedValueOnce(new Error('AI budget exceeded'));
       await expect(provider.generateText('utility', 'Hello', { orgId: 'org-123' })).rejects.toThrow(
@@ -868,6 +1131,24 @@ describe('AIModelProvider', () => {
       expect(spend.inputTokens).toBe(10);
       expect(spend.outputTokens).toBe(20);
       expect(spend.costUsd).toBeGreaterThan(0);
+    });
+
+    it('records usage and still throws when an output guardrail blocks the response', async () => {
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(provider.generateText('utility', 'Hello world', { orgId: 'org-123' })).rejects.toThrow(
+        GuardrailViolation,
+      );
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
     });
 
     it('normalizes AI SDK v6 object-shaped usage ({inputTokens: {total}}) to plain ints', async () => {
@@ -1032,6 +1313,37 @@ describe('AIModelProvider', () => {
       );
     });
 
+    it.each([
+      ['no provider config', null],
+      [
+        'an incomplete provider config',
+        { credentials: { baseURL: 'https://api.openai.com/v1' }, defaultModel: 'gpt-4o-mini' },
+      ],
+    ])(
+      'fails closed without calling the fallback when the org has %s, even with OPENAI_API_KEY set',
+      async (_label, fallbackOrgConfig) => {
+        const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
+        mockGetActiveProvider.mockResolvedValue({
+          identifier: 'gateway',
+          defaultModel: 'openai/gpt-4o',
+          credentials: { apiKey: 'gw-key' },
+        });
+        mockGetByIdentifier.mockResolvedValue(fallbackOrgConfig);
+        const prev = process.env.OPENAI_API_KEY;
+        process.env.OPENAI_API_KEY = 'sk-deployment-env';
+        try {
+          await expect(
+            provider.generateText('utility', 'Hello world', { orgId: 'org-123' }),
+          ).rejects.toThrow('gateway down');
+        } finally {
+          if (prev === undefined) delete process.env.OPENAI_API_KEY;
+          else process.env.OPENAI_API_KEY = prev;
+        }
+
+        expect(createOpenaiLanguageModel).not.toHaveBeenCalled();
+      },
+    );
+
     it('reuses the active provider credentials when the active provider IS the fallback', async () => {
       const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
       // The scope default resolves to gateway while the org's ACTIVE provider is
@@ -1099,6 +1411,24 @@ describe('AIModelProvider', () => {
       );
       // mockDoGenerate returns content:[{type:'text', text:'{"title":"test"}'}] for JSON prompts
       expect(result).toEqual({ title: 'test' });
+    });
+
+    it('records usage and still throws when an output guardrail blocks the response', async () => {
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateObject<any>('utility', 'Extract data', { title: 'test' }, { orgId: 'org-123' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
     });
   });
 
@@ -1593,6 +1923,55 @@ describe('AIModelProvider', () => {
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
     });
 
+    it('records usage and still throws when an output guardrail blocks generateTextWithModel', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Hello' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
+    });
+
+    it('records usage and still throws when an output guardrail blocks generateObjectWithModel', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"title": "test"}' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+      (budget.recordSpend as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
+
+      await expect(
+        provider.generateObjectWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Extract data' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        organizationId: 'org-123',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 10,
+        outputTokens: 20,
+      });
+    });
+
     it('rejects with BadRequestException when modelId is omitted', async () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
@@ -1704,6 +2083,24 @@ describe('AIModelProvider', () => {
   });
 
   describe('governedLanguageModel', () => {
+    const partsStream = (parts: any[]) =>
+      new ReadableStream({
+        start(controller) {
+          for (const p of parts) controller.enqueue(p);
+          controller.close();
+        },
+      });
+    const drain = async (stream: ReadableStream) => {
+      const out: any[] = [];
+      const reader = stream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        out.push(value);
+      }
+      return out;
+    };
+
     it('returns a proxy whose doGenerate runs governance and records usage', async () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
@@ -1737,6 +2134,152 @@ describe('AIModelProvider', () => {
           prompt: [{ role: 'user', content: [{ type: 'text', text: 'bad' }] }],
         }),
       ).rejects.toThrow(GuardrailViolation);
+    });
+
+    it('applies output guardrails to streamed text before releasing it', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: '1' },
+          { type: 'text-delta', id: '1', delta: 'PO' },
+          { type: 'text-delta', id: '1', delta: 'NG' },
+          { type: 'text-end', id: '1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 4, outputTokens: 2 } },
+        ]),
+      });
+      (guardrails.checkOutput as any).mockResolvedValueOnce('[REDACTED]');
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+      const parts = await drain(response.stream);
+
+      expect(guardrails.checkInput).toHaveBeenCalledWith('Hello', { orgId: 'org-123' });
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai');
+      // The guardrail sees the whole response, including matches split across
+      // provider chunks, not one delta at a time.
+      expect(guardrails.checkOutput).toHaveBeenCalledTimes(1);
+      expect(guardrails.checkOutput).toHaveBeenCalledWith('PONG', { orgId: 'org-123' });
+      expect(parts.map((p) => p.type)).toEqual([
+        'stream-start',
+        'text-start',
+        'text-delta',
+        'text-delta',
+        'text-end',
+        'finish',
+      ]);
+      expect(
+        parts
+          .filter((p) => p.type === 'text-delta')
+          .map((p) => p.delta)
+          .join(''),
+      ).toBe('[REDACTED]');
+      expect(health.recordSuccess).toHaveBeenCalledTimes(1);
+      // Usage is still recorded exactly once by the budget wrapper.
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not deliver streamed text when an output guardrail blocks it', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([
+          { type: 'text-start', id: '1' },
+          { type: 'text-delta', id: '1', delta: 'PON' },
+          { type: 'text-delta', id: '1', delta: 'G' },
+          { type: 'text-end', id: '1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 4, outputTokens: 2 } },
+        ]),
+      });
+      (guardrails.checkOutput as any).mockRejectedValueOnce(
+        new GuardrailViolation('blocked output', 'content-policy', 'block'),
+      );
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+
+      const received: any[] = [];
+      const reader = response.stream.getReader();
+      await expect(
+        (async () => {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received.push(value);
+          }
+        })(),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(guardrails.checkOutput).toHaveBeenCalledWith('PONG', { orgId: 'org-123' });
+      expect(received).toEqual([]);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('streams parts unbuffered when no output guardrail is enabled', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (guardrails.hasActiveOutputGuardrails as any).mockResolvedValueOnce(false);
+
+      const startPart = { type: 'text-start', id: '1' };
+      const deltaPart = { type: 'text-delta', id: '1', delta: 'PONG' };
+      const endPart = { type: 'text-end', id: '1' };
+      const finishPart = {
+        type: 'finish',
+        finishReason: 'stop',
+        usage: { inputTokens: 4, outputTokens: 2 },
+      };
+      let closeSource!: () => void;
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue(startPart);
+            controller.enqueue(deltaPart);
+            closeSource = () => {
+              controller.enqueue(endPart);
+              controller.enqueue(finishPart);
+              controller.close();
+            };
+          },
+        }),
+      });
+
+      const governed = await provider.governedLanguageModel('agent', 'org-123');
+      const response = await governed.doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      });
+
+      const reader = response.stream.getReader();
+      // The provider stream is still open, so the first part must be released
+      // immediately instead of being held until the response finishes.
+      const first = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('first part was buffered')), 50),
+        ),
+      ]);
+      expect(first).toEqual({ done: false, value: startPart });
+      expect(guardrails.hasActiveOutputGuardrails).toHaveBeenCalledTimes(1);
+      expect(guardrails.checkOutput).not.toHaveBeenCalled();
+
+      closeSource();
+      const rest: any[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        rest.push(value);
+      }
+
+      expect(rest).toEqual([deltaPart, endPart, finishPart]);
+      expect(guardrails.checkOutput).not.toHaveBeenCalled();
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
     });
   });
 

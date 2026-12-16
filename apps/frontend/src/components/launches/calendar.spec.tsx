@@ -74,6 +74,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: vi.fn(() => vi.fn()),
 }));
 
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+}));
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: vi.fn(() => ({
     show: vi.fn(),

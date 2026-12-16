@@ -29,7 +29,13 @@ vi.mock('@postmill-ai/react/helpers/video.or.image', () => ({
         data-src={props.src}
         data-controls={props.showControls}
         data-suspended={props.suspendPlayback}
-      />
+      >
+        {props.showControls ? (
+          <div data-testid="video-controls">
+            <button type="button">Play</button>
+          </div>
+        ) : null}
+      </div>
     );
   },
 }));
@@ -74,6 +80,8 @@ describe('ComposerMediaPreview', () => {
       );
       expect(mockOpenModal).toHaveBeenCalledTimes(1);
       const options = mockOpenModal.mock.calls[0][0];
+      expect(options.ariaLabel).toBe('Media preview');
+      expect(options.ariaLabel || options.title).toBeTruthy();
       expect(options.closeOnEscape).toBe(true);
       expect(options.closeOnClickOutside).toBe(true);
       expect(options.children.props.mediaOnly).toBe(true);
@@ -97,11 +105,14 @@ describe('ComposerMediaPreview', () => {
       />,
     );
 
+    const media = screen.getByTestId('composer-media-preview');
     const link = screen.getByRole('link', { name: 'Open media preview' });
     expect(link.getAttribute('href')).toBe('/media/uploads/photo.png');
     expect(link.getAttribute('target')).toBeNull();
-    expect(link.style.aspectRatio).toBe('0.8');
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(media.style.aspectRatio).toBe('0.8');
+    expect(
+      screen.queryByRole('button', { name: 'Open media preview' }),
+    ).toBeNull();
 
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
     act(() => {
@@ -111,6 +122,31 @@ describe('ComposerMediaPreview', () => {
     expect(click.defaultPrevented).toBe(true);
     expect(mockOpenModal).toHaveBeenCalledTimes(1);
     expect(mockOpenModal.mock.calls[0][0].children.props.mediaOnly).toBe(true);
+  });
+
+  it('keeps the video controls outside the feed link so bar clicks cannot navigate', () => {
+    render(
+      <ComposerMediaPreview
+        media={{ id: 'file-1', path: '/uploads/clip.mp4' }}
+        href="/media/uploads/clip.mp4"
+      />,
+    );
+
+    const link = screen.getByRole('link', { name: 'Open media preview' });
+    const controls = screen.getByTestId('video-controls');
+    expect(link.contains(controls)).toBe(false);
+    expect(controls.closest('a')).toBeNull();
+
+    const barClick = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      controls.dispatchEvent(barClick);
+    });
+
+    expect(barClick.defaultPrevented).toBe(false);
+    expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
   it('suspends inline playback on every viewer open and resets on close', () => {

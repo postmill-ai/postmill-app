@@ -113,8 +113,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         );
     }
     if (_provider.changeNickname) {
-      this.changeNickname = (id, accessToken, name) =>
-        _provider.changeNickname!(id, accessToken, name);
+      this.changeNickname = (id, accessToken, name, integration, clientInformation) =>
+        _provider.changeNickname!(
+          id,
+          accessToken,
+          name,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.changeProfilePicture) {
       this.changeProfilePicture = (id, accessToken, url) =>
@@ -184,7 +190,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         postId,
         cursor,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.fetchComments!(
           id,
@@ -192,7 +199,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           postId,
           cursor,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings
         );
     }
     if (_provider.replyToComment) {
@@ -203,7 +211,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         parentCommentId,
         message,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.replyToComment!(
           id,
@@ -212,7 +221,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           parentCommentId,
           message,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings
         );
     }
     if (_provider.likeComment) {
@@ -239,8 +249,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
       this.externalUrl = (url) => _provider.externalUrl!(url);
     }
     if (_provider.mention) {
-      this.mention = (token, data, id, integration) =>
-        _provider.mention!(token, data, id, integration);
+      this.mention = (token, data, id, integration, clientInformation) =>
+        _provider.mention!(
+          token,
+          data,
+          id,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.mentionFormat) {
       this.mentionFormat = (idOrHandle, name) =>

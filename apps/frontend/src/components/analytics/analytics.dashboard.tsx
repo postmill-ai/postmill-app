@@ -1,9 +1,8 @@
 'use client';
 
-import { FC, useCallback, useMemo } from 'react';
+import { FC, useCallback, useEffect, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import clsx from 'clsx';
-import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useOverview } from './hooks/useOverview';
@@ -14,7 +13,7 @@ import { OverviewTab } from './views/overview.tab';
 import { ChannelsTab } from './views/channels.tab';
 import { PostsTab } from './views/posts.tab';
 import { DrillBreadcrumb } from './drill/drill.breadcrumb';
-import { DrillState, OverviewResponse } from './utils';
+import { createFetchError, DrillState, OverviewResponse } from './utils';
 import { usePosts } from './hooks/usePosts';
 import { ErrorBoundary } from './error.boundary';
 import { ExportButton } from './export.button';
@@ -30,15 +29,23 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
-import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
+// The default range and "Today" must agree with the Home tile: both read the
+// configured timezone (browser only when it is unset).
 function getDefaultFrom(): string {
-  return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
+  return newDayjs().subtract(29, 'day').format('YYYY-MM-DD');
 }
 
 function getDefaultTo(): string {
-  return dayjs().format('YYYY-MM-DD');
+  return newDayjs().format('YYYY-MM-DD');
 }
+
+const POSTS_PAGE_SIZE = 25;
 
 function isDataEmpty(data: OverviewResponse | undefined): boolean {
   if (!data) return true;
@@ -61,8 +68,10 @@ interface CampaignListItem {
 // for the filter dropdown and the overview chart's campaign bands (6.5).
 const useAnalyticsCampaigns = () => {
   const fetch = useFetch();
-  return useSWR<CampaignListItem[]>('/campaigns', (url: string) =>
-    fetch(url).then((r: Response) => r.json())
+  return useSWR<CampaignListItem[]>('/campaigns', () =>
+    loadCampaignCatalog(fetch, () => {
+      throw createFetchError('campaigns_fetch_failed', 'Failed to load campaigns');
+    })
   );
 };
 
@@ -89,6 +98,7 @@ export const AnalyticsDashboard: FC = () => {
   const focusIntegration = searchParams.get('focusIntegration') || undefined;
   const focusDate = searchParams.get('focusDate') || undefined;
   const focusPost = searchParams.get('focusPost') || undefined;
+  const postsPage = +(searchParams.get('page') || 1);
 
   const { data: integrationsData } = useIntegrationList();
   const integrations = useMemo(
@@ -128,7 +138,10 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const { data: campaignData } = useAnalyticsCampaigns();
-  const campaignList = useMemo(() => campaignData || [], [campaignData]);
+  const campaignList = useMemo(
+    () => (Array.isArray(campaignData) ? campaignData : []),
+    [campaignData]
+  );
   const campaigns = useMemo(
     () => campaignList.map((c) => ({ id: c.id, name: c.name })),
     [campaignList]
@@ -188,8 +201,8 @@ export const AnalyticsDashboard: FC = () => {
           integrations: activeIntegrations,
           sort: searchParams.get('sort') || 'publishedAt',
           dir: (searchParams.get('dir') as 'asc' | 'desc') || 'desc',
-          page: +(searchParams.get('page') || 1),
-          limit: 25,
+          page: postsPage,
+          limit: POSTS_PAGE_SIZE,
           tz: getTimezone(),
           campaigns: selectedCampaigns,
         }
@@ -211,6 +224,20 @@ export const AnalyticsDashboard: FC = () => {
     [router, searchParams]
   );
 
+  // A stale or manually constructed deep link can point past the last page.
+  // The API then returns an empty list with a positive total, which used to
+  // render an unrecoverable "no posts" state. Clamp to the last valid page as
+  // soon as the response tells us how many pages exist.
+  useEffect(() => {
+    if (tab !== 'posts' || postsLoading || postsError || !postsData) return;
+    if (postsData.total <= 0) return;
+
+    const lastPage = Math.max(1, Math.ceil(postsData.total / POSTS_PAGE_SIZE));
+    if (postsPage > lastPage) {
+      updateParams({ page: lastPage > 1 ? String(lastPage) : undefined });
+    }
+  }, [tab, postsLoading, postsError, postsData, postsPage, updateParams]);
+
   const handleChannelChange = useCallback(
     (ids: string[]) => {
       updateParams({
@@ -218,6 +245,7 @@ export const AnalyticsDashboard: FC = () => {
           ids.length && ids.length < allIntegrationIds.length
             ? ids.join(',')
             : undefined,
+        page: '1',
       });
     },
     [allIntegrationIds, updateParams]
@@ -225,7 +253,7 @@ export const AnalyticsDashboard: FC = () => {
 
   const handleCampaignsChange = useCallback(
     (ids: string[]) => {
-      updateParams({ campaigns: ids.length ? ids.join(',') : undefined });
+      updateParams({ campaigns: ids.length ? ids.join(',') : undefined, page: '1' });
     },
     [updateParams]
   );
@@ -236,6 +264,7 @@ export const AnalyticsDashboard: FC = () => {
         from: range.from,
         to: range.to,
         compare: String(range.compare),
+        page: '1',
       });
     },
     [updateParams]
@@ -312,11 +341,11 @@ export const AnalyticsDashboard: FC = () => {
     });
   }, [updateParams]);
 
+  const hasDateFilter = from !== getDefaultFrom() || to !== getDefaultTo();
   const hasActiveFilters = Boolean(
     selectedChannels.length ||
     selectedCampaigns.length ||
-    from !== getDefaultFrom() ||
-    to !== getDefaultTo()
+    hasDateFilter
   );
 
   const clearFilters = useCallback(() => {
@@ -393,6 +422,7 @@ export const AnalyticsDashboard: FC = () => {
             campaigns={campaigns}
             selectedCampaigns={selectedCampaigns}
             onCampaignsChange={handleCampaignsChange}
+            onClearAll={clearFilters}
             exportSlot={
               <div className="flex items-center gap-[8px]">
                 <ShareButton />
@@ -506,7 +536,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'watchlist' && (
             <ErrorBoundary>
-              <WatchlistTab />
+              <WatchlistTab from={from} to={to} />
             </ErrorBoundary>
           )}
           {tab === 'usage' && (
@@ -516,7 +546,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'shortlinks' && (
             <ErrorBoundary>
-              <ShortlinksTab from={from} to={to} filtered={hasActiveFilters} onClearFilters={clearFilters} />
+              <ShortlinksTab from={from} to={to} filtered={hasDateFilter} onClearFilters={clearFilters} />
             </ErrorBoundary>
           )}
           {tab === 'posts' && (
@@ -526,8 +556,8 @@ export const AnalyticsDashboard: FC = () => {
                 total={postsData?.total || 0}
                 loading={postsLoading}
                 error={postsError}
-                page={+(searchParams.get('page') || 1)}
-                limit={25}
+                page={postsPage}
+                limit={POSTS_PAGE_SIZE}
                 sort={searchParams.get('sort') || 'publishedAt'}
                 dir={(searchParams.get('dir') as 'asc' | 'desc') || 'desc'}
                 overviewHasActivity={overviewData?.kpis.some((kpi) => kpi.total > 0)}

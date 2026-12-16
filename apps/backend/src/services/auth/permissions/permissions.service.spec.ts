@@ -75,6 +75,7 @@ function buildService(overrides: Record<string, unknown> = {}) {
   };
   const aiSettingsRepository = {
     countInFlightVideoExports: vi.fn().mockResolvedValue(0),
+    getMediaJobByIdempotencyKey: vi.fn().mockResolvedValue(null),
     ...((overrides.aiSettingsRepository as any) || {}),
   };
 
@@ -298,6 +299,30 @@ describe('PermissionsService — subscription matrix', () => {
       postsService.countPostsFromDay.mockResolvedValue(limit);
       expect(await can(service, Sections.POSTS_PER_MONTH)).toBe(false);
     });
+
+    it('keeps reads, edits, and deletions available at the post cap', async () => {
+      const { service, subscriptionService, postsService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('PRO')
+      );
+      postsService.countPostsFromDay.mockResolvedValue(
+        pricing.PRO.posts_per_month
+      );
+
+      expect(
+        await can(service, Sections.POSTS_PER_MONTH, AuthorizationActions.Create)
+      ).toBe(false);
+      for (const action of [
+        AuthorizationActions.Read,
+        AuthorizationActions.Update,
+        AuthorizationActions.Delete,
+      ]) {
+        expect(
+          await can(service, Sections.POSTS_PER_MONTH, action),
+          `${action} should remain available at the post cap`
+        ).toBe(true);
+      }
+    });
   });
 
   describe('TEAM_MEMBERS', () => {
@@ -496,6 +521,40 @@ describe('PermissionsService — subscription matrix', () => {
       expect(
         aiSettingsRepository.countInFlightVideoExports
       ).toHaveBeenCalledWith(orgId, expect.any(Date));
+    });
+
+    it('allows an existing keyed render to replay at the cap without admitting a new key', async () => {
+      const { service, subscriptionService, aiSettingsRepository } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('STARTER')
+      );
+      subscriptionService.getCreditsFrom.mockResolvedValue(15);
+      aiSettingsRepository.getMediaJobByIdempotencyKey.mockImplementation(
+        async (_orgId: string, key: string) => key === 'existing-attempt' ? {
+          provider: 'chromium-ffmpeg',
+          operation: 'video',
+          creditType: 'video_export',
+        } : null
+      );
+      const checkWithKey = (key: string) => service.check(
+        orgId,
+        new Date(),
+        'ADMIN',
+        [[AuthorizationActions.Create, Sections.VIDEO_EXPORTS]],
+        undefined,
+        key
+      );
+
+      expect(abilityCan(
+        await checkWithKey('existing-attempt'),
+        AuthorizationActions.Create,
+        Sections.VIDEO_EXPORTS
+      )).toBe(true);
+      expect(abilityCan(
+        await checkWithKey('new-attempt'),
+        AuthorizationActions.Create,
+        Sections.VIDEO_EXPORTS
+      )).toBe(false);
     });
 
     it('admits the next render once the in-flight job reaches a terminal state', async () => {
@@ -794,6 +853,36 @@ describe('PermissionsService — subscription matrix', () => {
       expect(subscription).not.toBeNull();
       expect(options.team_members).toBe(pricing.TEAM.team_members);
       expect(options.byo_storage).toBe(pricing.TEAM.byo_storage);
+    });
+
+    it('treats a period-end cancellation more than a day past cancelAt as lapsed', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).toBeNull();
+      expect(options.channel).toBe(pricing.STARTER.channel);
+      expect(options.team_members).toBe(pricing.STARTER.team_members);
+    });
+
+    it('keeps the paid tier while a scheduled cancellation is still current', async () => {
+      const { service, subscriptionService } = buildService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue(
+        subscriptionFixture('TEAM', {
+          cancelAt: new Date(Date.now() + 60 * 60 * 1000),
+        })
+      );
+
+      const { subscription, options } = await service.getPackageOptions(orgId);
+
+      expect(subscription).not.toBeNull();
+      expect(options.channel).toBe(-10);
+      expect(options.team_members).toBe(pricing.TEAM.team_members);
     });
   });
 });

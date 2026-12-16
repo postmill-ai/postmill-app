@@ -11,7 +11,7 @@ import {
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { google } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
-import { FetchImplementation } from 'gaxios/build/src/common';
+import type { GaxiosOptions } from 'gaxios';
 import {
   SocialAbstract,
   ValidityMedia,
@@ -19,9 +19,15 @@ import {
 import dayjs from 'dayjs';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { GmbSettingsDto } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// gaxios does not export `FetchImplementation` from its package root and the
+// deep `gaxios/build/src/common` path no longer exists in gaxios 7.x, so derive
+// the type from the publicly exported `GaxiosOptions`.
+type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
 let _clientAndGmb: {
   client: OAuth2Client;
@@ -89,6 +95,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
         headers: options.headers,
         body,
         signal: options.signal,
+        ...(options.timeout > 0 ? { timeoutMs: options.timeout } : {}),
         ...(body === undefined || body === null ? {} : { duplex: 'half' }),
       } as RequestInit,
       this.identifier
@@ -143,7 +150,7 @@ export class GmbProvider extends SocialAbstract implements SocialProvider {
     // Check for video - GMB doesn't support video in local posts
     if ((items?.length ?? 0) > 0 && (items?.[0]?.length ?? 0) > 0) {
       const media = items?.[0]?.[0];
-      if ((media?.path?.indexOf?.('mp4') ?? -1) > -1) {
+      if (hasExtension(media?.path, 'mp4')) {
         return 'Google My Business posts do not support video attachments';
       }
     }

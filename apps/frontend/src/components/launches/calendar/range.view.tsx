@@ -40,18 +40,19 @@ export const RangeView = () => {
     const utcEnd = dayjs.utc(endDate);
     const count = Math.max(1, Math.min(92, utcEnd.diff(utcStart, 'day') + 1));
 
-    // Hour rows still read from a zoned dayjs so they carry the calendar-zone
-    // instants; hour-level DST handling is tracked separately.
-    const zonedStart = newDayjs(startDate, timezone).startOf('day');
-
     const days = [];
     for (let i = 0; i < count; i++) {
       const label = utcStart.add(i, 'day');
+      const key = label.format('YYYY-MM-DD');
       days.push({
         name: label.format('dddd'),
         day: label.format('L'),
-        key: label.format('YYYY-MM-DD'),
-        date: zonedStart.add(i, 'day'),
+        key,
+        // Rebuild each column from its calendar date, so the hour rows start at
+        // midnight with that day's real offset. Adding days to one zoned value
+        // keeps the starting offset, which lands an hour off midnight after a
+        // DST change.
+        date: newDayjs(key, timezone),
       });
     }
     return days;
@@ -88,27 +89,33 @@ export const RangeView = () => {
               </div>
             </div>
           ))}
-          {hours.map((hour) => (
-            <Fragment key={hour}>
-              <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
-                <TimeAxisLabel
-                  dates={localizedDays.map((day) => day.date)}
-                  minutes={hour * 60}
-                />
-              </div>
-              {localizedDays.map((day) => (
-                <div
-                  key={`${day.key}-${hour}`}
-                  className="relative"
-                >
-                  <CalendarColumn
-                    getDate={hourDate(day.date, hour, timezone)}
-                    getEndDate={hourDate(day.date, hour + 1, timezone)}
+          {hours.map((hour) => {
+            const rowStarts = localizedDays.map((day) =>
+              hourDate(day.date, hour, timezone)
+            );
+            return (
+              <Fragment key={hour}>
+                <div className="p-2 pe-4 text-center items-center justify-center flex text-[14px] text-newTableText">
+                  <TimeAxisLabel
+                    dates={localizedDays.map((day) => day.date)}
+                    minutes={hour * 60}
+                    instants={rowStarts}
                   />
                 </div>
-              ))}
-            </Fragment>
-          ))}
+                {localizedDays.map((day, indexDay) => (
+                  <div
+                    key={`${day.key}-${hour}`}
+                    className="relative"
+                  >
+                    <CalendarColumn
+                      getDate={rowStarts[indexDay]}
+                      getEndDate={hourDate(day.date, hour + 1, timezone)}
+                    />
+                  </div>
+                ))}
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>

@@ -16,12 +16,12 @@ const PERSONA = () => test.info().project.name || 'admin';
 // (surfaces light-only contrast issues). Defaults to the app default (dark).
 const THEME = process.env.E2E_THEME === 'light' ? 'light' : 'dark';
 
-test('axe a11y scan every route', async ({ page, context }) => {
+test('axe a11y scan every route', async ({ page, context, baseURL }) => {
   // The full-route axe crawl (incl. all /media/* studios) runs past 5 minutes.
   test.setTimeout(600_000);
   const persona = PERSONA();
   const findings: any[] = [];
-  const routes = await resolveRoutes(page.request);
+  const routes = await resolveRoutes(page.request, baseURL);
   if (THEME === 'light') {
     // `url` (not `domain`) so the cookie lands on whatever baseURL the run
     // targets — a hardcoded domain silently no-ops off-localhost.

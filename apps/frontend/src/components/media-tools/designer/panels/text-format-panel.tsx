@@ -25,6 +25,7 @@ import {
 import { TextStyleControl } from './text-style-control';
 import { elementPatchHistoryLabel } from '../history-labels';
 import { InspectorSection } from './inspector-tabs';
+import { onTextEditDiscarded } from '../text-edit-session';
 
 const RUN_STYLE_KEYS = new Set(['fill', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'underline', 'lineThrough']);
 
@@ -167,7 +168,13 @@ const applyStyleToRuns = (
   return mergeRuns(out);
 };
 
-const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
+/**
+ * The current non-collapsed selection inside an editor, measured in the same
+ * serialized text space as the element's runs. Keeping the DOM measurement
+ * here (rather than `Range.toString()`) means a `<br>` or `div`/`p` line break
+ * counts as the `'\n'` that `applyStyleToRuns` slices.
+ */
+export const getSelectionOffsets = (elementId: string): { start: number; end: number } | null => {
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
@@ -253,11 +260,32 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
     elementId: string;
     start: number;
     end: number;
+    // True once the session was handed to the Inspector while the editor was
+    // still mounted (a pointerdown or a blur into the panel). The remembered
+    // range is only reusable after the overlay unmounts when that hand-off
+    // happened; a session that ended elsewhere leaves it stale.
+    carried: boolean;
   } | null>(null);
   const elementId = element?.id;
 
+  // An edit session that ends without the panel (Escape, or the overlay
+  // unmounting because its target vanished) leaves no live selection to
+  // style. Forget the remembered range so the next Inspector change applies
+  // to the whole layer instead of styling text that is no longer highlighted.
   useEffect(() => {
     if (!elementId) return;
+    return onTextEditDiscarded((discardedId) => {
+      if (discardedId === elementId) setSavedSelection(null);
+    });
+  }, [elementId]);
+
+  useEffect(() => {
+    if (!elementId) return;
+    const forgetSelection = () => setSavedSelection(null);
+    const handOffToPanel = () =>
+      setSavedSelection((prev) =>
+        prev?.elementId === elementId ? { ...prev, carried: true } : prev
+      );
     const captureSelection = () => {
       const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
       const selection = window.getSelection();
@@ -269,21 +297,51 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
         return;
       }
       const offsets = getSelectionOffsets(elementId);
-      if (offsets) setSavedSelection({ elementId, ...offsets });
+      if (offsets) {
+        setSavedSelection((prev) => ({
+          elementId,
+          ...offsets,
+          carried: prev?.elementId === elementId ? prev.carried : false,
+        }));
+      }
     };
     const clearOutsideEdit = (target: EventTarget | null) => {
       const node = target as Node | null;
       const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
       if (!node || (!editor?.contains(node) && !panelRef.current?.contains(node))) {
-        setSavedSelection(null);
+        forgetSelection();
       }
     };
-    const handlePointerDown = (event: PointerEvent) => clearOutsideEdit(event.target);
+    const handlePointerDown = (event: PointerEvent) => {
+      const node = event.target as Node | null;
+      const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
+      if (node && panelRef.current?.contains(node)) {
+        if (editor) {
+          // The pointerdown that ends the edit by moving into the Inspector
+          // still sees the editor mounted (the pointerdown precedes the blur),
+          // so the range is handed over deliberately.
+          handOffToPanel();
+        } else {
+          // A panel interaction that starts after the editor is gone begins
+          // from a session that ended elsewhere; its remembered range is
+          // stale. A session that was handed over keeps it across the
+          // multi-step controls (open the colour/font popover, pick a value).
+          setSavedSelection((prev) => (prev?.carried ? prev : null));
+        }
+        return;
+      }
+      clearOutsideEdit(event.target);
+    };
     const handleFocusOut = (event: FocusEvent) => {
       const editor = document.querySelector(`[data-text-editor-id="${elementId}"]`);
       const from = event.target as Node | null;
       if (!from || !editor?.contains(from)) return;
-      clearOutsideEdit(event.relatedTarget);
+      const to = event.relatedTarget as Node | null;
+      if (to && panelRef.current?.contains(to)) {
+        handOffToPanel();
+        return;
+      }
+      clearOutsideEdit(to);
     };
     document.addEventListener('selectionchange', captureSelection);
     document.addEventListener('pointerdown', handlePointerDown);
@@ -310,17 +368,27 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
 
   const update = useCallback(
     (updates: TextElementUpdates, commit = true, fitBox = false) => {
-      if (!textElements.length) return;
+      if (!textElements.length) return false;
 
-      const selection =
-        textElements.length === 1 && element
-          ? getSelectionOffsets(element.id) ?? (
-              savedSelection?.elementId === element.id
-                ? { start: savedSelection.start, end: savedSelection.end }
-                : null
-            )
-          : null;
+      const selection = (() => {
+        if (textElements.length !== 1 || !element) return null;
+        const live = getSelectionOffsets(element.id);
+        if (live) return live;
+        if (!savedSelection || savedSelection.elementId !== element.id) return null;
+        // The remembered range is reusable while its editor is still mounted,
+        // or after an explicit hand-off into the panel. A range captured in a
+        // session that ended some other way (Escape, target vanished) addresses
+        // text nobody has highlighted any more.
+        if (
+          !savedSelection.carried &&
+          !document.querySelector(`[data-text-editor-id="${element.id}"]`)
+        ) {
+          return null;
+        }
+        return { start: savedSelection.start, end: savedSelection.end };
+      })();
 
+      let accepted = false;
       for (const el of textElements) {
         const elementUpdates = fitBox && updates.fontSize
           ? buildFontSizeUpdate(el, updates.fontSize, { width: out.width, height: out.height })
@@ -332,13 +400,17 @@ export const TextFormatPanel: FC<TextFormatPanelProps> = ({ store, colorTriggerR
           selection && textElements.length === 1
             ? selectionForElement(el, selection)
             : selection;
-        store
-          .getState()
-          .updateElement(el.id, buildTextElementPatch(el, elementUpdates, mappedSelection));
+        accepted =
+          store
+            .getState()
+            .updateElement(el.id, buildTextElementPatch(el, elementUpdates, mappedSelection)) ||
+          accepted;
       }
       // Continuous controls (sliders) pass commit=false during the drag and push a
-      // single history entry on release.
-      if (commit) store.getState().pushHistory(elementPatchHistoryLabel(updates));
+      // single history entry on release. A rejected write (frozen format) must not
+      // push one — an unchanged snapshot makes Undo look broken.
+      if (commit && accepted) store.getState().pushHistory(elementPatchHistoryLabel(updates));
+      return accepted;
     },
     [store, textElements, element, out.width, out.height, savedSelection]
   );

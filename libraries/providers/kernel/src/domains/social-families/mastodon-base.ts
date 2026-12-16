@@ -9,7 +9,7 @@ import {
 } from '../social-provider';
 import { SocialCommentDTO, SocialPublishedPost } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { SocialAbstract } from '../social-base';
+import { BadBody, SocialAbstract } from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -413,11 +413,28 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
         await this.fetch(`${instanceUrl}/api/v1/statuses/${postId}/context`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         })
-      ).json() as { ancestors: any[]; descendants: any[] };
+      ).json() as { ancestors: any[]; descendants: any[]; error?: unknown };
 
-      const comments: SocialCommentDTO[] = (context.descendants || []).map((s: any) => ({
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real descendants array may produce one. A 2xx error envelope or a body
+      // without `descendants` must throw, otherwise the sync treats it as proof
+      // that every stored comment was deleted (agents/providers/social.md §7).
+      if (!Array.isArray(context?.descendants)) {
+        const detail = typeof context?.error === 'string' && context.error.trim();
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(context),
+          '{}',
+          detail || 'Mastodon comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = context.descendants.map((s: any) => ({
         platformCommentId: s.id,
-        parentPlatformCommentId: s.in_reply_to_id || undefined,
+        // A direct reply to the post carries the post's id as in_reply_to_id;
+        // that is top-level, not a child of a comment.
+        parentPlatformCommentId:
+          s.in_reply_to_id && s.in_reply_to_id !== postId ? s.in_reply_to_id : undefined,
         author: {
           id: s.account?.id || '',
           name: s.account?.display_name || s.account?.acct || '',

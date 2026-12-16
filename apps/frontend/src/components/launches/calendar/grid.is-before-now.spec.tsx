@@ -131,6 +131,24 @@ describe('CalendarColumn past-row gating', () => {
     expect(row.classList.contains('repeated-strip')).toBe(false);
   });
 
+  it('marks the first repeated hour past when the runtime zone is the calendar zone', () => {
+    // The ticket's single-zone case: with the runtime also on the calendar
+    // zone, dayjs's zoned startOf adds the second occurrence's hour, so the
+    // first 01:00 row (08:00-09:00 UTC) stayed enabled at 01:30 PST.
+    process.env.TZ = calendarZone;
+
+    try {
+      const row = renderRow(
+        dayjs.tz('2026-11-01T00:00', calendarZone).add(1, 'hour'),
+        '2026-11-01T09:30:00Z'
+      );
+
+      expect(row.classList.contains('repeated-strip')).toBe(true);
+    } finally {
+      process.env.TZ = 'UTC';
+    }
+  });
+
   it('keeps normal-day past rows past', () => {
     const row = renderRow(
       dayjs.tz('2026-12-01T10:00', calendarZone),

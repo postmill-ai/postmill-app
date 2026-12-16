@@ -238,9 +238,14 @@ Operational notes:
 - **Downgrades:** when a plan downgrade prunes excess channels/team seats, it prunes to the
   org's **effective** limits (new plan + surviving add-on packs + overrides) — add-ons survive a
   downgrade.
-- **Lifetime orgs:** organizations on a lifetime code cannot purchase add-ons (the UI hides the
-  section and the backend rejects the purchase) — they have no base Stripe subscription for
-  add-on items to ride on.
+- **Lifetime, manual, and never-subscribed orgs:** organizations on a lifetime code, with an
+  admin-granted (manual) subscription, or with no subscription at all cannot purchase add-ons (the
+  UI hides the section and the backend rejects the purchase) — they have no base Stripe
+  subscription for add-on items to ride on, and no local row to hold the add-on capacity.
+- **Scheduled cancellation:** while `Subscription.cancelAt` is set the UI also hides the add-on
+  section and `POST /billing/addons` answers **409** — buying or changing an add-on clears the
+  scheduled cancellation on that Stripe item, so it would keep billing past the end date. Resume
+  the subscription to change add-ons again.
 
 ### Manual overrides
 
@@ -312,9 +317,14 @@ upsert the org's `Subscription` row. The `totalChannels` column is set to the pl
 
 ### Payment failure and dunning
 
-`invoice.payment_failed` does **not** immediately downgrade the org. Instead it enters a 7-day grace
-period (`GRACE_PERIOD_DAYS = 7`), records `gracePeriodEnd`, and sends a `budget` notification to the
-org with a link to `/billing`. Channels and features remain usable during the grace window.
+`invoice.payment_failed` for the base plan does **not** immediately downgrade the org. Instead it
+enters a 7-day grace period (`GRACE_PERIOD_DAYS = 7`), records `gracePeriodEnd`, and sends a
+`budget` notification to the org with a link to `/billing`. Channels and features remain usable
+during the grace window.
+
+A failed add-on invoice never opens the grace window or changes the plan. The org gets the same
+`budget` notification, and only that add-on's extra capacity is off while its subscription is
+unpaid.
 
 ### Terminal cancellation
 
@@ -332,17 +342,25 @@ members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts
 
 ## Lifetime codes
 
-Operators can mint signed lifetime codes. `POST /billing/lifetime` accepts a JWT-signed code
-(produced out-of-band), decrypts it with `AuthService.fixedDecryption`, and applies the `AGENCY`
-plan permanently (`isLifetime: true`). A code can only be used once; the plaintext is recorded in
-`UsedCodes` to prevent reuse.
+Operators can mint encrypted lifetime codes. `POST /billing/lifetime` accepts a code encrypted with
+`AuthService.fixedEncryption` (a `v2:` AES-256-GCM value, not a JWT), decrypts it with
+`AuthService.fixedDecryption`, and applies the `AGENCY` plan permanently (`isLifetime: true`). Mint
+codes out-of-band: encrypt a unique plaintext with `AuthService.fixedEncryption` in a script that runs
+with the backend's `ENCRYPTION_KEY` (or `JWT_SECRET` when `ENCRYPTION_KEY` is unset). A code encrypted
+under any other key is rejected. `CodesService.generateCodes(encryptedSeed)` mints a batch, but no
+route or CLI command calls it: it decrypts the seed and emits
+`AuthService.fixedEncryption('<seed>:<index>')` for indexes 0–9,999, one per line. A code can only be
+used once; the decrypted plaintext is recorded in `UsedCodes` to prevent reuse.
 
 This path is intended for special deals, migration credits, or operator-granted exceptions.
 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs.
+- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
+  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
+  (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined
   billing address with the user's feedback. An optional reason and comment are also stored in
   `SubscriptionCancellationFeedback`; storing feedback and the operator email are best-effort and
@@ -354,7 +372,7 @@ This path is intended for special deals, migration credits, or operator-granted 
   subscription page for app-store providers). Providers without one answer 400
   `PAYMENTS_UNSUPPORTED` and the button is hidden.
 
-Most billing-management routes require the `billing:manage` RBAC permission, but not all — `GET /billing/portal` and `POST /billing/finish-trial` are org-scoped without the `billing:manage` decorator (`billing.controller.ts:71,124`; the `@RequirePermission('billing','manage')` gate begins at line 135).
+Every billing mutation requires the `billing:manage` RBAC permission. Billing-state reads (`GET /billing`, `/config`, `/check/:id`, `/check-discount`, and `/is-trial-finished`) require `billing:read`; charge history and the payment portal (`GET /portal`) remain restricted to `billing:manage`.
 
 ## Related
 

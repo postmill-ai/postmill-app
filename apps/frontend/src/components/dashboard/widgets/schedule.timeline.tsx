@@ -1,15 +1,20 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useRouter } from 'next/navigation';
 import { useSchedule } from '../hooks/useSchedule';
-import { TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
+import { ErrorState, TabSkeleton } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { CalendarIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import {
+  getTimezone,
+  newDayjs,
+} from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Button } from '@postmill-ai/react/form/button';
 import {
   ChevronLeftIcon,
@@ -50,7 +55,12 @@ const ComposerFillButton: FC<{ date: string }> = ({ date }) => {
 export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = [] }) => {
   const t = useT();
   const router = useRouter();
-  const { data: schedule, isLoading } = useSchedule(7);
+  const { data: schedule, error, isLoading, mutate } = useSchedule(7);
+  const timezone = useSyncExternalStore(
+    () => () => {},
+    getTimezone,
+    () => 'UTC'
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollBounds, setScrollBounds] = useState({ previous: false, next: false });
 
@@ -98,21 +108,25 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
     const map = new Map<string, UpcomingPost[]>();
     if (!upcomingPosts) return map;
     for (const post of upcomingPosts) {
-      const day = dayjs(post.publishDate).format('YYYY-MM-DD');
+      const day = newDayjs(post.publishDate, timezone).format('YYYY-MM-DD');
       if (!map.has(day)) map.set(day, []);
       map.get(day)!.push(post);
     }
     return map;
-  }, [upcomingPosts]);
+  }, [timezone, upcomingPosts]);
 
   if (isLoading) {
     return <TabSkeleton variant="list" />;
   }
 
+  if (error && !schedule) {
+    return <ErrorState onRetry={() => mutate()} />;
+  }
+
   if (
-    schedule &&
-    (!schedule.days.length ||
-      (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0))
+    !schedule ||
+    !schedule.days.length ||
+    (schedule.days.every((day) => day.count === 0) && upcomingPosts.length === 0)
   ) {
     return (
       <OnboardingEmptyState
@@ -123,8 +137,6 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
       />
     );
   }
-
-  if (!schedule) return null;
 
   return (
     <div>
@@ -138,8 +150,8 @@ export const ScheduleTimeline: FC<ScheduleTimelineProps> = ({ upcomingPosts = []
           {schedule.days.map((day) => {
             const isGap = schedule.gaps.includes(day.date);
             const dayPosts = postsByDay.get(day.date) ?? [];
-            const label = dayjs(day.date).format(t('schedule_day_abbrev_format', 'ddd'));
-            const dateNum = dayjs(day.date).format(t('schedule_day_number_format', 'D'));
+            const label = formatDateForLanguage(day.date, t('schedule_day_abbrev_format', 'ddd'));
+            const dateNum = formatDateForLanguage(day.date, t('schedule_day_number_format', 'D'));
             return (
               <div
                 key={day.date}

@@ -9,9 +9,9 @@ import { resolveRoutes } from './lib/routes';
  * The route inventory is resolved at run time (seeded ids/tokens), so routes are walked
  * inside one test with a step per route rather than generated at module load.
  */
-test('every app route renders a non-empty title', async ({ page }) => {
+test('every app route renders a non-empty title', async ({ page, baseURL }) => {
   test.setTimeout(300_000);
-  const routes = (await resolveRoutes(page.request))
+  const routes = (await resolveRoutes(page.request, baseURL))
     .filter((r) => !r.publicRoute)
     .slice(0, 40);
 

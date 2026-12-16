@@ -15,6 +15,7 @@ import { useBrandKit } from '../brand-kit-context';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import type { Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { withBrandColorRoles, withBrandLogoRoles } from '@postmill-ai/frontend/components/settings/brand/brand-visual-fields';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 type BrandProfile = Brand;
 
@@ -38,6 +39,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
   const selectedIds = store((s: any) => s.selectedIds);
   const selectedClip = store((s: any) => s.selectedClip);
   const out = store((s: any) => s.doc.outputs[s.currentOutput]);
+  const currentPage = store((s: any) => s.currentPage);
   const [saving, setSaving] = useState(false);
 
   const {
@@ -62,10 +64,10 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
         ?.clips.find((clip: any) => clip.id === selectedClip.clipId) || null;
     }
     if (selectedIds.length !== 1) return null;
-    return out?.children.find(
+    return out && pageChildren(out, currentPage).find(
       (el: any) => el.id === selectedIds[0]
     );
-  }, [selectedIds, selectedClip, out]);
+  }, [selectedIds, selectedClip, out, currentPage]);
   const selectedTrackType = out?.tracks
     ? out.tracks.find((track: any) => track.id === selectedClip?.trackId)?.type
     : selectedElement?.type;
@@ -128,7 +130,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     [doc, brandEnforcement, brandAdminOverride, palette, brandFontList]
   );
 
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
 
   const referencedFileIds = useMemo(() => [...new Set([
     ...logoFileIds,
@@ -275,14 +277,18 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     onSelect: handleModalSelect,
   });
 
+  // `requireFile` mints every stock pick (content packs and free stock alike)
+  // before `onSelect`, so a real File id is always available to save.
   const introPicker = useMediaPicker({
     title: t('designer_brand_intro', 'Intro video'),
     kinds: ['video'],
+    requireFile: true,
     onSelect: (item) => setBrandVideo('introFileId', item.fileId || null),
   });
   const outroPicker = useMediaPicker({
     title: t('designer_brand_outro', 'Outro video'),
     kinds: ['video'],
+    requireFile: true,
     onSelect: (item) => setBrandVideo('outroFileId', item.fileId || null),
   });
 
@@ -374,6 +380,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
             type="button"
             role="switch"
             aria-checked={enforcementEnabled}
+            aria-label={t('designer_brand_enforcement', 'Brand Enforcement')}
             disabled={!activeBrand || !canManage}
             onClick={() =>
               persist({

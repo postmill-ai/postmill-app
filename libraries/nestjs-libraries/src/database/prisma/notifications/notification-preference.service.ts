@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { CommsLinkRepository } from '@postmill-ai/nestjs-libraries/comms/comms-link.repository';
 import { Prisma } from '@prisma/client';
 import {
   ChannelToggles,
@@ -38,7 +42,11 @@ export const DEFAULT_MASTERS: ChannelToggles = {
 @Injectable()
 export class NotificationPreferenceService {
   constructor(
-    private _preferences: PrismaRepository<'notificationPreference'>
+    private _preferences: PrismaRepository<'notificationPreference'>,
+    // Comms is the fourth delivery bucket: its opt-ins live on CommsUserLink,
+    // not NotificationPreference, so org eligibility must consult both.
+    private _commsLinks: CommsLinkRepository,
+    private _transaction: PrismaTransaction
   ) {}
 
   private _defaultData(): NotificationPreferenceData {
@@ -73,28 +81,6 @@ export class NotificationPreferenceService {
     }
 
     return this.toData(row);
-  }
-
-  async ensureDefaults(userId: string): Promise<NotificationPreferenceData> {
-    const existing = await this._preferences.model.notificationPreference.findUnique({
-      where: { userId },
-    });
-
-    if (existing) {
-      return this.toData(existing);
-    }
-
-    const defaults = this._defaultData();
-    const created = await this._preferences.model.notificationPreference.create({
-      data: {
-        userId,
-        masters: defaults.masters as unknown as JsonInput,
-        categories: defaults.categories as unknown as JsonInput,
-        digestFrequency: defaults.digestFrequency,
-      },
-    });
-
-    return this.toData(created);
   }
 
   async ensureDefaultsForUsers(
@@ -144,38 +130,56 @@ export class NotificationPreferenceService {
     userId: string,
     body: UpdateNotificationPreferenceDto
   ): Promise<NotificationPreferenceData> {
-    const current = await this.ensureDefaults(userId);
+    return this._transaction.model.$transaction(async (tx) => {
+      // Serialize the read-merge-write per user. A transaction alone is not
+      // enough under READ COMMITTED: two requests can read the same pre-write
+      // JSON and each write a snapshot built from it, so whichever commits last
+      // restores fields the other request just changed. The transaction-scoped
+      // advisory lock makes the second request observe the first request's
+      // committed row before it merges its patch.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`notification-preference:${userId}`}, 0))`;
 
-    const nextMasters = body.masters
-      ? { ...current.masters, ...body.masters }
-      : current.masters;
+      const row = await tx.notificationPreference.findUnique({
+        where: { userId },
+      });
+      const current = row ? this.toData(row) : this._defaultData();
 
-    const nextCategories: Record<NotificationCategory, ChannelToggles> = { ...current.categories };
-    if (body.categories) {
-      for (const cat of Object.keys(nextCategories) as NotificationCategory[]) {
-        const incoming = (body.categories as Record<NotificationCategory, Partial<ChannelToggles>>)[cat];
-        if (incoming) {
-          nextCategories[cat] = { ...nextCategories[cat], ...incoming };
+      const nextMasters: ChannelToggles = body.masters
+        ? { ...current.masters, ...body.masters }
+        : current.masters;
+
+      const nextCategories: Record<NotificationCategory, ChannelToggles> = {
+        ...current.categories,
+      };
+      if (body.categories) {
+        for (const cat of Object.keys(nextCategories) as NotificationCategory[]) {
+          const incoming = (
+            body.categories as Record<NotificationCategory, Partial<ChannelToggles>>
+          )[cat];
+          if (incoming) {
+            nextCategories[cat] = { ...nextCategories[cat], ...incoming };
+          }
         }
       }
-    }
 
-    const updated = await this._preferences.model.notificationPreference.upsert({
-      where: { userId },
-      create: {
-        userId,
-        masters: nextMasters as unknown as JsonInput,
-        categories: nextCategories as unknown as JsonInput,
-        digestFrequency: body.digestFrequency ?? current.digestFrequency,
-      },
-      update: {
-        masters: nextMasters as unknown as JsonInput,
-        categories: nextCategories as unknown as JsonInput,
-        digestFrequency: body.digestFrequency ?? current.digestFrequency,
-      },
+      const digestFrequency = body.digestFrequency ?? current.digestFrequency;
+      const updated = await tx.notificationPreference.upsert({
+        where: { userId },
+        create: {
+          userId,
+          masters: nextMasters as unknown as JsonInput,
+          categories: nextCategories as unknown as JsonInput,
+          digestFrequency,
+        },
+        update: {
+          masters: nextMasters as unknown as JsonInput,
+          categories: nextCategories as unknown as JsonInput,
+          digestFrequency,
+        },
+      });
+
+      return this.toData(updated);
     });
-
-    return this.toData(updated);
   }
 
   async isChannelEnabled(
@@ -187,6 +191,13 @@ export class NotificationPreferenceService {
     return prefs.masters[channel] && prefs.categories[category][channel];
   }
 
+  /**
+   * Whether the org has at least one *deliverable* recipient for `category`.
+   * That means an active member with a non-disabled membership that opted in on
+   * at least one standard channel (email/push/in-app), or a linked comms app
+   * whose per-link category checkbox is on. Inactive/disabled members must not
+   * keep org-wide jobs (e.g. the weekly agent digest) alive on their own.
+   */
   async orgHasCategoryEnabled(
     orgId: string,
     category: NotificationCategory
@@ -194,6 +205,7 @@ export class NotificationPreferenceService {
     const rows = await this._preferences.model.notificationPreference.findMany({
       where: {
         user: {
+          activated: true,
           organizations: {
             some: {
               organizationId: orgId,
@@ -215,7 +227,7 @@ export class NotificationPreferenceService {
       }
     }
 
-    return false;
+    return this._commsLinks.hasCategoryOptInForOrg(orgId, category);
   }
 
   async getDigestFrequencies(userIds: string[]): Promise<
