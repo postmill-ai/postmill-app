@@ -25,21 +25,29 @@ type TransloaditResultItem = {
  */
 export function collectTransloaditSaves(
   results: Record<string, TransloaditResultItem[]> | null | undefined,
-  currentFolderId?: string
+  currentFolderId?: string,
+  folderIdByAddedOrder?: ReadonlyMap<number, string>
 ): TransloaditSaveMediaItem[] {
   const flattened = Object.values(results ?? {}).flatMap((stepResults) =>
     (stepResults ?? []).flatMap((item) => {
       const metaFolderId = item.user_meta?.folderId;
+      const order = +(item.user_meta?.addedOrder ?? 0);
+      // Prefer the add-time folder Transloadit echoes back; derived results
+      // can omit it, so fall back to the folder recorded for that add order,
+      // then to the folder open at completion.
+      const recordedFolderId = Number.isFinite(order)
+        ? folderIdByAddedOrder?.get(order)
+        : undefined;
       return [
         {
           name: item.url.split('/').pop() ?? '',
           originalName: item.name || '',
           path: item.url,
-          order: +(item.user_meta?.addedOrder ?? 0),
+          order,
           folderId:
             typeof metaFolderId === 'string'
               ? metaFolderId || undefined
-              : currentFolderId,
+              : recordedFolderId ?? currentFolderId,
         },
       ];
     })

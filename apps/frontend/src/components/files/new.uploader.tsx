@@ -302,6 +302,11 @@ export function useUppyUploader(props: {
   if (!uppyRef.current) {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
+    // Folder open when each file was added, keyed by add order. Transloadit
+    // echoes it back as `user_meta.folderId`, but derived results may omit it,
+    // so this keeps the save batch filed where the user added the file even if
+    // they navigate to another folder before it finishes.
+    const folderIdByAddedOrder = new Map<number, string>();
     const retryingFileIds = new Set<string>();
     // Successful files can stay in Uppy while thumbnail generation finishes.
     // Remember what has already been handed to the host so a later batch's
@@ -313,7 +318,6 @@ export function useUppyUploader(props: {
     const releaseIdle = () => {
       setLockedRef.current(false);
       callbacksRef.current.onEnd();
-      fileOrderIndex = 0;
     };
 
     const uppy = new Uppy({
@@ -428,11 +432,14 @@ export function useUppyUploader(props: {
         }
       }
       setLockedRef.current(true);
+      const addedOrder = fileOrderIndex++;
+      const folderId = folderIdRef.current ?? '';
+      folderIdByAddedOrder.set(addedOrder, folderId);
       uppy.setFileMeta(file.id, {
-        addedOrder: fileOrderIndex++, // Track original order for sorting after upload
+        addedOrder, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
-        folderId: folderIdRef.current ?? '',
+        folderId,
       });
     });
     uppy.on('error', () => {
@@ -440,7 +447,7 @@ export function useUppyUploader(props: {
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
-        fileOrderIndex = 0;
+        folderIdByAddedOrder.clear();
       }
       callbacksRef.current.onEnd();
     });
@@ -477,6 +484,17 @@ export function useUppyUploader(props: {
       // (deleted item, channel switch, composer close). Never deliver media to
       // a store entry that no longer represents this upload.
       if (disposedRef.current) return;
+      // Capture the add orders settled by this completion before any await.
+      // A second batch can start while this batch's /files/save-media calls are
+      // in flight; clearing the whole shared map would lose its add-time folder.
+      const batchOrders = new Set<number>();
+      for (const file of [
+        ...result.successful,
+        ...(((result as any).failed as UppyFile<any, any>[] | undefined) ?? []),
+      ]) {
+        const order = +((file.meta as any)?.addedOrder);
+        if (Number.isFinite(order)) batchOrders.add(order);
+      }
       // Uppy retries every file that still carries an error when a later batch
       // starts. When that retry succeeds and the new batch has files of its
       // own, Uppy discards the retry result and `complete` only carries the new
@@ -516,7 +534,9 @@ export function useUppyUploader(props: {
       if (!result.successful.length && !(result.failed?.length ?? 0)) {
         if (uppy.getFiles().length === 0) {
           setLockedRef.current(false);
-          fileOrderIndex = 0;
+          for (const order of batchOrders) {
+            folderIdByAddedOrder.delete(order);
+          }
         }
         return;
       }
@@ -537,7 +557,9 @@ export function useUppyUploader(props: {
         const allRes = result.transloadit?.[0]?.results;
         if (!allRes) {
           setLockedRef.current(false);
-          fileOrderIndex = 0;
+          for (const order of batchOrders) {
+            folderIdByAddedOrder.delete(order);
+          }
           toastRef.current.show(
             tRef.current('upload_failed', 'Upload failed'),
             'warning'
@@ -546,8 +568,19 @@ export function useUppyUploader(props: {
         }
         const toSave = collectTransloaditSaves(
           allRes,
-          folderIdRef.current || undefined
+          folderIdRef.current || undefined,
+          folderIdByAddedOrder
         );
+
+        for (const item of toSave) {
+          if (Number.isFinite(item.order)) batchOrders.add(item.order);
+        }
+        // `toSave` already holds every folder this batch needs. Release only
+        // this batch's add-time records before awaiting saves that may span
+        // another batch's start.
+        for (const order of batchOrders) {
+          folderIdByAddedOrder.delete(order);
+        }
 
         // Each result is saved on its own. A handled refusal (a 402 whose
         // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
@@ -583,6 +616,12 @@ export function useUppyUploader(props: {
             if (!file?.id || !file?.path) {
               return { name, order, file: null };
             }
+            // The server falls back to the owning provider's root when it
+            // cannot copy an export into the selected folder; surface its
+            // notice instead of silently filing the row elsewhere.
+            if (file.notice) {
+              toastRef.current.show(file.notice, 'warning');
+            }
 
             return { name, order, file };
           })
@@ -608,7 +647,6 @@ export function useUppyUploader(props: {
 
         if (disposedRef.current) return;
         setLockedRef.current(false);
-        fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
         // suppress the only signal that part of the batch was not saved.
@@ -651,7 +689,9 @@ export function useUppyUploader(props: {
 
       if (disposedRef.current) return;
       setLockedRef.current(false);
-      fileOrderIndex = 0;
+      for (const order of batchOrders) {
+        folderIdByAddedOrder.delete(order);
+      }
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {

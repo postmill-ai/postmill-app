@@ -19,6 +19,19 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Path to record on the File row. Differs from the request when the bytes
+   * had to be copied into the destination folder's storage provider. */
+  path: string;
+  /**
+   * Folder to file the row in when it differs from the requested folder. Set
+   * only by the fallback that keeps the row at the owning provider's root.
+   * `null` means the library root (the base provider's root).
+   */
+  folderId?: string | null;
+  /** User-facing notice explaining a fallback destination. */
+  notice?: string;
+  /** Best-effort removal of a copied object when the File row cannot be saved. */
+  cleanup?: () => Promise<void>;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -907,23 +920,50 @@ export class FileService {
 
   async bulkSave(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string | null;
+      /** User-facing notice explaining a fallback destination. */
+      notice?: string;
+      /** Remove a cross-provider copy if this item's row cannot be saved. */
+      cleanup?: () => Promise<void>;
+    }>
   ) {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
     // holding N pool connections. Save in order and fail fast.
     const saved = [];
-    for (const item of items) {
-      saved.push(
-        await this.saveFile(
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      try {
+        const row = await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
-          item.folderId,
+          item.folderId ?? undefined,
           item.fileSize
-        )
-      );
+        );
+        saved.push(item.notice ? { ...row, notice: item.notice } : row);
+      } catch (err) {
+        // A cross-provider import may already have copied bytes for this item
+        // or a sibling that has not been saved yet; drop those copies so a
+        // rejected batch leaves no orphaned objects behind.
+        const pending = [item, ...items.slice(index + 1)];
+        for (const entry of pending) {
+          try {
+            await entry.cleanup?.();
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Could not remove copied object after bulk save failure for org=${org}: ${(cleanupErr as Error).message}`
+            );
+          }
+        }
+        throw err;
+      }
     }
     return saved;
   }
@@ -952,35 +992,114 @@ export class FileService {
    * Validate a client-supplied storage path belongs to the org and read the object.
    * Throws HttpException(400) when the path does not match an org-owned prefix and
    * HttpException(404) when the object cannot be read.
+   *
+   * The bytes are read through the provider that owns the stored path, not the
+   * folder selected for the File row. When those are different providers (e.g. a
+   * Transloadit export in platform storage filed into a BYO mounted folder) the
+   * bytes are copied into the destination provider, and `path` points at the
+   * copy so later reads through the folder adapter find it.
    */
   async importFromPath(
     orgId: string,
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
-    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const source =
+      await this._storageService.resolveAdapterForPathWithConfigId(
+        filePath,
+        orgId,
+      );
+    if (!source) {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+    const sameProvider = source.configId === destination.configId;
+
     let buffer: Buffer;
     try {
-      buffer = await adapter.readFile(filePath);
+      buffer = await (sameProvider
+        ? destination.adapter
+        : source.adapter
+      ).readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
-    // Quota failures (402) are real billing responses, not missing objects — let
-    // them through unchanged instead of collapsing them into a 404.
-    await this._storageService.assertWithinQuota(orgId, buffer.length);
-    return { buffer, fileSize: buffer.length };
+
+    if (sameProvider) {
+      // Only a read failure means the object is missing: the hosted-quota
+      // refusal (402) must reach the client, not become a 404.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
+      return { buffer, fileSize: buffer.length, path: filePath };
+    }
+
+    // Cross-provider save: the object is only readable through its owning
+    // adapter, but the row's folder resolves to a different provider. Copy the
+    // bytes first so the persisted path is readable through the folder adapter
+    // and the destination provider's quota accounts for the new object.
+    let copiedPath: string;
+    try {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        buffer.length,
+        destination.configId
+      );
+      copiedPath = await destination.adapter.writeBuffer(buffer);
+    } catch (err) {
+      // The export is already paid for and lives on the owning provider. If it
+      // cannot be copied (quota, permissions, provider outage), keep the row on
+      // that provider's root and tell the user where it went instead of losing
+      // the result behind a bare error.
+      const rootFolderId =
+        await this._storageService.getMountRootFolderId(
+          orgId,
+          source.configId
+        );
+      if (source.configId && !rootFolderId) {
+        this._logger.warn(
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not copy the file to the destination storage',
+          502
+        );
+      }
+
+      this._logger.warn(
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
+      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        path: filePath,
+        folderId: rootFolderId,
+        notice:
+          'This file could not be copied into the selected folder, so it was saved at its storage root instead.',
+      };
+    }
+
+    return {
+      buffer,
+      fileSize: buffer.length,
+      path: copiedPath,
+      cleanup: async () => {
+        try {
+          await destination.adapter.removeFile(copiedPath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+    };
   }
 
   /**
@@ -1009,11 +1128,18 @@ export class FileService {
         return false;
       }
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
-      );
-      await adapter.removeFile(filePath);
+      // Remove through the provider that owns the stored path, not the folder
+      // selected for the row — a cross-provider save can refuse while the
+      // export still lives on its owning provider.
+      const source =
+        await this._storageService.resolveAdapterForPathWithConfigId(
+          filePath,
+          orgId
+        );
+      if (!source) {
+        return false;
+      }
+      await source.adapter.removeFile(filePath);
       return true;
     } catch (err) {
       this._logger.warn(

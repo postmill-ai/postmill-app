@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
 import { Readable } from 'stream';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 
@@ -6,6 +7,7 @@ const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
 }));
+
 
 import { FileService } from './file.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
@@ -73,6 +75,7 @@ function makeService(
       configId: null,
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
+    resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
@@ -1253,6 +1256,220 @@ describe('FileService — importFromUrl download error mapping', () => {
   });
 });
 
+describe('FileService — save-media path import', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/result.png';
+  const bytes = Buffer.from('bytes');
+
+  it('reads through the owner when the destination folder uses the same provider', async () => {
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+
+    expect(adapter.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+    expect(result).toMatchObject({ fileSize: bytes.length, path: filePath });
+    expect(result.cleanup).toBeUndefined();
+  });
+
+  it('preserves a hosted-quota 402 on the same-provider path', async () => {
+    const quota = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockRejectedValue(quota),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      bytes.length,
+    );
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+
+  it('still maps a same-provider read failure to 404', async () => {
+    const adapter = {
+      readFile: vi.fn().mockRejectedValue(new Error('NoSuchKey')),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: null,
+      }),
+      assertWithinQuota: vi.fn(),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('copies a base-storage object into a folder mounted on another provider', async () => {
+    const source = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/org-1/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+
+    expect(source.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinProviderQuota).toHaveBeenCalledWith(
+      destination,
+      'org-1',
+      bytes.length,
+      'byo-1',
+    );
+    expect(destination.writeBuffer).toHaveBeenCalledWith(bytes);
+    expect(result).toMatchObject({
+      fileSize: bytes.length,
+      path: 'https://byo.example.com/org-1/copied.png',
+    });
+
+    await result.cleanup?.();
+    expect(destination.removeFile).toHaveBeenCalledWith(
+      'https://byo.example.com/org-1/copied.png',
+    );
+  });
+
+  it('keeps a failed cross-provider copy at the owning provider root with a notice', async () => {
+    const source = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const destination = {
+      writeBuffer: vi.fn().mockRejectedValue(new Error('quota exceeded')),
+      removeFile: vi.fn(),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: 'byo-source',
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-destination',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+      getMountRootFolderId: vi.fn().mockResolvedValue('source-mount-root'),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+
+    expect(storage.getMountRootFolderId).toHaveBeenCalledWith(
+      'org-1',
+      'byo-source',
+    );
+    expect(result).toMatchObject({
+      fileSize: bytes.length,
+      path: filePath,
+      folderId: 'source-mount-root',
+      notice: expect.stringContaining('storage root'),
+    });
+    expect(result.cleanup).toBeUndefined();
+  });
+
+  it('rejects a path that belongs to no org storage prefix', async () => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolderWithConfigId: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://evil.example.com/x.png', 'folder-1'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the owning provider cannot read the object', async () => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: { readFile: vi.fn().mockRejectedValue(new Error('NoSuchKey')) },
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: {},
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn(),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+
+  it('cleans up a copied object when its row cannot be saved', async () => {
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const service = new FileService({} as any, {} as any);
+    vi.spyOn(service, 'saveFile').mockRejectedValue(new Error('row write failed'));
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://byo/copied.png', cleanup },
+      ]),
+    ).rejects.toThrow('row write failed');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('FileService — media reclassification', () => {
   it('merges both MIME aliases without discarding existing metadata', async () => {
     const repository = { reclassifyFile: vi.fn().mockResolvedValue({ count: 1 }) };
@@ -1361,7 +1578,9 @@ describe('FileService — importFromPath error mapping', () => {
       getOrgStoragePublicPrefixes: vi
         .fn()
         .mockResolvedValue(['https://app.example.com/uploads/']),
-      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
       resolveAdapterForFolderWithConfigId: vi
         .fn()
@@ -1442,6 +1661,9 @@ describe('FileService — discarding a refused import', () => {
         overrides.prefixes ?? ['https://app.example.com/uploads/'],
       ),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
     };
     const service = new FileService(repository as any, storage as any);
     return { service, repository, storage, adapter };
@@ -1465,7 +1687,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', 'https://evil.example.com/uploads/x.png'),
     ).resolves.toBe(false);
 
-    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForPathWithConfigId).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 

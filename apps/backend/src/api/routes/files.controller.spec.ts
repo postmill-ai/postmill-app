@@ -415,6 +415,69 @@ describe('FilesController', () => {
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
 
+
+    it('saves a cross-provider copy at its new path and cleans it up on failure', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new Error('row write failed'));
+
+      await expect(
+        controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toThrow('row write failed');
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://byo.example.com/copied.png',
+        undefined,
+        'folder-1',
+        4,
+      );
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('files a failed cross-provider copy at the owner root and returns its notice', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'source-mount-root',
+        notice: 'Saved at its storage root instead.',
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      const result = await controller.saveMedia(org, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://cdn.example.com/uploads/asset.png',
+        undefined,
+        'source-mount-root',
+        4,
+      );
+      expect(result).toEqual({
+        id: 'file-1',
+        notice: 'Saved at its storage root instead.',
+      });
+    });
+
+
     describe('refused save leaves no untracked object (KAN-1864)', () => {
       it('removes the exported object when the File row save is refused', async () => {
         const controller = makeController();
@@ -480,6 +543,7 @@ describe('FilesController', () => {
         } as any);
 
         expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+
       });
     });
   });
@@ -518,6 +582,33 @@ describe('FilesController', () => {
         expect.objectContaining({ name: 'b.png', folderId: 'f-1', fileSize: 1 }),
       ]);
       expect(result).toHaveLength(2);
+    });
+
+    it('removes cross-provider copies when another item cannot be imported', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockImportFromPath.mockReset();
+      mockImportFromPath
+        .mockResolvedValueOnce({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: 'https://byo.example.com/copied.png',
+          cleanup,
+        })
+        .mockRejectedValueOnce(new Error('Invalid storage path'));
+      mockBulkSave.mockResolvedValue([]);
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
+            { name: 'b.png', path: 'https://evil.example.com/b.png', folderId: 'f-1' },
+          ],
+        } as any),
+      ).rejects.toThrow('Invalid storage path');
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockBulkSave).not.toHaveBeenCalled();
     });
   });
 
