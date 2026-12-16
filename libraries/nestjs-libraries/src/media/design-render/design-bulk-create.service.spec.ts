@@ -793,7 +793,7 @@ describe('DesignBulkCreateService processing', () => {
       },
       targetUserIds: ['user-1'],
       inAppTargetUserId: 'user-1',
-      channels: { email: false, push: false, inApp: true },
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
   });
 
@@ -1363,6 +1363,7 @@ describe('DesignBulkCreateService processing', () => {
         message: expect.stringContaining('Invalid row'),
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ exportOutcome: 'failed' }),
       })
     );
@@ -1415,6 +1416,7 @@ describe('DesignBulkCreateService processing', () => {
         message: expect.stringContaining('payload expired'),
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
@@ -1590,7 +1592,7 @@ describe('DesignBulkCreateService dead-runner recovery', () => {
       title: 'Bulk Create failed',
       targetUserIds: ['user-1'],
       link: '/files?folderId=batch-folder',
-      channels: { email: false, push: false, inApp: true },
+      channels: { email: false, push: false, inApp: true, comms: false },
       metadata: { mediaJobId: 'job-1', exportOutcome: 'failed', partialDesigns: 2 },
     });
     expect(options.message).toContain('Bulk Create "Launch" stopped before it finished');

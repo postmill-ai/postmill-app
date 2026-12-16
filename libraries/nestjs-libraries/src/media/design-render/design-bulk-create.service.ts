@@ -1166,7 +1166,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         // Only the member who started the batch, not the whole org.
         targetUserIds: [params.userId],
         inAppTargetUserId: params.userId,
-        channels: { email: false, push: false, inApp: true },
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(
