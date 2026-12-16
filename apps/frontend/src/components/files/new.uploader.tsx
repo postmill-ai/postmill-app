@@ -308,6 +308,50 @@ export function useUppyUploader(props: {
     // completion cannot deliver the same saved media twice.
     const deliveredFileIds = new Set<string>();
 
+    // Hand persisted rows to the live host. The host callbacks may be async
+    // (FileUploader's onUploadSuccess is), so await them: a rejection must not
+    // become an unhandled promise rejection that leaves the saved rows with no
+    // user trace.
+    const notifyHostDeliveryFailed = (savedMedia: any[]) => {
+      const names = savedMedia
+        .map((file) => file?.originalName || file?.name)
+        .filter(
+          (name): name is string =>
+            typeof name === 'string' && name.trim().length > 0
+        );
+      const shown = names.slice(0, 3);
+      const remaining = names.length - shown.length;
+      const namedFiles = shown.length
+        ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+        : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+            count: savedMedia.length,
+          });
+      toastRef.current.show(
+        `${tRef.current('saved_to_files', 'Saved to Files')}: ${namedFiles}`,
+        'warning',
+        '/files',
+        tRef.current('open_in_files', 'Open in Files')
+      );
+    };
+
+    const deliverSavedMedia = async (
+      savedMedia: any[],
+      notifyPerFile = false
+    ) => {
+      try {
+        if (notifyPerFile) {
+          for (const savedFile of savedMedia) {
+            await callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+        }
+        await callbacksRef.current.onUploadSuccess(savedMedia);
+      } catch {
+        if (savedMedia.length > 0) {
+          notifyHostDeliveryFailed(savedMedia);
+        }
+      }
+    };
+
     // Release the caller's loading state when a selection has nothing left to
     // upload, so it is not left spinning until an empty run finishes.
     const releaseIdle = () => {
@@ -641,10 +685,7 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
-          for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
-          }
-          callbacksRef.current.onUploadSuccess(savedRows);
+          await deliverSavedMedia(savedRows, true);
         }
         return;
       }
@@ -652,7 +693,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));
+      await deliverSavedMedia(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

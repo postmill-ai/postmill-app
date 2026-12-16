@@ -496,4 +496,25 @@ describe('useUppyUploader', () => {
       ])
     );
   });
+
+  it('notifies with a Files link when the mounted host rejects asynchronously', async () => {
+    const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    onUploadSuccess.mockRejectedValueOnce(new Error('host rejected the batch'));
+    uppy.addFile(makeFile('mounted.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-mounted', 'mounted.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Saved to Files: mounted.png',
+        'warning',
+        '/files',
+        'Open in Files'
+      )
+    );
+  });
 });
