@@ -124,13 +124,13 @@ export class DeepgramService {
       version: config?.version ?? 'v1',
       inputJson: JSON.stringify({ operation: 'stt', segments: params.segments?.length ?? 0 }),
     });
-    const ok = await this._lifecycle.completeJobWithBuffer(
+    const completion = await this._lifecycle.completeJobWithBuffer(
       job,
       Buffer.from(params.text, 'utf-8'),
       'text/plain',
       { provider: 'deepgram', ...(params.segments ? { segments: params.segments } : {}) },
     );
-    if (!ok) throw new ForbiddenException('Failed to store transcript');
+    if (completion === 'failed') throw new ForbiddenException('Failed to store transcript');
     const stored = await this._aiSettings.getMediaJobById(orgId, job.id);
     return { jobId: job.id, path: stored?.artifactUrl ?? '' };
   }

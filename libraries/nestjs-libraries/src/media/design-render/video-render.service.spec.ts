@@ -5,19 +5,19 @@ import * as path from 'path';
 import * as Sentry from '@sentry/nestjs';
 import {
   VideoRenderService,
-  withTimeout,
   NO_CREDIT,
   TEMPLATE_PREVIEW_DURATION_MS,
   TEMPLATE_PREVIEW_FPS,
   TEMPLATE_PREVIEW_SCALE,
 } from './video-render.service';
+import { runWithRenderDeadline, RenderTimeoutError } from './render-deadline';
+import { renderWorkDir } from './render-job-spec';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import {
   RENDER_UNAVAILABLE_MESSAGE,
   RenderMisconfiguredError,
 } from './render-misconfigured.error';
-import { renderWorkDir } from './render-job-spec';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
@@ -91,7 +91,7 @@ describe('VideoRenderService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       }),
-      completeJobWithBuffer: vi.fn().mockResolvedValue(true),
+      completeJobWithBuffer: vi.fn().mockResolvedValue('completed'),
     } as any;
 
     aiSettings = {
@@ -555,7 +555,7 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(ioRedis.get)).toHaveBeenCalledWith('video-render:payload:job-1');
     expect(vi.mocked(ioRedis.set)).toHaveBeenCalledWith(
       'video-render:claim:job-1',
-      '1',
+      expect.stringMatching(/^\d+$/),
       'EX',
       24 * 60 * 60,
       'NX',
@@ -596,6 +596,64 @@ describe('VideoRenderService', () => {
       'video-render:claim:job-1',
       'video-render:progress:job-1',
     );
+  });
+
+  it('aborts the encode at the render deadline and removes the workdir even when the encode settles late', async () => {
+    const previousTimeout = process.env.VIDEO_RENDER_TIMEOUT_MS;
+    process.env.VIDEO_RENDER_TIMEOUT_MS = '25';
+    try {
+      const composition = { ...videoOutput(10), width: 10, height: 10, fps: 1 };
+      vi.mocked(ioRedis.get).mockResolvedValueOnce(
+        JSON.stringify({ organizationId: orgId, composition }),
+      );
+      const jobWorkDir = renderWorkDir('job-1');
+      let sawSignal: AbortSignal | undefined;
+
+      vi.mocked(encoder.encode).mockImplementationOnce(async (_composition, opts: any) => {
+        sawSignal = opts.signal;
+        const dir = opts.tmpDir as string;
+        // The encoder owns a dir inside the job workdir, known before the
+        // encode settles — so the caller can always clean it up.
+        expect(dir).toBe(path.join(jobWorkDir, 'encode'));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'output.mp4'), Buffer.from('partial'));
+        await new Promise<void>((resolve) => {
+          const settleLate = () => {
+            // Simulate an underlying operation that ignores the abort and
+            // settles successfully AFTER the deadline.
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(path.join(dir, 'late.mp4'), Buffer.from('late'));
+            resolve();
+          };
+          if (opts.signal.aborted) settleLate();
+          else opts.signal.addEventListener('abort', settleLate, { once: true });
+        });
+        return {
+          videoPath: path.join(dir, 'output.mp4'),
+          thumbnailPath: path.join(dir, 'missing.jpg'),
+        };
+      });
+
+      await service.processVideoRender('job-1');
+
+      expect(sawSignal?.aborted).toBe(true);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.stringMatching(/exceeded the 25ms wall-clock timeout/),
+        }),
+      );
+      expect(lifecycle.completeJobWithBuffer).not.toHaveBeenCalled();
+      // The private encoder dir and the shared job workdir are both gone —
+      // nothing is left for a late-settling encode to leak.
+      expect(fs.existsSync(path.join(jobWorkDir, 'encode'))).toBe(false);
+      expect(fs.existsSync(jobWorkDir)).toBe(false);
+    } finally {
+      if (previousTimeout === undefined) delete process.env.VIDEO_RENDER_TIMEOUT_MS;
+      else process.env.VIDEO_RENDER_TIMEOUT_MS = previousTimeout;
+    }
   });
 
   it('stores the custom poster as effective while preserving the generated selected frame', async () => {
@@ -731,13 +789,18 @@ describe('VideoRenderService', () => {
     expect(encoder.encode).toHaveBeenCalledWith(rewritten, expect.anything());
   });
 
-  it('fails the job fast when a required remote clip fails to download', async () => {
+  it('fails the job fast when a required remote clip fails to download and redacts the URL', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get).mockResolvedValueOnce(
       JSON.stringify({ organizationId: orgId, composition }),
     );
+    const errorLog = vi
+      .spyOn((service as any).logger, 'error')
+      .mockImplementation(() => undefined);
     renderAssets.preloadRenderMedia.mockRejectedValueOnce(
-      new Error('Render media download failed (503): https://example.com/image.png'),
+      new Error(
+        'Render media download failed (503) for asset-0 from https://example.com/image.png?X-Amz-Signature=secret',
+      ),
     );
 
     await service.processVideoRender('job-1');
@@ -748,9 +811,15 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({
         status: 'failed',
-        error: expect.stringContaining('Render media download failed (503)'),
+        error: 'Render media download failed (503) for asset-0 from https://example.com',
       }),
     );
+    expect(String(errorLog.mock.calls[0][0])).toContain(
+      'Render media download failed (503) for asset-0 from https://example.com',
+    );
+    expect(String(errorLog.mock.calls[0][0])).not.toContain('secret');
+    expect(vi.mocked(Sentry.captureException)).toHaveBeenCalled();
+    errorLog.mockRestore();
   });
 
   it('does not capture a missing render image per job and stores a generic error', async () => {
@@ -802,12 +871,46 @@ describe('VideoRenderService', () => {
     );
   });
 
-  it('fails the job when no payload is found in Redis (genuinely missing, still pending)', async () => {
+  it('fails a pending job with a clear message when the payload expired (does not read its own processing write)', async () => {
     vi.mocked(ioRedis.get).mockResolvedValueOnce(null);
-    // getMediaJobById keeps returning a 'pending' job → treated as a genuine missing payload.
+    // Mirror the real write order: the status read observes what this runner has
+    // actually written. Before the KAN-1451 ordering fix the runner wrote
+    // `processing` first, re-read it here, and skipped as a duplicate — leaving
+    // the job stuck in processing forever.
+    const state = { status: 'pending' };
+    vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }) as any,
+    );
+    vi.mocked(aiSettings.getMediaJobById).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+        }) as any,
+    );
+    vi.mocked(aiSettings.updateMediaJob).mockImplementation(async (_org, _id, data: any) => {
+      if (data?.status) state.status = data.status;
+      return undefined as any;
+    });
 
     await service.processVideoRender('job-1');
 
+    // No premature `processing` write; the missing payload wins the race.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'processing' }),
+    );
     expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
       orgId,
       'job-1',
@@ -817,6 +920,52 @@ describe('VideoRenderService', () => {
       }),
     );
     expect(vi.mocked(Sentry.captureException)).toHaveBeenCalled();
+  });
+
+  it('aborts an in-process merge at the deadline and removes its workdir', async () => {
+    const previousTimeout = process.env.VIDEO_RENDER_TIMEOUT_MS;
+    process.env.VIDEO_RENDER_TIMEOUT_MS = '25';
+    try {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValue({
+        id: 'job-1',
+        organizationId: orgId,
+        model: 'local/ffmpeg-merge',
+        status: 'pending',
+      } as any);
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(
+        JSON.stringify({
+          clips: [{ trimStart: 0, trimEnd: 1 }],
+          transitions: [{ type: 'fade' }],
+        }),
+      );
+      let mergeSignal: AbortSignal | undefined;
+      mergeFiles.mergeLocalFiles.mockImplementationOnce(
+        (_inputs: any, _transitions: any, _workDir: string, _out: string, signal: AbortSignal) => {
+          mergeSignal = signal;
+          return new Promise<void>((resolve) => {
+            const settleLate = () => resolve();
+            if (signal.aborted) settleLate();
+            else signal.addEventListener('abort', settleLate, { once: true });
+          });
+        },
+      );
+
+      await service.processMergeRender('job-1');
+
+      expect(mergeSignal?.aborted).toBe(true);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.stringMatching(/exceeded the 25ms wall-clock timeout/),
+        }),
+      );
+      expect(fs.existsSync(renderWorkDir('job-1'))).toBe(false);
+    } finally {
+      if (previousTimeout === undefined) delete process.env.VIDEO_RENDER_TIMEOUT_MS;
+      else process.env.VIDEO_RENDER_TIMEOUT_MS = previousTimeout;
+    }
   });
 
   it('org-scopes getJob — returns null for another org, the job for the owner', async () => {
@@ -914,6 +1063,8 @@ describe('VideoRenderService', () => {
     await service.processVideoRender('job-1');
 
     expect(encoder.encode).not.toHaveBeenCalled();
+    // The duplicate delivery must not change the winner's status at all.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
       orgId,
       'job-1',
@@ -962,7 +1113,9 @@ describe('VideoRenderService', () => {
       // Payload read — still present.
       .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
       // Progress read — nothing reported, so no live runner holds the claim.
-      .mockResolvedValueOnce(null);
+      .mockResolvedValueOnce(null)
+      // Legacy claim marker ('1'):
+      .mockResolvedValueOnce('1');
     // The claim SET NX loses: a stale marker from a crashed runner is held.
     vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
     // getMediaJobById keeps its default 'pending' mock.
@@ -992,6 +1145,78 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
   });
 
+  it('resumes a design render reset from a stale landing row and renders exactly once', async () => {
+    const composition = videoOutput(3000);
+    const payload = JSON.stringify({ organizationId: orgId, composition });
+    vi.mocked(ioRedis.get).mockResolvedValue(payload);
+    vi.mocked(ioRedis.set)
+      // First delivery: the crashed runner's claim marker is still held.
+      .mockResolvedValueOnce(null)
+      // Re-dispatched delivery: the stale claim was broken, so this runner wins.
+      .mockResolvedValueOnce('OK');
+    // The status read reflects exactly what this runner has written so far.
+    const state = { status: 'pending' };
+    vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }) as any,
+    );
+    vi.mocked(aiSettings.getMediaJobById).mockImplementation(
+      async () =>
+        ({
+          id: 'job-1',
+          organizationId: orgId,
+          provider: 'chromium-ffmpeg',
+          status: state.status,
+        }) as any,
+    );
+    vi.mocked(aiSettings.updateMediaJob).mockImplementation(async (_org, _id, data: any) => {
+      if (data?.status) state.status = data.status;
+      return undefined as any;
+    });
+    vi.mocked(lifecycle.completeJobWithBuffer).mockImplementation(async () => {
+      state.status = 'completed';
+      return 'completed';
+    });
+
+    const tmpDir = makeTmpDir('postmill-resume-');
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('resumed-video'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+    });
+    inngestClient.enabled = true;
+
+    // The sweep reset the stranded row to pending; its first re-dispatch must
+    // break the dead claim instead of stopping on its own `processing` write.
+    await service.processVideoRender('job-1');
+    expect(encoder.encode).not.toHaveBeenCalled();
+    expect(state.status).toBe('pending');
+    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(orgId, 'job-1', {
+      status: 'pending',
+    });
+    expect(inngestClient.send).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'media/render', data: { jobId: 'job-1', op: 'design' } }),
+    );
+
+    // The re-dispatched runner wins the claim and renders the job exactly once.
+    await service.processVideoRender('job-1');
+    expect(encoder.encode).toHaveBeenCalledTimes(1);
+    expect(state.status).toBe('completed');
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+  });
+
   it('skips the duplicate when the claim holder is a live runner (fresh progress)', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get)
@@ -1013,6 +1238,28 @@ describe('VideoRenderService', () => {
       'job-1',
       expect.objectContaining({ status: 'failed' }),
     );
+  });
+
+  it('skips a duplicate that loses a fresh claim before the winner writes processing', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get)
+      // Payload read — still present.
+      .mockResolvedValueOnce(JSON.stringify({ organizationId: orgId, composition }))
+      // No progress yet: the winner has not captured a frame.
+      .mockResolvedValueOnce(null)
+      // The winner took the claim 50 ms ago and has not written `processing` yet.
+      .mockResolvedValueOnce(String(Date.now() - 50));
+    vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+    inngestClient.enabled = true;
+
+    await service.processVideoRender('job-1');
+
+    expect(encoder.encode).not.toHaveBeenCalled();
+    // A fresh claim belongs to a live runner: never delete its keys, rewrite the
+    // status, or dispatch a second render alongside it.
+    expect(vi.mocked(ioRedis.del)).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(inngestClient.send).not.toHaveBeenCalled();
   });
 
   it('files a plain export into the folderId carried by the payload', async () => {
@@ -1094,6 +1341,35 @@ describe('VideoRenderService', () => {
       undefined,
       { poster: { customPath: undefined, timestamp: 1500 } },
     );
+  });
+
+  it('reports a lost completion when the stale-landing sweep finalized the artifact first', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+    vi.mocked(ioRedis.set).mockResolvedValueOnce('OK');
+    vi.mocked(lifecycle.completeJobWithBuffer).mockResolvedValueOnce('lost');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-lost-'));
+    const videoPath = path.join(tmpDir, 'output.mp4');
+    fs.writeFileSync(videoPath, Buffer.from('v'));
+    vi.mocked(encoder.encode).mockResolvedValueOnce({
+      videoPath,
+      thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+    });
+
+    const completionOwned = await service.processVideoRender('job-1');
+
+    expect(completionOwned).toBe(false);
+    // The sweep owns the terminal state: never overwrite it as failed.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      orgId,
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('does not double-render or spuriously fail a job when two runners race the claim', async () => {
@@ -1354,20 +1630,76 @@ describe('VideoRenderService', () => {
     });
   });
 
-  describe('withTimeout (in-process encoder wall-clock cap)', () => {
-    it('rejects a promise that does not settle within the timeout', async () => {
-      const neverSettles = new Promise<string>(() => {
-        /* an encoder that hangs forever */
-      });
-      await expect(withTimeout(neverSettles, 10, 'encode')).rejects.toThrow(
+  describe('runWithRenderDeadline (in-process encoder wall-clock cap)', () => {
+    it('aborts the task signal before rejecting on timeout', async () => {
+      let seen: AbortSignal | undefined;
+      await expect(
+        runWithRenderDeadline(
+          (signal) => {
+            seen = signal;
+            return new Promise<string>((_, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          },
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+      expect(seen?.aborted).toBe(true);
+      expect((seen?.reason as Error).message).toMatch(
         /encode exceeded the 10ms wall-clock timeout/,
       );
     });
 
-    it('resolves with the value when the promise settles in time', async () => {
+    it('waits for aborted work to unwind before rejecting (late-settle cleanups run)', async () => {
+      const order: string[] = [];
       await expect(
-        withTimeout(Promise.resolve('done'), 1000, 'encode'),
+        runWithRenderDeadline(
+          (signal) =>
+            new Promise<string>((resolve) => {
+              // Ignores the abort and only settles later — the deadline must
+              // still wait for the task to finish unwinding.
+              signal.addEventListener('abort', () => {
+                setTimeout(() => {
+                  order.push('work-settled');
+                  resolve('late');
+                }, 5);
+              });
+            }),
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+      order.push('deadline-rejected');
+      expect(order).toEqual(['work-settled', 'deadline-rejected']);
+    });
+
+    it('rejects when the task resolves successfully exactly as the deadline fires', async () => {
+      await expect(
+        runWithRenderDeadline(
+          (signal) =>
+            new Promise<string>((resolve) => {
+              signal.addEventListener('abort', () => resolve('late success'), {
+                once: true,
+              });
+            }),
+          10,
+          'encode',
+        ),
+      ).rejects.toBeInstanceOf(RenderTimeoutError);
+    });
+
+    it('resolves with the value and does not abort when the task settles in time', async () => {
+      let signalSeen: AbortSignal | undefined;
+      await expect(
+        runWithRenderDeadline((signal) => {
+          signalSeen = signal;
+          return Promise.resolve('done');
+        }, 1000, 'encode'),
       ).resolves.toBe('done');
+      expect(signalSeen?.aborted).toBe(false);
     });
   });
 

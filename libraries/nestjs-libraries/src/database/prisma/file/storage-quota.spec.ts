@@ -230,6 +230,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     };
     const storageRepository = {
       findMountedByOrg: vi.fn().mockResolvedValue([]),
+      findById: vi.fn().mockResolvedValue(undefined),
       ...((overrides.storageRepository as any) || {}),
     };
     const service = new StorageService(
@@ -283,7 +284,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(fileRepository.getStorageBytes).toHaveBeenCalled();
     });
 
-    it('is waived for a BYO-entitled (TEAM) org with a non-LOCAL provider mounted', async () => {
+    it('does NOT waive a platform/root write just because a BYO provider is mounted', async () => {
       const { service, subscriptionService, storageRepository, fileRepository } =
         buildStorageService();
       subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
@@ -296,8 +297,89 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       const gb = 1024 * 1024 * 1024;
       fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
 
-      await expect(service.assertWithinQuota('org-1', gb)).resolves.toBeUndefined();
+      // configId null/omitted = platform/root destination: the hosted cap holds
+      // even though an unrelated BYO bucket is mounted.
+      await expect(
+        service.assertWithinQuota('org-1', gb, null)
+      ).rejects.toThrow(HttpException);
+      expect(storageRepository.findById).not.toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+    });
+
+    it('waives the hosted cap for a write actually destined to an entitled BYO provider', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).resolves.toBeUndefined();
+      expect(storageRepository.findById).toHaveBeenCalledWith('org-1', 's3-1');
       expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+    });
+
+    it('meters a BYO-config write when the plan does not entitle BYO storage (F2)', async () => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'STARTER',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).rejects.toThrow(HttpException);
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'the LOCAL provider', config: { type: StorageProviderType.LOCAL } },
+      { label: 'a foreign org config', config: { organizationId: 'org-2' } },
+      { label: 'a config that no longer exists', config: null },
+    ])('meters a BYO-config write destined to $label', async ({ config }) => {
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue(
+        config
+          ? {
+              id: 's3-1',
+              organizationId: 'org-1',
+              type: StorageProviderType.S3,
+              mounted: true,
+              ...config,
+            }
+          : undefined,
+      );
+      const gb = 1024 * 1024 * 1024;
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+
+      await expect(
+        service.assertWithinQuota('org-1', gb, 's3-1')
+      ).rejects.toThrow(HttpException);
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
     });
 
     it('raises the cap by extraStorageGb add-on packs', async () => {
@@ -468,7 +550,32 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(write).not.toHaveBeenCalled();
     });
 
-    it('skips the lock for a BYO-entitled org with a non-LOCAL provider mounted', async () => {
+    it('skips the lock when the write is destined to an entitled BYO config', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, subscriptionService, storageRepository, fileRepository } =
+        buildStorageService();
+      subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        extraStorageGb: 0,
+      });
+      storageRepository.findById.mockResolvedValue({
+        id: 's3-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        mounted: true,
+      });
+      const write = vi.fn().mockResolvedValue('saved');
+
+      await expect(
+        service.withHostedStorageQuota('org-1', gb, write, 's3-1')
+      ).resolves.toBe('saved');
+
+      expect(storageRepository.findById).toHaveBeenCalledWith('org-1', 's3-1');
+      expect(write).toHaveBeenCalledWith();
+      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
+    });
+
+    it('still locks and returns 402 for a root write while a BYO bucket is mounted', async () => {
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
       const { service, subscriptionService, storageRepository, fileRepository } =
         buildStorageService();
@@ -479,14 +586,17 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       storageRepository.findMountedByOrg.mockResolvedValue([
         { type: StorageProviderType.S3 },
       ]);
-      const write = vi.fn().mockResolvedValue('saved');
+      fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
+      const write = vi.fn();
 
-      await expect(
-        service.withHostedStorageQuota('org-1', gb, write)
-      ).resolves.toBe('saved');
+      const err = await service
+        .withHostedStorageQuota('org-1', gb, write)
+        .catch((e) => e);
 
-      expect(write).toHaveBeenCalledWith();
-      expect(fileRepository.withOrgQuotaLock).not.toHaveBeenCalled();
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(402);
+      expect(fileRepository.withOrgQuotaLock).toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
     });
   });
 
@@ -528,7 +638,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       });
     });
 
-    it('is waived for a BYO-entitled mounted org and in self-host mode', async () => {
+    it('stays metered for a platform write on a BYO-entitled mounted org, but is waived in self-host mode', async () => {
       const { service, subscriptionService, storageRepository, fileRepository } =
         buildStorageService();
       subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
@@ -541,8 +651,10 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       const gb = 1024 * 1024 * 1024;
       fileRepository.getStorageBytes.mockResolvedValue(100 * gb);
 
-      await expect(service.assertStorageHeadroom('org-1')).resolves.toBeUndefined();
-      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
+      await expect(service.assertStorageHeadroom('org-1')).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
 
       delete process.env.STRIPE_PUBLISHABLE_KEY;
       const selfHost = buildStorageService();

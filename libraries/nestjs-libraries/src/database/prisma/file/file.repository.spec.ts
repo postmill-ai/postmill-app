@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { extname, join } from 'path';
 import sharp from 'sharp';
-import { FileRepository } from './file.repository';
+import { FileRepository, mimeFromStoredFile } from './file.repository';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -324,6 +324,25 @@ describe('FileRepository — metadata storage', () => {
       select: expect.objectContaining({ metadata: true }),
     }));
   });
+  it('finds a generated artifact by its owning media job and source', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
+
+    await repo.findGeneratedMediaByJobId('org-1', 'job-1', 'ai-media');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          { metadata: { path: ['source'], equals: 'ai-media' } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  });
   it('finds a live inline Designer asset by organization and content hash', async () => {
     const { repo, model } = makeRepo();
     await repo.findInlineAssetByHash('org-1', 'abc123');
@@ -336,6 +355,49 @@ describe('FileRepository — metadata storage', () => {
       select: { id: true, path: true },
       orderBy: { createdAt: 'asc' },
     });
+  });
+});
+
+describe('mimeFromStoredFile', () => {
+  it('prefers the saved MIME metadata', () => {
+    expect(
+      mimeFromStoredFile({
+        name: 'a1b2.bin',
+        metadata: { mimeType: 'text/markdown' },
+      }),
+    ).toBe('text/markdown');
+  });
+
+  it('recovers document MIMEs from the stored filename when metadata is generic', () => {
+    expect(
+      mimeFromStoredFile({
+        name: 'a1b2.csv',
+        metadata: { mimeType: 'application/octet-stream' },
+      }),
+    ).toBe('text/csv');
+    expect(mimeFromStoredFile({ name: 'a1b2.tsv' })).toBe(
+      'text/tab-separated-values',
+    );
+  });
+
+  it('ignores category values and unknown extensions', () => {
+    expect(
+      mimeFromStoredFile({ name: 'a1b2', metadata: { mimeType: 'document' } }),
+    ).toBeUndefined();
+  });
+
+  it('drops a client-settable name that maps to a type outside the stored allowlist', () => {
+    // `File.name` is client-set through bulk-save; an SVG hint must never reach
+    // R2/MediaLocker, which store it inline and do not re-check the allowlist.
+    expect(
+      mimeFromStoredFile({ name: 'x.svg', metadata: { mimeType: 'image/svg+xml' } }),
+    ).toBeUndefined();
+  });
+
+  it('falls back to an allowlisted extension when the saved MIME is unsafe', () => {
+    expect(
+      mimeFromStoredFile({ name: 'a1b2.md', metadata: { mimeType: 'image/svg+xml' } }),
+    ).toBe('text/markdown');
   });
 });
 
