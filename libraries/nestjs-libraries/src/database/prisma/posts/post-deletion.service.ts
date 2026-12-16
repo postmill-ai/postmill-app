@@ -30,6 +30,7 @@ export type RemoteDeletionErrorCode =
   | 'rate_limited'
   | 'provider_unavailable'
   | 'provider_rejected'
+  | 'manual_cleanup_required'
   | 'unknown';
 
 export type RemoteDeletionReasonCode =
@@ -59,9 +60,16 @@ export type RemoteDeletionPreview = {
 
 type ReleaseResult = {
   postId: string;
+  releaseId?: string;
+  releaseURL?: string | null;
   status: 'deleted' | 'already_deleted' | 'failed';
   code?: RemoteDeletionErrorCode;
   message?: string;
+};
+
+type ReleaseTarget = {
+  releaseId: string;
+  releaseURL?: string | null;
 };
 
 type ChannelResult = RemoteDeletionChannel & {
@@ -91,6 +99,8 @@ const ERROR_MESSAGES: Record<RemoteDeletionErrorCode, string> = {
   rate_limited: 'The platform rate limit was reached; retry later',
   provider_unavailable: 'The platform is temporarily unavailable; retry later',
   provider_rejected: 'The platform rejected the deletion request',
+  manual_cleanup_required:
+    'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
   unknown: 'The platform deletion could not be completed',
 };
 
@@ -152,23 +162,30 @@ export class PostDeletionService {
       for (const post of posts.filter(
         (candidate) =>
           candidate.integrationId === channel.integrationId &&
-          !candidate.deletedAt &&
-          this._hasReleaseId(candidate)
+          !candidate.deletedAt
       )) {
         if (this._isLegacyLinkedinComment(post, channel.providerIdentifier)) {
           releases.push({ postId: post.id, status: 'already_deleted' });
           continue;
         }
-        releases.push(
-          await this._deleteRelease(
-            post,
-            posts,
-            provider,
-            dispatcher,
-            integration,
-            refreshState
-          )
-        );
+        const postReleases = this._releasesForPost(post);
+        for (const release of postReleases) {
+          releases.push(
+            await this._deleteRelease(
+              post,
+              posts,
+              provider,
+              dispatcher,
+              integration,
+              refreshState,
+              release
+            )
+          );
+        }
+        if (postReleases.length > 0) {
+          const manualCleanup = this._manualCleanupResult(post);
+          if (manualCleanup) releases.push(manualCleanup);
+        }
       }
 
       const failed = releases.filter((release) => release.status === 'failed').length;
@@ -236,12 +253,14 @@ export class PostDeletionService {
         (post) => post.integrationId === integrationId
       );
       const integration = integrationPosts[0].integration;
-      const releases = integrationPosts.filter(
-        (post) => !post.deletedAt && this._hasReleaseId(post)
-      );
+      const releases = integrationPosts
+        .filter((post) => !post.deletedAt)
+        .flatMap((post) => this._releasesForPost(post));
       const missingRelease = integrationPosts.some(
         (post) =>
-          !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
+          !post.deletedAt &&
+          post.state === 'PUBLISHED' &&
+          this._releasesForPost(post).length === 0
       );
       const recurring = integrationPosts.some(
         (post) =>
@@ -330,6 +349,94 @@ export class PostDeletionService {
     );
   }
 
+  private _releasesForPost(post: Post): ReleaseTarget[] {
+    const releases: ReleaseTarget[] = [];
+    if (this._hasReleaseId(post)) {
+      releases.push({
+        releaseId: post.releaseId!,
+        releaseURL: post.releaseURL,
+      });
+    }
+
+    for (const release of this._parseAdditionalReleases(post.additionalReleases)) {
+      if (release.releaseId === 'missing') continue;
+      if (releases.some((existing) => existing.releaseId === release.releaseId)) {
+        continue;
+      }
+      releases.push(release);
+    }
+
+    return releases;
+  }
+
+  private _parseAdditionalReleases(value: unknown): ReleaseTarget[] {
+    if (!Array.isArray(value)) return [];
+    const releases: ReleaseTarget[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object') continue;
+      const record = entry as Record<string, unknown>;
+      const releaseId =
+        typeof record.postId === 'string'
+          ? record.postId
+          : typeof record.releaseId === 'string'
+            ? record.releaseId
+            : '';
+      if (!releaseId) continue;
+      releases.push({
+        releaseId,
+        releaseURL:
+          typeof record.releaseURL === 'string' ? record.releaseURL : null,
+      });
+    }
+    return releases;
+  }
+
+  /**
+   * A multi-object publish from before release retention only stored the final
+   * platform id. The missing ids cannot be recovered, so report the post as
+   * partially deleted instead of claiming the whole group was removed.
+   *
+   * Keep the media-count check provider-independent so later fixes (for example
+   * Telegram albums) only need to add their provider/format condition here.
+   */
+  private _manualCleanupResult(post: PostWithIntegration): ReleaseResult | null {
+    if (
+      post.state !== 'PUBLISHED' ||
+      !this._hasReleaseId(post) ||
+      this._parseAdditionalReleases(post.additionalReleases).length > 0 ||
+      this._mediaCount(post.image) <= 1
+    ) {
+      return null;
+    }
+
+    const settings = this._parseSettings(post.settings);
+    if (
+      post.integration.providerIdentifier !== 'facebook' ||
+      settings.post_type !== 'story'
+    ) {
+      return null;
+    }
+
+    return {
+      postId: post.id,
+      releaseId: post.releaseId!,
+      releaseURL: post.releaseURL,
+      status: 'failed',
+      code: 'manual_cleanup_required',
+      message: ERROR_MESSAGES.manual_cleanup_required,
+    };
+  }
+
+  private _mediaCount(image: string | null): number {
+    if (!image) return 0;
+    try {
+      const media = JSON.parse(image);
+      return Array.isArray(media) ? media.length : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   private async _deleteRelease(
     post: PostWithIntegration,
     posts: PostWithIntegration[],
@@ -337,6 +444,7 @@ export class PostDeletionService {
     dispatcher: Dispatcher | undefined,
     integration: Integration,
     refreshState: ChannelRefreshState,
+    release: ReleaseTarget,
     canRetry = true
   ): Promise<ReleaseResult> {
     try {
@@ -365,18 +473,23 @@ export class PostDeletionService {
           integration.token,
           {
             id: post.id,
-            releaseId: post.releaseId!,
+            releaseId: release.releaseId,
             parentReleaseId,
             rootReleaseId,
             settings: this._parseSettings(post.settings),
-            releaseURL: post.releaseURL,
+            releaseURL: release.releaseURL,
           },
           integration,
           clientInformation
         );
       });
 
-      return { postId: post.id, status: result.status };
+      return {
+        postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
+        status: result.status,
+      };
     } catch (error) {
       if (
         canRetry &&
@@ -392,6 +505,8 @@ export class PostDeletionService {
           const code = this._errorCode(refreshError);
           return {
             postId: post.id,
+            releaseId: release.releaseId,
+            releaseURL: release.releaseURL,
             status: 'failed',
             code,
             message: ERROR_MESSAGES[code],
@@ -404,6 +519,7 @@ export class PostDeletionService {
           dispatcher,
           integration,
           refreshState,
+          release,
           false
         );
       }
@@ -413,6 +529,8 @@ export class PostDeletionService {
       );
       return {
         postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
         status: 'failed',
         code,
         message: ERROR_MESSAGES[code],
