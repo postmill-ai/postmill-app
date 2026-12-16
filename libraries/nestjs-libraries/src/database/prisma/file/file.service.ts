@@ -2173,6 +2173,10 @@ export class FileService {
         folderId: ownedFolderId,
         storageProviderId: configId,
         fileSize,
+        // The bytes were written to the folder's resolved provider: forward the
+        // destination so an entitled BYO import bypasses the hosted cap (and a
+        // platform/root import still enforces it).
+        storageConfigId: configId,
         metadata: {
           ...(dimensions ? { dimensions } : {}),
           ...(data.source ? { source: data.source } : {}),

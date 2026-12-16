@@ -2037,6 +2037,60 @@ describe('FileService — importFromUrl download error mapping', () => {
     expect((err as HttpException).message).toBe('Could not download the file');
   });
 
+  it('forwards the folder BYO config id to the hosted-quota check on save', async () => {
+    mockSafeFetch.mockResolvedValue(responseWithBody([Buffer.from('image')]));
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({
+      id: 'byo-folder',
+      organizationId: 'org-1',
+    });
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const writeBuffer = vi.fn().mockResolvedValue('https://byo.example.com/img.png');
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const storageService = {
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({
+          adapter: { writeBuffer, removeFile },
+          configId: 's3-1',
+        }),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation(async (_org: string, id: string | null) => id ?? null),
+      resolveFolderBinding: vi
+        .fn()
+        .mockResolvedValue({ configId: 's3-1', mounted: true }),
+    };
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/byo.png',
+      name: 'byo.png',
+      folderId: 'byo-folder',
+      type: 'image',
+    });
+
+    expect(
+      storageService.resolveAdapterForFolderWithConfigId
+    ).toHaveBeenCalledWith('byo-folder', 'org-1', { forWrite: true });
+    expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1',
+      5,
+      's3-1'
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      's3-1'
+    );
+  });
+
   it('logs the download host without leaking signed URL tokens', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     mockSafeFetch.mockResolvedValue(
