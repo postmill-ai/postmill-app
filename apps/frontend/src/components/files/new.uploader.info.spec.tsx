@@ -22,8 +22,8 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: () => void }) => unknown) =>
-    selector({ setLocked: () => undefined }),
+  useLaunchStore: (selector: (state: any) => unknown) =>
+    selector({ acquireLock: () => undefined, releaseLock: () => undefined }),
 }));
 
 vi.mock(
