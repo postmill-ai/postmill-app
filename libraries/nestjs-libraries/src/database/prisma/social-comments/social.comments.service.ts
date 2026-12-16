@@ -1274,7 +1274,8 @@ export class SocialCommentsService {
         knownCommentIds = new Set(
           (
             await this._socialCommentsRepository.getKnownCommentIds(
-              target.id,
+              target.integrationId ?? post.integrationId ?? post.integration.id,
+              updates.map((update) => update.comment.platformCommentId),
               target.organizationId
             )
           ).map((comment) => comment.platformCommentId)
