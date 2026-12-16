@@ -182,6 +182,20 @@ describe('CommsAgentActivity', () => {
       expect(messages[0].createdAt.getTime()).toBeLessThan(messages[1].createdAt.getTime());
     });
 
+    it('can record an assistant-only note when the user turn already reached the model', async () => {
+      await activity.recordExchange({
+        orgId: 'org-1',
+        threadId: 'comms:link-1:777',
+        assistantText: '[Approval not delivered: schedulePostTool] Nothing is pending.',
+      });
+      const { messages } = saveMessagesMock.mock.calls[0][0];
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        role: 'assistant',
+        content: { content: '[Approval not delivered: schedulePostTool] Nothing is pending.' },
+      });
+    });
+
     it('never throws when memory is unavailable', async () => {
       saveMessagesMock.mockRejectedValue(new Error('pg down'));
       await expect(

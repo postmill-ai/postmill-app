@@ -19,6 +19,7 @@ import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.r
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { ApiTags } from '@nestjs/swagger';
@@ -59,6 +60,39 @@ import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limit
 const TMP_UPLOAD_DIR = path.join(tmpdir(), 'postmill-uploads');
 try { mkdirSync(TMP_UPLOAD_DIR, { recursive: true }); } catch {}
 
+/**
+ * Turn a save-media refusal into the status + human reason persisted on the
+ * notification. HttpExceptions carry user-facing messages by design; any other
+ * error is reported generically so internals never surface in the library
+ * notice.
+ */
+export function describeSaveMediaFailure(err: unknown): {
+  status?: number;
+  detail: string;
+} {
+  if (!(err instanceof HttpException)) {
+    return { detail: 'the save request failed unexpectedly' };
+  }
+
+  const status = err.getStatus();
+  const response = err.getResponse();
+  const raw =
+    typeof response === 'string'
+      ? response
+      : response && typeof response === 'object' && 'message' in response
+        ? (response as { message?: unknown }).message
+        : err.message;
+  const message = Array.isArray(raw)
+    ? raw.filter((part): part is string => typeof part === 'string').join('; ')
+    : raw;
+
+  return {
+    status,
+    detail:
+      typeof message === 'string' && message.trim() ? message.trim() : err.message,
+  };
+}
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -69,7 +103,8 @@ export class FilesController {
     private _storageService: StorageService,
     private _stockMediaService: StockMediaService,
     private _resolution: ProviderResolutionService,
-    private _videoThumbnailService: VideoThumbnailService
+    private _videoThumbnailService: VideoThumbnailService,
+    private _notificationService: NotificationService
   ) {}
 
   // Uploaded videos get an async thumbnail (fire-and-forget — the upload
@@ -78,6 +113,35 @@ export class FilesController {
     if (file?.mimetype?.startsWith('video/')) {
       this._videoThumbnailService.enqueueGenerate(orgId, savedId);
     }
+  }
+
+  /**
+   * Best-effort removal of already-exported objects whose save was refused.
+   * The service keeps any path a File row still references and never throws;
+   * this wrapper only makes sure a cleanup failure cannot replace the refusal.
+   */
+  private async _discardUntrackedObjects(
+    orgId: string,
+    items: Array<{ path: string; folderId?: string | null }>
+  ): Promise<boolean> {
+    let removedAny = false;
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          const removed = await this._fileService.discardUntrackedStorageObject(
+            orgId,
+            item.path,
+            item.folderId
+          );
+          if (removed) removedAny = true;
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to discard stored object ${item.path} after save failure: ${(cleanupErr as Error).message}`
+          );
+        }
+      })
+    );
+    return removedAny;
   }
 
   // ── File CRUD ────────────────────────────────────────────
@@ -107,7 +171,12 @@ export class FilesController {
       query.tag,
       query.sort,
       query.order,
-      query.limit
+      query.limit,
+      // AI-designer intermediates stay hidden for a highlight link too: the
+      // eleven-argument service signature keeps this slot explicit, so the
+      // highlight id can never land in the designer-inclusion flag.
+      undefined,
+      query.highlight
     );
   }
 
@@ -134,7 +203,7 @@ export class FilesController {
   ) {
     const folderId = body.folderId;
     try {
-      const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id);
+      const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
       await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
       const originalName = file?.originalname || '';
       const uploadedFile = await adapter.uploadFile(file).catch((err) => {
@@ -164,6 +233,7 @@ export class FilesController {
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
             mimeType: uploadedFile.mimetype || file?.mimetype,
+            storageConfigId: configId,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -202,7 +272,7 @@ export class FilesController {
   ) {
     const folderId = body.folderId;
     const preventSave = body.preventSave ?? false;
-    const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id);
+    const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
     await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
     const originalName = file.originalname;
     const getFile = await adapter.uploadFile(file).catch((err) => {
@@ -237,6 +307,7 @@ export class FilesController {
           formatId: body.formatId,
           pageNumber: body.pageNumber,
           mimeType: getFile.mimetype || file?.mimetype,
+          storageConfigId: configId,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -256,27 +327,27 @@ export class FilesController {
   }
 
   @Post('/save-media')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list: the guard refuses at
+  // the hosted cap before the handler runs, which would strand the paid
+  // Transloadit export with no chance to discard it. FileService's quota
+  // checks (importFromPath/saveFile) enforce the same cap inside the handler,
+  // so a refusal can still clean up the already-stored object.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async saveMedia(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: SaveMediaDto
   ) {
     if (!body.name) {
       return false;
     }
+    let imported;
     try {
-      const { fileSize } = await this._fileService.importFromPath(org.id, body.path, body.folderId);
-      return await this._fileService.saveFile(
+      imported = await this._fileService.importFromPath(
         org.id,
-        body.name,
         body.path,
-        body.originalName || undefined,
-        body.folderId,
-        fileSize
+        body.folderId
       );
     } catch (err) {
       // The Transloadit export is already written to storage before this route
@@ -284,21 +355,117 @@ export class FilesController {
       // that paid object behind as untracked bytes. Best-effort: the helper only
       // removes org-owned paths no File row references, and the original
       // refusal always surfaces.
-      try {
-        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
-      } catch (cleanupErr) {
-        this._logger.warn(
-          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
+      const removed = await this._discardUntrackedObjects(org.id, [body]);
+      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
+      throw err;
+    }
+    // A failed cross-provider copy keeps the row at the owning provider's root
+    // and returns the destination folder (null = library root) plus a notice.
+    const folderId =
+      imported.folderId !== undefined ? imported.folderId : body.folderId;
+    try {
+      const saved = await this._fileService.saveFile(
+        org.id,
+        body.name,
+        imported.path ?? body.path,
+        body.originalName || undefined,
+        folderId ?? undefined,
+        imported.fileSize,
+        ...(imported.configId !== undefined
+          ? [{ storageConfigId: imported.configId }]
+          : [])
+      );
+      await imported.removeSource?.();
+      if (imported.notice) {
+        await this._notifyMediaSaveFallback(
+          user?.id,
+          org.id,
+          [body.name],
+          folderId
         );
+        return { ...saved, notice: imported.notice };
       }
+      return saved;
+    } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported.cleanup?.();
+      const removed = await this._discardUntrackedObjects(org.id, [body]);
+      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
       throw err;
     }
   }
 
   /**
-   * A composer upload that completed after its editor was left is already a
-   * File row (and quota). Record a persistent in-app notice for the uploader so
-   * the media is discoverable later instead of only in the passive Files list.
+   * A fallback save already succeeded, so a notification failure must not turn
+   * the upload into an error. The immediate warning still reaches the client.
+   */
+  private async _notifyMediaSaveFallback(
+    userId: string | undefined,
+    orgId: string,
+    names: string[],
+    folderId?: string | null
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyMediaSaveFallback({
+        orgId,
+        userId,
+        names,
+        folderId,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `save-media fallback notification failed for org=${orgId}: ${(err as Error).message}`
+      );
+    }
+  }
+
+  /**
+   * A completed assembly is already produced and stored, but a refused
+   * save-media leaves no File row. Persist a direct, per-user in-app notice
+   * naming the file and the storage path where it remains (or that the
+   * best-effort cleanup removed it), so the missing library item is
+   * discoverable after the request (the warn log is not). Never let a
+   * notification failure mask the original save error.
+   */
+  private async _recordSaveMediaFailure(
+    orgId: string,
+    userId: string | undefined,
+    body: SaveMediaDto,
+    err: unknown,
+    removed: boolean
+  ) {
+    const { status, detail } = describeSaveMediaFailure(err);
+    try {
+      await this._notificationService.notifyMediaSaveFailed({
+        orgId,
+        userId,
+        fileName: body.name,
+        path: body.path,
+        status,
+        detail,
+        ...(removed ? { removed: true } : {}),
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record save-media failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
+  @Delete('/:id')
+  @CheckPolicies([AuthorizationActions.Delete, Sections.MEDIA])
+  @RequirePermission('media', 'delete')
+  async deleteFile(@GetOrgFromRequest() org: Organization, @Param('id') id: string) {
+    await this._fileService.deleteFile(org.id, id);
+    return { success: true };
+  }
+
+  /**
+   * A completed upload whose destination cannot hold media is already a File
+   * row (and quota). Record a persistent in-app notice for the uploader so the
+   * media is discoverable later instead of only in the passive Files list.
    */
   @Post('/saved-notice')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
@@ -308,15 +475,11 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: SavedMediaNoticeDto
   ) {
-    return this._fileService.notifySavedMedia(org.id, user.id, body.fileIds);
-  }
-
-  @Delete('/:id')
-  @CheckPolicies([AuthorizationActions.Delete, Sections.MEDIA])
-  @RequirePermission('media', 'delete')
-  async deleteFile(@GetOrgFromRequest() org: Organization, @Param('id') id: string) {
-    await this._fileService.deleteFile(org.id, id);
-    return { success: true };
+    return this._fileService.notifySavedWithoutDestination(
+      org.id,
+      user.id,
+      body.fileIds
+    );
   }
 
   @Post('/information')
@@ -455,7 +618,17 @@ export class FilesController {
     // ids drop out here → they affect 0 rows.
     const owned = await this._fileService.getByIds(org.id, body.ids);
     const ownedIds = owned.map((f) => f.id);
-    return this._fileService.bulkMove(org.id, ownedIds, body.folderId || null);
+    const moved = await this._fileService.bulkMove(org.id, ownedIds, body.folderId || null);
+    // The ownership pre-filter also drops ids that were deleted or never
+    // belonged to this org. Report those alongside the service's failed ids so
+    // the caller can keep every file that stayed in the old folder selected.
+    const ownedSet = new Set(ownedIds);
+    const droppedIds = body.ids.filter((id) => !ownedSet.has(id));
+    if (!droppedIds.length) return moved;
+    return {
+      ...moved,
+      failedIds: [...new Set([...(moved.failedIds ?? []), ...droppedIds])],
+    };
   }
 
   @Get('/search')
@@ -500,15 +673,85 @@ export class FilesController {
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: BulkSaveMediaDto
   ) {
-    const items = await Promise.all(
-      body.items.map(async (item) => {
-        const { fileSize } = await this._fileService.importFromPath(org.id, item.path, item.folderId);
-        return { ...item, fileSize };
-      })
-    );
-    return this._fileService.bulkSave(org.id, items);
+    try {
+      const settled = await Promise.allSettled(
+        body.items.map(async (item) => {
+          const imported = await this._fileService.importFromPath(
+            org.id,
+            item.path,
+            item.folderId
+          );
+          return {
+            ...item,
+            path: imported.path ?? item.path,
+            fileSize: imported.fileSize,
+            ...(imported.configId !== undefined
+              ? { storageConfigId: imported.configId }
+              : {}),
+            ...(imported.folderId !== undefined
+              ? { folderId: imported.folderId }
+              : {}),
+            ...(imported.notice ? { notice: imported.notice } : {}),
+            ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+            ...(imported.removeSource
+              ? { removeSource: imported.removeSource }
+              : {}),
+          };
+        })
+      );
+      const failure = settled.find((result) => result.status === 'rejected');
+      if (failure) {
+        // A sibling import can fail after another item already copied its bytes
+        // into the destination provider. Those copies have no row to own them,
+        // so remove them before surfacing the error. Cleanup is best-effort:
+        // a removal failure must not mask the import error.
+        await Promise.allSettled(
+          settled.flatMap((result) =>
+            result.status === 'fulfilled' && result.value.cleanup
+              ? [result.value.cleanup()]
+              : []
+          )
+        );
+        throw failure.reason;
+      }
+      const items = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
+      );
+      let saved: any[];
+      let saveError: unknown;
+      if (typeof this._fileService.bulkSaveWithOutcomes === 'function') {
+        const outcome = await this._fileService.bulkSaveWithOutcomes(
+          org.id,
+          items
+        );
+        saved = outcome.saved;
+        saveError = outcome.error;
+      } else {
+        saved = await this._fileService.bulkSave(org.id, items);
+      }
+      const fallbacks = saved.filter((file: any) => file.notice);
+      if (fallbacks.length > 0) {
+        await this._notifyMediaSaveFallback(
+          user?.id,
+          org.id,
+          fallbacks.map((file: any) => file.name),
+          fallbacks[0].folderId
+        );
+      }
+      if (saveError) {
+        throw saveError;
+      }
+      return saved;
+    } catch (err) {
+      // The exports are already in storage: on a refused batch remove the
+      // objects that got no row. bulkSave settles every save before it
+      // rejects, so no row can commit after this cleanup runs.
+      await this._discardUntrackedObjects(org.id, body.items);
+      throw err;
+    }
   }
 
   @Post('/:id/usage')

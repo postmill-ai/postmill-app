@@ -66,7 +66,10 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
-import { buildTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import {
+  buildTemplateContent,
+  buildTemplatePayload,
+} from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -185,11 +188,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setTags,
     integrations,
     locked,
+    hasPendingOperations,
     current,
     setCurrent,
     settingsRevision,
     activateExitButton,
     setHide,
+    setSubmissionPending,
     brandId,
     campaignId,
     global,
@@ -213,6 +218,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      hasPendingOperations: state.hasPendingOperations,
+      setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
@@ -825,6 +832,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+
+      // An upload/media-generation operation can still be in flight even if the
+      // button was enabled by a stale render. Never construct or send a payload
+      // while the store reports unfinished Composer media work.
+      const blockIfPendingOperation = () => {
+        if (!hasPendingOperations()) return false;
+        toaster.show(
+          t(
+            'upload_in_progress',
+            'Upload current in progress, please wait and then try again.'
+          ),
+          'warning'
+        );
+        setLoading(false);
+        return true;
+      };
+
+      if (blockIfPendingOperation()) return;
+
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
@@ -922,7 +948,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
+      if (blockIfPendingOperation()) return;
+      // From here on the payload is being frozen. An upload that completes
+      // after this snapshot cannot be attached to the post, so the editor
+      // turns it into a persistent saved-to-Files notice instead.
+      setSubmissionPending(true);
       const posts = await buildPosts(type);
+      // buildPosts can await provider work, so re-check before the payload is
+      // used for validation or sent with whatever media has been attached.
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
+      }
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({
           type,
@@ -932,6 +969,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (preflightResult?.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
       }
@@ -955,6 +993,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
         const checkAllValid = await validRes.json();
@@ -976,6 +1015,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           focus(item.id, 'preview');
           return;
         }
@@ -996,6 +1036,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               setShowSettings(true);
               focus(item.id, 'fix');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -1008,6 +1049,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -1025,10 +1067,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
           }
         }
+      }
+
+      // Validation is another network round-trip: an upload might have started
+      // while it was in flight. This is the final guard before the payload is
+      // sent (or handed to the caller as a set/output).
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
       }
 
       // The composer's short-link provider picker decides application; publish
@@ -1036,6 +1087,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const shortLink = !dummy && shortLinkEnabled;
 
       const data = {
+        // Settings → Templates stores this payload verbatim, so persist the
+        // composer's shared/per-channel split in the same v2 format its own
+        // "Save as Template" path writes. Without it, reopening the template
+        // treats the effective per-channel values as a legacy template and
+        // loses the shared draft.
+        ...(addEditSets
+          ? buildTemplatePayload({ posts, global, internal })
+          : {}),
         type,
         ...(repeater ? { inter: repeater } : {}),
         tags,
@@ -1067,11 +1126,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         });
 
         setLoading(false);
+        setSubmissionPending(false);
       }
 
       if (!dummy) {
         if (addEditSets) {
           addEditSets(data);
+          setSubmissionPending(false);
         } else {
           const url =
             campaignId && type === 'draft'
@@ -1103,6 +1164,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               ),
               'warning'
             );
+            setSubmissionPending(false);
             return;
           }
           if (!res.ok) {
@@ -1117,6 +1179,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               'warning'
             );
             setLoading(false);
+            setSubmissionPending(false);
             return;
           }
           // Success is final for this submit → the next one is a new create.
@@ -1170,7 +1233,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       global,
       channelPickerOpen,
       setShowSettings,
+      internal,
       props.dateExplicit,
+      hasPendingOperations,
+      setSubmissionPending,
       t,
       toaster,
     ]

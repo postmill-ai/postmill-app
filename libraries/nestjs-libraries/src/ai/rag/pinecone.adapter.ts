@@ -1,4 +1,9 @@
-import { VectorStoreAdapter, RagHit, VectorStorePoint } from './vector-store.adapter';
+import {
+  VectorStoreAdapter,
+  RagHit,
+  VectorSourceVersionFilter,
+  VectorStorePoint,
+} from './vector-store.adapter';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
 interface PineconeConfig {
@@ -115,23 +120,61 @@ export class PineconeVectorStoreAdapter implements VectorStoreAdapter {
           sourceType: p.sourceType,
           sourceId: p.sourceId,
           ...(p.brandProfileId ? { brandProfileId: p.brandProfileId } : {}),
+          ...(p.indexVersion !== undefined ? { indexVersion: p.indexVersion } : {}),
         },
       })),
     });
   }
 
-  async removeSource(
+  async hasSourceVectors(
     organizationId: string,
     sourceType: string,
     sourceId: string
-  ): Promise<void> {
-    // Metadata-filtered delete (serverless supports filter delete).
-    try {
-      await this._dataFetch('/vectors/delete', {
-        filter: { organizationId, sourceType, sourceId },
-      });
-    } catch {
-      // Best-effort — pruning also runs through the local content-index flow.
+  ): Promise<boolean> {
+    const dimension = Math.trunc(Number(this._cfg.dimension));
+    if (!Number.isInteger(dimension) || dimension <= 0) {
+      throw new Error('Invalid Pinecone embedding dimension');
     }
+    // Any unit vector works: the metadata filter restricts the query to this
+    // source, and topK=1 only needs to answer whether a match exists.
+    const vector = new Array(dimension).fill(0);
+    vector[0] = 1;
+    const data = await this._dataFetch('/query', {
+      vector,
+      topK: 1,
+      filter: {
+        organizationId: { $eq: organizationId },
+        sourceType: { $eq: sourceType },
+        sourceId: { $eq: sourceId },
+      },
+    });
+    return (data?.matches?.length ?? 0) > 0;
+  }
+
+  async removeSource(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    versionFilter?: VectorSourceVersionFilter,
+  ): Promise<void> {
+    // Metadata-filtered delete (serverless supports filter delete). Failures
+    // propagate so the queued removal/prune job can retry.
+    const filter: Record<string, any> = {
+      organizationId: { $eq: organizationId },
+      sourceType: { $eq: sourceType },
+      sourceId: { $eq: sourceId },
+    };
+    if (versionFilter) {
+      filter.$or = [
+        {
+          indexVersion: versionFilter.below !== undefined
+            ? { $lt: Number(versionFilter.below) }
+            : { $lte: Number(versionFilter.atOrBelow) },
+        },
+        // Points written before versioning existed have no indexVersion.
+        { indexVersion: { $exists: false } },
+      ];
+    }
+    await this._dataFetch('/vectors/delete', { filter });
   }
 }

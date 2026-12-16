@@ -51,16 +51,31 @@ const statusPriority: Record<CalendarDisplayStatus, number> = {
   PUBLISHED: 5,
 };
 
+// Campaign drafts created before the approval flow (or tagged into a campaign
+// later) can have no stored status. Planning and the post-detail rail treat
+// those as pending, so every calendar surface must resolve them the same way.
+// Only drafts can be pending: a scheduled or published post is never inferred
+// pending from its campaign alone. Approval only applies to campaign posts — a
+// detached draft can still carry a historical approvalStatus but must read as a
+// plain draft both on cards and in the approval filter.
+export const calendarApprovalStatus = (
+  post: Pick<CalendarPost, 'state' | 'approvalStatus' | 'campaignId'>
+): string | null =>
+  post.campaignId
+    ? post.approvalStatus ||
+      (post.state === 'DRAFT' ? 'pending' : null)
+    : null;
+
 export const calendarPostStatus = (
   post: Pick<
     CalendarPost,
-    'state' | 'approvalStatus' | 'publishDate' | 'intervalInDays'
+    'state' | 'approvalStatus' | 'publishDate' | 'intervalInDays' | 'campaignId'
   >,
   now = new Date()
 ): CalendarDisplayStatus => {
   if (post.state === 'ERROR') return 'FAILED';
   if (post.state === 'DRAFT') {
-    return post.approvalStatus === 'pending' ? 'IN_REVIEW' : 'DRAFT';
+    return calendarApprovalStatus(post) === 'pending' ? 'IN_REVIEW' : 'DRAFT';
   }
   if (post.state === 'PUBLISHING') return 'PUBLISHING';
   if (post.state === 'QUEUE') return 'SCHEDULED';

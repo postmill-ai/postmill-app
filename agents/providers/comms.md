@@ -141,7 +141,14 @@ credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no
   `requireToolPermission` / `tool-permissions.ts`; the confirmation gate re-checks before
   parking and the tool re-checks on the confirmed run, so YES cannot override a denial.
   Bounded by `COMMS_AGENT_TIMEOUT_MS` / `COMMS_AGENT_MAX_STEPS`. Errors collapse into an
-  apology DM — internals never reach the chat app.
+  apology DM — internals never reach the chat app. The YES-gate outcome is the exception: a
+  confirmed action has already run, so if the chat app rejects the outcome message a persistent
+  in-app `agent` notification records success/failure and the thread memory notes the miss
+  (never a silent success, or the user retries a post or paid job that already executed). That
+  receipt is transactional: it calls `notify` with `override: true`, `inAppTargetUserId` set to
+  the linked user, and only the in-app bucket, so the default-off `agent` category cannot
+  silence it and the row is not visible to other members; it records the notice as delivered in
+  thread memory only when `notify` reports the row was actually stored.
 - **Notifications**: `notify()` (notification.service.ts) collects the active-member comms
   bucket and calls `CommsDeliveryService.sendToUsers` — gated per link row's `categories`
   (`override` bypasses, so broadcasts reach every linked user); failures are logged redacted

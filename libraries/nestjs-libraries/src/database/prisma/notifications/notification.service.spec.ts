@@ -15,6 +15,23 @@ const mockEnsureDefaultsForUsers = vi.fn().mockImplementation((ids: string[]) =>
 );
 const mockGetDigestFrequencies = vi.fn().mockResolvedValue({});
 const mockEnqueueMany = vi.fn().mockResolvedValue(undefined);
+const mockGetOrganizationIdsForUser = vi.fn().mockResolvedValue([]);
+const mockClaimPendingForUser = vi.fn().mockResolvedValue([]);
+const mockMarkDeliveryEnqueued = vi.fn().mockResolvedValue(undefined);
+const mockDeleteByDeliveryId = vi.fn().mockResolvedValue(undefined);
+const mockDeleteForUserAcrossOrganizations = vi.fn().mockResolvedValue(undefined);
+const mockGetUserEmail = vi.fn().mockResolvedValue('a@b.com');
+const mockGetPreferences = vi.fn();
+const mockUpdatePreferences = vi.fn();
+const mockRestoreDigestFrequency = vi.fn().mockResolvedValue(undefined);
+const mockTransactionClient = {
+  notificationPreference: {},
+  notificationDigestQueue: {},
+} as any;
+const mockWithUserLocks = vi.fn(
+  async (_userIds: string[], fn: (client: any) => Promise<void>) =>
+    fn(mockTransactionClient)
+);
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository',
@@ -35,6 +52,7 @@ vi.mock(
 vi.mock('@postmill-ai/nestjs-libraries/services/email.service', () => ({
   EmailService: class {
     sendEmail = vi.fn().mockResolvedValue(undefined);
+    sendEmailSync = vi.fn().mockResolvedValue({ status: 'sent', logId: 'log-1' });
     hasProvider = vi.fn().mockReturnValue(true);
   },
 }));
@@ -55,9 +73,12 @@ vi.mock(
   () => ({
     NotificationPreferenceService: class {
       ensureDefaultsForUsers = mockEnsureDefaultsForUsers;
-      getPreferences = vi.fn();
-      updatePreferences = vi.fn();
+      getPreferences = mockGetPreferences;
+      updatePreferences = mockUpdatePreferences;
+      getUserEmail = mockGetUserEmail;
       getDigestFrequencies = mockGetDigestFrequencies;
+      withUserLocks = mockWithUserLocks;
+      restoreDigestFrequency = mockRestoreDigestFrequency;
     },
   })
 );
@@ -75,8 +96,17 @@ vi.mock(
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service',
   () => ({
+    formatDigestBody: (items: Array<{ title: string; message: string; html?: string | null }>) =>
+      items
+        .map((item) => item.html || `<p><strong>${item.title}</strong><br/>${item.message}</p>`)
+        .join(''),
     NotificationDigestService: class {
       enqueueMany = mockEnqueueMany;
+      getOrganizationIdsForUser = mockGetOrganizationIdsForUser;
+      claimPendingForUser = mockClaimPendingForUser;
+      markDeliveryEnqueued = mockMarkDeliveryEnqueued;
+      deleteByDeliveryId = mockDeleteByDeliveryId;
+      deleteForUserAcrossOrganizations = mockDeleteForUserAcrossOrganizations;
     },
   })
 );
@@ -102,6 +132,40 @@ describe('NotificationService', () => {
     vi.clearAllMocks();
     mockEnsureDefaultsForUsers.mockImplementation((ids: string[]) =>
       Object.fromEntries(ids.map((id) => [id, defaultPreferenceData]))
+    );
+    mockGetOrganizationIdsForUser.mockResolvedValue([]);
+    mockClaimPendingForUser.mockReset();
+    mockClaimPendingForUser.mockResolvedValue([]);
+    mockGetUserEmail.mockResolvedValue('a@b.com');
+    mockGetPreferences.mockResolvedValue({
+      ...defaultPreferenceData,
+      digestFrequency: 'daily',
+    });
+    mockRestoreDigestFrequency.mockResolvedValue(undefined);
+    mockUpdatePreferences.mockImplementation(
+      async (
+        userId: string,
+        body: any,
+        hooks?: {
+          beforePersist?: (current: any, client: any) => Promise<void>;
+          afterCommit?: (current: any, saved: any) => Promise<void>;
+        }
+      ) => {
+        const current = await mockGetPreferences(userId);
+        if (hooks?.beforePersist) {
+          await hooks.beforePersist(current, mockTransactionClient);
+        }
+        const saved = {
+          ...current,
+          digestFrequency: body.digestFrequency ?? current.digestFrequency,
+        };
+        if (hooks?.afterCommit) await hooks.afterCommit(current, saved);
+        return saved;
+      }
+    );
+    mockWithUserLocks.mockImplementation(
+      async (_userIds: string[], fn: (client: any) => Promise<void>) =>
+        fn(mockTransactionClient)
     );
 
     emailService = new EmailService();
@@ -165,6 +229,78 @@ describe('NotificationService', () => {
     expect(emailService.sendEmail).not.toHaveBeenCalled();
   });
 
+  it('records an upload completion as a targeted in-app-only notice naming the folder', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'b@b.com' } },
+      ],
+    });
+
+    await service.notifyUploadComplete({
+      orgId: 'org-1',
+      userId: 'user-1',
+      folderName: 'Brand assets',
+      link: '/files/Brand%20assets',
+      fileCount: 3,
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1);
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        type: 'media',
+        title: 'Upload complete',
+        content: '3 files uploaded to "Brand assets"',
+        link: '/files/Brand%20assets',
+        targetUserId: 'user-1',
+        metadata: { folderName: 'Brand assets', fileCount: 3 },
+      })
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('escapes a folder name before it becomes notification markup', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notifyUploadComplete({
+      orgId: 'org-1',
+      userId: 'user-1',
+      folderName: '<b>Brand</b> & Co',
+      link: '/files/%3Cb%3EBrand%3C%2Fb%3E%20%26%20Co',
+      fileCount: 2,
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '2 files uploaded to "&lt;b&gt;Brand&lt;/b&gt; &amp; Co"',
+      })
+    );
+  });
+
+  it('uses singular copy for a one-file upload at the library root', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notifyUploadComplete({
+      orgId: 'org-1',
+      userId: 'user-1',
+      folderName: null,
+      link: '/files',
+      fileCount: 1,
+    });
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '1 file uploaded to "All Files"',
+        link: '/files',
+      })
+    );
+  });
+
   it('delivers in-app rows only to the targeted, preference-enabled members', async () => {
     mockGetTeam.mockResolvedValue({
       users: [
@@ -192,6 +328,112 @@ describe('NotificationService', () => {
 
     expect(mockCreateNotification).toHaveBeenCalledWith(
       expect.objectContaining({ recipientUserIds: ['owner-1'] })
+    );
+  });
+
+  it('addresses generated picture notices to the requesting user with a Files deep link', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'b@b.com' } },
+      ],
+    });
+
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', [
+      { id: 'file-1', name: 'one.png' },
+      { id: 'file-2', name: 'two.png' },
+    ]);
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'user-1',
+        type: 'media',
+        title: 'Generated pictures ready',
+        content: '2 generated pictures for your post were saved to Files.',
+        link: '/files?highlight=file-1',
+        metadata: { fileIds: ['file-1', 'file-2'], operation: 'generator' },
+      })
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('names a single generated picture and skips the notice for an empty list', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', [
+      { id: 'file-1', name: 'one.png' },
+    ]);
+
+    expect(mockCreateNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetUserId: 'user-1',
+        title: 'Generated picture ready',
+        content: 'Your generated picture "one.png" was saved to Files.',
+        link: '/files?highlight=file-1',
+      })
+    );
+
+    mockCreateNotification.mockClear();
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', []);
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  it('reports inApp false and stores no row when the category in-app toggle is off', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'user-1': {
+        masters: { email: true, push: true, inApp: true },
+        // `agent` ships default-off in DEFAULT_CATEGORY_TOGGLES.
+        categories: { agent: { email: false, push: false, inApp: false } },
+      },
+    });
+
+    const result = await service.notify({
+      orgId: 'org-1',
+      category: 'agent',
+      title: 'Subject',
+      message: 'Message',
+      channels: { inApp: true, email: false, push: false, comms: false },
+    });
+
+    expect(result).toEqual({ inApp: false });
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
+  it('override forces the in-app row even when the category is default-off', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockEnsureDefaultsForUsers.mockResolvedValue({
+      'user-1': {
+        masters: { email: true, push: true, inApp: true },
+        categories: { agent: { email: false, push: false, inApp: false } },
+      },
+    });
+
+    const result = await service.notify({
+      orgId: 'org-1',
+      category: 'agent',
+      title: 'Subject',
+      message: 'Message',
+      targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
+      override: true,
+      channels: { inApp: true, email: false, push: false, comms: false },
+    });
+
+    expect(result).toEqual({ inApp: true });
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        type: 'agent',
+        targetUserId: 'user-1',
+      })
     );
   });
 
@@ -330,8 +572,48 @@ describe('NotificationService', () => {
         title: 'Subject',
         message: 'Message',
         category: 'announcements',
-      })
+      }),
+      mockTransactionClient
     );
+  });
+
+  it('reads digest frequencies and enqueues inside the per-user lock', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+    mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'daily' });
+
+    await service.notify({
+      orgId: 'org-1',
+      category: 'announcements',
+      title: 'Subject',
+      message: 'Message',
+      digest: true,
+    });
+
+    expect(mockWithUserLocks).toHaveBeenCalledWith(
+      ['user-1'],
+      expect.any(Function)
+    );
+    // The lock must wrap both the frequency read and the queue insert, and
+    // both must use the transaction client that holds it rather than a second
+    // pooled connection.
+    expect(mockGetDigestFrequencies).toHaveBeenCalledWith(
+      ['user-1'],
+      mockTransactionClient
+    );
+    expect(mockEnqueueMany).toHaveBeenCalledWith(
+      ['user-1'],
+      'org-1',
+      expect.any(Object),
+      mockTransactionClient
+    );
+    expect(
+      mockWithUserLocks.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockGetDigestFrequencies.mock.invocationCallOrder[0]);
+    expect(
+      mockWithUserLocks.mock.invocationCallOrder[0]
+    ).toBeLessThan(mockEnqueueMany.mock.invocationCallOrder[0]);
   });
 
   it('skips digest emails when frequency is never', async () => {
@@ -376,7 +658,7 @@ describe('NotificationService', () => {
   });
 
   it('notifyAnalyticsAnomaly fires an analytics-category, digest notification with a deep link', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
@@ -431,7 +713,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 800.',
     },
   ])('describes a fired $comparator rule with its threshold and actual value', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -472,7 +754,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Followers on Instagram is at or below 1,000. Actual value: 1,000.',
     },
   ])('describes a fired $comparator rule when the value equals the threshold', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -514,7 +796,7 @@ describe('NotificationService', () => {
       expected: 'Your alert rule fired: Likes on Instagram goes down by 20%. Actual change: -30% week-over-week (latest 7 days: 700, prior 7 days: 1,000).',
     },
   ])('describes a fired change_pct $direction rule with its actual change', async (fixture) => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
     await service.notifyAnalyticsAnomaly({
       orgId: 'org-1',
       integrationName: 'Instagram',
@@ -541,7 +823,7 @@ describe('NotificationService', () => {
   });
 
   it('notifyWeeklyAnalyticsSummary fires an analytics-category, non-digest notification deep-linking to /analytics', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyWeeklyAnalyticsSummary({
       orgId: 'org-1',
@@ -618,7 +900,7 @@ describe('NotificationService', () => {
 
   describe('notifyPostPublished', () => {
     it('includes the release URL and link when the platform URL is known', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished(
         'org-1',
@@ -641,7 +923,7 @@ describe('NotificationService', () => {
     });
 
     it('omits the "at …" text and link when releaseURL is empty', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
 
@@ -660,7 +942,7 @@ describe('NotificationService', () => {
     });
 
     it('treats a whitespace-only releaseURL as empty', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '   ', 'post-1');
 
@@ -674,7 +956,7 @@ describe('NotificationService', () => {
   });
 
   it('NOTIF-01: escapes user strings in comment digest email HTML', async () => {
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyCommentDigest('org-1', 10, [
       {
@@ -694,7 +976,7 @@ describe('NotificationService', () => {
 
   it('records the comment digest high-water mark only after dispatch', async () => {
     const notifiedAt = new Date('2026-01-01T00:00:00.000Z');
-    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+    const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
     await service.notifyCommentDigest('org-1', 6, [{
       id: 'post-1',
@@ -789,9 +1071,35 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublishOutcomeUnknown', () => {
+    it('sends a neutral verification notice with no failure wording', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'X',
+        'post-1',
+        'Publish outcome unknown: verify the channel.'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_failed',
+          title: 'Post publish status needs verification',
+        })
+      );
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('unknown');
+      expect(options.message).toContain('Verify the channel');
+      expect(options.title).not.toMatch(/failure|could not be published/i);
+      expect(options.message).not.toMatch(/failure|could not be published/i);
+    });
+  });
+
   describe('notifyPostPublished', () => {
     it('links the first of several destinations and lists every URL', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished(
         'org-1',
@@ -816,7 +1124,7 @@ describe('NotificationService', () => {
     });
 
     it('omits the link and the "at …" text when no valid URL is stored', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
 
       await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
 
@@ -831,7 +1139,7 @@ describe('NotificationService', () => {
 
   describe('notifySubscriptionCancellation', () => {
     it('targets each active owner separately with localized transactional email', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       process.env.FRONTEND_URL = 'https://app.test';
       mockGetTeam.mockResolvedValue({
         users: [
@@ -884,7 +1192,7 @@ describe('NotificationService', () => {
 
   describe('notifyMediaProviderQuota', () => {
     it('targets all active owners with a fixed settings link and preference-gated channels', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner', isSystem: true } },
@@ -897,19 +1205,25 @@ describe('NotificationService', () => {
 
       await service.notifyMediaProviderQuota('org-1', 'replicate');
 
-      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
-        orgId: 'org-1',
-        category: 'media',
-        link: '/settings/content/ai-media',
-        targetUserIds: ['owner-1', 'owner-2'],
-        channels: { email: true, push: false, inApp: true, comms: false },
-      }));
-      expect(notifySpy.mock.calls[0][0].override).toBeUndefined();
-      expect(notifySpy.mock.calls[0][0].message).toContain('replicate');
+      expect(notifySpy).toHaveBeenCalledTimes(2);
+      for (const ownerId of ['owner-1', 'owner-2']) {
+        expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          link: '/settings/content/ai-media',
+          targetUserIds: [ownerId],
+          inAppTargetUserId: ownerId,
+          channels: { email: true, push: false, inApp: true, comms: false },
+        }));
+      }
+      for (const [options] of notifySpy.mock.calls) {
+        expect(options.override).toBeUndefined();
+        expect(options.message).toContain('replicate');
+      }
     });
 
     it('does not call notify when the organization has no active owners', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } }],
       });
@@ -926,6 +1240,7 @@ describe('NotificationService', () => {
       await service.notifyGeneratedImageSaved('org-1', 'user-1', {
         id: 'file 1',
         name: 'generated-123.png',
+        path: 'http://localhost/uploads/generated-123.png',
       });
 
       expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -934,16 +1249,304 @@ describe('NotificationService', () => {
         link: '/files?fileId=file%201',
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
-        metadata: { fileId: 'file 1', name: 'generated-123.png', source: 'generated-image' },
+        metadata: {
+          fileId: 'file 1',
+          name: 'generated-123.png',
+          path: 'http://localhost/uploads/generated-123.png',
+          source: 'generated-image',
+        },
         channels: { email: false, push: false, inApp: true, comms: false },
       }));
       expect(notifySpy.mock.calls[0][0].message).toContain('generated-123.png');
+    });
+
+    it('addresses the in-app row only to the requester, with no email', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'user-1', email: 'a@b.com' } },
+          { user: { id: 'user-2', email: 'b@b.com' } },
+        ],
+      });
+
+      await service.notifyGeneratedImageSaved('org-1', 'user-1', {
+        id: 'file-1',
+        name: 'generated-123.png',
+        path: 'http://localhost/uploads/generated-123.png',
+      });
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          targetUserId: 'user-1',
+          type: 'media',
+          link: '/files?fileId=file-1',
+        })
+      );
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyMagicGrabBackgroundNotSaved', () => {
+    it('records an in-app-only notice for the requester pointing at billing when storage is full', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMagicGrabBackgroundNotSaved('org-1', 'user-1', 'storage-quota');
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        link: '/billing',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { reason: 'storage-quota', requestedBy: 'user-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.title).toContain('storage is full');
+      expect(sent.message).toContain('billed');
+    });
+
+    it('points at Files when the background save failed for a non-quota reason', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMagicGrabBackgroundNotSaved('org-1', 'user-1', 'save-failed');
+
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.link).toBe('/files');
+      expect(sent.inAppTargetUserId).toBe('user-1');
+      expect(sent.metadata).toEqual({ reason: 'save-failed', requestedBy: 'user-1' });
+      expect(sent.message).toContain('billed');
+    });
+  });
+
+  describe('notifyGeneratedImageNotSaved', () => {
+    it('sends an in-app-only notice to the requester when the result download failed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'download-failed');
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Generated image not saved',
+        link: '/files',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { reason: 'download-failed', requestedBy: 'user-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      expect(notifySpy.mock.calls[0][0].message).toContain('could not be downloaded');
+    });
+
+    it('describes a save failure when the byte write could not be filed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'save-failed');
+
+      expect(notifySpy.mock.calls[0][0].message).toContain('saving it to Files failed');
+      expect(notifySpy.mock.calls[0][0].link).toBe('/files');
+      expect(notifySpy.mock.calls[0][0].targetUserIds).toEqual(['user-1']);
+      expect(notifySpy.mock.calls[0][0].inAppTargetUserId).toBe('user-1');
+    });
+  });
+
+  describe('notifyGeneratedImageNotSaved', () => {
+    it('records an in-app-only notice for the requester pointing at billing when storage is full', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'storage-quota');
+
+      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        link: '/billing',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        metadata: { reason: 'storage-quota', requestedBy: 'user-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      }));
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.title).toContain('storage is full');
+      expect(sent.message).toContain('billed');
+    });
+
+    it('points at Files when the save failed for a non-quota reason', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyGeneratedImageNotSaved('org-1', 'user-1', 'save-failed');
+
+      const sent = notifySpy.mock.calls[0][0];
+      expect(sent.link).toBe('/files');
+      expect(sent.inAppTargetUserId).toBe('user-1');
+      expect(sent.metadata).toEqual({ reason: 'save-failed', requestedBy: 'user-1' });
+      expect(sent.message).toContain('billed');
+    });
+  });
+
+  describe('notifyMediaSaveFailed', () => {
+    it('records one durable in-app media notice for the uploader and escapes names', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'user-1', email: 'a@b.com' } },
+          { user: { id: 'user-2', email: 'b@b.com' } },
+        ],
+      });
+      mockEnsureDefaultsForUsers.mockResolvedValue({
+        'user-1': {
+          masters: { email: true, push: true, inApp: true },
+          categories: {
+            media: { email: false, push: false, inApp: true },
+          },
+        },
+        'user-2': {
+          masters: { email: true, push: true, inApp: true },
+          categories: {
+            media: { email: false, push: false, inApp: true },
+          },
+        },
+      });
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [
+          'a.png',
+          '<img src=x onerror=alert(1)>.png',
+          'https://evil.example/x.png',
+          'd.png',
+        ],
+        total: 6,
+        status: 402,
+      });
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          // Private to the uploader: another org member must not see the names.
+          targetUserId: 'user-1',
+          type: 'media',
+          title: 'Files were not added to your media library',
+          link: '/files',
+          content: expect.stringContaining(
+            'a.png, &lt;img src=x onerror=alert(1)&gt;.png, https&#58;//evil.example/x.png +3'
+          ),
+          metadata: expect.objectContaining({
+            source: 'save-media',
+            total: 6,
+            status: 402,
+          }),
+        })
+      );
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(mockCommsSendToUsers).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the client reports no files', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        files: [],
+      });
+
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyMediaSaveFailed', () => {
+    it('writes one in-app media notice for the requester with the reason and remaining path', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        status: 404,
+        detail: 'Storage object not found',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'A finished upload was not added to Files',
+        message: expect.stringContaining('https://cdn.example.com/uploads/asset.png'),
+        link: '/files',
+        metadata: {
+          fileName: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          status: 404,
+          reason: 'save-media',
+        },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      expect(notifySpy.mock.calls[0][0].message).toContain('Storage object not found');
+    });
+
+    it('reports that cleanup removed the object when discard succeeded', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: '/uploads/org-1/asset.png',
+        status: 413,
+        detail: 'Storage quota exceeded',
+        removed: true,
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('was removed from storage');
+      expect(options.message).not.toContain('remains in storage');
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: '/uploads/org-1/asset.png',
+        status: 413,
+        reason: 'save-media',
+        removed: true,
+      });
+    });
+
+    it('falls back to a generic reason and org-wide fan-out without a user', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        fileName: '',
+        path: '/uploads/org-1/asset.png',
+      });
+
+      expect(notifySpy.mock.calls[0][0].targetUserIds).toBeUndefined();
+      expect(notifySpy.mock.calls[0][0].message).toContain('the save request was refused');
+    });
+  });
+
+  describe('notifyPostRescheduleFailure', () => {
+    it('records a durable in-app post_failed notice with a held-posts link', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostRescheduleFailure('org-1', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'post_failed',
+        title: 'A recurring series could not be rescheduled',
+        message:
+          'The new date was saved, but the recurring series could not be restarted. It is on hold — open Held posts on the calendar and choose a new date.',
+        link: '/posts?held=1',
+        metadata: { postId: 'post-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
     });
   });
 
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -971,7 +1574,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: filters recipients by targetUserIds', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -994,7 +1597,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: filters recipients by targetRoles', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -1017,7 +1620,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: intersects targetUserIds and targetRoles', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [
           { user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } },
@@ -1042,7 +1645,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: forwards the chosen broadcast type as notification metadata', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
       });
@@ -1059,7 +1662,7 @@ describe('NotificationService', () => {
     });
 
     it('A-06: leaves metadata unset when no broadcast type is supplied', async () => {
-      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' }, roleRef: { key: 'admin' } }],
       });
@@ -1150,6 +1753,249 @@ describe('NotificationService', () => {
         expect.anything(),
         true
       );
+    });
+  });
+
+  describe('updatePreferences digest queue reconciliation', () => {
+    const queuedRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'q-1',
+      title: 'T1',
+      message: 'M1',
+      html: null,
+      category: 'comments',
+      createdAt: new Date(),
+      deliveryId: 'd-1',
+      deliveryEnqueuedAt: null,
+      ...overrides,
+    });
+
+    it('flushes pending queued digests when switching daily -> instant', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([]);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockGetUserEmail).toHaveBeenCalledWith('user-1');
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1');
+      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1');
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('flushes weekly queued items with the weekly subject when switching weekly -> instant', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        digestFrequency: 'weekly',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([queuedRow()])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Weekly digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+    });
+
+    it('reuses a batch an in-flight cron delivery claimed, then flushes the rest', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-cron',
+            title: 'T-cron',
+            message: 'M-cron',
+            deliveryId: 'd-cron',
+            deliveryEnqueuedAt: new Date(),
+          }),
+        ])
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-2',
+            title: 'T2',
+            message: 'M2',
+            deliveryId: 'd-2',
+          }),
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T2</strong><br/>M2</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-2'
+      );
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledTimes(1);
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-2');
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-cron'], ['d-2']]);
+    });
+
+    it('keeps the old frequency and the claimed batch when the flush send fails', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValueOnce(
+        new Error('smtp down')
+      );
+
+      await expect(
+        service.updatePreferences('user-1', { digestFrequency: 'instant' })
+      ).rejects.toThrow('smtp down');
+
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      // The upsert commits before the flush; a failed flush rejects the write
+      // and compensates by restoring the previous frequency.
+      expect(mockUpdatePreferences).toHaveBeenCalledTimes(1);
+      expect(mockRestoreDigestFrequency).toHaveBeenCalledWith(
+        'user-1',
+        'instant',
+        'daily'
+      );
+    });
+
+    it('discards pending rows when switching to never', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'never' });
+
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith(
+        'user-1',
+        mockTransactionClient
+      );
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps pending rows when switching daily <-> weekly', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'weekly' });
+
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('drops stale rows when switching from instant to a batched frequency', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        digestFrequency: 'instant',
+      });
+
+      await service.updatePreferences('user-1', { digestFrequency: 'daily' });
+
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith(
+        'user-1',
+        mockTransactionClient
+      );
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('does not touch the queue when the frequency is unchanged', async () => {
+      await service.updatePreferences('user-1', { digestFrequency: 'daily' });
+
+      expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps the claimed batch and stops when the flush send is skipped', async () => {
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser.mockResolvedValueOnce([queuedRow()]);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValueOnce(undefined);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockClaimPendingForUser).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('withholds categories whose email toggle is off and deletes them with the batch', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        categories: {
+          ...defaultPreferenceData.categories,
+          comments: { email: false, push: false, inApp: true },
+          analytics: { email: true, push: false, inApp: true },
+        },
+        digestFrequency: 'daily',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+          queuedRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
+        ])
+        .mockResolvedValueOnce([
+          queuedRow({
+            id: 'q-comment-2',
+            title: 'Comment 2',
+            message: 'C2',
+            category: 'comments',
+            deliveryId: 'd-2',
+          }),
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', { digestFrequency: 'instant' });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>Analytics</strong><br/>A</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-1']]);
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-1'], ['d-2']]);
+    });
+
+    it('discards the queue instead of flushing when the email master is off', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        masters: { email: false, push: true, inApp: true },
+        digestFrequency: 'daily',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+      });
+
+      expect(result.digestFrequency).toBe('instant');
+      expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
+      expect(mockClaimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockUpdatePreferences).toHaveBeenCalled();
     });
   });
 });

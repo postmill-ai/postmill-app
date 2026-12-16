@@ -336,6 +336,12 @@ paths:
     post:
       operationId: AuthController_activate
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateUserDto"
       responses:
         "201":
           description: ""
@@ -354,6 +360,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -1648,16 +1658,17 @@ paths:
       tags:
         - Integrations
   /integrations/moltbook/status:
-    get:
+    post:
       operationId: IntegrationsController_moltbookStatus
-      parameters:
-        - name: apiKey
-          required: true
-          in: query
-          schema:
-            type: string
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoltbookStatusDto"
       responses:
-        "200":
+        "201":
           description: ""
       tags:
         - Integrations
@@ -1747,6 +1758,15 @@ paths:
               $ref: "#/components/schemas/ShortlinkPreferenceDto"
       responses:
         "201":
+          description: ""
+      tags:
+        - Settings
+  /settings/team/leave:
+    post:
+      operationId: LeaveOrganizationController_leaveOrganization
+      parameters: []
+      responses:
+        "200":
           description: ""
       tags:
         - Settings
@@ -2227,6 +2247,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
   /campaigns/{id}:
@@ -2260,6 +2284,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
     delete:
@@ -2373,6 +2401,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the already-copied campaign is returned instead of creating a duplicate.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -2382,6 +2416,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
   /campaigns/{id}/drafts:
@@ -3703,10 +3741,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Media
   /media/remove-background:
@@ -4229,6 +4263,20 @@ paths:
                 type: object
       tags:
         - Files
+  /files/{id}:
+    delete:
+      operationId: FilesController_deleteFile
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Files
   /files/saved-notice:
     post:
       operationId: FilesController_savedMediaNotice
@@ -4243,23 +4291,9 @@ paths:
         "201":
           description: ""
       summary: |-
-        A composer upload that completed after its editor was left is already a
-        File row (and quota). Record a persistent in-app notice for the uploader so
-        the media is discoverable later instead of only in the passive Files list.
-      tags:
-        - Files
-  /files/{id}:
-    delete:
-      operationId: FilesController_deleteFile
-      parameters:
-        - name: id
-          required: true
-          in: path
-          schema:
-            type: string
-      responses:
-        "200":
-          description: ""
+        A completed upload whose destination cannot hold media is already a File
+        row (and quota). Record a persistent in-app notice for the uploader so the
+        media is discoverable later instead of only in the passive Files list.
       tags:
         - Files
   /files/information:
@@ -4461,10 +4495,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Files
   /files/search:
@@ -4675,6 +4705,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Billing
   /billing/embedded:
@@ -4945,6 +4979,40 @@ paths:
           description: ""
       tags:
         - Notifications
+  /notifications/media-saved:
+    post:
+      operationId: NotificationsController_mediaSaved
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportMediaSavedDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        Record rows that a partially failed save-media batch did persist. The notice
+        is private to the uploader (`Notifications.targetUserId`), not an org event, so
+        it never lands in another member's list.
+      tags:
+        - Notifications
+  /notifications/media-save-failed:
+    post:
+      operationId: NotificationsController_mediaSaveFailed
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSaveMediaFailureDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
   /notifications/{id}/read:
     patch:
       operationId: NotificationsController_markAsRead
@@ -4995,6 +5063,26 @@ paths:
       responses:
         "200":
           description: ""
+      tags:
+        - Notifications
+  /notifications/upload-complete:
+    post:
+      operationId: NotificationsController_uploadComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadCompleteNotificationDto"
+      responses:
+        "201":
+          description: ""
+      summary: |-
+        Record a finished upload as a persistent, per-user notification. The
+        uploader is the only recipient: this is their activity, not an org event.
+        Folder ids are resolved through the org-scoped files service, so a caller
+        can never attach someone else's folder name to their notice.
       tags:
         - Notifications
   /notifications/preferences:
@@ -5082,6 +5170,30 @@ paths:
             application/json:
               schema:
                 type: object
+      tags:
+        - Copilot
+  /copilot/confirmations/{id}:
+    post:
+      operationId: CopilotController_confirmAgentAction
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
+      summary: |-
+        Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
+        The human click is the trust boundary: the unguessable confirmation id is
+        consumed one-shot (org/user-scoped) before the parked tool call is re-run
+        server-side, so a model-initiated call can never execute an outward or
+        destructive tool on its own.
       tags:
         - Copilot
   /copilot/{thread}/list:
@@ -7613,6 +7725,16 @@ paths:
           schema:
             maxLength: 64
             type: string
+        - name: designId
+          required: false
+          in: query
+          description: |-
+            Designer remount re-attach: return only the jobs owned by this design.
+            Null-design jobs (dashboard/API/legacy) never match.
+          schema:
+            minLength: 1
+            maxLength: 64
+            type: string
         - name: cursor
           required: false
           in: query
@@ -9710,6 +9832,21 @@ paths:
                 type: object
       tags:
         - Admin Orgs
+  /admin/lifetime-codes:
+    post:
+      operationId: AdminLifetimeCodesController_mint
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MintLifetimeCodesDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Admin Lifetime Codes
   /providers/catalog:
     get:
       operationId: ProvidersController_catalog
@@ -11684,6 +11821,24 @@ components:
         - password
         - repeatPassword
         - token
+    ActivateUserDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+        password:
+          type: string
+          minLength: 3
+          maxLength: 64
+        repeatPassword:
+          type: string
+        datafast_visitor_id:
+          type: string
+      required:
+        - code
+        - password
+        - repeatPassword
     ResendActivationDto:
       type: object
       properties:
@@ -12137,6 +12292,14 @@ components:
       required:
         - name
         - description
+    MoltbookStatusDto:
+      type: object
+      properties:
+        apiKey:
+          type: string
+          maxLength: 8192
+      required:
+        - apiKey
     AddTeamMemberDto:
       type: object
       properties:
@@ -12852,6 +13015,30 @@ components:
       required:
         - content
         - len
+    TimelineDesignTargetDto:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - clip
+            - segment
+        outputIndex:
+          type: number
+          minimum: 0
+        trackId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        clipId:
+          type: string
+          minLength: 1
+          maxLength: 64
+      required:
+        - kind
+        - outputIndex
+        - trackId
+        - clipId
     GenerateVideoDto:
       type: object
       properties:
@@ -12863,6 +13050,12 @@ components:
           type: string
         output:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     DesignerAssistantSelectionDto:
       type: object
       properties:
@@ -13097,6 +13290,12 @@ components:
           type: number
           minimum: 1
           maximum: 8
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     RemoveVideoBackgroundDto:
@@ -13112,6 +13311,12 @@ components:
             backgrounds, `arielreplicate/robust_video_matting` for green screens).
             Must be on the 'video-background' allowlist — anything else is a 400.
             Omitted = the org's configured default (Auto).
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
     VideoToVideoDto:
@@ -13122,6 +13327,12 @@ components:
           format: uri
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -13139,6 +13350,12 @@ components:
         trimEndMs:
           type: number
           minimum: 1
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - videoUrl
         - prompt
@@ -13149,6 +13366,12 @@ components:
       properties:
         prompt:
           type: string
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - prompt
     GenerateAvatarDto:
@@ -13159,6 +13382,12 @@ components:
         imageUrl:
           type: string
           format: uri
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
       required:
         - script
     GenerateSlideDto:
@@ -13190,6 +13419,12 @@ components:
           type: number
           minimum: 16
           maximum: 16384
+        designId:
+          type: string
+          minLength: 1
+          maxLength: 64
+        designTarget:
+          $ref: "#/components/schemas/TimelineDesignTargetDto"
     VoiceoverScriptDto:
       type: object
       properties:
@@ -13289,7 +13524,6 @@ components:
       properties:
         fileIds:
           minItems: 1
-          maxItems: 50
           type: array
           items:
             type: string
@@ -13609,6 +13843,47 @@ components:
       required:
         - provider
         - payload
+    ReportMediaSavedDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were saved to Files.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total saved files when the client only sent the first 50.
+      required:
+        - files
+    ReportSaveMediaFailureDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were not saved.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total failed files when the client sent only the first 50.
+        status:
+          type: number
+          minimum: 0
+          maximum: 599
+          description: HTTP status of the refused save (200 when the body had no saved row).
+      required:
+        - files
     DesignerExportCompleteDto:
       type: object
       properties:
@@ -13618,6 +13893,30 @@ components:
           maximum: 1000
       required:
         - count
+    UploadCompleteDestinationDto:
+      type: object
+      properties:
+        folderId:
+          type: string
+          description: Null/absent when the batch was filed at the library root (All Files).
+          maxLength: 64
+        fileCount:
+          type: number
+          minimum: 1
+          maximum: 10000
+      required:
+        - fileCount
+    UploadCompleteNotificationDto:
+      type: object
+      properties:
+        destinations:
+          minItems: 1
+          maxItems: 20
+          type: array
+          items:
+            $ref: "#/components/schemas/UploadCompleteDestinationDto"
+      required:
+        - destinations
     PartialChannelTogglesDto:
       type: object
       properties:
@@ -15099,6 +15398,14 @@ components:
           $ref: "#/components/schemas/LimitOverridesMapDto"
       required:
         - overrides
+    MintLifetimeCodesDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of codes to mint. Defaults to one.
+          minimum: 1
+          maximum: 10000
     CreateOrgExportDto:
       type: object
       properties:
