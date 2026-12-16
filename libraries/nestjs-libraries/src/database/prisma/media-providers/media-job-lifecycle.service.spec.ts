@@ -2499,6 +2499,33 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalled();
     });
 
+    it('keeps the artifact when the completion write committed before it threw', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, notificationService } = bufferCtx();
+      // The update commits, then the connection drops before the reply arrives.
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          await applyUpdate(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+
+      const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(ok).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.error).toBeNull();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      // The completed row owns the artifact: it must not be discarded before
+      // the completion-landed check runs.
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
     it('preserves explicit caller provenance', async () => {
       const { service, job, mediaRepository } = bufferCtx();
 
@@ -2669,6 +2696,11 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ok).toBe('failed');
       expect(jobs.get('job-1')!.status).toBe('failed');
       expect(jobs.get('job-1')!.error).toContain('poster write failed');
+      // Both File rows written by this attempt (artifact + thumbnail) are
+      // removed, thumbnail first, so the failed job owns no library media.
+      expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(2);
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(1, 'org-1', 'media-2');
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(2, 'org-1', 'media-1');
     });
 
     it('does not notify when the stale-landing sweep wins the terminal compare-and-set', async () => {

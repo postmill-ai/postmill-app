@@ -664,9 +664,10 @@ export class MediaJobLifecycleService {
     // Track every File row written by this attempt so a later failure in the
     // completion chain (poster metadata, terminal status write) can remove the
     // partial artifacts instead of leaving unowned media in the library.
+    let stored: StoredArtifact | undefined;
     const createdMediaIds: string[] = [];
     try {
-      const stored = await this._writeToTenantStorage({
+      stored = await this._writeToTenantStorage({
         organizationId: current.organizationId,
         provider: current.provider,
         operation: current.operation,
@@ -751,16 +752,14 @@ export class MediaJobLifecycleService {
       );
       if (finalized !== 1) return 'lost';
 
-      if (options?.notify !== false) {
-        await this._notify(
-          current,
-          'success',
-          `AI ${current.operation} ready`,
-          `Your generated ${current.operation} is ready in the media library.`,
-        );
-      }
-      return 'completed';
+      return this._afterBufferCompletion(current, options);
     } catch (err) {
+      // updateMediaJob can commit and still throw (e.g. the connection drops before
+      // the reply arrives). Re-read the row: if it already points at this attempt's
+      // artifact, the completion landed — keep the artifact and do not fail the job.
+      if (stored && (await this._completionLanded(current, stored))) {
+        return this._afterBufferCompletion(current, options);
+      }
       // The sweep may have completed this job from the artifact while the live run
       // was still saving ancillary state. Never overwrite a completed row with a
       // failure (or re-notify) in that window. Check this before discarding the
@@ -780,6 +779,23 @@ export class MediaJobLifecycleService {
       });
       return 'failed';
     }
+  }
+
+  // Runs after the terminal `completed` write for a buffer job. The job already
+  // reached success, so a notification failure must not flip it to failed.
+  private async _afterBufferCompletion(
+    job: AIMediaJob,
+    options?: { notify?: boolean },
+  ): Promise<BufferCompletionResult> {
+    if (options?.notify !== false) {
+      await this._notify(
+        job,
+        'success',
+        `AI ${job.operation} ready`,
+        `Your generated ${job.operation} is ready in the media library.`,
+      );
+    }
+    return 'completed';
   }
 
   async completeJob(
