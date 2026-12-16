@@ -33,6 +33,9 @@ function makeService(assertQuota = vi.fn().mockResolvedValue(undefined)) {
     }),
     assertWithinProviderQuota: assertQuota,
     withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
+    normalizeStorageProviderId: vi
+      .fn()
+      .mockImplementation((_orgId: string, id: string | null) => Promise.resolve(id ?? null)),
   };
   const service = new FileService(fileRepo as any, storage as any);
   return { service, writeBuffer, saveGeneratedMedia, assertQuota, removeFile };

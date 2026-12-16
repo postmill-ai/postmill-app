@@ -136,9 +136,7 @@ export class CaptionService {
     // If videoUrl is a local file path managed by FileService, resolve through storage.
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }

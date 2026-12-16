@@ -495,7 +495,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         const source = target.src;
         const existing = await this._fileService.getFileByPath(orgId, source);
         const adapter = existing
-          ? await this._storageService.resolveAdapterForFolder(existing.folderId, orgId)
+          ? (await this._storageService.resolveAdapterForFile(existing, orgId)).adapter
           : await this._storageService.getLocalAdapterForOrg(orgId, true);
         const bytes = await adapter.readFile(existing?.path || source);
         const metadata = await sharp(bytes).metadata();
@@ -573,7 +573,15 @@ export class DesignBulkCreateService extends DesignBulkService {
     orgId: string,
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string }
   ): Promise<{ id: string; path: string }> {
-    const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    // Write through the backend the destination folder resolves to: a BYO folder
+    // selection must receive the bytes, not platform storage, or the File row
+    // would point at a folder whose adapter cannot read/delete it.
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        data.folderId ?? null,
+        orgId,
+        { forWrite: true }
+      );
     // KAN-1701: refuse before the paid write; saveGeneratedMedia re-checks after.
     await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, 'image/png');
@@ -583,6 +591,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         path,
         type: 'image',
         folderId: data.folderId,
+        storageProviderId: configId,
         fileSize: data.bytes.length,
         metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: 'image/png' },
       })
@@ -593,7 +602,12 @@ export class DesignBulkCreateService extends DesignBulkService {
     orgId: string,
     data: { name: string; bytes: Buffer; folderId?: string; jobId: string; thumbnail?: string }
   ): Promise<{ id: string; path: string }> {
-    const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        data.folderId ?? null,
+        orgId,
+        { forWrite: true }
+      );
     // KAN-1701: same pre-write gate + delete-on-refused-save as _saveBuffer.
     await this._storageService.assertWithinQuota(orgId, data.bytes.length);
     const path = await adapter.writeBuffer(data.bytes, data.name.endsWith('.csv') ? 'text/csv' : 'application/zip');
@@ -603,6 +617,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         path,
         type: 'document',
         folderId: data.folderId,
+        storageProviderId: configId,
         fileSize: data.bytes.length,
         metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: data.name.endsWith('.csv') ? 'text/csv' : 'application/zip' },
       })
@@ -847,7 +862,14 @@ export class DesignBulkCreateService extends DesignBulkService {
 
       const resultData = strToU8(JSON.stringify(results, null, 2));
       addZipBytes(resultData.byteLength);
-      const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+      // The batch archive belongs in the same backend as its source files: a
+      // BYO folder must receive the ZIP too, not platform storage.
+      const { adapter, configId } =
+        await this._storageService.resolveAdapterForFolderWithConfigId(
+          payload.folderId ?? null,
+          orgId,
+          { forWrite: true }
+        );
       const temporaryDirectory = await mkdtemp(join(tmpdir(), 'postmill-bulk-create-'));
       let artifactPath = '';
       let zipSize = 0;
@@ -875,6 +897,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           path: artifactPath,
           type: 'document',
           folderId: payload.folderId,
+          storageProviderId: configId,
           fileSize: zipSize,
           metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
         })

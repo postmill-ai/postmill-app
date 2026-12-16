@@ -841,7 +841,7 @@ export class TemplateStoreSubmissionService {
       throw new NotFoundException('Submission render not found');
     }
     const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [];
-    const current = await this._storage.resolveAdapterForFolderWithConfigId(file.folderId, orgId);
+    const current = await this._storage.resolveAdapterForFile(file, orgId);
     candidates.push({ adapter: current.adapter, path: file.path, configId: current.configId });
     if (render.storageProviderId) {
       const recorded = await this._storage.getAdapter(render.storageProviderId, orgId);
@@ -869,7 +869,7 @@ export class TemplateStoreSubmissionService {
     const file = await this._files.getFileById(orgId, render.fileId);
     if (!file) return;
     if (metadataOf(file.metadata).internal !== 'design-submission') throw new NotFoundException('Submission render not found');
-    const current = await this._storage.resolveAdapterForFolderWithConfigId(file.folderId, orgId);
+    const current = await this._storage.resolveAdapterForFile(file, orgId);
     const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [
       { adapter: current.adapter, path: file.path, configId: current.configId },
     ];

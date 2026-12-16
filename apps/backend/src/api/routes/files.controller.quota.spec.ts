@@ -59,7 +59,7 @@ describe('FilesController — quota enforcement', () => {
         controller.uploadServer(org, file, {})
       ).rejects.toThrow('Storage quota exceeded');
 
-      expect(storageSvcMock.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1');
+      expect(storageSvcMock.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1', { forWrite: true });
       expect(storageSvcMock.assertWithinProviderQuota).toHaveBeenCalledWith(storageMock, 'org-1', 1000, null);
     });
 
@@ -106,7 +106,7 @@ describe('FilesController — quota enforcement', () => {
         controller.uploadSimple(org, file, {})
       ).rejects.toThrow('Over quota');
 
-      expect(storageSvcMock.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1');
+      expect(storageSvcMock.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(undefined, 'org-1', { forWrite: true });
       expect(storageSvcMock.assertWithinProviderQuota).toHaveBeenCalledWith(storageMock, 'org-1', 2000, null);
     });
 
