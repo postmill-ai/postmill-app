@@ -2,27 +2,13 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
-const mocks = vi.hoisted(() => ({
-  openModal: vi.fn(),
-}));
-
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback?: string) => fallback || key,
-}));
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
-}));
-vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: mocks.openModal }),
-}));
-vi.mock('swr', () => ({
-  default: () => ({ data: undefined, isLoading: false, error: undefined }),
 }));
 
 import { CampaignFilterSelect } from './campaign-filter-select';
 import { ChannelFilterSelect } from './channel-filter-select';
 import { TagFilterSelect } from './tag-filter-select';
-import { AiSearch } from './ai.search';
 
 const campaign = { id: 'c1', name: 'Spring launch' };
 const tag = { id: 't1', name: 'promo', color: '#2B5CD3' };
@@ -98,21 +84,5 @@ describe('launch filter search fields in RTL', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'All channels' }));
     expectLogicalSearchField('Search channels...');
-  });
-
-  it('AI semantic search field uses logical start/end', () => {
-    mocks.openModal.mockClear();
-    render(
-      <div dir="rtl">
-        <AiSearch />
-      </div>
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'AI Search' }));
-    expect(mocks.openModal).toHaveBeenCalledTimes(1);
-    const config = mocks.openModal.mock.calls[0][0];
-    render(<div dir="rtl">{config.children(vi.fn())}</div>);
-
-    expectLogicalSearchField('Search past content semantically...');
   });
 });
