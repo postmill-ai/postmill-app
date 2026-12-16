@@ -1,8 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
-import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
+import {
+  NotificationPreferenceData,
+  NotificationPreferenceService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
-import { DigestFrequency } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import {
+  DigestFrequency,
+  NotificationCategory,
+} from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 
 export type DigestTarget = {
@@ -14,6 +20,8 @@ export type DigestTarget = {
 
 @Injectable()
 export class DigestActivity {
+  private readonly _logger = new Logger(DigestActivity.name);
+
   constructor(
     private _digestService: NotificationDigestService,
     private _preferenceService: NotificationPreferenceService,
@@ -39,6 +47,30 @@ export class DigestActivity {
   async sendOneDigest(target: DigestTarget): Promise<{ sent: boolean }> {
     const { userId, email, organizationId, frequency } = target;
 
+    // Enqueue-time eligibility is not authoritative: a queued digest can be
+    // drained hours (or days) later. Re-check that the recipient is still an
+    // active member of this organization and that they still permit digest
+    // email before claiming anything. Queue rows for an organization the user
+    // can no longer receive mail for are discarded rather than retained.
+    const organizationIds = await this._digestService.getOrganizationIdsForUser(userId);
+    if (!organizationIds.includes(organizationId)) {
+      await this._digestService.deleteForUser(userId, organizationId);
+      return { sent: false };
+    }
+
+    const preferences = await this._preferenceService.getPreferences(userId);
+    if (!preferences.masters.email) {
+      await this._digestService.deleteForUser(userId, organizationId);
+      return { sent: false };
+    }
+
+    // The frequency may have changed after fan-out. Never send a daily batch
+    // on a weekly schedule (or vice versa); frequency transitions have their
+    // own disposition (KAN-1128), so leave the rows untouched here.
+    if (preferences.digestFrequency !== frequency) {
+      return { sent: false };
+    }
+
     const pending = await this._digestService.claimPendingForUser(userId, organizationId);
     if (pending.length === 0) {
       return { sent: false };
@@ -49,34 +81,68 @@ export class DigestActivity {
       throw new Error('Claimed digest batch is missing its delivery id');
     }
 
-    // A retry after enqueueing only needs to finish finding/deleting the
-    // batch. Re-enqueueing would duplicate the email once the minute-bucketed
-    // default event id no longer matches, so only the first attempt sends.
-    if (!pending[0].deliveryEnqueuedAt) {
+    // Per-category toggles are re-checked after the claim too. Withheld items
+    // are deleted with the claimed batch so they cannot resurface if the
+    // toggle is re-enabled later.
+    const deliverable = pending.filter((item) =>
+      this._categoryEmailEnabled(preferences, item.category)
+    );
+
+    // Delivery is synchronous inside this Inngest step. A provider error or a
+    // skipped send leaves the batch claimed for the retry or the next sweep;
+    // a retry after a successful send only finishes cleanup. The delivery key
+    // is also the provider idempotency key.
+    const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
+    let enqueued = false;
+
+    if (!alreadyEnqueued && deliverable.length > 0) {
       // KAN-1401: queued titles/messages are stored raw (they are also read back as
       // plain data); escape them where they become digest HTML.
-      const body = pending
+      const body = deliverable
         .map(
           (item) =>
             item.html ||
             `<p><strong>${escapeHtml(item.title)}</strong><br/>${escapeHtml(item.message)}</p>`
         )
         .join('');
+      const subject = `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`;
 
-      await this._emailService.sendEmail(
+      const result = await this._emailService.sendEmailSync(
         email,
-        `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`,
+        subject,
         body,
-        'top',
+        undefined,
         undefined,
         `digest_delivery_${deliveryId}`
       );
+      if (result?.status !== 'sent') {
+        this._logger.warn(
+          `Digest delivery was skipped for a ${frequency} digest; ${deliverable.length} queued item(s) left pending`
+        );
+        return { sent: false };
+      }
 
       await this._digestService.markDeliveryEnqueued(deliveryId);
+      enqueued = true;
     }
 
     await this._digestService.deleteByDeliveryId(deliveryId);
-    return { sent: true };
+    return { sent: enqueued || alreadyEnqueued };
+  }
+
+  /**
+   * Mirrors NotificationService's channel gate: a known category must have its
+   * email toggle on; an unknown/legacy category gates on the master only (the
+   * caller has already verified the email master is enabled).
+   */
+  private _categoryEmailEnabled(
+    preferences: NotificationPreferenceData,
+    category: string
+  ): boolean {
+    const categoryToggles =
+      preferences.categories[category as NotificationCategory];
+    if (!categoryToggles) return true;
+    return preferences.masters.email && categoryToggles.email;
   }
 
   async sendPendingDigests(frequency: Extract<DigestFrequency, 'daily' | 'weekly'>): Promise<{
