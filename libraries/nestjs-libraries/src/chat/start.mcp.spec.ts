@@ -8,6 +8,7 @@ const mcpServerConfigs = vi.hoisted(() => ({
   executions: 0,
   statuses: [] as number[],
 }));
+const mediaMcpMock = vi.hoisted(() => ({ proxy: vi.fn(async () => undefined) }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -22,6 +23,41 @@ vi.mock('@mastra/mcp', () => ({
       res.end(JSON.stringify({ execution: mcpServerConfigs.executions }));
     }
   },
+}));
+
+// The media surface is mounted only when the optional packages resolve. Keep
+// the test on the Postmill-side guards (scope + RBAC), not the third-party API.
+// The pinned server exposes start()/stop()/validateConfig(), not startHTTP().
+vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
+  MCPServer: class MockMediaMCPServer {
+    async start() {}
+    async stop() {}
+  },
+  validateConfig: (config: unknown) => config,
+}));
+
+// The loopback reverse proxy is covered end-to-end in media-mcp.mount.spec.ts.
+vi.mock('./media-mcp', async () => {
+  const actual = await vi.importActual<typeof import('./media-mcp')>('./media-mcp');
+  return {
+    ...actual,
+    findFreeMediaMcpPort: async () => 41234,
+    proxyMediaMcpRequest: mediaMcpMock.proxy,
+  };
+});
+
+vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
+  createRBACMiddleware: () => ({
+    hasPermission: (context: any, permission: string) =>
+      context.permissions.includes(permission),
+  }),
+  createRateLimiter: () => ({ checkLimit: () => ({ allowed: true, remaining: 30 }) }),
+  createAuditLogger: () => ({
+    log: vi.fn(),
+    logAuthentication: vi.fn(),
+    logAuthorizationFailure: vi.fn(),
+    logRateLimitExceeded: vi.fn(),
+  }),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
@@ -82,9 +118,11 @@ vi.mock('./oauth-types', () => ({
 
 import {
   startMcp,
+  stopMediaMcpServer,
   createMcpScopeStrategy,
   requireScopes,
   mapPersistedScopes,
+  checkMcpAccess,
 } from './start.mcp';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
@@ -93,7 +131,10 @@ import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { requireWrite } from './tools/tool.helpers';
+import * as startMcpHelpers from './start.mcp';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
 // pass through from the strategy's authResult.
@@ -165,9 +206,66 @@ describe('startMcp auth helpers', () => {
     expect(result.reason).toContain('mcp:read');
   });
 
+  it('re-reads the allowedScopes ceiling on every authentication', async () => {
+    let currentSettings = { allowedScopes: ['mcp:read', 'mcp:posts:write'] };
+    const strategy = createMcpScopeStrategy(
+      vi.fn().mockResolvedValue({
+        auth: { id: 'org-1' },
+        scopes: ['mcp:read', 'mcp:posts:write'],
+      }),
+      async () => currentSettings,
+    );
+
+    const before = await strategy.authenticate({
+      headers: { authorization: 'Bearer token' },
+    } as any);
+    expect(before.scopes).toEqual(expect.arrayContaining(['mcp:read', 'mcp:posts:write']));
+    expect(() => requireWrite(mcpToolContext(before.scopes))).not.toThrow();
+
+    // Admin removes the write scope from the ceiling — the next authentication
+    // must strip it without restarting the process.
+    currentSettings = { allowedScopes: ['mcp:read'] };
+    const after = await strategy.authenticate({
+      headers: { authorization: 'Bearer token' },
+    } as any);
+    expect(after.scopes).toEqual(['mcp:read']);
+    expect(() => requireWrite(mcpToolContext(after.scopes))).toThrow(/mcp:posts:write/);
+  });
+
   it('requires every requested scope', () => {
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read'])).toBe(true);
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read', 'mcp:admin'])).toBe(false);
+  });
+});
+
+describe('organization API key MCP scopes', () => {
+  it('gives a non-system admin role only the default read scope', () => {
+    const scopes = (startMcpHelpers as any).orgApiKeyMcpScopes?.(
+      { key: 'admin', isSystem: false },
+      false,
+    );
+    expect(scopes).toEqual(['mcp:read']);
+  });
+
+  it('keeps write scopes for system owner/admin roles and super admins', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.({ key: 'owner', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.({ key: 'admin', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.(undefined, true)).toEqual(['mcp:read', 'mcp:posts:write']);
+    expect(scopesFor?.({ key: 'member', isSystem: true }, true)).toEqual(['mcp:read']);
+  });
+
+  it('gives only the default read scope to members with no role', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.(null, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(undefined, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(null, true)).toEqual(['mcp:read', 'mcp:posts:write']);
   });
 });
 
@@ -177,7 +275,10 @@ describe('startMcp feature-flag scoping', () => {
     mcpServerConfigs.captured.length = 0;
   });
 
-  const makeApp = (isDisabled: (flag: string) => boolean) => {
+  const makeApp = (
+    isDisabled: (flag: string) => boolean,
+    getSettings: () => Promise<any> = async () => ({}),
+  ) => {
     const mounts: string[] = [];
     const handlers = new Map<string, (req: any, res: any) => Promise<void>>();
     const mastraFn = vi.fn(async () => ({
@@ -187,18 +288,38 @@ describe('startMcp feature-flag scoping', () => {
       get: (token: any) => {
         if (token === FeatureFlagsService) return { isDisabled };
         if (token === MastraService) return { mastra: mastraFn };
-        if (token === AiSettingsManager) return { getSettings: async () => ({}) };
+        if (token === AiSettingsManager) return { getSettings };
         if (token === LoadToolsService) return { loadTools: async () => ({ toolA: {} }) };
         return {};
       },
       use: (path: string | string[], handler?: (req: any, res: any) => Promise<void>) => {
-        mounts.push(...(Array.isArray(path) ? path : [path]));
-        if (!Array.isArray(path) && handler) {
-          handlers.set(path, handler);
+        const paths = Array.isArray(path) ? path : [path];
+        mounts.push(...paths);
+        if (handler) {
+          for (const p of paths) handlers.set(p, handler);
         }
       },
     } as any;
     return { app, mounts, handlers, mastraFn };
+  };
+
+  const makeResponse = () => {
+    const res: any = { statusCode: 200, body: undefined };
+    res.setHeader = vi.fn();
+    res.status = vi.fn((code: number) => {
+      res.statusCode = code;
+      return res;
+    });
+    res.json = vi.fn((body: any) => {
+      res.body = body;
+      return res;
+    });
+    res.send = vi.fn(() => res);
+    res.sendStatus = vi.fn((code: number) => {
+      res.statusCode = code;
+      return res;
+    });
+    return res;
   };
 
   it('keeps the MCP surface mounted when only the agent is disabled', async () => {
@@ -260,6 +381,255 @@ describe('startMcp feature-flag scoping', () => {
 
     expect(mounts).toEqual([]);
     expect(mcpServerConfigs.captured).toEqual([]);
+  });
+
+  it('rejects every MCP entrypoint when governance disables MCP after boot', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    let settings: any = { mcpSettings: { enabled: true, mediaEnabled: false } };
+    const { app, handlers } = makeApp(() => false, async () => settings);
+
+    // Boot with MCP enabled; the routes are mounted with that snapshot only for
+    // their paths — enablement itself must come from the live manager below.
+    await startMcp(app);
+
+    settings = { mcpSettings: { enabled: false, mediaEnabled: false } };
+
+    for (const route of ['/mcp-oauth', '/mcp', '/mcp/:id', '/sse/:id', '/message/:id']) {
+      const res = makeResponse();
+      await handlers.get(route)!(
+        {
+          method: 'POST',
+          path: '/',
+          originalUrl: route,
+          headers: { authorization: 'Bearer token' },
+          params: { id: 'api-key' },
+          rawHeaders: [],
+        },
+        res,
+        () => {},
+      );
+
+      expect(res.statusCode, route).toBe(403);
+      expect(res.body, route).toEqual({
+        error: 'mcp_disabled',
+        error_description: 'MCP server is disabled',
+      });
+    }
+  });
+
+  it('refuses /media-mcp per request when governance disables media or MCP after boot', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    vi.stubEnv('JWT_SECRET', 'test-secret');
+    let settings: any = { mcpSettings: { enabled: true, mediaEnabled: true } };
+    const { app, handlers } = makeApp(() => false, async () => settings);
+
+    // Boot with both surfaces on, so /media-mcp is mounted.
+    await startMcp(app);
+
+    // Disabling media stops the already-mounted surface without a restart.
+    settings = { mcpSettings: { enabled: true, mediaEnabled: false } };
+    let res = makeResponse();
+    await handlers.get('/media-mcp')!(
+      {
+        method: 'POST',
+        path: '/',
+        originalUrl: '/media-mcp',
+        headers: { authorization: 'Bearer token' },
+        rawHeaders: [],
+      },
+      res,
+      () => {},
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: 'media_mcp_disabled',
+      error_description: 'Media MCP server is disabled',
+    });
+
+    // The master switch also governs /media-mcp, even with mediaEnabled still on.
+    settings = { mcpSettings: { enabled: false, mediaEnabled: true } };
+    res = makeResponse();
+    await handlers.get('/media-mcp')!(
+      {
+        method: 'POST',
+        path: '/',
+        originalUrl: '/media-mcp',
+        headers: { authorization: 'Bearer token' },
+        rawHeaders: [],
+      },
+      res,
+      () => {},
+    );
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toEqual({
+      error: 'mcp_disabled',
+      error_description: 'MCP server is disabled',
+    });
+  });
+});
+
+describe('startMcp /media-mcp scope gate', () => {
+  afterEach(async () => {
+    await stopMediaMcpServer();
+    vi.unstubAllEnvs();
+    mediaMcpMock.proxy.mockClear();
+  });
+
+  const makeMediaApp = (scope: string, role = 'admin') => {
+    const handlers = new Map<string, any>();
+    const oauthAuthorization = {
+      organization: { id: 'org-1' },
+      user: {
+        id: 'user-1',
+        organizations: [{ organizationId: 'org-1', roleRef: { key: role } }],
+      },
+      scope,
+    };
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
+          };
+        }
+        if (token === AiSettingsManager) {
+          return {
+            getSettings: async () => ({
+              mcpSettings: { enabled: true, mediaEnabled: true },
+            }),
+          };
+        }
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === IdempotencyFactory) return { getMiddleware: () => null };
+        if (token === OAuthService) {
+          return { getOrgByOAuthToken: async () => oauthAuthorization };
+        }
+        return {};
+      },
+      use: (path: string, handler: any) => {
+        if (typeof path === 'string') handlers.set(path, handler);
+      },
+    } as any;
+    return { app, handlers };
+  };
+
+  const invokeMedia = async (handler: any) => {
+    const res = {
+      statusCode: 200,
+      body: undefined as any,
+      setHeader: vi.fn(),
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body: any) {
+        this.body = body;
+        return this;
+      },
+      send(body: any) {
+        this.body = body;
+        return this;
+      },
+      sendStatus(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+    };
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer pos_token' },
+        path: '/',
+        originalUrl: '/media-mcp',
+      },
+      res,
+    );
+    return res;
+  };
+
+  it('rejects an admin OAuth token whose consent is read-only', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    expect(handler).toBeTruthy();
+    const res = await invokeMedia(handler);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toMatchObject({ error: 'insufficient_scope' });
+    expect(mediaMcpMock.proxy).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin OAuth token with mcp:posts:write reach the RBAC check', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read mcp:posts:write');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    await invokeMedia(handler);
+
+    expect(mediaMcpMock.proxy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkMcpAccess (subscription liveness)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const at = (ms: number) => new Date(Date.now() + ms);
+  const serviceWith = (subscription: unknown) =>
+    ({
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(subscription),
+    }) as any;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('allows MCP on a live paid subscription', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO' }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  it('still allows MCP inside the cancelAt slack window', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO', cancelAt: at(-HOUR) }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  const lapsedSubscriptions: Array<[string, Record<string, unknown>]> = [
+    ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+    ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+    ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+  ];
+
+  it.each(lapsedSubscriptions)(
+    'refuses MCP when the subscription is %s',
+    async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+      const result = await checkMcpAccess(serviceWith(subscription), 'org-1');
+
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe(
+        'AI-assistant access is not included in this plan. Please upgrade.'
+      );
+    }
+  );
+
+  it('self-host (billing disabled) stays allowed without a subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
+
+    await expect(checkMcpAccess(serviceWith(null), 'org-1')).resolves.toEqual({
+      allowed: true,
+    });
   });
 });
 

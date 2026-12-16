@@ -178,6 +178,48 @@ describe('CompactHeyGen', () => {
     expect(onGenerated).not.toHaveBeenCalled();
   });
 
+  it('maps a 429 BudgetExceeded envelope to budget copy and a settings link', async () => {
+    const budgetResponse = {
+      ok: false,
+      status: 429,
+      clone() {
+        return this;
+      },
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    } as unknown as Response;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/heygen/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/heygen/voices')) return Promise.resolve(ok(VOICES));
+      if (url.includes('/media/heygen/talking-photo')) return Promise.resolve(budgetResponse);
+      if (url.includes('/media/heygen/jobs')) return Promise.resolve(ok([]));
+      return Promise.resolve(ok({}));
+    });
+    const onGenerated = vi.fn();
+    const onError = vi.fn();
+    wrap(
+      <CompactHeyGen operation="video" prompt="say hello" onGenerated={onGenerated} onError={onError} />
+    );
+    await pickPhotoAndVoice();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+    expect(alert.textContent).not.toContain('org_budget_exceeded');
+    expect(screen.getByRole('link', { name: 'Open settings' }).getAttribute('href')).toBe(
+      '/settings/ai/llm-providers'
+    );
+    expect(onError).toHaveBeenCalledWith(
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+    expect(onGenerated).not.toHaveBeenCalled();
+  });
+
   it('shows a configure note instead of the pickers when HeyGen is not configured', async () => {
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('/media/heygen/status')) return Promise.resolve(ok({ configured: false }));

@@ -3,7 +3,7 @@ import { BadRequestException, HttpException } from '@nestjs/common';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { CapabilityNotAvailable } from './errors';
+import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
 
@@ -32,20 +32,25 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-model.provider', () => ({
 }));
 
 const mockCreateMediaJob = vi.fn().mockResolvedValue({ id: 'job-1' });
+const mockUpdateMediaJob = vi.fn().mockResolvedValue({ id: 'job-1' });
 const mockCreateSpendLog = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service', () => ({
   AiSettingsService: class MockAiSettings {
     createMediaJob = mockCreateMediaJob;
+    updateMediaJob = mockUpdateMediaJob;
     createSpendLog = mockCreateSpendLog;
   },
 }));
 
 const mockRecordSpend = vi.fn();
+const mockCheckBudget = vi.fn().mockResolvedValue({ allowed: true });
+const mockReleaseReservation = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudget {
     recordSpend = mockRecordSpend;
-    checkBudget = vi.fn().mockResolvedValue({ allowed: true });
+    checkBudget = mockCheckBudget;
+    releaseReservation = mockReleaseReservation;
   },
 }));
 
@@ -139,12 +144,20 @@ interface TestSetup {
 function setup(
   adapters: MediaProviderAdapter[],
   enabledIdentifiers?: string[],
-  defaultsResolution?: { resolve: ReturnType<typeof vi.fn> },
+  defaultsResolution?: {
+    resolve: ReturnType<typeof vi.fn>;
+    candidates?: ReturnType<typeof vi.fn>;
+    resolveCategoryModel?: ReturnType<typeof vi.fn>;
+  },
   budget = new (BudgetService as never)(),
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
   fileService?: { saveFile: ReturnType<typeof vi.fn> },
   notification?: { notify: ReturnType<typeof vi.fn> },
-): TestSetup & { service: AiMediaService; budget: BudgetService } {
+): TestSetup & {
+  service: AiMediaService;
+  budget: BudgetService;
+  notification?: { notify: ReturnType<typeof vi.fn> };
+} {
   const map = new Map(adapters.map((a) => [a.identifier, a]));
   const enabled = (enabledIdentifiers ?? adapters.map((a) => a.identifier)).map((identifier) => ({
     identifier,
@@ -191,7 +204,7 @@ function setup(
     notification as never,
   );
 
-  return { service, resolution, orgSettings, lifecycle, budget };
+  return { service, resolution, orgSettings, lifecycle, budget, notification };
 }
 
 function bareService() {
@@ -220,6 +233,7 @@ describe('AiMediaService', () => {
     mockGenerateTextWithModel.mockResolvedValue('{"x":0.5,"y":0.5}');
     mockGetSettings.mockResolvedValue(null);
     mockCreateMediaJob.mockResolvedValue({ id: 'job-1' });
+    mockCheckBudget.mockResolvedValue({ allowed: true });
   });
 
   // ── Image: facade fallback (no media providers — today's behaviour) ──
@@ -393,6 +407,31 @@ describe('AiMediaService', () => {
       );
     });
 
+    it('keeps the first provider result when the job-history write fails after it was charged', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://provider.example.com/fal.png',
+        images: ['https://provider.example.com/fal.png'],
+      });
+      const secondSubmit = vi.fn().mockResolvedValue({
+        multi: false,
+        image: 'https://provider.example.com/replicate.png',
+        images: ['https://provider.example.com/replicate.png'],
+      });
+      const first = makeAdapter('fal', { image: true }, { generateImage: firstSubmit });
+      const second = makeAdapter('replicate', { image: true }, { generateImage: secondSubmit });
+      const { service } = setup([first, second]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(result).toBe('https://provider.example.com/fal.png');
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
     it('strips settings keys outside the image bucket before spreading into the adapter input', async () => {
       // A stale org default row carrying an audio-only key ('response_format')
       // must not reach the image adapter — it 400s on image APIs. Image-bucket
@@ -464,6 +503,28 @@ describe('AiMediaService', () => {
       expect(result).toBe('https://provider.example.com/openai.png');
     });
 
+    it('releases the failed candidate lease and settles the successful one by id', async () => {
+      const failing = makeAdapter('fal', { image: true }, {
+        generateImage: vi.fn().mockRejectedValue(new Error('fal down')),
+      });
+      const working = makeAdapter('openai', { image: true });
+      const { service } = setup([working, failing]);
+      mockCheckBudget
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'lease-fal' })
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'lease-openai' });
+
+      await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(mockReleaseReservation).toHaveBeenCalledWith('lease-fal');
+      expect(mockRecordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          provider: 'openai',
+          reservationId: 'lease-openai',
+        }),
+      );
+    });
+
     it('skips adapters that do not declare the image capability', async () => {
       const videoOnly = makeAdapter('luma', { video: true });
       const { service } = setup([videoOnly]);
@@ -506,6 +567,155 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('cancelled/timed-out image generation (KAN-2056)', () => {
+    it('notifies the requesting user with the completed media job when the signal aborted', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The paid artifact is still returned (the adapter cannot be interrupted),
+      // but the user is told where it landed instead of discovering it later.
+      expect(result).toBe('https://provider.example.com/late.png');
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: 'https://provider.example.com/late.png' }),
+      );
+      expect(notification.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'AI image ready',
+          link: '/media/queue?job=job-1',
+          targetUserIds: ['user-1'],
+          metadata: expect.objectContaining({
+            mediaJobId: 'job-1',
+            operation: 'image',
+            reason: 'abandoned',
+          }),
+          channels: { email: false, push: false, inApp: true, comms: false },
+        }),
+      );
+      // The URL stays on the job row; the org-shared notification must not
+      // carry it.
+      expect(notification.notify.mock.calls[0][0].metadata).not.toHaveProperty('artifactUrl');
+    });
+
+    it('does not copy an inline data: artifact into the organization-shared notice', async () => {
+      const controller = new AbortController();
+      const inlineArtifact = `data:image/png;base64,${'A'.repeat(4000)}`;
+      const adapter = makeAdapter('openrouter', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return { multi: false, image: inlineArtifact, images: [inlineArtifact] };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The generation still completes: its artifact reaches the caller and
+      // the job row (the queue's disclosure path).
+      expect(result).toBe(inlineArtifact);
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: inlineArtifact }),
+      );
+
+      const notice = notification.notify.mock.calls[0][0];
+      expect(notice.link).toBe('/media/queue?job=job-1');
+      expect(notice.metadata).toEqual({
+        mediaJobId: 'job-1',
+        operation: 'image',
+        reason: 'abandoned',
+      });
+      expect(JSON.stringify(notice)).not.toContain('base64');
+    });
+
+    it('does not notify when the caller still holds the result', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await service.generateImage('a cat', { orgId: 'org-1', userId: 'user-1' });
+
+      expect(notification.notify).not.toHaveBeenCalled();
+    });
+
+    it('returns the artifact when the notification store fails', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = {
+        notify: vi.fn().mockRejectedValue(new Error('notification store down')),
+      };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await expect(
+        service.generateImage('a cat', {
+          orgId: 'org-1',
+          userId: 'user-1',
+          signal: controller.signal,
+        }),
+      ).resolves.toBe('https://provider.example.com/late.png');
+    });
+  });
+
   // ── Async generation (§11.2) ──
 
   describe('generateVideo', () => {
@@ -536,6 +746,180 @@ describe('AiMediaService', () => {
       }));
       expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('tracked-job-1', 'luma-job-1', 'org-1');
       expect(result).toBe('tracked-job-1');
+    });
+
+    it.each([
+      ['vertical', { aspect: 'tall', aspectRatio: '9:16' }],
+      ['horizontal', { aspect: 'wide', aspectRatio: '16:9' }],
+    ] as const)(
+      'forwards the %s output orientation to the provider submission',
+      async (orientation, expected) => {
+        const adapter = makeAdapter('luma', { video: true });
+        const { service } = setup([adapter]);
+
+        await service.generateVideo('a sunset', { orgId: 'org-1', orientation });
+
+        expect(adapter.generateVideo).toHaveBeenCalledWith(
+          'a sunset',
+          expect.objectContaining(expected),
+        );
+      },
+    );
+
+    it('omits orientation settings when the caller does not request one', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service } = setup([adapter]);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+    });
+
+    it('reports the orientation decision and records it on the job', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+      });
+
+      expect(result).toEqual({
+        artifact: 'tracked-job-1',
+        orientationApplied: true,
+      });
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inputJson: JSON.stringify({
+            operation: 'video',
+            prompt: 'a sunset',
+            input: {},
+            orientation: 'vertical',
+            orientationApplied: true,
+          }),
+        }),
+      );
+    });
+
+    it('stores the org default settings in inputJson.input on the tracked job', async () => {
+      // The studio path creates its job with `input: rest`; the defaults path
+      // must record the same resolved settings so completion-time work (the
+      // Reel.Farm local MP4 conversion in particular) applies the org's saved
+      // aspect/fit/duration instead of the adapter's built-ins.
+      const adapter = makeAdapter('reelfarm', { video: true });
+      const settings = {
+        aspect_ratio: '9:16',
+        keep_original_aspect_ratio: true,
+        duration: 6,
+      };
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue({
+          providerId: 'reelfarm',
+          version: 'v1',
+          settings,
+        }),
+      };
+      const { service, lifecycle } = setup([adapter], [], defaultsResolution);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      expect(adapter.generateVideo).toHaveBeenCalledWith(
+        'a sunset',
+        expect.objectContaining({ input: settings }),
+      );
+      const createdJob = lifecycle.createPendingJob.mock.calls[0][0];
+      expect(JSON.parse(createdJob.inputJson)).toEqual({
+        operation: 'video',
+        prompt: 'a sunset',
+        input: settings,
+      });
+    });
+
+    it('flags and skips orientation options for adapters with a fixed frame', async () => {
+      const adapter = makeAdapter('did', {
+        video: true,
+        videoOrientation: false,
+      });
+      const { service } = setup([adapter]);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+      });
+
+      expect(result.orientationApplied).toBe(false);
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+    });
+
+    it('flags and skips orientation options when the adapter rejects it for this model/operation', async () => {
+      const applies = vi.fn().mockReturnValue(false);
+      const adapter = makeAdapter('kling', { video: true }, {
+        videoOrientationApplies: applies,
+      });
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue(null),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video' ? [{ providerId: 'kling', version: 'v1' }] : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service, lifecycle } = setup([adapter], undefined, defaultsResolution);
+
+      const result = await service.generateVideoResult('a sunset', {
+        orgId: 'org-1',
+        orientation: 'vertical',
+        sourceUrl: 'https://cdn.example/first.png',
+      });
+
+      expect(result.orientationApplied).toBe(false);
+      expect(applies).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceUrl: 'https://cdn.example/first.png',
+        }),
+      );
+      const options = vi.mocked(adapter.generateVideo).mock.calls[0][1];
+      expect(options).not.toHaveProperty('aspect');
+      expect(options).not.toHaveProperty('aspectRatio');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inputJson: JSON.stringify({
+            operation: 'video',
+            prompt: 'a sunset',
+            input: {},
+            orientation: 'vertical',
+            orientationApplied: false,
+          }),
+        }),
+      );
+    });
+
+    it('passes designer timeline ownership into the tracked job', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      const designTarget = {
+        kind: 'clip' as const,
+        outputIndex: 0,
+        trackId: 'track-1',
+        clipId: 'clip-1',
+      };
+
+      await service.generateVideo('a sunset', {
+        orgId: 'org-1',
+        designId: 'design-1',
+        designTarget,
+      });
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          designId: 'design-1',
+          designTarget,
+        }),
+      );
     });
 
     it('completes inline submissions immediately and returns the stored artifact URL', async () => {
@@ -585,6 +969,69 @@ describe('AiMediaService', () => {
       await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow('down');
     });
 
+    it('charges only the provider that accepts the job when an earlier candidate fails', async () => {
+      const failing = makeAdapter('heygen', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('heygen down')),
+      });
+      const working = makeAdapter('luma', { video: true });
+      const { service } = setup([failing, working]);
+
+      await service.generateVideo('a sunset', { orgId: 'org-1', userId: 'u-1' });
+
+      // One accepted submission -> exactly one ledger charge and one spend row.
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        tenantId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+      });
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend.mock.calls[0][0]).toMatchObject({
+        id: 'media-charge-tracked-job-1',
+        organizationId: 'org-1',
+        provider: 'luma',
+        scope: 'media',
+      });
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', {
+        costUsd: 0.5,
+      });
+    });
+
+    it('does not charge when every candidate rejects the submission', async () => {
+      const first = makeAdapter('heygen', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('heygen down')),
+      });
+      const second = makeAdapter('luma', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('luma down')),
+      });
+      const { service, lifecycle } = setup([first, second]);
+
+      await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow('luma down');
+
+      expect(lifecycle.failJob).toHaveBeenCalledTimes(2);
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
+      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+    });
+
+    it('still blocks before submitting when the remaining budget headroom is exhausted', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      mockCheckBudget.mockResolvedValueOnce({
+        allowed: false,
+        reason: 'org_budget_exceeded',
+      });
+
+      await expect(service.generateVideo('a sunset', { orgId: 'org-1' })).rejects.toThrow(
+        BudgetExceeded,
+      );
+
+      expect(adapter.generateVideo).not.toHaveBeenCalled();
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
+    });
+
     it('throws CapabilityNotAvailable when there is no org context', async () => {
       const adapter = makeAdapter('luma', { video: true });
       const { service, lifecycle, orgSettings } = setup([adapter]);
@@ -593,6 +1040,120 @@ describe('AiMediaService', () => {
       expect(orgSettings.getEnabledProviders).not.toHaveBeenCalled();
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
       expect(mockImageModel).not.toHaveBeenCalled();
+    });
+
+    it('never falls back to a text-to-video-only provider when a source image is supplied', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx key rejected')),
+      });
+      // Google advertises text-to-video only and ignores sourceUrl.
+      const google = makeAdapter('google', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? { providerId: 'ltx', version: 'v1', model: 'ltx-2-3-pro' }
+            : null,
+        ),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? [{ providerId: 'ltx', version: 'v1' }]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service } = setup([ltx, google], undefined, defaultsResolution);
+
+      await expect(service.generateVideo('animate this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.png',
+      })).rejects.toThrow('ltx key rejected');
+
+      expect(ltx.generateVideo).toHaveBeenCalled();
+      expect(google.generateVideo).not.toHaveBeenCalled();
+    });
+
+    it('falls back to an image-to-video provider with the source image and that category model', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx down')),
+      });
+      const kling = makeAdapter('kling', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? { providerId: 'ltx', version: 'v1', model: 'ltx-2-3-pro' }
+            : null,
+        ),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'image-to-video'
+            ? [
+                { providerId: 'ltx', version: 'v1' },
+                { providerId: 'kling', version: 'v1' },
+              ]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue('kling-i2v'),
+      };
+      const { service } = setup([ltx, kling], undefined, defaultsResolution);
+
+      const result = await service.generateVideo('animate this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.png',
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(defaultsResolution.resolveCategoryModel).toHaveBeenCalledWith(
+        'media',
+        'image-to-video',
+        'kling',
+        'v1',
+        'org-1',
+      );
+      expect(kling.generateVideo).toHaveBeenCalledWith(
+        'animate this',
+        expect.objectContaining({
+          sourceUrl: 'https://cdn.example.test/source.png',
+          model: 'kling-i2v',
+        }),
+      );
+    });
+
+    it('keeps only video-to-video fallbacks for an explicit video-to-video request', async () => {
+      const ltx = makeAdapter('ltx', { video: true }, {
+        generateVideo: vi.fn().mockRejectedValue(new Error('ltx down')),
+      });
+      const google = makeAdapter('google', { video: true });
+      const defaultsResolution = {
+        resolve: vi.fn().mockResolvedValue({
+          providerId: 'ltx',
+          version: 'v1',
+          model: 'ltx-2-3-pro',
+        }),
+        candidates: vi.fn().mockImplementation(async (_domain: string, category: string) =>
+          category === 'video-to-video'
+            ? [{ providerId: 'ltx', version: 'v1' }]
+            : [],
+        ),
+        resolveCategoryModel: vi.fn().mockResolvedValue(undefined),
+      };
+      const { service } = setup([ltx, google], undefined, defaultsResolution);
+
+      await expect(service.generateVideo('restyle this', {
+        orgId: 'org-1',
+        sourceUrl: 'https://cdn.example.test/source.mp4',
+        category: 'video-to-video',
+      })).rejects.toThrow('ltx down');
+
+      expect(defaultsResolution.candidates).toHaveBeenCalledWith(
+        'media',
+        'video-to-video',
+        'org-1',
+      );
+      expect(defaultsResolution.candidates).not.toHaveBeenCalledWith(
+        'media',
+        'image-to-video',
+        'org-1',
+      );
+      expect(google.generateVideo).not.toHaveBeenCalled();
     });
   });
 
@@ -689,7 +1250,9 @@ describe('AiMediaService', () => {
     const storage = () => ({
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/voiceover.mp3'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
       }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
     const fileService = () => ({
       saveFile: vi.fn().mockResolvedValue({
@@ -699,7 +1262,7 @@ describe('AiMediaService', () => {
       }),
     });
 
-    it('records a persistent in-app notification pointing at Files after saving the audio', async () => {
+    it('records a persistent in-app notification addressed to the requester after saving the audio', async () => {
       const adapter = makeAdapter('elevenlabs', { tts: true }, {
         textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
       });
@@ -714,7 +1277,7 @@ describe('AiMediaService', () => {
         notification,
       );
 
-      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' });
 
       expect(result).toEqual({
         id: 'file-1',
@@ -733,9 +1296,36 @@ describe('AiMediaService', () => {
             path: '/uploads/voiceover.mp3',
             operation: 'tts',
           },
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         }),
       );
+    });
+
+    it('skips the notice rather than creating an org-wide row when no requester is known', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+      expect(notification.notify).not.toHaveBeenCalled();
     });
 
     it('still returns the saved file when the notification fails', async () => {
@@ -756,12 +1346,105 @@ describe('AiMediaService', () => {
       );
 
       await expect(
-        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+        service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' }),
       ).resolves.toEqual({
         id: 'file-1',
         path: '/uploads/voiceover.mp3',
         name: 'voiceover-1.mp3',
       });
+    });
+
+    function voiceoverService(audio: Buffer | string) {
+      const service = bareService();
+      const events: string[] = [];
+      const assertWithinQuota = vi.fn().mockImplementation(async () => {
+        events.push('quota');
+      });
+      const writtenPath = 'https://cdn.example.com/uploads/org-1/voiceover.mp3';
+      const writeBuffer = vi.fn().mockImplementation(async () => {
+        events.push('write');
+        return writtenPath;
+      });
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockImplementation(async () => {
+        events.push('save');
+        return { id: 'voice-1', path: writtenPath, name: 'voiceover-1.mp3' };
+      });
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+        assertWithinQuota,
+      };
+      (service as any)._fileService = { saveFile };
+      vi.spyOn(service, 'textToSpeech').mockResolvedValue(audio as never);
+      return { service, events, assertWithinQuota, writeBuffer, removeFile, saveFile, writtenPath };
+    }
+
+    it('checks quota against the voiceover bytes before writing and records the size', async () => {
+      const audio = Buffer.from('voiceover-mp3-bytes');
+      const { service, events, assertWithinQuota, writeBuffer, saveFile } = voiceoverService(audio);
+
+      await expect(service.textToSpeechAndSave('hello', { orgId: 'org-1' })).resolves.toEqual({
+        id: 'voice-1',
+        path: 'https://cdn.example.com/uploads/org-1/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', audio.length);
+      expect(writeBuffer).toHaveBeenCalledWith(audio, 'audio/mpeg');
+      expect(saveFile.mock.calls[0][5]).toBe(audio.length);
+      expect(events).toEqual(['quota', 'write', 'save']);
+    });
+
+    it('sizes a base64 provider result by the decoded bytes', async () => {
+      const decoded = Buffer.from('decoded-audio');
+      const { service, assertWithinQuota, writeBuffer, saveFile } = voiceoverService(
+        decoded.toString('base64'),
+      );
+
+      await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+
+      expect(writeBuffer).toHaveBeenCalledWith(decoded, 'audio/mpeg');
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', decoded.length);
+      expect(saveFile.mock.calls[0][5]).toBe(decoded.length);
+    });
+
+    it('rejects an over-quota voiceover before writing anything', async () => {
+      const { service, assertWithinQuota, writeBuffer, saveFile } = voiceoverService(
+        Buffer.from('audio'),
+      );
+      assertWithinQuota.mockRejectedValue(
+        new HttpException('Hosted storage limit reached', 402),
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toThrow('Hosted storage limit reached');
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the written object when the file row fails to save', async () => {
+      const saveError = new Error('db down');
+      const { service, removeFile, saveFile, writtenPath } = voiceoverService(
+        Buffer.from('audio'),
+      );
+      saveFile.mockRejectedValue(saveError);
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toBe(saveError);
+      expect(removeFile).toHaveBeenCalledWith(writtenPath);
+    });
+
+    it('rethrows the save error even when orphan cleanup fails', async () => {
+      const saveError = new Error('db down');
+      const { service, removeFile, saveFile } = voiceoverService(Buffer.from('audio'));
+      saveFile.mockRejectedValue(saveError);
+      removeFile.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).rejects.toBe(saveError);
     });
   });
 
@@ -904,19 +1587,43 @@ describe('AiMediaService', () => {
       await expect(service.speechToText(Buffer.from('audio'))).rejects.toThrow(CapabilityNotAvailable);
     });
 
-    it('transcribes via an STT-capable adapter and links the job to the stored transcript (§11.1)', async () => {
+    it('does not persist a transcript document unless the caller asks (§11.1)', async () => {
       const adapter = makeAdapter('deepgram', { stt: true }, {
         speechToText: vi.fn().mockResolvedValue('the transcript'),
       });
       const { service, lifecycle } = setup([adapter]);
 
-      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
+
+      expect(result).toBe('the transcript');
+      expect(lifecycle.storeTranscript).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'deepgram', operation: 'stt' }),
+      );
+      expect(mockCreateMediaJob.mock.calls[0][0].artifactUrl).toBeUndefined();
+    });
+
+    it('stores the transcript document when persistence is requested (§11.1)', async () => {
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('the transcript'),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        persistTranscript: true,
+        userId: 'user-1',
+      });
 
       expect(result).toBe('the transcript');
       expect(lifecycle.storeTranscript).toHaveBeenCalledWith({
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'the transcript',
+        userId: 'user-1',
       });
       // The completed queue row must reference the stored document, or its Copy /
       // To composer actions fetch nothing and warn "Could not load transcript".
@@ -936,7 +1643,10 @@ describe('AiMediaService', () => {
       const { service, lifecycle } = setup([adapter]);
       lifecycle.storeTranscript.mockRejectedValue(new Error('storage down'));
 
-      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        persistTranscript: true,
+      });
       expect(result).toBe('text');
       // No document to point at: the row is persisted artifact-less and the queue
       // hides the transcript actions for it.
@@ -953,7 +1663,10 @@ describe('AiMediaService', () => {
       const { service, lifecycle } = setup([deepgram, openai]);
       mockCreateMediaJob.mockRejectedValueOnce(new Error('database down'));
 
-      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        persistTranscript: true,
+      });
 
       // The provider already produced (and charged for) the text: a failed
       // history write is non-fatal, so the first result is returned unchanged.
@@ -985,6 +1698,65 @@ describe('AiMediaService', () => {
       await expect(
         service.speechToText(Buffer.from('audio'), { orgId: 'org-1' }),
       ).rejects.toThrow('deepgram rejected the credentials');
+    });
+
+  });
+
+  describe('speechToTextWords', () => {
+    it('returns the words without falling back to plain STT when the job-history write fails', async () => {
+      const transcript = {
+        text: 'hello world',
+        words: [
+          { word: 'hello', start: 0, end: 0.5 },
+          { word: 'world', start: 0.5, end: 1 },
+        ],
+      };
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToTextWords: vi.fn().mockResolvedValue(transcript),
+        speechToText: vi.fn().mockResolvedValue('fallback transcript'),
+      });
+      const { service } = setup([adapter]);
+      mockCreateMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      const result = await service.speechToTextWords(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toEqual(transcript);
+      expect(adapter.speechToTextWords).toHaveBeenCalledTimes(1);
+      expect(adapter.speechToText).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('speechToTextWords', () => {
+    it('falls back to plain STT without saving a transcript document (§11.1)', async () => {
+      // Auto-caption needs timings, not a Files entry: the fallback below must
+      // never persist a transcript the user never asked for.
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('one two three'),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.speechToTextWords(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result.text).toBe('one two three');
+      expect(result.words).toHaveLength(3);
+      expect(lifecycle.storeTranscript).not.toHaveBeenCalled();
+    });
+
+    it('does not persist a transcript when the word-capable adapter succeeds', async () => {
+      const adapter = makeAdapter('deepgram', { stt: true }, {
+        speechToTextWords: vi.fn().mockResolvedValue({
+          text: 'hi there',
+          words: [
+            { word: 'hi', start: 0, end: 0.5 },
+            { word: 'there', start: 0.5, end: 1 },
+          ],
+        }),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      await service.speechToTextWords(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(lifecycle.storeTranscript).not.toHaveBeenCalled();
     });
   });
 
@@ -1066,6 +1838,30 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('video edit job attribution', () => {
+    it('forwards the requesting user into pending upscale and background-removal jobs', async () => {
+      const adapter = makeAdapter(
+        'replicate',
+        { video: true, videoBg: true, videoUpscale: true },
+        {
+          upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'up-job-1' }),
+          removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'bg-job-1' }),
+        },
+      );
+      const { service, lifecycle } = setup([adapter]);
+
+      await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-upscale' }),
+      );
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-bg' }),
+      );
+    });
+  });
+
   describe('removeVideoBackground model override', () => {
     const videoBgAdapter = (removeVideoBackground: ReturnType<typeof vi.fn>) =>
       makeAdapter('replicate', { video: true, videoBg: true }, { removeVideoBackground });
@@ -1101,6 +1897,22 @@ describe('AiMediaService', () => {
       );
     });
 
+    it('charges with a job-derived ledger id so a later failure can reverse it', async () => {
+      const removeVideoBackground = vi.fn().mockResolvedValue({ jobId: 'rep-job-1' });
+      const { service, lifecycle } = setup([videoBgAdapter(removeVideoBackground)]);
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1' });
+
+      // The job row exists before the charge, so the charge id can carry its id.
+      expect(lifecycle.createPendingJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockRecordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-tracked-job-1', costUsd: 0.5 }),
+      );
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', { costUsd: 0.5 });
+    });
+
     it('rejects a model outside the video-background allowlist with 400 before any adapter call', async () => {
       const removeVideoBackground = vi.fn().mockResolvedValue({ jobId: 'rep-job-1' });
       const { service } = setup([videoBgAdapter(removeVideoBackground)]);
@@ -1116,6 +1928,127 @@ describe('AiMediaService', () => {
       await expect(
         service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1', model: 'nope/model' }),
       ).rejects.toBeInstanceOf(BadRequestException);
+    });
+  });
+
+  describe('video edit job tracking', () => {
+    it('creates the upscale job before submitting and never charges a second provider when attach fails', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({ jobId: 'fal-job-1' });
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoUpscale: true }, { upscaleVideo: firstSubmit });
+      const second = makeAdapter('replicate', { videoUpscale: true }, { upscaleVideo: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+      lifecycle.createPendingJob.mockImplementationOnce(async () => {
+        expect(firstSubmit).not.toHaveBeenCalled();
+        return { id: 'tracked-job-1' };
+      });
+      lifecycle.attachProviderJob.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(
+        service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1' }),
+      ).rejects.toThrow('db down');
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates the background-removal job before submitting and never charges a second provider when attach fails', async () => {
+      const firstSubmit = vi.fn().mockResolvedValue({ jobId: 'fal-job-1' });
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoBg: true }, { removeVideoBackground: firstSubmit });
+      const second = makeAdapter('replicate', { videoBg: true }, { removeVideoBackground: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+      lifecycle.createPendingJob.mockImplementationOnce(async () => {
+        expect(firstSubmit).not.toHaveBeenCalled();
+        return { id: 'tracked-job-1' };
+      });
+      lifecycle.attachProviderJob.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(
+        service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1' }),
+      ).rejects.toThrow('db down');
+
+      expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).not.toHaveBeenCalled();
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        operation: 'video-bg',
+        provider: 'fal',
+      });
+      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+    });
+
+    it('still falls back to the next upscale provider when submission fails before any charge', async () => {
+      const firstSubmit = vi.fn().mockRejectedValue(new Error('fal down'));
+      const secondSubmit = vi.fn().mockResolvedValue({ jobId: 'replicate-job-1' });
+      const first = makeAdapter('fal', { videoUpscale: true }, { upscaleVideo: firstSubmit });
+      const second = makeAdapter('replicate', { videoUpscale: true }, { upscaleVideo: secondSubmit });
+      const { service, lifecycle } = setup([first, second]);
+
+      const result = await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(firstSubmit).toHaveBeenCalledTimes(1);
+      expect(secondSubmit).toHaveBeenCalledTimes(1);
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'tracked-job-1' },
+        'fal down',
+        { notify: false },
+      );
+      expect(mockCharge).toHaveBeenCalledTimes(1);
+      expect(mockCharge.mock.calls[0][0]).toMatchObject({
+        operation: 'video-upscale',
+        provider: 'replicate',
+      });
+    });
+  });
+
+  describe('async video edit initiator', () => {
+    it('records the initiator on a video-upscale job', async () => {
+      const adapter = makeAdapter('replicate', { videoUpscale: true }, {
+        upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'rep-upscale-1' }),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.upscaleVideo('https://x/clip.mp4', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        scale: 2,
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'video-upscale',
+        }),
+      );
+    });
+
+    it('records the initiator on a video-background job', async () => {
+      const adapter = makeAdapter('replicate', { videoBg: true }, {
+        removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'rep-bg-1' }),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.removeVideoBackground('https://x/clip.mp4', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'video-bg',
+        }),
+      );
     });
   });
 
@@ -1183,6 +2116,59 @@ describe('AiMediaService', () => {
       );
 
       expect(saveFile.mock.calls[0][6]).toEqual({ internal: 'design-asset' });
+    });
+
+    it('passes Bulk Create source and job id provenance to the saved file', async () => {
+      const service = bareService();
+      const { saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1' },
+      );
+
+      expect(saveFile.mock.calls[0][6]).toEqual({
+        internal: undefined,
+        source: 'design-bulk-create',
+        jobId: 'job-1',
+      });
+    });
+
+    it('serializes the paid write and row insert through the caller write guard', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const guard = vi.fn(async (write: () => Promise<any>) => write());
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1', writeGuard: guard },
+      )).resolves.toEqual({ id: 'image-file', path: '/uploads/org/image.png', name: 'image.png' });
+
+      expect(guard).toHaveBeenCalledOnce();
+      expect(writeBuffer).toHaveBeenCalledOnce();
+      expect(saveFile).toHaveBeenCalledOnce();
+    });
+
+    it('does not write or save when the write guard rejects', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { jobId: 'job-1', writeGuard: async () => { throw new Error('cancelled'); } },
+      )).rejects.toThrow('cancelled');
+
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
     });
   });
 
@@ -1260,10 +2246,99 @@ describe('AiMediaService', () => {
       const saveError = new Error('db down');
       saveFile.mockRejectedValue(saveError);
       removeFile.mockRejectedValue(new Error('storage down'));
+      const warn = vi.spyOn((service as any)._logger, 'warn').mockImplementation(() => {});
 
       await expect(
         service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated'),
       ).rejects.toBe(saveError);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('/uploads/org/image.png'));
+    });
+
+    it('keeps the written object when the file row is persisted', async () => {
+      const service = bareService();
+      const { removeFile } = configureStorage(service);
+
+      await service.saveUrlToFile('org-1', `data:image/png;base64,${png.toString('base64')}`, 'generated');
+
+      expect(removeFile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('textToSpeechAndSave storage accounting', () => {
+    const voiceoverUrl = 'https://cdn.example.com/uploads/voiceover.mp3';
+
+    const setupTts = (bytes: Buffer) => {
+      const service = bareService();
+      vi.spyOn(service, 'textToSpeech').mockResolvedValue(bytes);
+      const writeBuffer = vi.fn().mockResolvedValue(voiceoverUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const assertWithinQuota = vi.fn().mockResolvedValue(undefined);
+      const saveFile = vi.fn().mockResolvedValue({
+        id: 'audio-file',
+        path: voiceoverUrl,
+        name: 'voiceover.mp3',
+      });
+      (service as any)._storageService = {
+        getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
+        assertWithinQuota,
+      };
+      (service as any)._fileService = { saveFile };
+      return { service, writeBuffer, removeFile, assertWithinQuota, saveFile };
+    };
+
+    it('checks the hosted quota with the voiceover bytes before writing and records them', async () => {
+      const bytes = Buffer.from('voiceover-bytes');
+      const { service, writeBuffer, removeFile, assertWithinQuota, saveFile } = setupTts(bytes);
+
+      await expect(service.textToSpeechAndSave('hello there', { orgId: 'org-1' })).resolves.toEqual({
+        id: 'audio-file',
+        path: voiceoverUrl,
+        name: 'voiceover.mp3',
+      });
+
+      expect(assertWithinQuota).toHaveBeenCalledWith('org-1', bytes.length);
+      expect(assertWithinQuota.mock.invocationCallOrder[0]).toBeLessThan(
+        writeBuffer.mock.invocationCallOrder[0],
+      );
+      expect(writeBuffer).toHaveBeenCalledWith(bytes, 'audio/mpeg');
+      // The byte count is passed so a cloud URL — which cannot be stat()-ed —
+      // still lands with a non-zero fileSize.
+      expect(saveFile).toHaveBeenCalledWith(
+        'org-1',
+        expect.stringMatching(/^voiceover-\d+\.mp3$/),
+        voiceoverUrl,
+        expect.stringMatching(/^voiceover-\d+\.mp3$/),
+        undefined,
+        bytes.length,
+      );
+      expect(removeFile).not.toHaveBeenCalled();
+    });
+
+    it('refuses an over-quota voiceover before writing it', async () => {
+      const { service, writeBuffer, saveFile, assertWithinQuota } = setupTts(Buffer.from('bytes'));
+      assertWithinQuota.mockRejectedValue(new HttpException('Hosted storage limit reached.', 402));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the written object when the file row cannot be saved', async () => {
+      const { service, removeFile, saveFile } = setupTts(Buffer.from('bytes'));
+      saveFile.mockRejectedValue(new Error('db down'));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toThrow('db down');
+      expect(removeFile).toHaveBeenCalledWith(voiceoverUrl);
+    });
+
+    it('rethrows the save error even when cleanup also fails', async () => {
+      const { service, removeFile, saveFile } = setupTts(Buffer.from('bytes'));
+      saveFile.mockRejectedValue(new Error('db down'));
+      removeFile.mockRejectedValue(new Error('unlink failed'));
+
+      await expect(service.textToSpeechAndSave('hi', { orgId: 'org-1' })).rejects.toThrow('db down');
     });
   });
 
@@ -1271,7 +2346,10 @@ describe('AiMediaService', () => {
     const tinyPngDataUri = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')}`;
     const mintedUrl = 'https://uploads.example.com/uploads/org-1/2026/10/21/abc.png';
     const storageWith = (writeBuffer: ReturnType<typeof vi.fn>) => ({
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
+        writeBuffer,
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      }),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -1314,6 +2392,11 @@ describe('AiMediaService', () => {
         resolve: vi.fn().mockResolvedValue({ providerId: 'replicate', version: 'v1', model: 'flux' }),
       };
       const { service } = setup([adapter], undefined, defaultsResolution, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-source', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
 
       await service.generateImage('make it pop', { orgId: 'org-1', sourceUrl: tinyPngDataUri });
       expect(defaultsResolution.resolve).toHaveBeenCalledWith('media', 'image-to-image', 'org-1');
@@ -1322,6 +2405,107 @@ describe('AiMediaService', () => {
         'make it pop',
         expect.objectContaining({ sourceUrl: mintedUrl }),
       );
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-source');
+    });
+
+    it('meters a transient edit input as a File row and removes it after the provider call', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-input-1', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(fileService.saveFile).toHaveBeenCalledWith(
+        'org-1',
+        expect.stringMatching(/^inline-edit-input-.*\.png$/),
+        mintedUrl,
+        expect.stringMatching(/^inline-edit-input-.*\.png$/),
+        undefined,
+        4,
+        { internal: 'design-asset', source: 'media-inline-edit-input' },
+      );
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-input-1');
+    });
+
+    it('removes the transient File row even when the provider call fails', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockRejectedValue(new Error('provider down')),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn().mockResolvedValue({ id: 'inline-input-2', path: mintedUrl }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await expect(service.removeBackground(tinyPngDataUri, { orgId: 'org-1' })).rejects.toThrow('provider down');
+
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-input-2');
+    });
+
+    it('removes both transient File rows after an inpaint call', async () => {
+      const writeBuffer = vi.fn()
+        .mockResolvedValueOnce('https://uploads.example.com/uploads/org-1/img.png')
+        .mockResolvedValueOnce('https://uploads.example.com/uploads/org-1/mask.png');
+      const adapter = makeAdapter('replicate', { inpaint: true }, {
+        inpaintImage: vi.fn().mockResolvedValue('https://x/inpainted.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storageWith(writeBuffer));
+      const fileService = {
+        saveFile: vi.fn()
+          .mockResolvedValueOnce({ id: 'inline-image', path: 'https://uploads.example.com/uploads/org-1/img.png' })
+          .mockResolvedValueOnce({ id: 'inline-mask', path: 'https://uploads.example.com/uploads/org-1/mask.png' }),
+        deleteFile: vi.fn().mockResolvedValue(undefined),
+      };
+      (service as any)._fileService = fileService;
+
+      await service.inpaintImage(tinyPngDataUri, tinyPngDataUri, 'fill sky', { orgId: 'org-1' });
+
+      expect(fileService.deleteFile).toHaveBeenCalledTimes(2);
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-image');
+      expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'inline-mask');
+    });
+
+    it('removes the raw stored object when no File service is available', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storage = { getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }) };
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storage);
+
+      await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(removeFile).toHaveBeenCalledWith(mintedUrl);
+    });
+
+    it('removes the raw stored object when the File row cannot be created', async () => {
+      const writeBuffer = vi.fn().mockResolvedValue(mintedUrl);
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storage = { getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }) };
+      const adapter = makeAdapter('replicate', { bgRemove: true }, {
+        removeBackground: vi.fn().mockResolvedValue('https://x/nobg.png'),
+      });
+      const { service } = setup([adapter], undefined, undefined, undefined, storage);
+      (service as any)._fileService = {
+        saveFile: vi.fn().mockRejectedValue(new Error('quota exceeded')),
+        deleteFile: vi.fn(),
+      };
+
+      const result = await service.removeBackground(tinyPngDataUri, { orgId: 'org-1' });
+
+      expect(result).toBe('https://x/nobg.png');
+      expect(removeFile).toHaveBeenCalledWith(mintedUrl);
+      expect(adapter.removeBackground).toHaveBeenCalledWith(tinyPngDataUri, expect.anything());
     });
 
     it('never degrades image-to-image to a generic adapter or the text-only facade', async () => {
@@ -1605,6 +2789,128 @@ describe('AiMediaService', () => {
 
       expect(fileService.getFileByPath).toHaveBeenCalledWith('org-1', '/user-mask.png');
       expect(fileService.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('leaves a requester-targeted notice when the paid background cannot be saved', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new Error('storage down');
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'save-failed');
+    });
+
+    it('records a storage-quota reason when the background save is refused by the quota', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new HttpException('Hosted storage limit reached.', 402);
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'storage-quota');
+    });
+
+    it('still surfaces the save error when the loss notice itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new Error('storage down');
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      (service as any)._notificationService = {
+        notifyMagicGrabBackgroundNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+    });
+
+    it('records no loss notice when the mask cannot be prepared before billing', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask')
+        .mockRejectedValue(new HttpException('Hosted storage limit reached.', 402));
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toThrow('Hosted storage limit reached.');
+
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('records no loss notice when the paid inpaint itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockRejectedValue(new Error('provider down'));
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toThrow('provider down');
+
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('leaves a requester-targeted notice when composition fails after the paid inpaint', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      const inpaint = vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      const compositeError = new Error('composite failed');
+      vi.spyOn(service as any, '_compositeMagicGrab').mockRejectedValue(compositeError);
+      const save = vi.spyOn(service, 'saveUrlToFile');
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(compositeError);
+
+      expect(inpaint).toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'save-failed');
+    });
+
+    it('still surfaces the composition error when the loss notice itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      const compositeError = new Error('composite failed');
+      vi.spyOn(service as any, '_compositeMagicGrab').mockRejectedValue(compositeError);
+      (service as any)._notificationService = {
+        notifyMagicGrabBackgroundNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(compositeError);
     });
 
     it('cleans up only internal Magic Grab background files owned by the org', async () => {

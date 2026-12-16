@@ -54,6 +54,17 @@ describe('useProviderFunctionList', () => {
     expect(result.current.error?.reason).toBe('unknown');
   });
 
+  it('skips the provider call when the caller already has the list', async () => {
+    const { result } = renderHook(() =>
+      useProviderFunctionList('pages', { enabled: false }),
+    );
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(result.current.items).toEqual([]);
+  });
+
   it('recovers the list when retried after a failure', async () => {
     mocks.get
       .mockRejectedValueOnce(new Error('network down'))

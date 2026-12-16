@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createHmac } from 'crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Must be hoisted above the XProvider import.
@@ -130,10 +131,107 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(2);
-    expect(client.v2.tweets).toHaveBeenCalledWith(
-      expect.arrayContaining(['p0-0', 'p0-99', 'last-tweet']),
+    expect(client.v2.tweets).toHaveBeenCalledTimes(2);
+    expect(client.v2.tweets).toHaveBeenNthCalledWith(
+      1,
+      expect.arrayContaining(['p0-0', 'p0-99']),
       expect.anything()
     );
+    expect(client.v2.tweets).toHaveBeenNthCalledWith(
+      2,
+      ['last-tweet'],
+      expect.anything()
+    );
+  });
+
+  it('chunks tweet lookups into groups of 100 and merges every response', async () => {
+    delete process.env.X_ANALYTICS_MAX_PAGE_DEPTH;
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: 'tok-2' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p2-${j}` })),
+        },
+        meta: { next_token: undefined },
+      },
+    ];
+    const client = mockClient(pages);
+    client.v2.tweets.mockImplementation(async (ids: string[]) => ({
+      data: ids.map((id) => ({
+        id,
+        created_at: new Date().toISOString(),
+        public_metrics: {
+          impression_count: 1,
+          bookmark_count: 1,
+          like_count: 1,
+          quote_count: 1,
+          reply_count: 1,
+          retweet_count: 1,
+        },
+      })),
+    }));
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(
+      client.v2.tweets.mock.calls.map(([ids]) => (ids as string[]).length)
+    ).toEqual([100, 100, 50]);
+    expect(result).toHaveLength(6);
+    for (const entry of result) {
+      const total = entry.data.reduce(
+        (sum, point) => sum + Number(point.total),
+        0
+      );
+      expect(total).toBe(250);
+    }
+  });
+
+  it('returns no analytics when the first tweet lookup chunk fails', async () => {
+    delete process.env.X_ANALYTICS_MAX_PAGE_DEPTH;
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: undefined },
+      },
+    ];
+    const client = mockClient(pages);
+    client.v2.tweets.mockRejectedValueOnce(new Error('rate limited'));
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.tweets).toHaveBeenCalledTimes(1);
+    expect(result).toEqual([]);
   });
 
   it('uses the default max page depth when no env var is set', async () => {
@@ -299,6 +397,148 @@ describe('XProvider.listPublishedPosts', () => {
   });
 });
 
+describe('XProvider.mention', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  const pct = (value: string) =>
+    encodeURIComponent(value)
+      .replace(/!/g, '%21')
+      .replace(/\*/g, '%2A')
+      .replace(/'/g, '%27')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29');
+
+  function parseOAuthHeader(header: string): Record<string, string> {
+    return Object.fromEntries(
+      header
+        .replace(/^OAuth /, '')
+        .split(', ')
+        .map((pair) => {
+          const separator = pair.indexOf('=');
+          const key = decodeURIComponent(pair.slice(0, separator));
+          const value = pair
+            .slice(separator + 1)
+            .replace(/^"|"$/g, '');
+          return [key, decodeURIComponent(value)];
+        })
+    );
+  }
+
+  function expectedSignature(
+    method: string,
+    url: string,
+    header: string,
+    appSecret: string,
+    tokenSecret: string
+  ) {
+    const oauth = parseOAuthHeader(header);
+    delete oauth.oauth_signature;
+    const [baseUrl, queryString = ''] = url.split('?');
+    const params: Record<string, string> = { ...oauth };
+    for (const [key, value] of new URLSearchParams(queryString)) {
+      params[key] = value;
+    }
+    const paramString = Object.keys(params)
+      .sort()
+      .map((key) => `${pct(key)}=${pct(params[key])}`)
+      .join('&');
+    const baseString = [method, pct(baseUrl), pct(paramString)].join('&');
+    return createHmac('sha1', `${pct(appSecret)}&${pct(tokenSecret)}`)
+      .update(baseString)
+      .digest('base64');
+  }
+
+  const clientInformation = {
+    client_id: 'app-key',
+    client_secret: 'app-secret',
+    instanceUrl: '',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves the handle through the shared fetch instead of a TwitterApi client', async () => {
+    const fetchSpy = vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            username: 'postmill',
+            name: 'Postmill',
+            profile_image_url: 'https://pbs.twimg.com/postmill.png',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const provider = new XProvider();
+
+    const result = await provider.mention(
+      'access-token:access-secret',
+      { query: 'postmill' },
+      undefined,
+      { organizationId: 'org-1' } as any,
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      'https://api.x.com/2/users/by/username/postmill?user.fields=username,name,profile_image_url'
+    );
+    expect(init.method).toBe('GET');
+
+    const header = String(
+      (init.headers as Record<string, string>).Authorization
+    );
+    expect(header).toMatch(/^OAuth /);
+    // Query parameters must be signed, or X rejects the request as a bad
+    // signature.
+    expect(parseOAuthHeader(header).oauth_signature).toBe(
+      expectedSignature(
+        'GET',
+        url,
+        header,
+        'app-secret',
+        'access-secret'
+      )
+    );
+
+    expect(result).toEqual([
+      {
+        id: 'postmill',
+        image: 'https://pbs.twimg.com/postmill.png',
+        label: 'Postmill',
+      },
+    ]);
+  });
+
+  it('returns an empty list when X has no matching user', async () => {
+    vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ errors: [{ title: 'Not Found' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    await expect(
+      new XProvider().mention(
+        'access-token:access-secret',
+        { query: 'missing' },
+        undefined,
+        { organizationId: 'org-1' } as any,
+        clientInformation
+      )
+    ).resolves.toEqual([]);
+  });
+});
+
 describe('XProvider plug metadata', () => {
   it('uses corrected repost and auto-plug copy', () => {
     const plugs = Reflect.getMetadata(
@@ -358,5 +598,212 @@ describe('XProvider media upload', () => {
     expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('resized-image'), {
       media_type: 'image/gif',
     });
+  });
+});
+
+describe('XProvider comment sync', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('requests reply references and maps the replied-to parent', async () => {
+    const search = vi.fn().mockResolvedValue({
+      data: {
+        data: [
+          {
+            id: 'reply-1',
+            author_id: 'user-2',
+            text: 'A reply',
+            created_at: '2024-01-02T00:00:00.000Z',
+            referenced_tweets: [{ type: 'replied_to', id: 'parent-1' }],
+            public_metrics: { like_count: 3, reply_count: 1 },
+          },
+          {
+            id: 'reply-to-post-1',
+            author_id: 'user-1',
+            text: 'A direct reply to the post',
+            created_at: '2024-01-01T00:00:00.000Z',
+            referenced_tweets: [{ type: 'replied_to', id: 'post-1' }],
+            public_metrics: { like_count: 1, reply_count: 1 },
+          },
+          {
+            id: 'quote-1',
+            author_id: 'user-3',
+            text: 'A quote',
+            referenced_tweets: [{ type: 'quoted', id: 'quoted-1' }],
+          },
+        ],
+      },
+      includes: {
+        users: [
+          { id: 'user-1', username: 'root', name: 'Root User' },
+          { id: 'user-2', username: 'reply', name: 'Reply User' },
+          { id: 'user-3', username: 'quote', name: 'Quote User' },
+        ],
+      },
+      meta: { next_token: 'next-page' },
+    });
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { search } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.fetchComments(
+      'user-1',
+      'token:secret',
+      'post-1',
+      undefined,
+      {} as any,
+      { client_id: 'app-key', client_secret: 'app-secret', instanceUrl: 'https://x.com' }
+    );
+
+    expect(search).toHaveBeenCalledWith(
+      'conversation_id:post-1',
+      expect.objectContaining({
+        'tweet.fields': expect.arrayContaining([
+          'author_id',
+          'created_at',
+          'public_metrics',
+          'conversation_id',
+          'referenced_tweets',
+        ]),
+      })
+    );
+    expect(result.comments[0].parentPlatformCommentId).toBe('parent-1');
+    expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[2].parentPlatformCommentId).toBeUndefined();
+    expect(result.nextCursor).toBe('next-page');
+  });
+});
+
+describe('XProvider bound-config credentials (KAN-1556)', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+  const clientInformation = {
+    client_id: 'second-app-key',
+    client_secret: 'second-app-secret',
+    instanceUrl: '',
+  };
+
+  const mockClient = (v2: Record<string, any>) => {
+    const client = { v2 };
+    MockedTwitterApi.mockImplementation(function () {
+      return client as any;
+    });
+    return client;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('mention signs with the channel-bound app credentials', async () => {
+    const fetchSpy = vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            username: 'testuser',
+            name: 'Test User',
+            profile_image_url: 'https://example.com/pic.jpg',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const result = await new XProvider().mention(
+      'access-token:access-secret',
+      { query: 'testuser' },
+      undefined,
+      { organizationId: 'org-1' } as any,
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    const header = String((init.headers as Record<string, string>).Authorization);
+    expect(header).toMatch(/^OAuth /);
+    expect(header).toContain('oauth_consumer_key="second-app-key"');
+    expect(header).toContain('oauth_signature=');
+    expect(result).toEqual([
+      {
+        id: 'testuser',
+        image: 'https://example.com/pic.jpg',
+        label: 'Test User',
+      },
+    ]);
+  });
+
+  it('autoRepostPost signs with the channel-bound app credentials', async () => {
+    mockClient({
+      tweetLikedBy: vi.fn().mockResolvedValue({ meta: { result_count: 0 } }),
+    });
+
+    const result = await new XProvider().autoRepostPost(
+      { token: 'access-token:access-secret', internalId: 'tweet-1' } as any,
+      'tweet-1',
+      { likesAmount: '50' },
+      clientInformation
+    );
+
+    expect(result).toBe(false);
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+  });
+
+  it('autoPlugPost signs with the channel-bound app credentials', async () => {
+    mockClient({
+      tweetLikedBy: vi.fn().mockResolvedValue({ meta: { result_count: 0 } }),
+    });
+
+    const result = await new XProvider().autoPlugPost(
+      { token: 'access-token:access-secret', internalId: 'tweet-1' } as any,
+      'tweet-1',
+      { likesAmount: '50', post: 'Great content!' },
+      clientInformation
+    );
+
+    expect(result).toBe(false);
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+  });
+
+  it('repostPostUsers signs with the channel-bound app credentials', async () => {
+    const client = mockClient({
+      me: vi.fn().mockResolvedValue({ data: { id: 'reposter-1' } }),
+      retweet: vi.fn().mockResolvedValue({}),
+    });
+
+    await new XProvider().repostPostUsers(
+      { token: 'access-token:access-secret' } as any,
+      { token: 'original-token:original-secret' } as any,
+      'tweet-1',
+      {},
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appKey: 'second-app-key',
+        appSecret: 'second-app-secret',
+        accessToken: 'access-token',
+        accessSecret: 'access-secret',
+      })
+    );
+    expect(client.v2.retweet).toHaveBeenCalledWith('reposter-1', 'tweet-1');
   });
 });

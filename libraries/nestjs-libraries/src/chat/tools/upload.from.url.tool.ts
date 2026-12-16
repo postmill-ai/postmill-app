@@ -10,25 +10,16 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { Readable } from 'stream';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import {
   parseOrg,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { POSTABLE_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 
 // Mirror FileService's MAX_IMPORT_SIZE (not exported) — cap remote reads at 512 MB.
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_UPLOAD_ERROR = 'File exceeds the 512 MB upload limit';
-
-const ALLOWED_MIME = new Set<string>([
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-  'image/bmp',
-  'image/tiff',
-  'video/mp4',
-]);
 
 @Injectable()
 export class UploadFromUrlTool implements AgentToolInterface {
@@ -99,7 +90,7 @@ the licensed download is minted server-side; never attach the preview URL.`,
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'uploadFromUrlTool', inputData);
         const org = parseOrg(ctx);
 
         const stockId = inputData.stockId?.trim();
@@ -171,25 +162,46 @@ the licensed download is minted server-side; never attach the preview URL.`,
           throw e;
         }
         const detected = await fromBuffer(buffer);
-        if (!detected || !ALLOWED_MIME.has(detected.mime)) {
+        // Post attachment formats, plus TIFF which is converted to PNG below.
+        // AVIF/BMP/WebM/MOV, audio and documents stay upload-only through the
+        // regular upload.
+        if (
+          !detected ||
+          (!POSTABLE_MEDIA_MIME_TYPES.has(detected.mime) &&
+            detected.mime !== 'image/tiff')
+        ) {
           throw new Error('Unsupported file type.');
         }
 
-        // Count the incoming bytes against the org's hosted storage quota before
-        // writing: saveFile's own check only sees the (omitted) size and would
-        // otherwise accept an over-quota import and leave an orphaned object.
-        await this._storageService.assertWithinQuota(org.id, buffer.length);
+        let bytes = buffer;
+        let mimetype = detected.mime;
+        let ext = detected.ext;
+        if (detected.mime === 'image/tiff') {
+          try {
+            const png = await convertTiffToPng(buffer);
+            bytes = png.data;
+            mimetype = 'image/png';
+            ext = 'png';
+          } catch {
+            throw new Error('Unsupported file type.');
+          }
+        }
+
+        // Count the bytes actually stored against the org's hosted storage quota
+        // before writing: saveFile's own check only sees the (omitted) size and
+        // would otherwise accept an over-quota import and leave an orphaned object.
+        await this._storageService.assertWithinQuota(org.id, bytes.length);
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const getFile = await adapter.uploadFile({
-          buffer,
-          mimetype: detected.mime,
-          size: buffer.length,
+          buffer: bytes,
+          mimetype,
+          size: bytes.length,
           path: '',
           fieldname: '',
           destination: '',
           stream: new Readable(),
           filename: '',
-          originalname: `upload.${detected.ext}`,
+          originalname: `upload.${ext}`,
           encoding: '',
         });
 
@@ -205,7 +217,7 @@ the licensed download is minted server-side; never attach the preview URL.`,
             undefined,
             // Object storage returns a URL, so saveFile cannot stat the path;
             // pass the byte length or the row is metered as 0 bytes.
-            buffer.length
+            bytes.length
           );
         } catch (error) {
           await adapter.removeFile(getFile.path).catch(() => undefined);

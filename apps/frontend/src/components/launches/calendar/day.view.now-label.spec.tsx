@@ -1,6 +1,5 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import dayjs from 'dayjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // 10:00Z on 15 Dec 2026 is 02:00 in the Los Angeles calendar zone and 18:00 in
@@ -22,10 +21,16 @@ vi.mock('./grid', () => ({
   CalendarColumn: () => <div data-testid="calendar-column" />,
 }));
 
-vi.mock('./now-line', () => ({
-  NowLine: () => null,
-  useCurrentMinute: () => dayjs('2026-12-15T10:00:00.000Z'),
-}));
+vi.mock('./now-line', async () => {
+  const { newDayjs } = await import(
+    '@postmill-ai/frontend/components/layout/set.timezone'
+  );
+  return {
+    NowLine: () => null,
+    useCurrentMinute: () =>
+      newDayjs('2026-12-15T10:00:00.000Z', 'America/Los_Angeles'),
+  };
+});
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: Record<string, string>) =>

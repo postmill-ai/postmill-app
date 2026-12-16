@@ -36,7 +36,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
@@ -205,7 +208,10 @@ async function uploadVideo(
     'https://video.bsky.app/xrpc/app.bsky.video.uploadVideo'
   );
   uploadUrl.searchParams.append('did', agent.session!.did);
-  uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
+  uploadUrl.searchParams.append(
+    'name',
+    stripUrlQuery(videoPath).split('/').pop()!
+  );
 
   const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',
@@ -347,7 +353,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         key: 'service',
         label: 'Service',
         defaultValue: 'https://bsky.social',
-        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]{1,256}\\.[a-zA-Z]{2,6})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?)(\\/[^\\s]*)?$/`,
+        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]+\\.)+[a-zA-Z]{2,63})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?(\\/[^\\s]*)?$/`,
         type: 'text' as const,
       },
       {
@@ -653,16 +659,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   }
 
   // Bluesky returns the thread as a tree (each reply may carry its own
-  // `replies`). Flatten it so nested replies aren't dropped.
+  // `replies`). Flatten it so nested replies aren't dropped. `getPostThread`
+  // depth is the only truncation mechanism, so callers request the API maximum
+  // and we walk every level the response contains.
   private flattenBlueskyReplies(
     replies: any[],
     rootPostId: string,
     out: SocialCommentDTO[] = [],
-    depth = 0,
-    maxDepth = 6
+    ownDid?: string
   ): SocialCommentDTO[] {
-    if (depth >= maxDepth) return out;
-
     for (const r of replies || []) {
       const post = r?.post;
       if (!post) continue;
@@ -686,11 +691,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         likeCount: post.likeCount,
         replyCount: post.replyCount,
         likedByMe: !!post.viewer?.like,
+        // A thread follow-up published by Postmill is not incoming customer
+        // work. The DID is the stable author identity; `internalId` also holds
+        // it, but the agent session is the authoritative connected account.
+        ...(ownDid && post.author?.did === ownDid ? { isOwn: true } : {}),
         raw: r,
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, rootPostId, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(r.replies, rootPostId, out, ownDid);
       }
     }
 
@@ -707,17 +716,21 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     try {
       const agent = await this.getAgent(integration);
 
+      // app.bsky.feed.getPostThread accepts depth up to 1000. Requesting the
+      // maximum (instead of the old hard-coded 6) keeps every supported reply
+      // level in the authoritative set so reconciliation cannot delete it.
       const thread = await agent.getPostThread({
         uri: postId,
-        depth: 6,
+        depth: 1000,
       });
 
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies, postId);
+      const ownDid = agent.session?.did || integration.internalId;
+      const comments = this.flattenBlueskyReplies(replies, postId, [], ownDid);
 
-      return { comments };
+      return { comments, complete: true };
     } catch (err) {
       throw err;
     }

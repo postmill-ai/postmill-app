@@ -135,6 +135,90 @@ test('a dollar-quoted body does not hide a later NOT NULL column', () => {
   assert.match(result.stderr, /"d" TEXT NOT NULL/);
 });
 
+test('a non-ASCII dollar-quote tag does not hide later destructive statements', () => {
+  // Regression for KAN-1658: the tag pattern and identifier-boundary test were
+  // ASCII-only, so `$café$…$café$` was not recognised as one literal and a quote
+  // inside the body opened a string that hid every later statement.
+  const sql =
+    `COMMENT ON TABLE "X" IS $café$it's$café$;\n` +
+    'DROP TABLE "Gone";\n' +
+    `DO $école$ BEGIN\n  RAISE NOTICE 'it''s fine';\n  DROP TABLE "AlsoGone";\nEND $école$;\n` +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/);
+});
+
+test('a non-ASCII dollar-quote tag does not hide a later unsafe clause', () => {
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT $café$it's$café$, ADD COLUMN "b" TEXT NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('a non-ASCII dollar-quote tag keeps non-executed body text data', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS $café$it's fine$café$;\n` +
+    `DO $école$ BEGIN RAISE NOTICE 'drop shadow'; END $école$;\n` +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+// A tag is scanned byte by byte, so PostgreSQL accepts symbols, emoji,
+// combining marks and non-ASCII digits, not just letters and numbers. Each of
+// these tags used to fail the tag pattern, leaving the `'` in the body to open a
+// string that hid every later statement.
+const NON_ASCII_TAGS = [
+  ['symbol', '$©$'],
+  ['emoji', '$😀$'],
+  ['combining mark', '$e\u0301$'],
+  ['non-ASCII digit', '$٣$'],
+];
+
+test('every non-ASCII dollar-quote tag form does not hide a later DROP', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `COMMENT ON TABLE "X" IS ${tag}it's${tag};\nDROP TABLE "Gone";`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/, `${kind} tag`);
+  }
+});
+
+test('every non-ASCII dollar-quote tag form does not hide a later unsafe clause', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT ${tag}it's${tag}, ADD COLUMN "b" TEXT NOT NULL;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/, `${kind} tag`);
+    assert.match(result.stderr, /"b" TEXT NOT NULL/, `${kind} tag`);
+  }
+});
+
+test('every non-ASCII dollar-quote tag form does not hide a later rename', () => {
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `COMMENT ON TABLE "X" IS ${tag}it's${tag};\nALTER TABLE "Y" RENAME "a" TO "b";`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/, `${kind} tag`);
+  }
+});
+
 test('a real DEFAULT followed by a dollar-quoted literal still passes', () => {
   const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL DEFAULT $$it's$$;`;
 
@@ -224,6 +308,19 @@ ALTER COLUMN "b" SET NOT NULL;`;
   assert.equal(result.status, 1);
   const findings = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
   assert.equal(findings.length, 2, result.stderr);
+});
+
+test('allows DROP NOT NULL and DROP DEFAULT after unquoted non-ASCII column names', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER école DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER école DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER x DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
 });
 
 test('allows ALTER COLUMN DROP NOT NULL', () => {
@@ -428,6 +525,163 @@ test('flags column operations without the optional COLUMN keyword', () => {
   assert.match(result.stderr, /"required" TEXT NOT NULL/);
   assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
   assert.match(result.stderr, /"existing" SET NOT NULL/);
+});
+
+test('flags unquoted keyword-named columns in the optional COLUMN forms', () => {
+  // Regression for KAN-1657: the fallback rejected every PostgreSQL object
+  // keyword, so a column named type/value/index was missed even though those
+  // words can only name the column after DROP/ADD/ALTER inside ALTER TABLE.
+  const sql =
+    'ALTER TABLE "X" DROP type;\n' +
+    'ALTER TABLE "X" DROP IF EXISTS value;\n' +
+    'ALTER TABLE "X" ADD index TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ADD type TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER value SET NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER type SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  const added = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(added.length, 2, result.stderr);
+  const altered = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(altered.length, 2, result.stderr);
+});
+
+test('does not flag non-column actions whose first word is a keyword', () => {
+  const sql =
+    'DROP TYPE "T";\n' +
+    'DROP INDEX "i";\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK (true);\n' +
+    'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
+    'ALTER TABLE "X" ADD FOREIGN KEY ("a") REFERENCES "Y" ("b");\n' +
+    'ALTER TABLE "X" ALTER CONSTRAINT "c" DEFERRABLE;\n' +
+    'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "a" DROP DEFAULT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags unquoted non-ASCII column names in the optional COLUMN forms', () => {
+  // Regression for KAN-1656: the optional-COLUMN fallback tested the first
+  // letter with an ASCII-only pattern, so a bare `DROP école`, `ADD école …
+  // NOT NULL` and `ALTER école SET NOT NULL` exited 0 while the quoted,
+  // underscore-prefixed and explicit COLUMN spellings were flagged.
+  const sql =
+    'ALTER TABLE "X" DROP école;\n' +
+    'ALTER TABLE "X" DROP IF EXISTS öffentlich;\n' +
+    'ALTER TABLE public."X" ADD улица TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER 表 SET NOT NULL;\n' +
+    'DO $$ BEGIN ALTER TABLE "X" DROP café; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /улица TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 5\)/);
+});
+
+test('flags a bare DROP after a table head that expands when uppercased', () => {
+  // Regression for KAN-2021: `String#toUpperCase` turns `ß` into `SS`, so the
+  // masked offset used to read the column fell two characters past the same
+  // offset in the original SQL and `isColumnTarget` saw the semicolon.
+  const sql =
+    'ALTER TABLE fußballstraße DROP a;\n' +
+    'alter table fußballstraße drop b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+});
+
+test('does not widen non-column operations for non-ASCII names', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "école" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER école DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER école DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT école_check CHECK (true);';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags names that start with a non-ASCII symbol or digit', () => {
+  // Regression for KAN-1665: PostgreSQL identifies names byte by byte, so any
+  // non-ASCII code point may start an unquoted name (`©col`, `٣col`), not just a
+  // Unicode letter. The `[\p{L}_]` start class treated those names as
+  // non-identifiers, so the optional-COLUMN and rename checks missed them.
+  const sql =
+    'ALTER TABLE ©t DROP ©col;\n' +
+    'ALTER TABLE ٣t ADD ٣col TEXT NOT NULL;\n' +
+    'ALTER TABLE ©t ALTER ©col SET NOT NULL;\n' +
+    'ALTER TABLE ©t RENAME ©a TO "b";\n' +
+    'ALTER TABLE ٣t RENAME TO "z";\n' +
+    'ALTER TABLE ©t DROP "quoted";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /٣col TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 6\)/);
+});
+
+test('does not widen non-column operations for symbol-led names', () => {
+  const sql =
+    'ALTER TABLE ©t ALTER "col" DROP NOT NULL;\n' +
+    'ALTER TABLE ٣t ALTER "col" DROP DEFAULT;\n' +
+    'ALTER TABLE ©t ADD CONSTRAINT "check" CHECK (true);\n' +
+    // The bare DROP keyword must stand alone: `©drop` is one identifier, not a
+    // DROP action, so adding a nullable symbol-led column stays clean even when
+    // the type is `int` or the name is the table of an ADD.
+    'ALTER TABLE ©t ADD ©drop int;\n' +
+    'ALTER TABLE ©drop ADD x int;\n' +
+    // A `$` that is part of an unquoted identifier is not a dollar-quote delimiter.
+    'ALTER TABLE x ADD foo$drop int;\n' +
+    'ALTER TABLE foo$drop ADD y int;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks a DROP that immediately follows a dollar-quote delimiter', () => {
+  // Regression for KAN-1665 review: the standalone-keyword gate treated the
+  // opening tag's closing `$` as an identifier continuation character, so a
+  // function or DO body whose first statement is DROP was missed.
+  const sql =
+    `CREATE FUNCTION f() RETURNS void LANGUAGE sql AS $$DROP TABLE "A";$$;\n` +
+    `DO $$BEGIN EXECUTE $q$DROP TABLE "B"$q$; END$$;\n` +
+    `DO $$DROP TABLE "C"; END$$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const spaced = runGuard('DO $$ DROP TABLE "T"; END $$;');
+  assert.equal(spaced.status, 1, spaced.stdout + spaced.stderr);
+  assert.match(spaced.stderr, /\[DROP TABLE\] \(line 1\)/);
 });
 
 test('still flags the explicit COLUMN forms', () => {

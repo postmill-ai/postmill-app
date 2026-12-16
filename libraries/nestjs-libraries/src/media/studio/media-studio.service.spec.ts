@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { MediaStudioService, StudioGenerateParams } from './media-studio.service';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
@@ -19,7 +20,7 @@ function makeService() {
   const lifecycle = {
     createPendingJob: vi.fn().mockResolvedValue({ id: 'job-1' }),
     completeJob: vi.fn().mockResolvedValue(true),
-    landExtraArtifacts: vi.fn().mockResolvedValue(undefined),
+    landExtraArtifacts: vi.fn().mockResolvedValue(0),
     attachProviderJob: vi.fn().mockResolvedValue(undefined),
     failJob: vi.fn().mockResolvedValue(undefined),
     webhookUrlFor: vi.fn().mockReturnValue('https://api.example.com/webhook/job-1'),
@@ -28,6 +29,7 @@ function makeService() {
 
   const aiSettings = {
     getMediaJobsByProvider: vi.fn().mockResolvedValue([]),
+    updateMediaJob: vi.fn().mockResolvedValue(undefined),
   };
 
   const adapter = {
@@ -48,7 +50,9 @@ function makeService() {
 
   const storage = {
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
+    assertStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
 
   const fileService = {
@@ -62,6 +66,12 @@ function makeService() {
     set: vi.fn().mockResolvedValue('OK'),
   };
 
+  const budget = {
+    checkBudget: vi.fn().mockResolvedValue({ allowed: true }),
+    recordSpend: vi.fn().mockResolvedValue(undefined),
+    releaseReservation: vi.fn().mockResolvedValue(undefined),
+  };
+
   const service = new MediaStudioService(
     orgSettings as never,
     lifecycle as never,
@@ -71,6 +81,7 @@ function makeService() {
     storage as never,
     fileService as never,
     redis as never,
+    budget as never,
   );
 
   return {
@@ -84,6 +95,7 @@ function makeService() {
     storage,
     fileService,
     redis,
+    budget,
   };
 }
 
@@ -216,6 +228,7 @@ describe('MediaStudioService', () => {
         'https://provider.test/out.png',
         undefined,
         undefined,
+        { rethrowStorageQuota: true },
       );
     });
 
@@ -271,7 +284,7 @@ describe('MediaStudioService', () => {
       expect(lifecycle.failJob).toHaveBeenCalledWith(
         { id: 'job-1' },
         "Test Provider reports the account's quota or billing limit was reached (HTTP 429): You exceeded your current quota",
-        { notify: false, kind: 'quota' },
+        { notify: false, kind: 'quota', reverseSpend: true },
       );
     });
 
@@ -289,8 +302,28 @@ describe('MediaStudioService', () => {
       expect(lifecycle.failJob).toHaveBeenCalledWith(
         { id: 'job-1' },
         expect.stringContaining('quota or billing limit'),
-        { notify: false, kind: 'quota' },
+        { notify: false, kind: 'quota', reverseSpend: true },
       );
+    });
+
+    it('rethrows a storage-quota 402 from completion instead of turning it into a generic 500', async () => {
+      const { service, adapter, lifecycle } = makeService();
+      const quota = new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      );
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockRejectedValueOnce(quota);
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(quota);
+
+      // completeJob already marked the job failed before rethrowing.
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
     });
 
     it('rejects when the provider is not configured', async () => {
@@ -326,6 +359,282 @@ describe('MediaStudioService', () => {
     });
   });
 
+  describe('generate budget admission and spend (KAN-1621/KAN-1633)', () => {
+    it('refuses a non-Replicate descriptor studio before creating a job when the org cap is exhausted', async () => {
+      const { service, adapter, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'runway', {
+          operation: 'image',
+          model: 'gen4_image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toMatchObject({
+        name: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+        scope: 'media',
+        organizationId: 'org-1',
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'runway', {
+        reservationUsd: 0.04,
+      });
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('charges an accepted non-Replicate image run with the per-operation estimate', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-generic' });
+
+      const result = await service.generate('org-1', 'user-1', 'runway', {
+        operation: 'image',
+        model: 'gen4_image',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(result).toEqual({ jobId: 'job-1' });
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'runway', {
+        reservationUsd: 0.04,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith({
+        id: 'media-charge-job-1',
+        scope: 'media',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'runway',
+        model: 'gen4_image',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.04,
+        reservationId: 'res-generic',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.04,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-generic');
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+    });
+
+    it('charges an accepted non-Replicate video run with the per-operation estimate', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'upstream-1' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-video' });
+
+      await service.generate('org-1', 'user-1', 'kling', {
+        operation: 'video',
+        model: 'kling-v2',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'kling', {
+        reservationUsd: 0.5,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          provider: 'kling',
+          model: 'kling-v2',
+          costUsd: 0.5,
+          reservationId: 'res-video',
+        }),
+      );
+    });
+
+    it('records no spend when a non-Replicate provider rejects the submission, and releases the lease', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      const upstream = new ProviderUpstreamError(
+        { domain: 'media', providerId: 'runway', providerName: 'Runway', operation: 'image' },
+        'quota',
+        'payment required',
+        402,
+      );
+      adapter.generateImage.mockRejectedValue(upstream);
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-generic-3' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'runway', {
+          operation: 'image',
+          model: 'gen4_image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(upstream);
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-generic-3');
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        expect.any(String),
+        expect.objectContaining({ reverseSpend: true }),
+      );
+    });
+
+    it('refuses a Replicate run before creating a job when the org cap is exhausted', async () => {
+      const { service, adapter, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toMatchObject({
+        name: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+        scope: 'media',
+        organizationId: 'org-1',
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.025,
+      });
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('charges an accepted Replicate image run under the job-keyed id and settles the reservation', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-1' });
+
+      const result = await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'image',
+        model: 'black-forest-labs/flux-dev',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(result).toEqual({ jobId: 'job-1' });
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.025,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith({
+        id: 'media-charge-job-1',
+        scope: 'media',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'replicate',
+        model: 'black-forest-labs/flux-dev',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.025,
+        reservationId: 'res-1',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-1');
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+    });
+
+    it('charges a duration-priced Replicate video run using the resolved duration', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'pred-1' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-2' });
+
+      await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'video',
+        model: 'bytedance/seedance-1-pro',
+        input: { prompt: 'a cat', duration: 10 },
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 4,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          provider: 'replicate',
+          model: 'bytedance/seedance-1-pro',
+          costUsd: 4,
+          reservationId: 'res-2',
+        }),
+      );
+    });
+
+    it('reserves and charges the per-operation fallback for an unpriced Replicate model', async () => {
+      const { service, adapter, budget } = makeService();
+      adapter.generateAudio.mockResolvedValue({ jobId: 'pred-audio' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-5' });
+
+      await service.generate('org-1', 'user-1', 'replicate', {
+        operation: 'audio',
+        model: 'meta/musicgen',
+        input: { prompt: 'ambient' },
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'replicate', {
+        reservationUsd: 0.1,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          model: 'meta/musicgen',
+          costUsd: 0.1,
+          reservationId: 'res-5',
+        }),
+      );
+    });
+
+    it('records no spend when the provider rejects the Replicate submission, and releases the lease', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      const upstream = new ProviderUpstreamError(
+        { domain: 'media', providerId: 'replicate', providerName: 'Replicate', operation: 'image' },
+        'quota',
+        'payment required',
+        402,
+      );
+      adapter.generateImage.mockRejectedValue(upstream);
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-3' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(upstream);
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-3');
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        expect.any(String),
+        expect.objectContaining({ reverseSpend: true }),
+      );
+    });
+
+    it('keeps the charge when the provider delivered but local storage failed', async () => {
+      const { service, adapter, lifecycle, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockResolvedValue(false);
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-4' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'replicate', {
+          operation: 'image',
+          model: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toThrow('Failed to store generated image');
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        'Failed to store generated image',
+        expect.objectContaining({ reverseSpend: false }),
+      );
+    });
+  });
+
   describe('generate sync image multi-artifact fan-out', () => {
     it('lands every extra image from result.images as a sibling job after the primary completes', async () => {
       const { service, lifecycle, adapter } = makeService();
@@ -348,6 +657,13 @@ describe('MediaStudioService', () => {
         'https://provider.test/a.png',
         metadata,
         undefined,
+        {
+          rethrowStorageQuota: true,
+          extraArtifactUrls: [
+            'https://provider.test/b.png',
+            'https://provider.test/c.png',
+          ],
+        },
       );
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledTimes(1);
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledWith(
@@ -589,6 +905,32 @@ describe('MediaStudioService', () => {
       expect(models).toEqual([]);
       expect(orgSettings.getConfigForProvider).not.toHaveBeenCalled();
       expect(resolution.resolveMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generate storage admission', () => {
+    it('refuses before the billable provider call when the org has no hosted storage headroom', async () => {
+      const { service, storage, adapter, lifecycle } = makeService();
+      const refusal = new Error(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      );
+      storage.assertStorageHeadroom.mockRejectedValueOnce(refusal);
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(refusal);
+
+      // The admission check runs before the job ledger row and the provider
+      // call: a full org is refused without spending a paid generation.
+      expect(storage.assertStorageHeadroom).toHaveBeenCalledWith('org-1');
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
     });
   });
 
