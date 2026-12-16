@@ -184,29 +184,31 @@ const saveByName = (
 
 const renderUploader = () => {
   const onUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
   renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
+      onFileUploadSuccess,
       onStart,
       onEnd,
       allowedFileTypes: 'image/*',
     })
   );
-  return { onUploadSuccess, onStart, onEnd };
+  return { onUploadSuccess, onFileUploadSuccess, onStart, onEnd };
 };
 
 const completeBatch = async (
   files: { id: string; name: string; order: number }[]
 ) => {
-  const { onUploadSuccess, onEnd } = renderUploader();
+  const { onUploadSuccess, onFileUploadSuccess, onEnd } = renderUploader();
   await act(async () => {});
   const uppy = h.instances[0];
   await act(async () => {
     await uppy.emit('complete', transloaditBatch(files));
   });
-  return { onUploadSuccess, onEnd };
+  return { onUploadSuccess, onFileUploadSuccess, onEnd };
 };
 
 beforeEach(() => {
@@ -223,7 +225,7 @@ afterEach(() => {
 
 describe('useUppyUploader Transloadit save-media settlement', () => {
   it('confirms every row when all save-media calls resolve', async () => {
-    const { onUploadSuccess } = await completeBatch([
+    const { onUploadSuccess, onFileUploadSuccess } = await completeBatch([
       { id: 'file-1', name: 'a.png', order: 0 },
       { id: 'file-2', name: 'b.png', order: 1 },
     ]);
@@ -232,6 +234,14 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       expect.objectContaining({ id: 'media-a.png' }),
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'media-b.png' })
+    );
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).not.toHaveBeenCalled();
   });
@@ -244,16 +254,26 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       return jsonResponse(savedMedia(name));
     });
 
-    const { onUploadSuccess, onEnd } = await completeBatch([
-      { id: 'file-1', name: 'a.png', order: 0 },
-      { id: 'file-2', name: 'b.png', order: 1 },
-      { id: 'file-3', name: 'c.png', order: 2 },
-    ]);
+    const { onUploadSuccess, onFileUploadSuccess, onEnd } =
+      await completeBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+        { id: 'file-3', name: 'c.png', order: 2 },
+      ]);
 
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
       expect.objectContaining({ id: 'media-c.png' }),
     ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'media-c.png' })
+    );
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(onEnd).toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith(
@@ -267,7 +287,7 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       name === 'b.png' ? nonJsonResponse() : jsonResponse(savedMedia(name))
     );
 
-    const { onUploadSuccess } = await completeBatch([
+    const { onUploadSuccess, onFileUploadSuccess } = await completeBatch([
       { id: 'file-1', name: 'a.png', order: 0 },
       { id: 'file-2', name: 'b.png', order: 1 },
       { id: 'file-3', name: 'c.png', order: 2 },
@@ -277,6 +297,15 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       expect.objectContaining({ id: 'media-a.png' }),
       expect.objectContaining({ id: 'media-c.png' }),
     ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'media-c.png' })
+    );
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 2 of 3 files. Could not save: b.png',
@@ -287,11 +316,12 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
   it('reports a single failed save without confirming an empty batch', async () => {
     h.fetch = saveByName(() => Promise.reject(new TypeError('Failed to fetch')));
 
-    const { onUploadSuccess } = await completeBatch([
+    const { onUploadSuccess, onFileUploadSuccess } = await completeBatch([
       { id: 'file-1', name: 'a.png', order: 0 },
     ]);
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
       'Could not save the uploaded media "a.png".',
@@ -302,12 +332,13 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
   it('releases the lock and reports every file when no row saved', async () => {
     h.fetch = saveByName(() => Promise.reject(new TypeError('Failed to fetch')));
 
-    const { onUploadSuccess } = await completeBatch([
+    const { onUploadSuccess, onFileUploadSuccess } = await completeBatch([
       { id: 'file-1', name: 'a.png', order: 0 },
       { id: 'file-2', name: 'b.png', order: 1 },
     ]);
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
     expect(h.setLocked).toHaveBeenLastCalledWith(false);
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 0 of 2 files. Could not save: a.png, b.png',
