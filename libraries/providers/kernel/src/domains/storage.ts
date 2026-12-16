@@ -29,7 +29,18 @@ export interface StorageCapability extends StorageUploadProvider {
   readFileStream(pathOrKey: string): Promise<Readable>;
 }
 
-export type StorageMethodName = Exclude<keyof StorageCapability, 'type'>;
+type OptionalStorageMethodName = {
+  [K in keyof StorageCapability]-?: StorageCapability extends Required<
+    Pick<StorageCapability, K>
+  >
+    ? never
+    : K;
+}[keyof StorageCapability];
+
+export type StorageMethodName = Exclude<
+  keyof StorageCapability,
+  'type' | OptionalStorageMethodName
+>;
 
 /**
  * The twelve methods every `StorageCapability` must implement.
