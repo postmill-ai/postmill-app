@@ -250,6 +250,11 @@ export class MediaJobsActivity {
       // `pending` jobs, so the status poller would wait indefinitely. The
       // render itself is wall-clock capped, so anything past that budget +
       // grace is dead: fail it so the user sees the failure and can retry.
+      //
+      // Confirm-and-fail in one conditional write: the job sampled above may
+      // have completed (or been failed) since, and an unconditional update
+      // would overwrite a finished render — leaving a `failed` row pointing at
+      // a live artifact while the member was just told it is ready.
       for (const job of stuckJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         const budgetMs =
@@ -257,10 +262,19 @@ export class MediaJobsActivity {
           MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
         if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Render exceeded its wall-clock budget with no live runner',
-          });
+          const failed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            { error: 'Render exceeded its wall-clock budget with no live runner' },
+          );
+          if (failed !== 1) {
+            this.logger.log(
+              `Render ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+            );
+            continue;
+          }
           result.processed++;
           result.failed++;
           this.logger.warn(

@@ -372,6 +372,53 @@ describe('MediaJobsActivity', () => {
     expect(result.failed).toBe(0);
   });
 
+  it('keeps a stuck export alive through the grace margin past the budget', async () => {
+    const { activity, aiSettings } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          // Past DESIGN_EXPORT_TIMEOUT_MS (15 min) but inside the 60s grace.
+          updatedAt: new Date(Date.now() - (15 * 60 * 1000 + 30_000)),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+  });
+
+  it('leaves an export that completed after the sweep sampled it alone', async () => {
+    // The pending read saw `processing`; by the time the stuck loop runs the
+    // runner has finished. The conditional claim loses and nothing is rewritten.
+    const { activity, aiSettings } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+      jobsById: { x1: { id: 'x1', organizationId: 'org-1', provider: 'design-export', status: 'completed' } },
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'x1', ['processing'], 'failed', expect.anything()
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+  });
+
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});
 
     await activity.processPollJob('job-1');
@@ -505,16 +552,21 @@ describe('MediaJobsActivity', () => {
     const result = await activity.processPendingMediaJobs();
 
     // No payload in Redis (redisMock.get → null) → the 120s env floor + 60s grace.
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
       'org-1',
       'stuck',
-      expect.objectContaining({ status: 'failed' }),
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: expect.stringContaining('wall-clock budget') }),
     );
-    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+    expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalledWith(
       'org-1',
       'fresh',
       expect.anything(),
+      expect.anything(),
+      expect.anything(),
     );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     // A stuck job is failed, never re-dispatched or re-rendered.
     expect(h.send).not.toHaveBeenCalled();
     expect(videoRender.processVideoRender).not.toHaveBeenCalled();
@@ -537,6 +589,27 @@ describe('MediaJobsActivity', () => {
 
     const result = await activity.processPendingMediaJobs();
 
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+  });
+
+  it('does not overwrite a local render that completed after the sweep sampled it', async () => {
+    const now = Date.now();
+    const { activity, aiSettings } = makeActivity({
+      // The pending-row read sampled this job as `processing`...
+      pending: [
+        { id: 'done', provider: 'chromium-ffmpeg', model: null, organizationId: 'org-1', status: 'processing', updatedAt: new Date(now - 10 * 60_000) },
+      ],
+      // ...but it completed while the sweep was reading its wall-clock budget.
+      jobsById: {
+        done: { id: 'done', provider: 'chromium-ffmpeg', organizationId: 'org-1', status: 'completed' },
+      },
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    // Stomping `completed` with `failed` would leave a failed job pointing at a
+    // live artifact — the same contradiction KAN-1804 fixed for exports.
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(result.failed).toBe(0);
   });
