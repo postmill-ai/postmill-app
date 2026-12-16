@@ -49,12 +49,22 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, info: [], currentUploads: {} };
+    }
+
+    setState() {}
+
+    getPlugin() {
+      return undefined;
     }
 
     addFile(file: any) {
       const id = file.id || `file-${++this.counter}`;
-      this.files[id] = { ...file, id };
+      const stored = { ...file, id };
+      this.files[id] = stored;
+      // The real Uppy emits file-added; the uploader marks the batch as
+      // awaiting onEnd and acquires its lock from that handler.
+      this.emit('file-added', stored);
       return id;
     }
 
@@ -197,8 +207,16 @@ const response = (options: { ok: boolean; status: number; body: unknown }) => ({
 const refusal = (status: number, body: Record<string, unknown>) =>
   response({ ok: false, status, body });
 
+const uploadLimits = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 50 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 const limitsResponse = () =>
-  Promise.resolve({ ok: true, json: async () => ({}) });
+  Promise.resolve({ ok: true, json: async () => uploadLimits });
 
 // Route /files/limits to a benign response and let the test decide what each
 // /files/save-media call answers.
@@ -232,6 +250,7 @@ afterEach(() => {
 
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
   it.each([
+    [400, 'bad request'],
     [402, 'Move to billing'],
     [404, 'storage read miss'],
     [406, 'trial dialog'],
@@ -500,7 +519,7 @@ const saveMediaBodies = () =>
 // lookup decides whether the row is surfaced or reported as unconfirmed.
 const saveWithLookup = (lookup: (name: string) => unknown) =>
   vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/files/limits') return okResponse({});
+    if (url === '/files/limits') return okResponse(uploadLimits);
     if (url.startsWith('/files/search?')) return lookup(searchQuery(url));
     return unreadableResponse();
   });
@@ -620,7 +639,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
 
   it('surfaces a persisted row after a dropped connection', async () => {
     h.fetch = vi.fn(async (url: string) => {
-      if (url === '/files/limits') return okResponse({});
+      if (url === '/files/limits') return okResponse(uploadLimits);
       if (url.startsWith('/files/search?')) {
         return okResponse([persistedMedia(searchQuery(url))]);
       }
@@ -637,7 +656,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
 
   it('keeps every saved row in order when one body is unreadable', async () => {
     h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/files/limits') return okResponse({});
+      if (url === '/files/limits') return okResponse(uploadLimits);
       if (url.startsWith('/files/search?')) {
         return okResponse([persistedMedia(searchQuery(url))]);
       }
@@ -675,7 +694,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
     vi.useFakeTimers();
     try {
       h.fetch = vi.fn(async (url: string) => {
-        if (url === '/files/limits') return okResponse({});
+        if (url === '/files/limits') return okResponse(uploadLimits);
         if (url.startsWith('/files/search?')) {
           // A stalled lookup: neither resolves nor rejects.
           return new Promise(() => {});
@@ -686,6 +705,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
         renderUploader();
       await act(async () => {});
 
+      addFiles(uppy, ['a.png']);
       let completion: Promise<unknown> | undefined;
       act(() => {
         completion = uppy.emit('complete', completeBatch(['a.png']));
@@ -727,7 +747,7 @@ describe('useUppyUploader mixed refused and unreadable save batches', () => {
   // persisted row); the refused file is `b.png` (402 with a server message).
   const savesMixed = () =>
     vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/files/limits') return okResponse({});
+      if (url === '/files/limits') return okResponse(uploadLimits);
       if (url.startsWith('/files/search?')) return okResponse([]);
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.name === 'a.png') return unreadableResponse();
@@ -764,7 +784,7 @@ describe('useUppyUploader mixed refused and unreadable save batches', () => {
 
   it('keeps a saved row when the same batch has a refusal and an unreadable save', async () => {
     h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url === '/files/limits') return okResponse({});
+      if (url === '/files/limits') return okResponse(uploadLimits);
       if (url.startsWith('/files/search?')) return okResponse([]);
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.name === 'b.png') return unreadableResponse();
