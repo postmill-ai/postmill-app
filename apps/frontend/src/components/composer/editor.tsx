@@ -928,6 +928,16 @@ export const Editor: FC<{
     [t, toaster]
   );
 
+  const notifyTargetRemoved = useCallback(() => {
+    toaster.show(
+      t(
+        'upload_target_removed',
+        'The post this upload belonged to was removed, so the attachment was not added to another post.'
+      ),
+      'warning'
+    );
+  }, [toaster, t]);
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
@@ -962,18 +972,28 @@ export const Editor: FC<{
             !!appendImages &&
             appendImages(files) !== false;
         if (!attached) {
-          if (postId && hasSavedFiles) {
-            void notifyLateUpload(files);
-          } else if (hasSavedFiles) {
+          if (postId) {
+            // Store-backed target: the draft itself is gone, so tell the user
+            // the media is safe in Files (or, if nothing was saved, that the
+            // post was removed).
+            if (hasSavedFiles) {
+              void notifyLateUpload(files);
+            } else {
+              notifyTargetRemoved();
+            }
+          } else if (!mountedRef.current) {
+            // Truly detached upload: the editor is gone, so keep the
+            // persistent Files notice for the rows the uploader saved.
+            if (hasSavedFiles) {
+              notifyUnattachedUpload(files);
+            }
+          } else if (!hasSavedFiles || dummy) {
+            // A mounted host whose appendImages reported the target deleted
+            // must keep its removed-target warning. (The dummy modal owns its
+            // append handler rather than a composer-store draft.)
+            notifyTargetRemoved();
+          } else {
             notifyUnattachedUpload(files);
-          } else if (postId) {
-            toaster.show(
-              t(
-                'upload_target_removed',
-                'The post this upload belonged to was removed, so the attachment was not added to another post.'
-              ),
-              'warning'
-            );
           }
         }
       } catch (error) {
