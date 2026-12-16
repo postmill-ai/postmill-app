@@ -3,15 +3,23 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
-import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
+import {
+  InviteJoinFailureReason,
+  OrganizationService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import {
+  AuthService as AuthChecker,
+  AUTH_TOKEN_PURPOSE,
+} from '@postmill-ai/helpers/auth/auth.service';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
+import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ForgotReturnPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgot-return.password.dto';
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import crypto from 'crypto';
 import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
 
@@ -21,6 +29,10 @@ import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-bind
 // account exists.
 export const DUMMY_PASSWORD_HASH =
   '$2b$12$3jIgmb9V3aXTzcwHwoQTG.m19/e7wWo9GrZDJwa59AjZ2u6wWNPxi';
+
+const ACTIVATION_TTL = '7d';
+
+const PASSWORD_RESET_TTL = '20m';
 
 @Injectable()
 export class AuthService {
@@ -37,6 +49,39 @@ export class AuthService {
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  // Reset tokens are bound to the current password hash: changing the password
+  // (including using the reset once) changes the hash, so the link dies with
+  // it. HMAC keeps the bcrypt hash itself out of the token payload.
+  private passwordFingerprint(passwordHash: string): string {
+    return crypto
+      .createHmac('sha256', process.env.JWT_SECRET || '')
+      .update(passwordHash)
+      .digest('hex');
+  }
+
+  private passwordFingerprintMatches(
+    passwordHash: string,
+    fingerprint: string
+  ): boolean {
+    const expected = Buffer.from(this.passwordFingerprint(passwordHash));
+    const received = Buffer.from(fingerprint);
+    return (
+      expected.length === received.length &&
+      crypto.timingSafeEqual(expected, received)
+    );
+  }
+
+  private activationToken(
+    user: Pick<User, 'id' | 'email'>,
+    sid?: string
+  ): string {
+    return AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.ACTIVATION,
+      { id: user.id, email: user.email, activated: false, ...(sid ? { sid } : {}) },
+      ACTIVATION_TTL
+    );
   }
 
   async createSession(userId: string, ip: string, userAgent: string) {
@@ -73,15 +118,35 @@ export class AuthService {
     }
   }
 
+  // A non-GENERIC sign-up may only bootstrap the very first tenant while
+  // registration is disabled. The count here is an early answer; the repository
+  // re-checks it under a lock so concurrent attempts cannot both create a tenant.
+  private isBootstrapRegistration(provider: string) {
+    return (
+      process.env.DISABLE_REGISTRATION === 'true' &&
+      provider !== Provider.GENERIC
+    );
+  }
+
   async canRegister(provider: string) {
-    if (
-      process.env.DISABLE_REGISTRATION !== 'true' ||
-      provider === Provider.GENERIC
-    ) {
+    if (!this.isBootstrapRegistration(provider)) {
       return true;
     }
 
     return (await this._organizationService.getCount()) === 0;
+  }
+
+  // Newsletter enrollment is best-effort: the account is already created (or
+  // activated), so a vendor outage must not turn the request into a 500 and
+  // skip the welcome email/admin alert.
+  private async _registerNewsletter(email: string) {
+    try {
+      await NewsletterService.register(email);
+    } catch (err) {
+      Logger.warn(
+        `Newsletter signup failed: ${(err as Error)?.message ?? String(err)}`
+      );
+    }
   }
 
   // Sent once per account, after the account is real: LOCAL on first
@@ -120,9 +185,9 @@ export class AuthService {
         to,
         `New Postmill signup: ${opts.email}`,
         `<ul>
-           <li><strong>Email:</strong> ${opts.email}</li>
-           <li><strong>Provider:</strong> ${opts.provider}</li>
-           ${opts.company ? `<li><strong>Org:</strong> ${opts.company}</li>` : ''}
+           <li><strong>Email:</strong> ${escapeHtml(opts.email)}</li>
+           <li><strong>Provider:</strong> ${escapeHtml(opts.provider)}</li>
+           ${opts.company ? `<li><strong>Org:</strong> ${escapeHtml(opts.company)}</li>` : ''}
            <li><strong>Status:</strong> ${opts.context}</li>
            <li><strong>Time:</strong> ${new Date().toISOString()}</li>
          </ul>`
@@ -139,10 +204,12 @@ export class AuthService {
     body: CreateOrgUserDto | LoginUserDto,
     ip: string,
     userAgent: string,
-    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
+    addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
+    inviteToken?: string
   ) {
     let user: User;
     let addedOrg: UserOrganization | false = false;
+    let inviteError: InviteJoinFailureReason | undefined;
 
     if (provider === Provider.LOCAL) {
       if (process.env.DISALLOW_PLUS && body.email.includes('+')) {
@@ -153,10 +220,6 @@ export class AuthService {
       }
       const existingUser = await this._userService.getUserByEmail(body.email);
       if (body instanceof CreateOrgUserDto) {
-        if (existingUser) {
-          throw new Error('Email already exists');
-        }
-
         // A valid, unused invite is an explicit admission to the inviting org,
         // so it bypasses DISABLE_REGISTRATION. Without one, the gate stands.
         if (
@@ -164,6 +227,44 @@ export class AuthService {
           !(await this.canRegister(provider))
         ) {
           throw new Error('Registration is disabled');
+        }
+
+        if (existingUser) {
+          // A self-hosted instance with no email provider signs a new user in
+          // immediately, so there is no generic "check your email" answer:
+          // keep the explicit error that the ticket allows as an exception.
+          if (!this._notificationService.hasEmailProvider()) {
+            throw new Error('Email already exists');
+          }
+
+          // A consumed or otherwise unusable invite must answer the same for
+          // an existing email as it does for a new one. Read-only: this never
+          // joins, creates or attaches anything.
+          if (addToOrg && typeof addToOrg !== 'boolean') {
+            await this._organizationService.assertInviteUsable(addToOrg);
+          }
+
+          // Match the new-account bcrypt cost and never await mail enqueue:
+          // either would let anonymous callers distinguish account existence.
+          AuthChecker.hashPassword(body.password);
+
+          const signInLink =
+            addToOrg && typeof addToOrg !== 'boolean' && inviteToken
+              ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
+              : `<a href="${process.env.FRONTEND_URL}/auth/login">Sign in to your account</a>`;
+
+          void this._notificationService.sendEmail(
+            existingUser.email,
+            'You already have a Postmill account',
+            `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
+             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
+          ).catch((err) => {
+            Logger.warn(
+              `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
+            );
+          });
+
+          return { addedOrg, jwt: '', refreshToken: '', existingAccount: true };
         }
 
         if (addToOrg && typeof addToOrg !== 'boolean') {
@@ -179,7 +280,8 @@ export class AuthService {
           const create = await this._organizationService.createOrgAndUser(
             body,
             ip,
-            userAgent
+            userAgent,
+            { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
           );
           user = create.users[0].user;
         }
@@ -194,12 +296,18 @@ export class AuthService {
         );
         const jwt = await this.jwt(user, sessionId);
 
-        await this._notificationService.sendEmail(
+        // Keep the email round-trip off the response path so its timing does
+        // not distinguish a new account from an existing-account notice.
+        void this._notificationService.sendEmail(
           body.email,
           'Activate your account',
-          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
-        );
-        return { addedOrg, jwt, refreshToken };
+          `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user, sessionId)}">here</a> to activate your account`
+        ).catch((err) => {
+          Logger.warn(
+            `Activation email failed: ${(err as Error)?.message ?? String(err)}`
+          );
+        });
+        return { addedOrg, jwt, refreshToken, existingAccount: false };
       }
 
       if (!existingUser) {
@@ -232,20 +340,33 @@ export class AuthService {
     }
 
     if (addToOrg && typeof addToOrg !== 'boolean' && !addedOrg) {
-      addedOrg = await this._organizationService.addUserToOrg(
-        user.id,
-        addToOrg.id,
-        addToOrg.orgId,
-        addToOrg.role,
-        addToOrg.roleId,
-      );
-    }
+      try {
+        addedOrg = await this._organizationService.addUserToOrg(
+          user.id,
+          addToOrg.id,
+          addToOrg.orgId,
+          addToOrg.role,
+          addToOrg.roleId,
+        );
+      } catch (error) {
+        inviteError = 'invitation_join_failed';
+        Logger.warn(
+          `Invite join failed at login: user=${user.id} org=${addToOrg.orgId} error=${error instanceof Error ? error.name : 'UnknownError'}`,
+          AuthService.name
+        );
+      }
 
-    if (addToOrg && typeof addToOrg !== 'boolean' && !addedOrg) {
-      Logger.warn(
-        `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId}`,
-        AuthService.name
-      );
+      if (!addedOrg && !inviteError) {
+        inviteError =
+          (await this._organizationService.getInviteJoinFailureReason(
+            addToOrg.id,
+            addToOrg.orgId,
+          )) ?? undefined;
+        Logger.warn(
+          `Invite join skipped at login: user=${user.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
+          AuthService.name
+        );
+      }
     }
 
     const { refreshToken, sessionId } = await this.createSession(
@@ -255,7 +376,7 @@ export class AuthService {
     );
     const jwt = await this.jwt(user, sessionId);
 
-    return { addedOrg, jwt, refreshToken };
+    return { addedOrg, jwt, refreshToken, existingAccount: false, inviteError };
   }
 
   public getOrgFromCookie(cookie?: string) {
@@ -295,6 +416,32 @@ export class AuthService {
     }
   }
 
+  /**
+   * Atomically consume a single-use provider credential (Wallet challenge)
+   * right before this exchange issues a session. Optional on the adapter: OAuth
+   * access tokens are reusable, so most providers omit it.
+   * A failed consumption means the payload was already redeemed — never mint a
+   * session for a replay.
+   */
+  private async _consumeProviderToken(
+    providerInstance: AuthProviderAbstract,
+    providerToken: string
+  ) {
+    try {
+      await providerInstance.consumeToken?.(providerToken);
+    } catch (error) {
+      Logger.warn(
+        `Provider credential consumption failed: ${
+          (error as Error)?.message ?? String(error)
+        }`,
+        AuthService.name
+      );
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -308,6 +455,11 @@ export class AuthService {
     if (!providerUser) {
       throw new Error('Invalid provider token');
     }
+
+    // The signed payload is the credential, so burn it before touching the
+    // account: a replay must fail even if the first exchange stopped at the
+    // register screen. (checkExists leaves the token intact for this hop.)
+    await this._consumeProviderToken(providerInstance, body.providerToken);
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
@@ -346,38 +498,30 @@ export class AuthService {
       lastName: body.lastName || undefined,
       preferredLanguage: body.preferredLanguage,
     };
-    let created:
-      | {
-          user: User;
-          addedOrg: UserOrganization | false;
-          registrationOrgId: string;
-        }
-      | undefined;
+    let newUser: User;
+    let addedOrg: UserOrganization | false = false;
+    let registrationOrgId: string;
 
     try {
       if (invited) {
-        const invitedUser = await this._organizationService.createInvitedUser(
+        const created = await this._organizationService.createInvitedUser(
           registration,
           ip,
           userAgent,
           invited,
         );
-        created = {
-          user: invitedUser.user,
-          addedOrg: invitedUser.membership,
-          registrationOrgId: invited.orgId,
-        };
+        newUser = created.user;
+        addedOrg = created.membership;
+        registrationOrgId = invited.orgId;
       } else {
-        const organization = await this._organizationService.createOrgAndUser(
+        const created = await this._organizationService.createOrgAndUser(
           registration,
           ip,
-          userAgent
+          userAgent,
+          { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
         );
-        created = {
-          user: organization.users[0].user,
-          addedOrg: false,
-          registrationOrgId: organization.id,
-        };
+        newUser = created.users[0].user;
+        registrationOrgId = created.id;
       }
     } catch (error) {
       // Two registrations for the same provider subject can both miss the
@@ -396,16 +540,6 @@ export class AuthService {
       throw error;
     }
 
-    if (!created) {
-      throw new Error('Registration failed');
-    }
-
-    const {
-      user: newUser,
-      addedOrg,
-      registrationOrgId,
-    } = created;
-
     this._track('register', email, body.datafast_visitor_id).catch(
       (err) => {}
     );
@@ -414,7 +548,7 @@ export class AuthService {
     // providers that return no email — never enroll them in the newsletter or
     // send them any email.
     if (!email.endsWith('.login.postmill.local')) {
-      await NewsletterService.register(email);
+      await this._registerNewsletter(email);
       await this._sendWelcomeEmail(email);
     }
     if (!invited) {
@@ -469,14 +603,15 @@ export class AuthService {
 
   async forgot(email: string) {
     const user = await this._userService.getUserByEmail(email);
-    if (!user || user.providerName !== Provider.LOCAL) {
+    if (!user || user.providerName !== Provider.LOCAL || !user.password) {
       return false;
     }
 
-    const resetValues = AuthChecker.signJWT({
-      id: user.id,
-      expires: dayjs().add(20, 'minutes').format('YYYY-MM-DD HH:mm:ss'),
-    });
+    const resetValues = AuthChecker.signPurposeJWT(
+      AUTH_TOKEN_PURPOSE.PASSWORD_RESET,
+      { id: user.id, pwd: this.passwordFingerprint(user.password) },
+      PASSWORD_RESET_TTL
+    );
 
     // Awaiting the enqueue would make known accounts answer slower than unknown ones.
     this._notificationService.sendEmail(
@@ -490,40 +625,92 @@ export class AuthService {
     });
   }
 
-  forgotReturn(body: ForgotReturnPasswordDto) {
-    const user = AuthChecker.verifyJWT(body.token) as {
-      id: string;
-      expires: string;
-    };
-    if (dayjs(user.expires).isBefore(dayjs())) {
+  async forgotReturn(body: ForgotReturnPasswordDto) {
+    let payload: { id?: string; purpose?: string; pwd?: string } | null;
+    try {
+      payload = AuthChecker.verifyJWT(body.token) as typeof payload;
+    } catch {
       return false;
     }
 
-    return this._userService.updatePassword(user.id, body.password);
+    // The JWT signature alone is not enough: only a token minted by forgot()
+    // for this purpose, still unexpired (verifyJWT enforces exp), may reset.
+    if (
+      !payload?.id ||
+      payload.purpose !== AUTH_TOKEN_PURPOSE.PASSWORD_RESET ||
+      typeof payload.pwd !== 'string' ||
+      !payload.pwd
+    ) {
+      return false;
+    }
+
+    const user = await this._userService.getUserById(payload.id);
+    if (!user || user.providerName !== Provider.LOCAL || !user.password) {
+      return false;
+    }
+
+    // Single-use + invalidated by any password change: the fingerprint is
+    // derived from the current password hash.
+    if (!this.passwordFingerprintMatches(user.password, payload.pwd)) {
+      return false;
+    }
+
+    return this._userService.updatePassword(payload.id, body.password).then(
+      async (updatedUser) => {
+        await this._userService.revokeAllUserSessions(payload.id);
+        return updatedUser;
+      }
+    );
   }
 
   async activate(code: string, tracking: string) {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
-    let user: { id: string; activated: boolean; email: string; sid?: string };
+    let user: {
+      id: string;
+      activated: boolean;
+      email: string;
+      sid?: string;
+      purpose?: string;
+    };
     try {
       user = AuthChecker.verifyJWT(code) as typeof user;
     } catch {
       return null;
     }
+
+    // Links mailed before purpose claims existed remain usable, but reset and
+    // session tokens must fail before they can select or activate a user.
+    const legacyActivationLink =
+      user.purpose === undefined && user.activated === false;
+    if (
+      user.purpose !== AUTH_TOKEN_PURPOSE.ACTIVATION &&
+      !legacyActivationLink
+    ) {
+      return null;
+    }
+
     if (user.id && !user.activated) {
-      const getUserAgain = await this._userService.getUserByEmail(user.email);
+      // The activation token identifies the account by id: the email may have
+      // been reused by a newly registered user after this account was deleted.
+      // A missing row means the link is stale — treat it like an invalid token
+      // instead of dereferencing null (500) or activating a different account.
+      const getUserAgain = await this._userService.getUserById(user.id);
+      if (!getUserAgain) {
+        return null;
+      }
       if (getUserAgain.activated) {
         return false;
       }
-      await this._userService.activateUser(user.id);
-      user.activated = true;
+      const activated = await this._userService.activateUser(user.id);
+      if (!activated) {
+        return false;
+      }
       this._track('register', user.email, tracking).catch((err) => {});
-      await NewsletterService.register(user.email);
+      await this._registerNewsletter(user.email);
       // First activation = the LOCAL tenant is real now — welcome + admin alert
-      // fire here (not at register), and exactly once (repeat activations
-      // return false above before reaching this).
+      // fire here (not at register), and only for the caller that flipped the row.
       await this._sendWelcomeEmail(user.email);
       await this._notifyAdminSignup({
         email: user.email,
@@ -558,7 +745,6 @@ export class AuthService {
     const sessionId =
       sessions[0]?.id ??
       (await this.createSession(user.id, '', '')).sessionId;
-    const jwt = await this.jwt(user, sessionId);
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
     // waiting for the mail provider would make it answer slower than an
@@ -568,7 +754,7 @@ export class AuthService {
       .sendEmail(
         user.email,
         'Activate your account',
-        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${jwt}">here</a> to activate your account`
+        `Click <a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(user, sessionId)}">here</a> to activate your account`
       )
       .catch((err) =>
         Logger.warn(
@@ -610,6 +796,13 @@ export class AuthService {
       }
       throw error;
     }
+    // A one-time credential that was already consumed or has expired (Wallet)
+    // yields no token; fail with the same recoverable 400, never a 500.
+    if (!token) {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
     const user = await providerInstance.getUser(token);
     if (!user) {
       throw new Error('Invalid user');
@@ -619,10 +812,18 @@ export class AuthService {
       provider as Provider
     );
     if (checkExists) {
+      // Single-use credentials are burned here — before the session JWT is
+      // minted — so replaying the same callback payload cannot mint a second
+      // session while the provider-side TTL is still running. The no-account
+      // branch below returns the token for the /auth/register hop, which
+      // consumes it when it creates the account.
+      await this._consumeProviderToken(providerInstance, token);
       let addedOrg: UserOrganization | false = false;
+      let inviteError: InviteJoinFailureReason | undefined;
       if (addToOrg && typeof addToOrg !== 'boolean') {
         // A stale invite (deleted role or org) must not block a normal sign-in.
         // addUserToOrg throws in those cases; treat it as a skipped join.
+        let joinThrew = false;
         try {
           addedOrg = await this._organizationService.addUserToOrg(
             checkExists.id,
@@ -637,10 +838,20 @@ export class AuthService {
             AuthService.name
           );
           addedOrg = false;
+          joinThrew = true;
         }
         if (!addedOrg) {
+          // A refused join (already-used invite / STARTER org) carries a reason
+          // the login page can explain. An exception has no stable reason here.
+          if (!joinThrew) {
+            inviteError =
+              (await this._organizationService.getInviteJoinFailureReason(
+                addToOrg.id,
+                addToOrg.orgId,
+              )) ?? undefined;
+          }
           Logger.warn(
-            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId}`,
+            `Invite join skipped at OAuth sign-in: user=${checkExists.id} org=${addToOrg.orgId} reason=${inviteError ?? 'unknown'}`,
             AuthService.name
           );
         }
@@ -652,7 +863,13 @@ export class AuthService {
         userAgent
       );
       const jwt = await this.jwt(checkExists, sessionId);
-      return { jwt, refreshToken, userId: checkExists.id, addedOrg };
+      return {
+        jwt,
+        refreshToken,
+        userId: checkExists.id,
+        addedOrg,
+        inviteError,
+      };
     }
 
     // Providers whose identity can lack an email (Apple with a hidden relay
@@ -703,6 +920,18 @@ export class AuthService {
       throw new Error('Refresh token has expired');
     }
 
+    // Resolve the session owner BEFORE rotating: a deactivated account must not
+    // receive a fresh JWT or a new refresh token, and an orphaned session must
+    // not be rotated. A registration session created before email activation
+    // keeps its token untouched, so the account can still log in once activated.
+    const user = await this._userService.getUserById(session.userId);
+    if (!user) {
+      throw new Error('User not found');
+    }
+    if (!user.activated) {
+      throw new Error('User is not activated');
+    }
+
     // Rotate: generate new token, update session
     const newRefreshToken = this.generateRefreshToken();
     const newTokenHash = this.hashToken(newRefreshToken);
@@ -727,20 +956,18 @@ export class AuthService {
       throw new Error('Session is no longer active');
     }
 
-    // Issue new JWT
-    const user = await this._userService.getUserById(session.userId);
-    if (!user) {
-      throw new Error('User not found');
-    }
-
     return {
       jwt: await this.jwt(user, session.id),
       refreshToken: newRefreshToken,
     };
   }
 
-  async getUserSessions(userId: string) {
-    return this._userService.getUserSessions(userId);
+  async getUserSessions(userId: string, currentSessionId?: string) {
+    const sessions = await this._userService.getUserSessions(userId);
+    return sessions.map((session) => ({
+      ...session,
+      current: session.id === currentSessionId,
+    }));
   }
 
   async revokeSession(userId: string, sessionId: string) {
@@ -751,11 +978,25 @@ export class AuthService {
     await this._userService.revokeSession(userId, sessionId);
   }
 
-  async revokeAllSessions(userId: string, currentTokenHash?: string) {
-    if (currentTokenHash) {
-      return this._userService.revokeAllSessionsExcept(userId, currentTokenHash);
+  async revokeAllSessions(userId: string, currentSessionId?: string) {
+    if (currentSessionId) {
+      return this._userService.revokeAllSessionsExcept(userId, currentSessionId);
     }
     return this._userService.revokeAllUserSessions(userId);
+  }
+
+  async getCurrentSessionId(jwt?: string, refreshToken?: string) {
+    if (!jwt) return undefined;
+    const payload = AuthChecker.verifyJWT(jwt) as { id: string; sid?: string };
+    if (payload.sid) return payload.sid;
+    if (!refreshToken) return undefined;
+    const session = await this._userService.findSessionByTokenHash(
+      this.hashToken(refreshToken)
+    );
+    if (!session || session.userId !== payload.id || session.revokedAt) {
+      return undefined;
+    }
+    return session.id;
   }
 
   async getSessionByTokenHash(tokenHash: string) {

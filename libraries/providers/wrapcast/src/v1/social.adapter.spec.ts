@@ -138,3 +138,92 @@ describe('FarcasterProvider.subreddits (channel search)', () => {
     expect(result).toEqual([{ title: 'postmill', name: 'postmill', id: 'postmill' }]);
   });
 });
+
+describe('FarcasterProvider multi-write loops', () => {
+  class NonRetriableBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+    }
+  }
+
+  const installPorts = () => {
+    setSocialFetchPorts({
+      safeFetch: vi.fn() as any,
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(),
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: async () => undefined,
+      sharp: vi.fn(),
+      readOrFetch: async () => Buffer.from(''),
+    } as any);
+  };
+
+  it('does not re-cast the first channel when a later channel fails', async () => {
+    installPorts();
+    const publishCast = vi
+      .fn()
+      .mockResolvedValueOnce({ cast: { author: { username: 'u' }, hash: 'h1' } })
+      .mockRejectedValueOnce(new Error('Neynar timed out'));
+
+    const provider = new FarcasterProvider();
+    (provider as any).getClient = vi.fn(() => ({ publishCast }));
+
+    const error = await provider
+      .post(
+        'p1',
+        'signer',
+        [
+          {
+            id: 'p1',
+            message: 'hello',
+            settings: {
+              subreddit: [
+                { value: { id: 'channel-a' } },
+                { value: { id: 'channel-b' } },
+              ],
+            },
+          } as any,
+        ],
+        {} as any
+      )
+      .catch((err) => err);
+
+    expect(publishCast).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+
+  it('does not re-comment the first parent when a later parent fails', async () => {
+    installPorts();
+    const publishCast = vi
+      .fn()
+      .mockResolvedValueOnce({ cast: { author: { username: 'u' }, hash: 'c1' } })
+      .mockRejectedValueOnce(new Error('Neynar timed out'));
+
+    const provider = new FarcasterProvider();
+    (provider as any).getClient = vi.fn(() => ({ publishCast }));
+
+    const error = await provider
+      .comment(
+        'c1',
+        'h1,h2',
+        'h1,h2',
+        'signer',
+        [{ id: 'comment-1', message: 'reply', settings: {} } as any],
+        {} as any
+      )
+      .catch((err) => err);
+
+    expect(publishCast).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+  });
+});

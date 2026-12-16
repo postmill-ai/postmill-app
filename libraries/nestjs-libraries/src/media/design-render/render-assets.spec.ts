@@ -53,21 +53,68 @@ const realFs = await vi.importActual<typeof import('fs')>('fs');
 const jobId = 'clzrenderassetspec0000001';
 const orgId = 'org-1';
 
+const CHUNK_SIZE = 16 * 1024 * 1024;
+
+interface MockBodyStream {
+  body: AsyncIterable<Buffer>;
+  bytesRead: () => number;
+}
+
+function streamOf(chunks: Buffer[]): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) {
+          bytes += chunk.length;
+          yield chunk;
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
+}
+
+// Lazily emits `totalBytes` without ever holding the whole body in memory, so
+// the cap tests exercise real mid-stream cancellation rather than an already
+// allocated Buffer.
+function lazyStream(totalBytes: number, chunkSize = CHUNK_SIZE): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        while (bytes < totalBytes) {
+          const n = Math.min(chunkSize, totalBytes - bytes);
+          bytes += n;
+          yield Buffer.alloc(n, 1);
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
+}
+
 function mockFetchOk(
-  body: Buffer,
+  body: Buffer | MockBodyStream,
   contentType = 'video/mp4',
   headers: Record<string, string> = {},
 ) {
+  const stream = Buffer.isBuffer(body) ? streamOf([body]) : body;
   const map: Record<string, string> = {
     'content-type': contentType,
-    'content-length': String(body.byteLength),
+    ...(Buffer.isBuffer(body) ? { 'content-length': String(body.byteLength) } : {}),
     ...headers,
   };
+  const arrayBuffer = vi.fn(async () => {
+    throw new Error('arrayBuffer must not be used for capped downloads');
+  });
   return {
     ok: true,
     status: 200,
     headers: { get: (n: string) => map[n.toLowerCase()] ?? null },
-    arrayBuffer: async () => body,
+    body: stream.body,
+    arrayBuffer,
+    bytesRead: stream.bytesRead,
   };
 }
 
@@ -366,19 +413,26 @@ describe('preloadRenderMedia', () => {
 
   it('rejects a clip whose downloaded bytes exceed the 500 MB cap (lying content-length)', async () => {
     const comp = compositionWith({ video: 'https://cdn.example.com/huge.mp4' });
-    mockSafeFetch.mockResolvedValue(
-      mockFetchOk(Buffer.alloc(RENDER_ASSET_MAX_BYTES + 1), 'video/mp4', {
-        'content-length': '1024',
-      }),
-    );
+    const stream = lazyStream(RENDER_ASSET_MAX_BYTES * 2);
+    const response = mockFetchOk(stream, 'video/mp4', {
+      'content-length': '1024',
+    });
+    mockSafeFetch.mockResolvedValue(response);
 
     await expect(
       preloadRenderMedia({ jobId, composition: comp, token }),
     ).rejects.toThrow(/500 MB per-clip limit/);
+    // Stopped at the ceiling — the rest of the 1 GB body was never read and
+    // arrayBuffer() was never called.
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+    expect(stream.bytesRead()).toBeLessThanOrEqual(
+      RENDER_ASSET_MAX_BYTES + CHUNK_SIZE,
+    );
+    expect(stream.bytesRead()).toBeLessThan(RENDER_ASSET_MAX_BYTES * 2);
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
-  it('enforces the 1 GB total cap across clips', async () => {
+  it('enforces the 1 GB total cap mid-download', async () => {
     const comp: any = {
       width: 1080,
       height: 1920,
@@ -395,7 +449,10 @@ describe('preloadRenderMedia', () => {
         },
       ],
     };
-    mockSafeFetch.mockResolvedValue(mockFetchOk(Buffer.alloc(400 * 1024 * 1024)));
+    // Fresh stream per request: each body must be consumable independently.
+    mockSafeFetch.mockImplementation(async () =>
+      mockFetchOk(lazyStream(400 * 1024 * 1024)),
+    );
 
     await expect(
       preloadRenderMedia({ jobId, composition: comp, token }),

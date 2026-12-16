@@ -1,5 +1,5 @@
-import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType } from '@prisma/client';
+import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType, Prisma } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
@@ -9,6 +9,19 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
 export const TOS_VERSION = '1.0';
+
+// Serialises the empty-instance bootstrap exception around DISABLE_REGISTRATION.
+// The transaction-scoped advisory lock is released on commit/rollback, so the
+// organization count and the first organization insert form one atomic step.
+const FIRST_REGISTRATION_LOCK_KEY = 'postmill:first-registration';
+
+// Why an existing user could not be added to the invited organization. Kept as
+// stable codes so the login API can return the reason and the UI can translate
+// it instead of guessing from a boolean.
+export type InviteJoinFailureReason =
+  | 'invitation_already_used'
+  | 'invitation_join_failed'
+  | 'workspace_plan_requires_upgrade';
 
 @Injectable()
 export class OrganizationRepository {
@@ -476,6 +489,88 @@ export class OrganizationRepository {
     }
   }
 
+  // Shared by the write path and the read-only pre-check so an existing
+  // account and a new one get the same invite errors.
+  private async _assertInviteOpen(
+    db: Pick<Prisma.TransactionClient, 'user' | 'organization'>,
+    invite: { orgId: string; id: string },
+  ) {
+    const inviteConsumed = await db.user.findFirst({
+      where: { inviteId: invite.id },
+      select: { id: true },
+    });
+    if (inviteConsumed) {
+      throw new BadRequestException('Invitation has already been used');
+    }
+
+    const organization = await db.organization.findFirst({
+      where: { id: invite.orgId },
+      select: { subscription: true },
+    });
+    if (!organization) {
+      throw new BadRequestException('Organization not found');
+    }
+    if (
+      billingEnabled() &&
+      organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      throw new BadRequestException('The organization has no available seats');
+    }
+  }
+
+  // Read-only invite validation for an existing account at registration: it
+  // must surface the same errors `createInvitedUser` would, without joining or
+  // attaching the existing account to the org.
+  async assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    if (invite.roleId) {
+      await this._resolveOrgRole(invite.orgId, invite.roleId);
+    }
+    await this._assertInviteOpen(
+      {
+        user: this._user.model.user,
+        organization: this._organization.model.organization,
+      },
+      invite,
+    );
+  }
+
+  /**
+   * Explains why addUserToOrg returned false for this invite. Only called
+   * after a failed join, so the extra reads never sit on the success path.
+   */
+  async getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    const inviteOwner = await this._user.model.user.findFirst({
+      where: { inviteId: id },
+      select: { id: true },
+    });
+
+    if (inviteOwner) {
+      return 'invitation_already_used';
+    }
+
+    const organization = await this._organization.model.organization.findFirst({
+      where: { id: orgId },
+      select: { subscription: true },
+    });
+
+    if (
+      billingEnabled() &&
+      organization?.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      return 'workspace_plan_requires_upgrade';
+    }
+
+    return null;
+  }
+
   async createInvitedUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
@@ -491,27 +586,7 @@ export class OrganizationRepository {
 
     return this._transaction.model.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
-      const inviteConsumed = await tx.user.findFirst({
-        where: { inviteId: invite.id },
-        select: { id: true },
-      });
-      if (inviteConsumed) {
-        throw new BadRequestException('Invitation has already been used');
-      }
-
-      const organization = await tx.organization.findFirst({
-        where: { id: invite.orgId },
-        select: { subscription: true },
-      });
-      if (!organization) {
-        throw new BadRequestException('Organization not found');
-      }
-      if (
-        billingEnabled() &&
-        organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
-      ) {
-        throw new BadRequestException('The organization has no available seats');
-      }
+      await this._assertInviteOpen(tx, invite);
 
       const existingUser = await tx.user.findFirst({
         where: { email: body.email, providerName: body.provider },
@@ -558,63 +633,78 @@ export class OrganizationRepository {
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return this._organization.model.organization.create({
-      data: {
-        name: body.company,
-        allowTrial: true,
-        isTrailing: true,
-        users: {
-          create: {
-            roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
-            user: {
-              create: {
-                activated: body.provider !== 'LOCAL' || !hasEmail,
-                email: body.email,
-                password: body.password
-                  ? AuthService.hashPassword(body.password)
-                  : '',
-                providerName: body.provider,
-                providerId: body.providerId || null,
-                ip,
-                agent: userAgent,
-                tosAcceptedAt: new Date(),
-                tosVersion: TOS_VERSION,
-                profile: {
-                  create: {
-                    name: body.name || null,
-                    lastName: body.lastName || null,
-                    preferredLanguage: body.preferredLanguage || null,
-                  },
+    const data = {
+      name: body.company,
+      allowTrial: true,
+      isTrailing: true,
+      users: {
+        create: {
+          roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
+          user: {
+            create: {
+              activated: body.provider !== 'LOCAL' || !hasEmail,
+              email: body.email,
+              password: body.password
+                ? AuthService.hashPassword(body.password)
+                : '',
+              providerName: body.provider,
+              providerId: body.providerId || null,
+              ip,
+              agent: userAgent,
+              tosAcceptedAt: new Date(),
+              tosVersion: TOS_VERSION,
+              profile: {
+                create: {
+                  name: body.name || null,
+                  lastName: body.lastName || null,
+                  preferredLanguage: body.preferredLanguage || null,
                 },
               },
             },
           },
         },
-        storageProviders: {
-          create: {
-            type: StorageProviderType.LOCAL,
-            name: 'Local Storage',
-          },
+      },
+      storageProviders: {
+        create: {
+          type: StorageProviderType.LOCAL,
+          name: 'Local Storage',
         },
       },
-      select: {
-        id: true,
-        users: {
-          select: {
-            user: {
-              include: {
-                profile: true,
-              },
+    };
+    const select = {
+      id: true,
+      users: {
+        select: {
+          user: {
+            include: {
+              profile: true,
             },
           },
         },
       },
+    };
+    const create = (client: Pick<PrismaService, 'organization'>) =>
+      client.organization.create({ data, select });
+
+    if (!options.enforceBootstrapLimit) {
+      return create(this._organization.model);
+    }
+
+    return this._transaction.model.$transaction(async (tx) => {
+      // Wait for any concurrent bootstrap transaction to commit before counting:
+      // the second caller then sees the tenant created by the first and refuses.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${FIRST_REGISTRATION_LOCK_KEY}))::text`;
+      if ((await tx.organization.count()) > 0) {
+        throw new Error('Registration is disabled');
+      }
+      return create(tx);
     });
   }
 
@@ -774,6 +864,7 @@ export class OrganizationRepository {
             roleRef: {
               select: {
                 key: true,
+                isSystem: true,
               },
             },
           },

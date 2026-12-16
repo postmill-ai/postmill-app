@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -11,6 +11,8 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockCloseAll: vi.fn(),
   mockBillingConfig: vi.fn(),
   mockTranslations: {} as Record<string, string>,
+  mockHasPermission: vi.fn(),
+  mockSearchParam: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -27,6 +29,9 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => mockBillingConfig(),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
 }));
@@ -35,7 +40,7 @@ vi.mock('@postmill-ai/helpers/utils/utm.saver', () => ({ useUtmUrl: () => ({}) }
 vi.mock('@postmill-ai/react/helpers/use.track', () => ({ useTrack: () => vi.fn() }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => ({ get: vi.fn().mockReturnValue(null) }),
+  useSearchParams: () => ({ get: mockSearchParam }),
 }));
 vi.mock('swr', () => ({ useSWRConfig: () => ({ mutate: vi.fn() }) }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -49,9 +54,10 @@ const capabilitiesResponse = (cancelAt?: string) => ({
   ok: true,
   json: vi.fn().mockResolvedValue({ cancel_at: cancelAt }),
 });
-const subscription = (cancelAt?: Date) => ({
+const subscription = (cancelAt?: Date, overrides: Record<string, unknown> = {}) => ({
   id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
-  totalChannels: 10, isLifetime: false, cancelAt: cancelAt || null,
+  totalChannels: 10, isLifetime: false, cancelAt: cancelAt || null, provider: 'stripe',
+  ...overrides,
 } as any);
 
 const openDiscountOffer = async () => {
@@ -81,9 +87,36 @@ beforeEach(() => {
       periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
     } } },
   });
+  mockHasPermission.mockReturnValue(true);
+  mockSearchParam.mockReturnValue(null);
 });
 
 describe('MainBillingComponent cancellation actions', () => {
+  it('hides cancel, reactivate and portal for a manual (admin-granted) subscription', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(new Date('2031-01-01'), { provider: 'manual' })}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('keeps cancel and portal for a Stripe subscription', () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
+
   it('cancels through the explicit endpoint with optional feedback', async () => {
     mockOpenFeedback.mockResolvedValue({ reason: 'not_using', feedback: 'short' });
     mockFetch.mockResolvedValue(capabilitiesResponse('2031-01-01T00:00:00Z'));
@@ -214,6 +247,65 @@ describe('MainBillingComponent cancellation actions', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledWith('/billing/check-discount');
   });
+
+  it('hides cancel, reactivate and portal for a manual (admin-granted) subscription', () => {
+    render(
+      <MainBillingComponent
+        sub={subscription(new Date('2031-01-01'), { provider: 'manual' })}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('keeps cancel and portal for a Stripe subscription', () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getByRole('button', { name: 'Cancel subscription' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeTruthy();
+    expect(screen.queryByText('Managed by your administrator')).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
+        periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+      } } },
+    });
+    render(
+      <MainBillingComponent
+        sub={subscription(undefined, { provider: 'manual' })}
+      />
+    );
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: {
+        periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
+      } } },
+    });
+    render(<MainBillingComponent sub={subscription(undefined, { isLifetime: true })} />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
 });
 
 describe('MainBillingComponent retention discount', () => {
@@ -276,5 +368,34 @@ describe('MainBillingComponent retention discount', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('50% discount applied successfully'));
     expect(mockCloseAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MainBillingComponent billing permissions', () => {
+  it('hides billing management actions from roles without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(mockHasPermission).toHaveBeenCalledWith('billing', 'manage');
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    expect(screen.getByText('Billing')).toBeTruthy();
+  });
+
+  it('shows a manager-required notice instead of charging a non-manager who opens the finish-trial link', () => {
+    mockSearchParam.mockReturnValue('true');
+    mockHasPermission.mockImplementation(
+      (resource: string, action: string) => resource === 'billing' && action === 'read'
+    );
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(
+      screen.getByText('Only an owner or billing manager can finish the trial.')
+    ).toBeTruthy();
+    expect(mockFetch).not.toHaveBeenCalledWith(
+      '/billing/finish-trial',
+      expect.anything()
+    );
   });
 });

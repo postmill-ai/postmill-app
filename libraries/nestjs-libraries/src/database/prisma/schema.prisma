@@ -64,6 +64,7 @@ model Organization {
   aiMediaJobs         AIMediaJob[]
   aiPromptLibraryItems AIPromptLibraryItem[]
   aiContentIndexes    AIContentIndex[]
+  aiRagSourceVersions AIRagSourceVersion[]
   multipartUploads    MultipartUpload[]
   localStorageQuotaBytes BigInt @default(5368709120) // 5 GB default
   fileFolders         FileFolder[]
@@ -195,7 +196,7 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
 }
 
 model UserOrganization {
@@ -279,10 +280,15 @@ model Credits {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   type           String       @default("ai_images")
+  // Optional idempotency key for metering an operation identified by a job id.
+  // Legacy rows (and non-job credits) leave it NULL; PostgreSQL treats NULLs as
+  // distinct in a unique index, so they never collide.
+  jobId          String?
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([createdAt])
+  @@unique([jobId, type])
 }
 
 model Subscription {
@@ -369,6 +375,7 @@ model Integration {
   updatedAt             DateTime?              @updatedAt
   inBetweenSteps        Boolean                @default(false)
   refreshNeeded         Boolean                @default(false)
+  commentsRefreshNeeded Boolean                @default(false)
   postingTimes          String                 @default("[{\"time\":120}, {\"time\":400}, {\"time\":700}]")
   customInstanceDetails String?
   rootInternalId        String?
@@ -395,6 +402,7 @@ model Integration {
   @@index([deletedAt])
   @@index([inBetweenSteps])
   @@index([refreshNeeded])
+  @@index([commentsRefreshNeeded])
   @@index([disabled])
   @@index([providerConfigId])
   @@index([organizationId, providerIdentifier, disabled])
@@ -752,11 +760,17 @@ model Notifications {
   @@index([deletedAt])
 }
 
+// Per-user delivery + read state for the shared in-app Notification row. A row
+// is created for every user the notification was delivered to (after target and
+// preference gating); readAt is null until that recipient reads it, and
+// deletedAt is the recipient's own soft delete so one member cannot dismiss the
+// notification for anyone else.
 model NotificationRead {
   id             String        @id @default(uuid())
   notificationId String
   userId         String
-  readAt         DateTime      @default(now())
+  readAt         DateTime?
+  deletedAt      DateTime?
   notification   Notifications @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1007,17 +1021,23 @@ model OrgProviderConfiguration {
 }
 
 // ── v3.6.0: DB-backed audit log for credential & storage mutations ──
+//
+// `organizationId` is nullable so the organization deletion tombstone
+// (`action = 'organization.delete'`) can be written after the organization row
+// is gone. Ordinary org-scoped audit rows are still erased explicitly by
+// DeletionService._teardownOrg; the tombstone keeps the deleted organization id
+// in `entityId` and `details`.
 model AuditLog {
-  id               String   @id @default(cuid())
-  organizationId   String
-  userId           String?
-  action           String   // 'create', 'update', 'delete', 'mount', 'unmount'
-  entity           String   // 'storage_provider', 'channel_provider'
-  entityId         String?  // provider config ID or provider identifier
-  entityName       String?  // display name
-  details          String?  // JSON-encoded context (never credentials)
-  createdAt        DateTime @default(now())
-  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  organizationId String?
+  userId         String?
+  action         String        // 'create', 'update', 'delete', 'mount', 'unmount'
+  entity         String        // 'storage_provider', 'channel_provider', 'organization'
+  entityId       String?       // provider config ID or provider identifier
+  entityName     String?       // display name
+  details        String?       // JSON-encoded context (never credentials)
+  createdAt      DateTime      @default(now())
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId])
   @@index([organizationId, createdAt(sort: Desc)])
@@ -1455,6 +1475,8 @@ model TemplateStoreSubmission {
   mode                  String
   status                String       @default("queued")
   storeTemplateId       String?
+  storeOrigin           String?
+  storeAccountId        String?
   archivePath           String?
   archiveSha256         String?
   archiveBytes          Int          @default(0)
@@ -1463,6 +1485,7 @@ model TemplateStoreSubmission {
   listingEnrichedAt     DateTime?
   renders               Json         @default("[]")
   errorCode             String?
+  cleanupErrorCode      String?
   errorMessage          String?
   attempts              Int          @default(0)
   nextAttemptAt         DateTime?
@@ -1783,6 +1806,12 @@ model AIMediaJob {
   provenance     String?
   costUsd        Float        @default(0)
   creditType     String?
+  // Set before a chargeable local render starts and cleared after its usage
+  // credit is durably recorded. The reconciliation sweep selects completed jobs
+  // that still carry this flag, so a failed credit insert is retried without
+  // re-rendering or double-charging. Legacy jobs completed by an earlier build
+  // never carry it, so they are never retroactively charged.
+  creditDueAt    DateTime?
   error          String?
   folderId    String?
   model       String?
@@ -1805,6 +1834,7 @@ model AIMediaJob {
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
+  @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])
   @@index([folderId])
@@ -1823,6 +1853,24 @@ model AIPromptLibraryItem {
 
   @@index([organizationId])
   @@index([organizationId, createdAt])
+}
+
+// Monotonic submission version per Knowledge source. Every index request bumps
+// `version` before it is queued; replaceSourceChunks locks this row and applies a
+// batch only when it is still the newest submitted version. This keeps concurrent
+// workers from letting an older (slower) indexing job overwrite newer content.
+model AIRagSourceVersion {
+  id             String       @id @default(cuid())
+  organizationId String
+  sourceType     String
+  sourceId       String
+  version        BigInt       @default(0)
+  updatedAt      DateTime     @updatedAt
+
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, sourceType, sourceId])
+  @@index([organizationId])
 }
 
 // RAG index — metadata + BM25-text row for each indexed chunk.
@@ -2233,6 +2281,10 @@ model DesignTemplate {
   category        String
   doc             Json
   thumbnailFileId String?
+  // Bumped on every saved doc revision. An animated preview render carries the
+  // revision it started from and only links its artifact while that is still
+  // current, so a late render of an older save cannot overwrite a newer preview.
+  previewRevision Int           @default(0)
   isSystem        Boolean       @default(false)
   folderId        String?
   brandProfileId  String?
