@@ -677,6 +677,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
             userId: request.userId,
             id: request.identifier,
             ud: request.identifier,
+            // An upgrade abandons any scheduled downgrade. Stripe metadata
+            // updates preserve unspecified keys, and an empty string deletes a
+            // key — without this the old `pendingTier` survives and the next
+            // subscription snapshot writes it back into Postmill.
+            pendingTier: '',
           },
           proration_behavior: 'always_invoice',
           items: [{ id: baseSub.items.data[0].id, price: price.id, quantity: 1 }],
