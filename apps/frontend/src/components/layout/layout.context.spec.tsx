@@ -16,6 +16,8 @@ import {
   isNoWorkspaceSaveBatchActive,
   renewNoWorkspaceSaveBatchDeferral,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
+import { useSWRConfig } from 'swr';
+import { PaymentRequiredError } from './payment-required';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
@@ -309,7 +311,7 @@ describe('LayoutContext afterRequest — payment required (402)', () => {
     const response = makeBillingResponse({ message: 'Upgrade required.' });
 
     const result = await capturedAfterRequest(
-      '/integrations/social-connect',
+      '/integrations/social-connect/confirm',
       { method: 'POST' },
       response
     );
@@ -905,5 +907,117 @@ describe('LayoutContext afterRequest — public preview exemption', () => {
 
     expect(result).toBe(true);
     expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
+  });
+});
+
+// 402 is handled app-wide, so the handler must be idempotent: one user action
+// (an export loop, a page mounting several paywalled hooks, SWR retries) can
+// produce many responses. Regression: each pass stacked another modal and
+// opened another /billing tab.
+describe('LayoutContext afterRequest — 402 payment prompt', () => {
+  let capturedConfig: any;
+
+  const ConfigProbe = () => {
+    const config = useSWRConfig();
+    React.useEffect(() => {
+      capturedConfig = config;
+    }, [config]);
+    return null;
+  };
+
+  const renderContext = () =>
+    render(
+      <LayoutContext>
+        <ConfigProbe />
+      </LayoutContext>
+    );
+
+  beforeEach(() => {
+    mockDeleteDialog.mockReset();
+    mockShow.mockClear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shares one dialog and opens one /billing tab for a concurrent burst', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    let approveDialog!: (value: boolean) => void;
+    mockDeleteDialog.mockImplementation(
+      () => new Promise<boolean>((resolve) => (approveDialog = resolve))
+    );
+    renderContext();
+
+    const first = capturedAfterRequest('/kan-1691-burst/render-video', {}, makeResponse(402, {}, { message: 'Video export cap reached' }));
+    const second = capturedAfterRequest('/kan-1691-burst/dashboard', {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+
+    await vi.waitFor(() => expect(mockDeleteDialog).toHaveBeenCalledTimes(1));
+    approveDialog(true);
+
+    // Confirmed: both callers are told the response was handled.
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith('/billing', '_blank');
+  });
+
+  it('does not prompt a retry from the same endpoint again', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    mockDeleteDialog.mockResolvedValue(false);
+    renderContext();
+
+    // Dismissed: the request settles so the caller can back out.
+    await expect(
+      capturedAfterRequest('/kan-1691-retry/campaigns', {}, makeResponse(402, {}, { message: 'Upgrade required' }))
+    ).resolves.toBe(true);
+
+    const retried = makeResponse(402, {}, { message: 'Upgrade required' });
+    const json = vi.spyOn(retried, 'json');
+    await expect(capturedAfterRequest('/kan-1691-retry/campaigns', {}, retried)).resolves.toBe(true);
+
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    // Suppressed responses keep their body for the caller.
+    expect(json).not.toHaveBeenCalled();
+  });
+
+  it('keeps suppressing retries whose budget outlives one prompt window', async () => {
+    let now = 5_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    mockDeleteDialog.mockResolvedValue(false);
+    renderContext();
+    const url = '/kan-1691-refresh/campaigns';
+
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+    // A late SWR retry inside the window is suppressed and refreshes it.
+    now += 59_000;
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+    // More than 60 s after the first prompt, but inside the refreshed window.
+    now += 59_000;
+    await capturedAfterRequest(url, {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(1);
+  });
+
+  it('still prompts for a different endpoint', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    mockDeleteDialog.mockResolvedValue(false);
+    renderContext();
+
+    await capturedAfterRequest('/kan-1691-distinct/campaigns', {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+    await capturedAfterRequest('/kan-1691-distinct/files', {}, makeResponse(402, {}, { message: 'Upgrade required' }));
+
+    expect(mockDeleteDialog).toHaveBeenCalledTimes(2);
+  });
+
+  it('suppresses SWR retries for a marked 402 but keeps retrying transient errors', () => {
+    renderContext();
+
+    expect(capturedConfig.shouldRetryOnError(new PaymentRequiredError('Upgrade required'))).toBe(false);
+    expect(capturedConfig.shouldRetryOnError(Object.assign(new Error('limited'), { status: 402 }))).toBe(false);
+    expect(capturedConfig.shouldRetryOnError(new Error('Backend restarting'))).toBe(true);
   });
 });

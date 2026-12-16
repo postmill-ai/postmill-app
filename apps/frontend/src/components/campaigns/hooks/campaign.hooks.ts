@@ -11,6 +11,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
 import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 
 dayjs.extend(utc);
 
@@ -23,19 +24,56 @@ export interface OrgEntityOption {
   subtitle?: string;
 }
 
+export interface CampaignEngagement {
+  totalViews: number;
+  totalLikes: number;
+  totalComments: number;
+  avgViews: number;
+  avgLikes: number;
+  avgComments: number;
+  topPost: {
+    id: string;
+    title: string;
+    lastViews: number | null;
+    lastLikes: number | null;
+    lastComments: number | null;
+    integration: string;
+  } | null;
+}
+
 // One hook per resource (rules-of-hooks). Loaders throw on !res.ok (repo convention).
+// A 402 is already surfaced by LayoutContext.afterRequest, so mark it with a
+// PaymentRequiredError: the app-wide SWRConfig then skips retries instead of
+// re-opening the payment dialog for every retry.
+const throwLoadError = (response: Response, message: string): never => {
+  if (response.status === 402) throw new PaymentRequiredError(message);
+  throw new Error(message);
+};
 
 export const useCampaigns = () => {
   const fetch = useFetch();
   const t = useT();
   const loader = useCallback(
     () =>
-      loadCampaignCatalog(fetch, () => {
-        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      }),
+      loadCampaignCatalog(fetch, (response) =>
+        throwLoadError(response, t('failed_to_load_campaigns', 'Failed to load campaigns'))
+      ),
     [fetch, t]
   );
   return useSWR<Campaign[]>('/campaigns', loader, { revalidateOnFocus: false });
+};
+
+export const useCampaignEngagement = (id: string) => {
+  const fetch = useFetch();
+  const t = useT();
+  const loader = useCallback(async () => {
+    const r = await fetch(`/campaigns/${id}/engagement`);
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign_engagement', 'Failed to load campaign engagement'));
+    return r.json();
+  }, [fetch, id, t]);
+  return useSWR<CampaignEngagement>(id ? `campaign-engagement-${id}` : null, loader, {
+    revalidateOnFocus: false,
+  });
 };
 
 export const useCampaign = (id: string) => {
@@ -43,7 +81,7 @@ export const useCampaign = (id: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${id}`);
-    if (!r.ok) throw new Error(t('failed_to_load_campaign', 'Failed to load campaign'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign', 'Failed to load campaign'));
     return r.json();
   }, [fetch, id, t]);
   return useSWR<Campaign>(id ? `campaign-${id}` : null, loader, { revalidateOnFocus: false });
@@ -55,7 +93,7 @@ export const useCampaignsForEntity = (entityType: string, entityId?: string) => 
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/for/${entityType}/${entityId}`);
-    if (!r.ok) throw new Error(t('failed_to_load_campaign_tags', 'Failed to load campaign tags'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign_tags', 'Failed to load campaign tags'));
     return r.json();
   }, [fetch, entityType, entityId, t]);
   return useSWR<CampaignRef[]>(
@@ -161,7 +199,7 @@ export const useCampaignAnalytics = (
   const suffix = params.toString() ? `?${params.toString()}` : '';
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${campaignId}/analytics${suffix}`);
-    if (!r.ok) throw new Error(t('failed_to_load_campaign_analytics', 'Failed to load campaign analytics'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign_analytics', 'Failed to load campaign analytics'));
     return r.json();
   }, [fetch, campaignId, suffix, t]);
   return useSWR<CampaignAnalytics>(
@@ -193,7 +231,7 @@ export const useCampaignFiles = (id?: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${id}/files`);
-    if (!r.ok) throw new Error(t('failed_to_load_campaign_files', 'Failed to load campaign files'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_campaign_files', 'Failed to load campaign files'));
     return r.json();
   }, [fetch, id, t]);
   return useSWR<any[]>(id ? `campaign-files-${id}` : null, loader, {
@@ -227,7 +265,7 @@ export const useCampaignNotes = (campaignId?: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${campaignId}/notes`);
-    if (!r.ok) throw new Error(t('failed_to_load_discussion', 'Failed to load discussion'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_discussion', 'Failed to load discussion'));
     return r.json();
   }, [fetch, campaignId, t]);
   return useSWR<DiscussionNote[]>(
@@ -249,7 +287,7 @@ export const useTeamMembers = () => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch('/settings/team');
-    if (!r.ok) throw new Error(t('failed_to_load_team', 'Failed to load team'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_team', 'Failed to load team'));
     const json = await r.json();
     return (json?.users ?? []) as TeamMemberRow[];
   }, [fetch, t]);
@@ -286,7 +324,7 @@ export const useCampaignComments = (
   const loader = useCallback(async () => {
     const r = await fetch(url);
     // 'UPGRADE_REQUIRED' is a sentinel checked by callers, not displayed — do not translate.
-    if (!r.ok) throw new Error(r.status === 402 ? 'UPGRADE_REQUIRED' : t('failed_to_load_comments', 'Failed to load comments'));
+    if (!r.ok) throwLoadError(r, r.status === 402 ? 'UPGRADE_REQUIRED' : t('failed_to_load_comments', 'Failed to load comments'));
     return r.json();
   }, [fetch, url, t]);
 
@@ -302,7 +340,7 @@ export const useCampaignDrafts = (id?: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${id}/drafts`);
-    if (!r.ok) throw new Error(t('failed_to_load_drafts', 'Failed to load drafts'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_drafts', 'Failed to load drafts'));
     return r.json();
   }, [fetch, id, t]);
   return useSWR<Record<string, any[]>>(id ? `campaign-drafts-${id}` : null, loader, {
@@ -315,7 +353,7 @@ export const useCampaignReport = (id?: string, format: 'json' | 'csv' | 'pdf' = 
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${id}/report?format=${format}`);
-    if (!r.ok) throw new Error(t('failed_to_load_report', 'Failed to load report'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_report', 'Failed to load report'));
     if (format === 'json') return r.json();
     return r.blob();
   }, [fetch, id, format, t]);
@@ -372,7 +410,7 @@ export const useCampaignChangelog = (id?: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/campaigns/${id}/dashboard`);
-    if (!r.ok) throw new Error(t('failed_to_load_changelog', 'Failed to load changelog'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_changelog', 'Failed to load changelog'));
     const data = await r.json();
     return data.recentChangelog || [];
   }, [fetch, id, t]);
@@ -386,7 +424,7 @@ export const usePublicCampaignReport = (token?: string) => {
   const t = useT();
   const loader = useCallback(async () => {
     const r = await fetch(`/public/campaign-report/${token}`);
-    if (!r.ok) throw new Error(t('failed_to_load_shared_report', 'Failed to load shared report'));
+    if (!r.ok) throwLoadError(r, t('failed_to_load_shared_report', 'Failed to load shared report'));
     return r.json();
   }, [fetch, token, t]);
   return useSWR<any>(token ? `public-campaign-report-${token}` : null, loader, {
@@ -417,7 +455,7 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
       const posts: any[] = [];
       for (let page = 0; page < 10; page++) {
         const r = await fetch(`/posts/list?state=all&limit=100&page=${page}`);
-        if (!r.ok) throw new Error(t('failed_to_load_posts', 'Failed to load posts'));
+        if (!r.ok) throwLoadError(r, t('failed_to_load_posts', 'Failed to load posts'));
         const data = expandPostsList(await r.json());
         posts.push(...(data.posts || []));
         if (!data.hasMore || posts.length >= 1000) break;
@@ -437,56 +475,56 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
 
     if (type === 'channel') {
       const r = await fetch('/integrations/list');
-      if (!r.ok) throw new Error(t('failed_to_load_channels', 'Failed to load channels'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_channels', 'Failed to load channels'));
       const data = await r.json();
       return normalize(data.integrations || []);
     }
 
     if (type === 'brand') {
       const r = await fetch('/brands');
-      if (!r.ok) throw new Error(t('failed_to_load_brands', 'Failed to load brands'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_brands', 'Failed to load brands'));
       const data = await r.json();
       return normalize(Array.isArray(data) ? data : data.brands || []);
     }
 
     if (type === 'file') {
       const r = await fetch('/files?page=0&limit=1000');
-      if (!r.ok) throw new Error(t('failed_to_load_files', 'Failed to load files'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_files', 'Failed to load files'));
       const data = await r.json();
       return normalize(data.results || []);
     }
 
     if (type === 'signature') {
       const r = await fetch('/signatures');
-      if (!r.ok) throw new Error(t('failed_to_load_signatures', 'Failed to load signatures'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_signatures', 'Failed to load signatures'));
       const data = await r.json();
       return normalize(Array.isArray(data) ? data : data.signatures || []);
     }
 
     if (type === 'set') {
       const r = await fetch('/sets');
-      if (!r.ok) throw new Error(t('failed_to_load_sets', 'Failed to load sets'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_sets', 'Failed to load sets'));
       const data = await r.json();
       return normalize(Array.isArray(data) ? data : data.sets || []);
     }
 
     if (type === 'vpn') {
       const r = await fetch('/settings/vpn/config');
-      if (!r.ok) throw new Error(t('failed_to_load_vpn_configs', 'Failed to load VPN configs'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_vpn_configs', 'Failed to load VPN configs'));
       const data = await r.json();
       return normalize(data.providers || []);
     }
 
     if (type === 'llm') {
       const r = await fetch('/settings/ai/config');
-      if (!r.ok) throw new Error(t('failed_to_load_ai_configs', 'Failed to load AI configs'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_ai_configs', 'Failed to load AI configs'));
       const data = await r.json();
       return normalize(data.providers || []);
     }
 
     if (type === 'storage') {
       const r = await fetch('/settings/storage');
-      if (!r.ok) throw new Error(t('failed_to_load_storage_configs', 'Failed to load storage configs'));
+      if (!r.ok) throwLoadError(r, t('failed_to_load_storage_configs', 'Failed to load storage configs'));
       const data = await r.json();
       return normalize(Array.isArray(data) ? data : data.providers || []);
     }

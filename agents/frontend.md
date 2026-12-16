@@ -116,6 +116,14 @@ What the fetch wrapper does automatically:
   picked up from `isNoWorkspaceRedirectPending()` when the last upload completes. Local uploads renew
   their own deferral window on `upload-progress`, because a 1 GB video can legitimately outlast the
   fixed cap; a stalled upload emits no progress and still expires.
+- **402 is handled once per user action.** The handler shares an open payment dialog, opens at most
+  one `/billing` tab, and suppresses a second prompt for the same endpoint, refreshing that window on
+  each suppressed retry, so an export loop, a page mounting several paywalled SWR resources, or
+  SWR's retry backoff cannot stack modals.
+  A loop must still stop on a 402 rather than treating it like a per-item validation error, and an
+  SWR loader must throw `PaymentRequiredError` from `components/layout/payment-required.ts` for a
+  402 (not a plain `Error`): the app-wide `shouldRetryOnError` skips retries for it. Do not display
+  that error's message — the dialog already explained the paywall.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
