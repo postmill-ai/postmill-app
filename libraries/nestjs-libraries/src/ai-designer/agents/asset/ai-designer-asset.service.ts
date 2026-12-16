@@ -232,10 +232,28 @@ export class AiDesignerAssetService implements OnModuleInit {
       );
     }
 
+    // Icons inline as SVG and write no File, so they survive a full hosted
+    // meter. Every other kind (generate/stock/vector/gradient) has to import
+    // or write an artifact; at the cap that import is refused after the
+    // provider has already been paid. Skip those needs entirely and report
+    // why, so the conductor can name storage in its degradation note.
+    const hasStorageWritingNeeds = assetNeeds.some(
+      (need) => need.kind !== 'icon'
+    );
+    const storageFull =
+      hasStorageWritingNeeds &&
+      !(await this._storageService.hasHostedStorageHeadroom(orgId));
+    if (storageFull) {
+      this._logger.warn(
+        `Workspace storage is full; skipping generation/import for ${assetNeeds.filter((need) => need.kind !== 'icon').length} asset need(s).`
+      );
+    }
+
     const assets: Record<string, AssetResult> = {};
 
     await Promise.all(
       assetNeeds.map(async (need) => {
+        if (storageFull && need.kind !== 'icon') return;
         const result = payload.regenerate
           ? await this.regenerateForSlot(orgId, need, signal, sessionId)
           : await this._resolveAsset(orgId, need, false, signal, sessionId);
@@ -249,6 +267,7 @@ export class AiDesignerAssetService implements OnModuleInit {
       content: JSON.stringify({
         type: 'assets',
         assets,
+        ...(storageFull ? { storageFull: true } : {}),
       }),
       workflow_complete: false,
     };

@@ -36,7 +36,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
@@ -205,7 +208,10 @@ async function uploadVideo(
     'https://video.bsky.app/xrpc/app.bsky.video.uploadVideo'
   );
   uploadUrl.searchParams.append('did', agent.session!.did);
-  uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
+  uploadUrl.searchParams.append(
+    'name',
+    stripUrlQuery(videoPath).split('/').pop()!
+  );
 
   const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',
@@ -347,7 +353,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         key: 'service',
         label: 'Service',
         defaultValue: 'https://bsky.social',
-        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]{1,256}\\.[a-zA-Z]{2,6})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?)(\\/[^\\s]*)?$/`,
+        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]+\\.)+[a-zA-Z]{2,63})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?(\\/[^\\s]*)?$/`,
         type: 'text' as const,
       },
       {
@@ -659,7 +665,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     rootPostId: string,
     out: SocialCommentDTO[] = [],
     depth = 0,
-    maxDepth = 6
+    maxDepth = 6,
+    ownDid?: string
   ): SocialCommentDTO[] {
     if (depth >= maxDepth) return out;
 
@@ -686,11 +693,22 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         likeCount: post.likeCount,
         replyCount: post.replyCount,
         likedByMe: !!post.viewer?.like,
+        // A thread follow-up published by Postmill is not incoming customer
+        // work. The DID is the stable author identity; `internalId` also holds
+        // it, but the agent session is the authoritative connected account.
+        ...(ownDid && post.author?.did === ownDid ? { isOwn: true } : {}),
         raw: r,
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, rootPostId, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(
+          r.replies,
+          rootPostId,
+          out,
+          depth + 1,
+          maxDepth,
+          ownDid
+        );
       }
     }
 
@@ -715,7 +733,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies, postId);
+      const ownDid = agent.session?.did || integration.internalId;
+      const comments = this.flattenBlueskyReplies(replies, postId, [], 0, 6, ownDid);
 
       return { comments };
     } catch (err) {

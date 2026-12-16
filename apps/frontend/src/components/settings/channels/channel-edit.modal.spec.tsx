@@ -501,6 +501,42 @@ describe('ChannelConfigForm token connect', () => {
     ).toBe(true);
   });
 
+  it('telegram: shows the translated message when the bot is already a chat bot', async () => {
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/integrations/list') {
+        return Promise.resolve({ ok: true, json: async () => ({ integrations: [] }) });
+      }
+      if (url === '/channels/config/cfg-tok') {
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ code: 'telegram_bot_in_use_by_comms' }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    const { container } = renderTokenForm('telegram', { edit: true });
+    const advanced = screen.queryByRole('button', { name: /Advanced/ });
+    let input = container.querySelector(
+      'input[name="cred_clientId_telegram"]'
+    ) as HTMLInputElement | null;
+    if (!input && advanced) {
+      fireEvent.click(advanced);
+      input = container.querySelector(
+        'input[name="cred_clientId_telegram"]'
+      ) as HTMLInputElement | null;
+    }
+    fireEvent.change(input!, { target: { value: 'chat-bot' } });
+    fireEvent.click(screen.getByText('Save'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.',
+        'warning'
+      )
+    );
+  });
+
   it('telegram: Connect renders the interactive connect view with the minted nonce', async () => {
     renderTokenForm('telegram');
     fireEvent.change(
@@ -723,6 +759,9 @@ describe('ChannelConfigForm direct connect (customFields)', () => {
       if (url === '/channels/config') {
         return Promise.resolve({ ok: true, json: async () => ({ id: 'cfg-bsky' }) });
       }
+      if (url === '/integrations/social/bluesky/credentials') {
+        return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+      }
       if (url.startsWith('/integrations/social/')) {
         return Promise.resolve({ ok: true, json: async () => ({ url: 'nonce-bsky' }) });
       }
@@ -752,7 +791,7 @@ describe('ChannelConfigForm direct connect (customFields)', () => {
     ).toBe(false);
   });
 
-  it('saves the set ENABLED, then completes the connect inline with base64(JSON) code', async () => {
+  it('saves the set ENABLED, submits credentials in a body, then completes the connect inline', async () => {
     const { onClose, onSaved } = renderDirectForm();
     fireEvent.change(screen.getByPlaceholderText('e.g. Marketing LinkedIn'), {
       target: { value: 'Bluesky set' },
@@ -762,7 +801,7 @@ describe('ChannelConfigForm direct connect (customFields)', () => {
     });
     const inputs = screen.getAllByDisplayValue('');
     fireEvent.change(inputs[0], { target: { value: 'postmill.bsky.social' } });
-    fireEvent.change(inputs[1], { target: { value: 'app-password-x' } });
+    fireEvent.change(inputs[1], { target: { value: 'app-password-密码' } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect with Bluesky' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -776,19 +815,29 @@ describe('ChannelConfigForm direct connect (customFields)', () => {
         ([u]) => u === '/integrations/social/bluesky?config=cfg-bsky'
       )
     ).toBe(true);
-    // Inline social-connect POST — code is base64(JSON) of the field values,
-    // the same payload the old composer connect flow posted.
+    // Credentials go to the server-side staging endpoint in the request body;
+    // they never enter the callback URL or social-connect's body.
+    const prepareCall = mockFetch.mock.calls.find(
+      ([u]) => u === '/integrations/social/bluesky/credentials'
+    );
+    expect(prepareCall).toBeTruthy();
+    expect(JSON.parse(prepareCall![1].body)).toEqual({
+      state: 'nonce-bsky',
+      credentials: {
+        service: 'https://bsky.social',
+        identifier: 'postmill.bsky.social',
+        password: 'app-password-密码',
+      },
+    });
+    // Inline social-connect POST — only the opaque state is repeated as code.
     const connectCall = mockFetch.mock.calls.find(
       ([u]) => u === '/integrations/social-connect/bluesky'
     );
     expect(connectCall).toBeTruthy();
     const body = JSON.parse(connectCall![1].body);
     expect(body.state).toBe('nonce-bsky');
-    expect(JSON.parse(atob(body.code))).toEqual({
-      service: 'https://bsky.social',
-      identifier: 'postmill.bsky.social',
-      password: 'app-password-x',
-    });
+    expect(body.code).toBe('nonce-bsky');
+    expect(JSON.stringify(body)).not.toContain('app-password');
     expect(onSaved).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith('Channel Connected!', 'success');
   });

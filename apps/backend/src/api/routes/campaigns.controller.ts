@@ -4,6 +4,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   NotFoundException,
   Param,
   Post,
@@ -18,7 +19,7 @@ import dayjs from 'dayjs';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiTags } from '@nestjs/swagger';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
@@ -178,9 +179,10 @@ export class CampaignsController {
   @CheckPolicies([AuthorizationActions.Read, Sections.POSTS_PER_MONTH])
   async getDashboard(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Param('id') id: string,
   ) {
-    return this._campaignsService.getDashboard(id, org.id);
+    return this._campaignsService.getDashboard(id, org.id, user);
   }
 
   // Campaign-hub analytics (1.5): real post-snapshot analytics for the campaign
@@ -276,11 +278,18 @@ export class CampaignsController {
   @Post('/:id/drafts')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.',
+  })
   async createDraft(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Param('id') id: string,
     @Body() body: CreatePostDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
   ) {
     return this._postsService.validateAndCreatePost(
       org.id,
@@ -288,6 +297,8 @@ export class CampaignsController {
       'WEB',
       false,
       user.id,
+      idempotencyKey,
+      'campaign-drafts',
     );
   }
 

@@ -1,10 +1,10 @@
 {
   "name": "postmill-extension",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Postmill browser extension for cookie-based platform authentication",
   "license": "AGPL-3.0",
   "scripts": {
-    "build": "rm -rf dist && vite build && cp manifest.json dist/manifest.json && cd dist && zip -r ../extension.zip .",
+    "build": "rm -rf dist && vite build && cd dist && zip -r ../extension.zip .",
     "dev": "rm -rf dist && NODE_ENV=development dotenv -e ../../.env -- vite build --config vite.config.chrome.ts --mode development --watch",
     "test": "vitest run"
   },
