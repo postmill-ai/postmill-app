@@ -656,6 +656,8 @@ export class AiSettingsService {
       model?: string | null;
       version?: string | null;
       inputJson?: string | null;
+      extraArtifactsJson?: string | null;
+      extraBatchPending?: boolean;
       creditType?: string | null;
       updatedAt?: Date;
     },
@@ -727,6 +729,30 @@ export class AiSettingsService {
   // Clear the credit-due flag once the credit is durably recorded (idempotent).
   clearMediaJobCreditDue(organizationId: string, id: string) {
     return this._repository.clearMediaJobCreditDue(organizationId, id);
+  }
+
+  // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
+  getPendingExtraArtifactBatches(limit = 20) {
+    return this._repository.getPendingExtraArtifactBatches(limit);
+  }
+
+  // §6.2 crash-recovery: CAS on the durable batch plan — exactly one caller advances it.
+  claimExtraArtifactBatchState(
+    organizationId: string,
+    id: string,
+    expectedJson: string,
+    nextJson: string,
+  ) {
+    return this._repository.claimExtraArtifactBatchState(
+      organizationId,
+      id,
+      expectedJson,
+      nextJson,
+    );
+  }
+
+  clearExtraArtifactBatch(organizationId: string, id: string) {
+    return this._repository.clearExtraArtifactBatch(organizationId, id);
   }
 
   // §3.1 crash-recovery: list rows stranded in the transient `landing` state the

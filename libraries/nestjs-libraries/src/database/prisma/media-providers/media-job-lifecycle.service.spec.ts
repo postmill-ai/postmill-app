@@ -41,7 +41,10 @@ vi.mock('@postmill-ai/nestjs-libraries/media/reelfarm-slideshow-completion', () 
 }));
 
 import { HttpException } from '@nestjs/common';
-import { MediaJobLifecycleService } from './media-job-lifecycle.service';
+import {
+  MediaJobLifecycleService,
+  MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS,
+} from './media-job-lifecycle.service';
 import { AIMediaJob } from '@prisma/client';
 
 const tinyJpeg = Buffer.from([
@@ -68,6 +71,8 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
     costUsd: 0.5,
     creditType: 'ai_videos',
     error: null,
+    extraArtifactsJson: null,
+    extraBatchPending: false,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -76,8 +81,13 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
 
 function makeService() {
   const jobs = new Map<string, AIMediaJob>();
+  let created = 0;
   const createJob = async (data: Record<string, unknown>) => {
-    const job = makeJob({ ...(data as Partial<AIMediaJob>), id: 'created-1', artifactUrl: null });
+    const id =
+      typeof data.id === 'string' && data.id
+        ? data.id
+        : `created-${++created}`;
+    const job = makeJob({ ...(data as Partial<AIMediaJob>), id, artifactUrl: null });
     jobs.set(job.id, job);
     return job;
   };
@@ -92,6 +102,27 @@ function makeService() {
     getMediaJobById: vi.fn().mockImplementation(async (_orgId: string, id: string) => jobs.get(id) || null),
     getMediaJobByIdUnscoped: vi.fn().mockImplementation(async (id: string) => jobs.get(id) || null),
     getPendingMediaJobs: vi.fn().mockResolvedValue([]),
+    // §6.2 crash-recovery: outstanding extra-artifact batches, CAS state advance, and clear.
+    getPendingExtraArtifactBatches: vi.fn().mockImplementation(async (limit = 20) =>
+      [...jobs.values()].filter((job) => job.extraBatchPending).slice(0, limit),
+    ),
+    claimExtraArtifactBatchState: vi.fn().mockImplementation(
+      async (_orgId: string, id: string, expectedJson: string, nextJson: string) => {
+        const job = jobs.get(id);
+        if (!job || job.extraArtifactsJson !== expectedJson) return false;
+        job.extraArtifactsJson = nextJson;
+        jobs.set(id, job);
+        return true;
+      },
+    ),
+    clearExtraArtifactBatch: vi.fn().mockImplementation(async (_orgId: string, id: string) => {
+      const job = jobs.get(id);
+      if (!job || !job.extraBatchPending) return 0;
+      job.extraArtifactsJson = null;
+      job.extraBatchPending = false;
+      jobs.set(id, job);
+      return 1;
+    }),
     // §3.1: atomic CAS on status. Mutates the shared job object synchronously (no await
     // between read and write) so it faithfully models the DB's conditional updateMany —
     // exactly one of two concurrent claimants sees the row still in `from`.
@@ -1520,7 +1551,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       // the sibling was completed with the stored tenant path
       expect(aiSettings.updateMediaJob).toHaveBeenCalledWith(
         'org-1',
-        'created-1',
+        'job-1-x0',
         expect.objectContaining({ status: 'completed' }),
       );
     });
@@ -1650,7 +1681,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
       expect(ctx.aiSettings.updateMediaJob).toHaveBeenCalledWith(
         'org-1',
-        'created-1',
+        'job-1-x0',
         expect.objectContaining({ status: 'completed' }),
       );
       // The sibling completes silently, but the batch gets one persistent notice so the
@@ -1856,6 +1887,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('reports a sibling whose row could not be created at all', async () => {
       const { ctx, primary } = imagePrimary();
+      // Make the fallback plan write fail so this exercises the non-durable live fan-out.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
       ctx.aiSettings.createMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
 
       await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
@@ -1868,6 +1901,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('reports a sibling whose post-failure re-read rejects instead of counting it as saved', async () => {
       const { ctx, primary } = imagePrimary();
+      // Make the fallback plan write fail so this exercises the non-durable live fan-out.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
       ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
         new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
       );
@@ -1889,8 +1924,14 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('reports a sibling whose post-failure re-read returns no row', async () => {
       const { ctx, primary } = imagePrimary();
+      // Make the fallback plan write fail so this exercises the non-durable live fan-out.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
       ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('storage down'));
-      ctx.aiSettings.getMediaJobById.mockResolvedValueOnce(null);
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0') return null;
+        return readJob(orgId, id);
+      });
 
       await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
 
@@ -1903,6 +1944,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('derives saved counts from successful completions in a mixed batch', async () => {
       const { ctx, primary } = imagePrimary();
+      // Make the fallback plan write fail so this exercises the non-durable live fan-out.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
       ctx.mediaRepository.saveGeneratedMedia
         .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
         .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'));
@@ -1940,6 +1983,425 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
 
       expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+    });
+  });
+
+
+  describe('§6.2 extra-artifact batch crash recovery', () => {
+    function batchPrimary(overrides: Partial<AIMediaJob> = {}) {
+      const ctx = makeService();
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      const primary = makeJob({
+        id: 'job-1',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png', 'https://cdn.test/b.png', 'https://cdn.test/c.png'],
+          total: 3,
+          metadata: { mime: 'image/png' },
+        }),
+        extraBatchPending: true,
+        ...overrides,
+      });
+      ctx.jobs.set('job-1', primary);
+      return { ctx, primary };
+    }
+
+    it('persists the plan in the same write that completes the primary, before any sibling', async () => {
+      const ctx = makeService();
+      ctx.jobs.set('job-1', makeJob({ provider: 'ideogram', operation: 'image' }));
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      ctx.pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://cdn.test/primary.png',
+        extraArtifactUrls: ['https://cdn.test/a.png', 'https://cdn.test/b.png'],
+        metadata: { mime: 'image/png' },
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+
+      expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+      const completion = ctx.aiSettings.updateMediaJob.mock.calls.find(
+        ([, id, data]) =>
+          id === 'job-1' && (data as { status?: string }).status === 'completed',
+      );
+      expect(completion).toBeTruthy();
+      const data = completion![2] as {
+        extraArtifactsJson?: string;
+        extraBatchPending?: boolean;
+      };
+      expect(data.extraBatchPending).toBe(true);
+      expect(JSON.parse(data.extraArtifactsJson!)).toEqual({
+        urls: ['https://cdn.test/a.png', 'https://cdn.test/b.png'],
+        total: 2,
+        metadata: { mime: 'image/png' },
+      });
+      // the durable record exists BEFORE the fan-out creates its first sibling
+      const completionOrder =
+        ctx.aiSettings.updateMediaJob.mock.invocationCallOrder[
+          ctx.aiSettings.updateMediaJob.mock.calls.indexOf(completion!)
+        ];
+      expect(completionOrder).toBeLessThan(
+        ctx.aiSettings.createMediaJob.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('resumes a fan-out that died after the first sibling landed', async () => {
+      const { ctx } = batchPrimary();
+      // x0 landed before the process died; x1/x2 were never attempted.
+      ctx.jobs.set(
+        'job-1-x0',
+        makeJob({
+          id: 'job-1-x0',
+          provider: 'ideogram',
+          operation: 'image',
+          status: 'completed',
+        }),
+      );
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // the two paid extras the dead process never attempted are now landed
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(2);
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1-x1', status: 'pending' }),
+      );
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1-x2', status: 'pending' }),
+      );
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
+      // the already-landed sibling is counted, not re-downloaded
+      expect(mockSafeFetch).toHaveBeenCalledTimes(2);
+      // every completed extra — including the one that landed before the crash — is covered by
+      // the aggregate batch notice
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch ready',
+          message:
+            '3 extra image files from this batch were saved to the media library, alongside the first.',
+          link: '/files',
+        }),
+      );
+      // the plan is consumed so the sweep stops selecting it
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+    });
+
+    it('resumes a batch whose primary completed but no sibling was attempted', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1-x0' }),
+      );
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+    });
+
+    it('is idempotent: a second resume neither duplicates a File nor repeats the notice', async () => {
+      const { ctx } = batchPrimary();
+
+      await ctx.service.resumePendingExtraArtifactBatches();
+      const createsAfterFirst = ctx.aiSettings.createMediaJob.mock.calls.length;
+      const noticesAfterFirst = ctx.notificationService.notify.mock.calls.length;
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(0);
+
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(createsAfterFirst);
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(3);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(noticesAfterFirst);
+    });
+
+    it('keeps the plan outstanding while a sibling is still landing, then finishes it', async () => {
+      const { ctx } = batchPrimary();
+      ctx.jobs.set(
+        'job-1-x1',
+        makeJob({
+          id: 'job-1-x1',
+          provider: 'ideogram',
+          operation: 'image',
+          status: 'landing',
+        }),
+      );
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // x0 landed, x2 landed, x1 is another worker's in-flight completion: no notice yet
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+
+      // the stale-landing reclaim resets x1 to processing; the next sweep lands it and notifies
+      ctx.jobs.get('job-1-x1')!.status = 'processing';
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+    });
+
+    it('keeps the plan when the notice fails, and retries it', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      ctx.notificationService.notify.mockRejectedValueOnce(new Error('notification db down'));
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+    });
+
+    it('replays the notice when the finalizer died after claiming the batch', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png', 'https://cdn.test/b.png'],
+          total: 2,
+          metadata: { mime: 'image/png' },
+          finalizing: true,
+        }),
+      });
+      ctx.jobs.set(
+        'job-1-x0',
+        makeJob({ id: 'job-1-x0', provider: 'ideogram', operation: 'image', status: 'completed' }),
+      );
+      ctx.jobs.set(
+        'job-1-x1',
+        makeJob({ id: 'job-1-x1', provider: 'ideogram', operation: 'image', status: 'completed' }),
+      );
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      expect(ctx.aiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+    });
+
+    it('reports the full paid batch (cap overflow included) after a resume', async () => {
+      const urls = Array.from({ length: 8 }, (_, i) => `https://cdn.test/extra-${i}.png`);
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls,
+          total: 12,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      const droppedNotice = ctx.notificationService.notify.mock.calls[1][0];
+      expect(droppedNotice.title).toBe('4 generated images were not saved');
+      expect(droppedNotice.message).toContain('9 of 13 images from ideogram');
+      expect(droppedNotice.message).toContain('the batch exceeded the 8-extra-artifact limit');
+      expect(droppedNotice.metadata).toMatchObject({
+        attemptedArtifacts: 13,
+        savedArtifacts: 9,
+        droppedArtifacts: 4,
+      });
+    });
+
+    it('records a durable plan for direct callers before landing', async () => {
+      const ctx = makeService();
+      const primary = makeJob({
+        id: 'job-9',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: null,
+        extraBatchPending: false,
+      });
+      ctx.jobs.set('job-9', primary);
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      const planWrite = ctx.aiSettings.updateMediaJob.mock.calls.find(
+        ([, id, data]) =>
+          id === 'job-9' &&
+          (data as { extraArtifactsJson?: string }).extraArtifactsJson,
+      );
+      expect(planWrite).toBeTruthy();
+      expect(
+        ctx.aiSettings.updateMediaJob.mock.invocationCallOrder[
+          ctx.aiSettings.updateMediaJob.mock.calls.indexOf(planWrite!)
+        ],
+      ).toBeLessThan(ctx.aiSettings.createMediaJob.mock.invocationCallOrder[0]);
+      expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
+    });
+
+    it('still sends the aggregate notice when the fallback plan write fails', async () => {
+      const ctx = makeService();
+      const primary = makeJob({
+        id: 'job-9',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'completed',
+        extraArtifactsJson: null,
+        extraBatchPending: false,
+      });
+      ctx.jobs.set('job-9', primary);
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      // A direct caller completed the primary without a plan; persisting the fallback plan fails.
+      ctx.aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('plan write refused'));
+
+      await expect(
+        ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
+      ).resolves.toBe(1);
+
+      // the paid extra still lands, and is announced even though nothing durable was recorded
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch ready',
+          message:
+            '1 extra image file from this batch was saved to the media library, alongside the first.',
+        }),
+      );
+      // nothing was persisted, so there is no CAS to claim and no plan to clear
+      expect(ctx.aiSettings.claimExtraArtifactBatchState).not.toHaveBeenCalled();
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+      expect(ctx.jobs.get('job-9')!.extraArtifactsJson).toBeNull();
+      expect(ctx.jobs.get('job-9')!.extraBatchPending).toBe(false);
+    });
+
+    it('retries an unknown-state sibling read instead of reporting and clearing the batch', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      let failures = 1;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0' && failures-- > 0) {
+          throw new Error('connection pool timeout');
+        }
+        return readJob(orgId, id);
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // The sibling read threw: that is an UNKNOWN state, not a confirmed loss. The plan must
+      // stay outstanding so the next sweep retries the paid extra instead of reporting it lost.
+      expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+      expect(ctx.aiSettings.clearExtraArtifactBatch).not.toHaveBeenCalled();
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+      expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
+        attempts: 1,
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+
+      // The retry lands the extra and sends the aggregate batch notice.
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI image batch ready' }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+    });
+
+    it('reports an unknown-state sibling and releases the plan after the bounded retries', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0') throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+
+      // Each pass records one attempt and keeps the plan outstanding.
+      for (let pass = 0; pass < MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS; pass++) {
+        await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+        expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+        expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+      }
+
+      // The bounded guard stops retrying forever: the unknown state is reported once and the
+      // plan is released so the sweep stops selecting the batch.
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '1 generated image was not saved',
+          message: expect.stringContaining('connection pool timeout'),
+        }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+    });
+
+    it('resumes pending extra-artifact batches from the polling sweep', async () => {
+      const { ctx } = batchPrimary();
+      const resumed = vi.spyOn(ctx.service, 'resumePendingExtraArtifactBatches');
+
+      await ctx.service.processPendingJobs();
+
+      expect(resumed).toHaveBeenCalledTimes(1);
+      expect(ctx.aiSettings.getPendingExtraArtifactBatches).toHaveBeenCalledWith(20);
     });
   });
 

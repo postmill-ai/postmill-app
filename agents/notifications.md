@@ -166,9 +166,29 @@ sentence when both kinds of loss occur, `/media/queue?job=<primary>` link,
 primary plus the whole provider-returned batch, so a capped batch states how many paid artifacts were
 not stored even when every attempted sibling saved or when storage failures also occurred.
 `savedArtifacts` counts only completions that returned true; a failed completion whose row cannot be
-re-read is reported as dropped with a generic
-reason rather than counted as saved. Successful in-cap siblings and still-retryable siblings do not
+re-read is retried as an unknown state while a durable plan remains (bounded by
+`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS`) and, once exhausted or on a non-durable fan-out, reported as
+dropped with a generic reason rather than counted as saved. Successful in-cap siblings and still-retryable siblings do not
 notify.
+
+The fan-out is crash-safe. The batch plan (`urls` + metadata + the full provider-returned count) is
+persisted on the primary `AIMediaJob` in the same write that marks it `completed`
+(`extraArtifactsJson` / `extraBatchPending`), before the first sibling is created. A process death
+before or during the fan-out therefore leaves an outstanding plan that
+`resumePendingExtraArtifactBatches` finishes on the media-jobs sweep: already-landed extras are
+counted (never re-downloaded), the remaining paid extras are landed, and the batch notices are sent
+only after every attemptable sibling is terminal. The plan is cleared only after every notice
+succeeds, so a failed notification is retried instead of lost; the CAS that elects the notifier
+prevents a live fan-out racing the sweep from sending duplicate notices. A sibling that is still in
+flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never reported as
+lost. A thrown sibling read/create/claim is an unknown state, not a confirmed loss: the plan stays
+outstanding and the next sweep retries that sibling. Retries are bounded
+(`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS` resume passes), after which the unknown state is reported in the
+batch notice and the plan is released, so a permanently failing batch cannot occupy the sweep
+forever. The durable plan governs resumability, not whether the live fan-out notifies: a direct
+caller whose best-effort plan write fails still sends the batch notice for the extras it landed
+(there is no persisted state to claim or clear, and the sweep cannot discover that batch), and
+reports any sibling it could not confirm as not saved in the same pass.
 
 `notifyMagicGrabBackgroundNotSaved(orgId, userId, reason)` is the durable record for a Magic Grab
 run whose background was reconstructed and billed by the inpainting provider but could not be
