@@ -753,6 +753,11 @@ export function useUppyUploader(props: {
       try {
       const settled = await Promise.allSettled(
         toSave.map(async ({ name, path, originalName, order, folderId }) => {
+          // The route refuses an empty basename by answering `false` with a
+          // 2xx status, so a falsy body is a failed save just like a missing
+          // row. Fall back to the original name or URL so the warning still
+          // identifies the refused file when the basename is empty.
+          const label = name || originalName || path;
           try {
             const init: DeferredNoWorkspaceRedirectInit = {
               method: 'POST',
@@ -782,11 +787,11 @@ export function useUppyUploader(props: {
                 }
               }
               if (noWorkspace) {
-                return { status: 'noWorkspace' as const, name, order };
+                return { status: 'noWorkspace' as const, name: label, order };
               }
               return {
                 status: 'refused' as const,
-                name,
+                name: label,
                 path,
                 order,
                 response,
@@ -800,7 +805,7 @@ export function useUppyUploader(props: {
               // 2xx: the row persisted, only the response body is unreadable.
               return {
                 status: 'unconfirmed' as const,
-                name,
+                name: label,
                 path,
                 order,
               };
@@ -808,7 +813,7 @@ export function useUppyUploader(props: {
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { status: 'refused' as const, name, order };
+              return { status: 'refused' as const, name: label, order };
             }
             // The server falls back to the owning provider's root when it
             // cannot copy an export into the selected folder; surface its
@@ -823,7 +828,7 @@ export function useUppyUploader(props: {
             // The request may have committed before the connection failed.
             return {
               status: 'uncertain' as const,
-              name,
+              name: label,
               path,
               order,
             };
@@ -836,7 +841,10 @@ export function useUppyUploader(props: {
           ? result.value
           : {
               status: 'unconfirmed' as const,
-              name: toSave[index].name,
+              name:
+                toSave[index].name ||
+                toSave[index].originalName ||
+                toSave[index].path,
               path: toSave[index].path,
               order: toSave[index].order,
             }
