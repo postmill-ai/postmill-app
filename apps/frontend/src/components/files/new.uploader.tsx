@@ -1258,7 +1258,13 @@ export function useUppyUploader(props: {
       }
       pendingFileIds.add(file.id);
       awaitingEnd = true;
-      acquireLockRef.current(lockOwner);
+      // Uppy can receive a file after its host has unmounted. A detached
+      // uploader has an inert release path, so acquiring the shared lock there
+      // would pin the composer until reload. Keep recording metadata so a late
+      // save still preserves ordering.
+      if (!disposedRef.current) {
+        acquireLockRef.current(lockOwner);
+      }
       const addedOrder = fileOrderIndex++; // Track original order for sorting after upload
       addOrderFolderRef.current.set(addedOrder, folderIdRef.current || undefined);
       uppy.setFileMeta(file.id, {
@@ -1399,7 +1405,9 @@ export function useUppyUploader(props: {
       // its original batch; the retry is a new transfer that holds the lock.
       pendingFileIds.add(file.id);
       awaitingEnd = true;
-      acquireLockRef.current(lockOwner);
+      if (!disposedRef.current) {
+        acquireLockRef.current(lockOwner);
+      }
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
