@@ -331,6 +331,61 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.json).toHaveBeenCalledWith({ register: true });
     });
 
+    it('rejects a cross-site urlencoded registration before creating an account', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+
+      await expect(
+        controller.register(
+          {
+            cookies: {},
+            headers: {
+              origin: 'https://attacker.example',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+          } as any,
+          { provider: 'LOCAL', email: 'victim@example.com' } as any,
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(ForbiddenException);
+
+      expect(authService.routeAuth).not.toHaveBeenCalled();
+      expect(res.cookie).not.toHaveBeenCalled();
+    });
+
+    it('accepts a same-origin JSON registration (native-auth proxy shape)', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.register(
+        {
+          cookies: {},
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        { provider: 'LOCAL', email: 'a@b.com', password: 'pw' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.routeAuth).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+    });
+
     it('returns an actionable invited-registration refusal as JSON, never HTML', async () => {
       const message = '<img src=x onerror=alert(1)> The organization has no available seats';
       const { controller } = makeController({
