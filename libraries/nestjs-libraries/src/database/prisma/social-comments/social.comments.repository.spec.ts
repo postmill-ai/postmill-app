@@ -1423,6 +1423,7 @@ describe('SocialCommentsRepository', () => {
           disabled: boolean;
           deletedAt: Date | null;
           refreshNeeded: boolean;
+          commentsRefreshNeeded: boolean;
           inBetweenSteps: boolean;
         }
       > = {};
