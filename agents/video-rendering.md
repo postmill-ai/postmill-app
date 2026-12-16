@@ -560,7 +560,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    claim; a merge render with no stored artifact is failed with a clear "interrupted while
    saving" message because its payload was consumed by GETDEL and cannot be re-rendered
    (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
-   since the File may exist); other providers return to `processing` for the poll path.
+   since the File may exist); other providers return to `processing` for the poll path,
+   while a buffer job that stored nothing and has no provider reference (slide/caption/
+   transcript) is failed immediately with an actionable message instead of waiting for the
+   24 h timeout (a failed artifact lookup leaves it in `landing` for the next sweep).
    The live completion finalizes from `landing` or from any non-completed state the
    sweep may have moved a slow upload to (`pending`, `processing`, `failed`), so a slow
    run still lands its finished output; a run that loses to a sweep that already
