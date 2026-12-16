@@ -559,7 +559,14 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   resolves no single provider) and the per-provider cap (`provider_budget_exceeded`, keyed to the
   provider actually selected — including a non-active category default or fallback, not just the
   org's primary row); both map to **429** with `{ error: 'BudgetExceeded', message: <reason> }` so
-  the frontend's `ai-error-display` recognises it. Admission is an **atomic in-flight lease**, not a read-only
+  the frontend's `ai-error-display` recognises it. Monthly and daily windows are **UTC**: the day starts at 00:00
+  UTC and the month at 00:00 UTC on day 1. Enforcement, in-flight leases, alerts, and the Usage tab
+  must all use the same UTC windows so a non-UTC server host cannot grant a second day of headroom.
+  Threshold-alert dedupe is persisted in Redis (`ai:budget:alert:*`, `SET NX EX` to the end of the
+  UTC window) rather than process memory, so a restart or a second backend instance cannot resend an
+  alert for a window that already alerted; without Redis (single-instance dev) an in-process set is
+  the fallback.
+  Admission is an **atomic in-flight lease**, not a read-only
   comparison: `checkBudget` takes a transaction-scoped PostgreSQL advisory lock per organization,
   counts `AIBudgetReservation` rows alongside live `AISpendLog` spend, and inserts a conservative
   lease before the provider call, clamped to the remaining headroom across every applicable cap;
