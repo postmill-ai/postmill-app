@@ -8,6 +8,7 @@ const mcpServerConfigs = vi.hoisted(() => ({
   executions: 0,
   statuses: [] as number[],
 }));
+const mediaMcpMock = vi.hoisted(() => ({ startHTTP: vi.fn(async () => undefined) }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -24,22 +25,27 @@ vi.mock('@mastra/mcp', () => ({
   },
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
-  MastraService: class MockMastraService {},
-}));
-
-// The media surface is mounted when mediaEnabled is true at boot. Stub the
-// optional media packages so booting it in tests does not load the real server.
+// The media surface is mounted only when the optional packages resolve. Keep
+// the test on the Postmill-side guards (scope + RBAC), not the third-party API.
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
-  MCPServer: class MockMediaMCPServer {},
+  MCPServer: class MockMediaMCPServer {
+    startHTTP = mediaMcpMock.startHTTP;
+  },
   ProviderRegistry: class MockMediaProviderRegistry {},
   loadConfig: () => ({}),
 }));
 
 vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
-  createRBACMiddleware: () => () => undefined,
-  createRateLimiter: () => () => undefined,
-  createAuditLogger: () => ({}),
+  createRBACMiddleware: () => ({
+    hasPermission: (context: any, permission: string) =>
+      context.permissions.includes(permission),
+  }),
+  createRateLimiter: () => ({ checkLimit: () => ({ allowed: true, remaining: 30 }) }),
+  createAuditLogger: () => ({ log: vi.fn() }),
+}));
+
+vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
+  MastraService: class MockMastraService {},
 }));
 
 // start.mcp now statically imports LoadToolsService (for the in-repo tool union),
@@ -107,7 +113,10 @@ import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { requireWrite } from './tools/tool.helpers';
+import * as startMcpHelpers from './start.mcp';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
 // pass through from the strategy's authResult.
@@ -208,6 +217,37 @@ describe('startMcp auth helpers', () => {
   it('requires every requested scope', () => {
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read'])).toBe(true);
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read', 'mcp:admin'])).toBe(false);
+  });
+});
+
+describe('organization API key MCP scopes', () => {
+  it('gives a non-system admin role only the default read scope', () => {
+    const scopes = (startMcpHelpers as any).orgApiKeyMcpScopes?.(
+      { key: 'admin', isSystem: false },
+      false,
+    );
+    expect(scopes).toEqual(['mcp:read']);
+  });
+
+  it('keeps write scopes for system owner/admin roles and super admins', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.({ key: 'owner', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.({ key: 'admin', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.(undefined, true)).toEqual(['mcp:read', 'mcp:posts:write']);
+    expect(scopesFor?.({ key: 'member', isSystem: true }, true)).toEqual(['mcp:read']);
+  });
+
+  it('gives only the default read scope to members with no role', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.(null, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(undefined, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(null, true)).toEqual(['mcp:read', 'mcp:posts:write']);
   });
 });
 
@@ -409,6 +449,111 @@ describe('startMcp feature-flag scoping', () => {
       error: 'mcp_disabled',
       error_description: 'MCP server is disabled',
     });
+  });
+});
+
+describe('startMcp /media-mcp scope gate', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    mediaMcpMock.startHTTP.mockClear();
+  });
+
+  const makeMediaApp = (scope: string, role = 'admin') => {
+    const handlers = new Map<string, any>();
+    const oauthAuthorization = {
+      organization: { id: 'org-1' },
+      user: {
+        id: 'user-1',
+        organizations: [{ organizationId: 'org-1', roleRef: { key: role } }],
+      },
+      scope,
+    };
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
+          };
+        }
+        if (token === AiSettingsManager) {
+          return {
+            getSettings: async () => ({
+              mcpSettings: { enabled: true, mediaEnabled: true },
+            }),
+          };
+        }
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === IdempotencyFactory) return { getMiddleware: () => null };
+        if (token === OAuthService) {
+          return { getOrgByOAuthToken: async () => oauthAuthorization };
+        }
+        return {};
+      },
+      use: (path: string, handler: any) => {
+        if (typeof path === 'string') handlers.set(path, handler);
+      },
+    } as any;
+    return { app, handlers };
+  };
+
+  const invokeMedia = async (handler: any) => {
+    const res = {
+      statusCode: 200,
+      body: undefined as any,
+      setHeader: vi.fn(),
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body: any) {
+        this.body = body;
+        return this;
+      },
+      send(body: any) {
+        this.body = body;
+        return this;
+      },
+      sendStatus(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+    };
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer pos_token' },
+        path: '/',
+        originalUrl: '/media-mcp',
+      },
+      res,
+    );
+    return res;
+  };
+
+  it('rejects an admin OAuth token whose consent is read-only', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    expect(handler).toBeTruthy();
+    const res = await invokeMedia(handler);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toMatchObject({ error: 'insufficient_scope' });
+    expect(mediaMcpMock.startHTTP).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin OAuth token with mcp:posts:write reach the RBAC check', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read mcp:posts:write');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    await invokeMedia(handler);
+
+    expect(mediaMcpMock.startHTTP).toHaveBeenCalledTimes(1);
   });
 });
 

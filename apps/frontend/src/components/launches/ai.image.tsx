@@ -112,9 +112,11 @@ ${style}
         <div className="text-[14px]">{t('style', 'Style')}</div>
         <div className="flex flex-wrap gap-[8px]">
           {list.map((p) => (
-            <div
+            <button
+              type="button"
               key={p}
               onClick={() => setStyle(p)}
+              aria-pressed={style === p}
               className={clsx(
                 'cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                 style === p
@@ -123,7 +125,7 @@ ${style}
               )}
             >
               {p}
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -163,19 +165,24 @@ export const AiImage: FC<{
   }, [loading, disabled, onChange, modals, t]);
 
   return (
-    <div className="relative">
-      <div
+    <div
+      className="relative"
+      title={
+        disabled
+          ? t(
+              'configure_image_provider',
+              'Configure an image provider in Settings → Media'
+            )
+          : undefined
+      }
+    >
+      <button
+        type="button"
         onClick={openImageModal}
-        title={
-          disabled
-            ? t(
-                'configure_image_provider',
-                'Configure an image provider in Settings → Media'
-              )
-            : undefined
-        }
+        aria-label={t('ai_image_label', 'AI Image')}
+        disabled={disabled}
         className={clsx(
-          'h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
+          'border-0 h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
           disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
         )}
       >
@@ -218,7 +225,7 @@ export const AiImage: FC<{
             {t('ai_image_label', 'AI Image')}
           </div>
         </div>
-      </div>
+      </button>
     </div>
   );
 };

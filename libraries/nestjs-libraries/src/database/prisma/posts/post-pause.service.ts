@@ -65,7 +65,7 @@ export class PostPauseService {
         publishDate: post.publishDate,
         pausedAt: post.pausedAt,
         intervalInDays: post.intervalInDays,
-        kind: post.intervalInDays ? 'repeat' : 'post',
+        kind: (post.intervalInDays ?? 0) > 0 ? 'repeat' : 'post',
         integration: post.integration,
       })),
     };
@@ -304,7 +304,8 @@ export class PostPauseService {
           (member) =>
             !member.disabled &&
             member.user.activated !== false &&
-            ['owner', 'admin'].includes(member.roleRef?.key ?? '')
+            member.roleRef?.isSystem &&
+            ['owner', 'admin'].includes(member.roleRef.key)
         )
         .map((member) => member.user.id);
       const paused = action === 'pause';
