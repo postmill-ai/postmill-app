@@ -147,6 +147,7 @@ describe('Editor saved-media notice', () => {
         body: JSON.stringify({ fileIds: ['finisher-file'] }),
       })
     );
+    expect(mocks.show).toHaveBeenCalledTimes(1);
     expect(mocks.show).toHaveBeenCalledWith(
       'Media was saved to Files because this field cannot attach it.',
       'warning',

@@ -142,9 +142,12 @@ describe('Editor media uploads', () => {
       mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
     ).not.toThrow();
     expect(mocks.clear).toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledTimes(1);
     expect(mocks.show).toHaveBeenCalledWith(
-      "Media can't be added to this field. Add it to your post instead.",
-      'warning'
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
     );
   });
 

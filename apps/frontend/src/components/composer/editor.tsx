@@ -802,7 +802,9 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
-        notifyMediaUnavailable();
+        // The upload already persisted a File row, so warn that this field
+        // cannot attach it via the saved-to-Files notice rather than the
+        // drop/paste rejection copy.
         void notifySavedToFiles(result);
         uppy.clear();
         return;
