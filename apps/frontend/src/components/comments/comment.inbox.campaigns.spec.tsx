@@ -74,12 +74,13 @@ describe('CommentInbox campaign filter options', () => {
   it.each([402, 500])(
     'renders the inbox with no campaign options when GET /campaigns returns %i',
     async (status) => {
+      const parseErrorBody = vi.fn(async () => ({ statusCode: status, message: 'Request failed' }));
       mockFetch.mockImplementation(async (url: string) => {
         if (url.startsWith('/campaigns')) {
           return {
             ok: false,
             status,
-            json: async () => ({ statusCode: status, message: 'Request failed' }),
+            json: parseErrorBody,
           };
         }
         return { ok: true, status: 200, json: async () => ({ comments: [] }) };
@@ -89,8 +90,32 @@ describe('CommentInbox campaign filter options', () => {
 
       expect(await screen.findByTestId('page-header')).toBeTruthy();
       expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+      expect(parseErrorBody).not.toHaveBeenCalled();
     }
   );
+
+  it('treats a cached non-array /campaigns envelope as an empty list', () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          fallback: {
+            '/campaigns': {
+              statusCode: 402,
+              error: 'Payment Required',
+              message: 'You have reached your monthly posts limit',
+            },
+          },
+          revalidateOnMount: false,
+        }}
+      >
+        <CommentInbox />
+      </SWRConfig>
+    );
+
+    expect(screen.getByTestId('page-header')).toBeTruthy();
+    expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+  });
 
   it('treats a malformed non-array campaign payload as an empty list', async () => {
     mockFetch.mockImplementation(async (url: string) => {
