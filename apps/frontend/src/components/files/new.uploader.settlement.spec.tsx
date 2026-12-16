@@ -345,4 +345,26 @@ describe('useUppyUploader Transloadit save-media settlement', () => {
       'warning'
     );
   });
+
+  it('delivers saved rows in original add order when results arrive out of order', async () => {
+    const { onUploadSuccess, onFileUploadSuccess } = await completeBatch([
+      { id: 'file-2', name: 'b.png', order: 1 },
+      { id: 'file-1', name: 'a.png', order: 0 },
+    ]);
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onFileUploadSuccess).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'media-b.png' })
+    );
+    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.toast).not.toHaveBeenCalled();
+  });
 });
