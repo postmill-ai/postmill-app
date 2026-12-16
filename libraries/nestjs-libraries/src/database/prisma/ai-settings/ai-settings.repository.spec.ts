@@ -576,6 +576,22 @@ describe('AiSettingsRepository', () => {
       expect(await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'processing')).toBe(0);
     });
 
+    it('applies an error patch when expiring a pending job', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'Bulk Create payload expired — please start the batch again',
+      });
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending'] } },
+        data: {
+          status: 'failed',
+          error: 'Bulk Create payload expired — please start the batch again',
+        },
+      });
+    });
+
     it('applies the outcome patch in the same conditional write', async () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
 

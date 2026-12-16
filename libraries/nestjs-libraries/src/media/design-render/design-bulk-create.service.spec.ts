@@ -91,6 +91,14 @@ const makeService = () => {
       status = update.status ?? status;
       Object.assign(job, update);
     }),
+    claimMediaJobStatus: vi.fn(
+      async (_org: string, _id: string, from: string[], to: string, patch?: any) => {
+        if (!from.includes(status)) return 0;
+        status = to;
+        Object.assign(job, patch ?? {}, { status: to });
+        return 1;
+      }
+    ),
   };
   const designService = {
     createDesign: vi.fn(async (_org: string, _user: string, data: any) => {
@@ -1114,8 +1122,11 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['pending'], 'processing'
+    );
     expect(aiSettings.updateMediaJob.mock.calls.filter(([, , update]) => update.status === 'processing'))
-      .toHaveLength(3);
+      .toHaveLength(2);
     expect(designService.createDesign.mock.calls[0][2].doc.outputs[0].children[1]).toMatchObject({
       src: 'https://cdn.example.test/existing.png', fileId: 'existing-file',
     });
@@ -1195,9 +1206,11 @@ describe('DesignBulkCreateService processing', () => {
   it('marks an expired payload failed and notifies the initiator', async () => {
     const { service, aiSettings, notificationService } = makeService();
     await service.processBulkCreate('job-1');
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
-      status: 'failed', error: expect.stringMatching(/expired/),
-    }));
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['pending'], 'failed',
+      { error: expect.stringMatching(/expired/) }
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Bulk Create failed',
@@ -1207,6 +1220,40 @@ describe('DesignBulkCreateService processing', () => {
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
+  });
+
+  it('does not fail a job another path already finished when the payload expired', async () => {
+    const { service, aiSettings, notificationService } = makeService();
+    // The row moved off `pending` after our read — a runner that read the payload
+    // before the TTL expired completed it (or is still processing). The late
+    // expiry claim must lose and preserve that outcome.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processBulkCreate('job-1');
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['pending'], 'failed',
+      { error: expect.stringMatching(/expired/) }
+    );
+    // No unconditional write or failure notice may overwrite the recorded outcome.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('does not start a job another path already moved out of pending', async () => {
+    const { service, aiSettings, renderService } = makeService();
+    seedPayload();
+    // A live runner, the sweep, or an export path already claimed the row after our
+    // status read. Losing the start claim must not rewrite `processing` over it.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processBulkCreate('job-1');
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'job-1', ['pending'], 'processing'
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 });
 

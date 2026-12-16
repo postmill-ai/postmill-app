@@ -689,10 +689,23 @@ export class DesignBulkCreateService extends DesignBulkService {
     const orgId = job.organizationId;
     const raw = await ioRedis.get(payloadKey(jobId));
     if (!raw) {
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: 'Bulk Create payload expired — please start the batch again',
-      });
+      // The row may have moved off `pending` after the read above: a slow runner
+      // that read the payload before the TTL expired can be mid-batch, and the job
+      // may already have completed. Claim the genuine expiry failure conditionally
+      // so a late dispatch cannot overwrite that outcome.
+      const expired = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['pending'],
+        'failed',
+        { error: 'Bulk Create payload expired — please start the batch again' }
+      );
+      if (expired !== 1) {
+        this._logger.log(
+          `Bulk Create ${jobId} was already claimed by another path; keeping its recorded outcome`
+        );
+        return;
+      }
       // The dialog's poll may already be gone (closed, network drop); the
       // initiator must still learn the batch did not run.
       await this.notifyBulkCreateFailed(job, 'The batch payload expired before the job ran.');
@@ -700,7 +713,16 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
     const claimed = (await ioRedis.set(claimKey(jobId), '1', 'EX', PAYLOAD_TTL_SECONDS, 'NX')) !== null;
     if (!claimed) return;
-    await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+    // §3.1: claim `pending → processing` atomically. A re-dispatch, sweep or export
+    // path that already moved the row out of `pending` owns the outcome; this runner
+    // must not overwrite it with a fresh `processing` write.
+    const started = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      jobId,
+      ['pending'],
+      'processing'
+    );
+    if (started !== 1) return;
 
     const results: DesignBulkCreateRowResult[] = [];
     const remoteImageCache = new Map<string, PersistedBulkImage>();
