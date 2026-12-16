@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createHmac } from 'crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Must be hoisted above the XProvider import.
@@ -396,6 +397,148 @@ describe('XProvider.listPublishedPosts', () => {
   });
 });
 
+describe('XProvider.mention', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  const pct = (value: string) =>
+    encodeURIComponent(value)
+      .replace(/!/g, '%21')
+      .replace(/\*/g, '%2A')
+      .replace(/'/g, '%27')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29');
+
+  function parseOAuthHeader(header: string): Record<string, string> {
+    return Object.fromEntries(
+      header
+        .replace(/^OAuth /, '')
+        .split(', ')
+        .map((pair) => {
+          const separator = pair.indexOf('=');
+          const key = decodeURIComponent(pair.slice(0, separator));
+          const value = pair
+            .slice(separator + 1)
+            .replace(/^"|"$/g, '');
+          return [key, decodeURIComponent(value)];
+        })
+    );
+  }
+
+  function expectedSignature(
+    method: string,
+    url: string,
+    header: string,
+    appSecret: string,
+    tokenSecret: string
+  ) {
+    const oauth = parseOAuthHeader(header);
+    delete oauth.oauth_signature;
+    const [baseUrl, queryString = ''] = url.split('?');
+    const params: Record<string, string> = { ...oauth };
+    for (const [key, value] of new URLSearchParams(queryString)) {
+      params[key] = value;
+    }
+    const paramString = Object.keys(params)
+      .sort()
+      .map((key) => `${pct(key)}=${pct(params[key])}`)
+      .join('&');
+    const baseString = [method, pct(baseUrl), pct(paramString)].join('&');
+    return createHmac('sha1', `${pct(appSecret)}&${pct(tokenSecret)}`)
+      .update(baseString)
+      .digest('base64');
+  }
+
+  const clientInformation = {
+    client_id: 'app-key',
+    client_secret: 'app-secret',
+    instanceUrl: '',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves the handle through the shared fetch instead of a TwitterApi client', async () => {
+    const fetchSpy = vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            username: 'postmill',
+            name: 'Postmill',
+            profile_image_url: 'https://pbs.twimg.com/postmill.png',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const provider = new XProvider();
+
+    const result = await provider.mention(
+      'access-token:access-secret',
+      { query: 'postmill' },
+      undefined,
+      { organizationId: 'org-1' } as any,
+      clientInformation
+    );
+
+    expect(MockedTwitterApi).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      'https://api.x.com/2/users/by/username/postmill?user.fields=username,name,profile_image_url'
+    );
+    expect(init.method).toBe('GET');
+
+    const header = String(
+      (init.headers as Record<string, string>).Authorization
+    );
+    expect(header).toMatch(/^OAuth /);
+    // Query parameters must be signed, or X rejects the request as a bad
+    // signature.
+    expect(parseOAuthHeader(header).oauth_signature).toBe(
+      expectedSignature(
+        'GET',
+        url,
+        header,
+        'app-secret',
+        'access-secret'
+      )
+    );
+
+    expect(result).toEqual([
+      {
+        id: 'postmill',
+        image: 'https://pbs.twimg.com/postmill.png',
+        label: 'Postmill',
+      },
+    ]);
+  });
+
+  it('returns an empty list when X has no matching user', async () => {
+    vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ errors: [{ title: 'Not Found' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    await expect(
+      new XProvider().mention(
+        'access-token:access-secret',
+        { query: 'missing' },
+        undefined,
+        { organizationId: 'org-1' } as any,
+        clientInformation
+      )
+    ).resolves.toEqual([]);
+  });
+});
+
 describe('XProvider plug metadata', () => {
   it('uses corrected repost and auto-plug copy', () => {
     const plugs = Reflect.getMetadata(
@@ -556,15 +699,18 @@ describe('XProvider bound-config credentials (KAN-1556)', () => {
   });
 
   it('mention signs with the channel-bound app credentials', async () => {
-    const client = mockClient({
-      userByUsername: vi.fn().mockResolvedValue({
-        data: {
-          username: 'testuser',
-          name: 'Test User',
-          profile_image_url: 'https://example.com/pic.jpg',
-        },
-      }),
-    });
+    const fetchSpy = vi.spyOn(XProvider.prototype, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            username: 'testuser',
+            name: 'Test User',
+            profile_image_url: 'https://example.com/pic.jpg',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
 
     const result = await new XProvider().mention(
       'access-token:access-secret',
@@ -574,17 +720,13 @@ describe('XProvider bound-config credentials (KAN-1556)', () => {
       clientInformation
     );
 
-    expect(MockedTwitterApi).toHaveBeenCalledWith(
-      expect.objectContaining({
-        appKey: 'second-app-key',
-        appSecret: 'second-app-secret',
-        accessToken: 'access-token',
-        accessSecret: 'access-secret',
-      })
-    );
-    expect(client.v2.userByUsername).toHaveBeenCalledWith('testuser', {
-      'user.fields': ['username', 'name', 'profile_image_url'],
-    });
+    expect(MockedTwitterApi).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    const header = String((init.headers as Record<string, string>).Authorization);
+    expect(header).toMatch(/^OAuth /);
+    expect(header).toContain('oauth_consumer_key="second-app-key"');
+    expect(header).toContain('oauth_signature=');
     expect(result).toEqual([
       {
         id: 'testuser',

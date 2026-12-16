@@ -288,6 +288,18 @@ describe('x deep', () => {
   });
 
   it('mention finds users', async () => {
+    // Mention resolves the handle through SocialAbstract.fetch now, so stub the
+    // shared transport with the v2 users/by/username payload.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({
+        data: {
+          username: 'testuser',
+          name: 'Test',
+          profile_image_url: 'https://ex.com/pic.jpg',
+        },
+      })
+    );
+
     const result = await provider.mention('at:as', { query: 'testuser' });
     expect(result).toHaveLength(1);
     expect(result![0].id).toBe('testuser');
@@ -295,8 +307,12 @@ describe('x deep', () => {
   });
 
   it('mention returns empty when user not found', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({ errors: [{ title: 'Not Found' }] })
+    );
+
     const result = await provider.mention('at:as', { query: 'nonexistent' });
-    expect(result).toBeInstanceOf(Array);
+    expect(result).toEqual([]);
   });
 
   it('mentionFormat formats correctly', () => {
