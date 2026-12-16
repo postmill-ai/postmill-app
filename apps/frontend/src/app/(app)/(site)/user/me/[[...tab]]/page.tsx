@@ -110,7 +110,7 @@ export default function ProfilePage() {
                 );
                 if (confirmed) {
                   await fetch('/user/sessions/revoke-all', { method: 'POST' });
-                  await fetch('/auth/logout', { method: 'POST' });
+                  await fetch('/user/logout', { method: 'POST' });
                   window.location.href = '/login';
                 }
               }}
@@ -133,6 +133,7 @@ interface Session {
   ip: string | null;
   createdAt: string;
   lastUsedAt: string;
+  current: boolean;
 }
 
 function parseUA(ua: string, t: ReturnType<typeof useT>) {
@@ -208,18 +209,11 @@ const SessionsList: FC = () => {
   const fetch = useFetch();
   const { data, mutate } = useSessions();
   const sessions = data || [];
-  const currentUA = useMemo(() => parseUA(navigator.userAgent, t), [t]);
 
   const revokeSession = useCallback(async (id: string) => {
     await fetch(`/user/sessions/${id}/revoke`, { method: 'POST' });
     mutate();
   }, [fetch, mutate]);
-
-  const isCurrentSession = (ua: string | null) => {
-    if (!ua) return false;
-    const parsed = parseUA(ua, t);
-    return parsed.browser === currentUA.browser && parsed.os === currentUA.os;
-  };
 
   return (
     <div className="flex flex-col gap-[12px]">
@@ -231,7 +225,7 @@ const SessionsList: FC = () => {
               os: t('unknown', 'Unknown'),
               isMobile: false,
             };
-        const current = isCurrentSession(session.userAgent);
+        const current = session.current;
 
         return (
           <div key={session.id} className="flex items-center gap-[12px] bg-newBgColor border border-newTableBorder rounded-[6px] px-[16px] py-[12px]">

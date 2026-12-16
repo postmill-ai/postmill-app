@@ -46,8 +46,200 @@ describe('OAuthRepository.findByAccessToken', () => {
       }),
     );
   });
+
+  it('rejects a disabled or removed granting membership', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: {
+        activated: true,
+        organizations: [{ organizationId: 'org-1', disabled: true }],
+      },
+    });
+
+    await expect(repo.findByAccessToken('enc-token')).resolves.toBeNull();
+
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: { activated: true, organizations: [] },
+    });
+    await expect(repo.findByRefreshToken('enc-refresh')).resolves.toBeNull();
+  });
+
+  it('requires an activated granting user for access and refresh lookups', async () => {
+    const { repo, findFirst } = makeRepo();
+
+    await repo.findByAccessToken('enc-token');
+    await repo.findByRefreshToken('enc-refresh');
+
+    expect(findFirst.mock.calls[0][0].where.user).toEqual({
+      is: { activated: true },
+    });
+    expect(findFirst.mock.calls[1][0].where.user).toEqual({
+      is: { activated: true },
+    });
+  });
+
+  it('does not accept an enabled membership in a different organization', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue({
+      organizationId: 'org-1',
+      user: {
+        activated: true,
+        organizations: [{ organizationId: 'org-2', disabled: false }],
+      },
+    });
+
+    await expect(repo.findByAccessToken('enc-token')).resolves.toBeNull();
+  });
 });
 
+
+/**
+ * KAN-1057 — the exchange must claim the row with a conditional UPDATE keyed on
+ * the presented code hash. A plain `update({ where: { id } })` let two requests
+ * that had already read the row both succeed and overwrite each other's tokens.
+ */
+describe('OAuthRepository.exchangeCodeForToken', () => {
+  const makeRepo = (count = 1) => {
+    const updateMany = vi.fn().mockResolvedValue({ count });
+    const oauthAuth = {
+      model: { oAuthAuthorization: { updateMany } },
+    } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return { repo: new OAuthRepository(oauthApp, oauthAuth), updateMany };
+  };
+
+  it('claims the code by id + presented hash + non-revoked row and clears it', async () => {
+    const { repo, updateMany } = makeRepo();
+    const tokenExpiresAt = new Date();
+    const refreshTokenExpiresAt = new Date();
+
+    const result = await repo.exchangeCodeForToken(
+      'auth-1',
+      'org-1',
+      'user-1',
+      'sha256:code',
+      'sha256:token',
+      {
+        refreshToken: 'sha256:refresh',
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+        scope: 'profile',
+      }
+    );
+
+    expect(result).toEqual({ count: 1 });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'auth-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        authorizationCode: 'sha256:code',
+        revokedAt: null,
+      },
+      data: expect.objectContaining({
+        accessToken: 'sha256:token',
+        authorizationCode: null,
+        codeExpiresAt: null,
+        refreshToken: 'sha256:refresh',
+        tokenExpiresAt,
+        refreshTokenExpiresAt,
+        scope: 'profile',
+      }),
+    });
+  });
+
+  it('returns count 0 when the code was already consumed', async () => {
+    const { repo } = makeRepo(0);
+    await expect(
+      repo.exchangeCodeForToken(
+        'auth-1',
+        'org-1',
+        'user-1',
+        'sha256:stale-code',
+        'sha256:token'
+      )
+    ).resolves.toEqual({ count: 0 });
+  });
+});
+
+describe('OAuthRepository authorization lifecycle', () => {
+  const makeRepo = () => {
+    const update = vi.fn().mockResolvedValue({ id: 'auth-1' });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const upsert = vi.fn().mockResolvedValue({ id: 'auth-1' });
+    const oauthAuth = {
+      model: { oAuthAuthorization: { update, updateMany, upsert } },
+    } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return {
+      repo: new OAuthRepository(oauthApp, oauthAuth),
+      update,
+      updateMany,
+      upsert,
+    };
+  };
+
+  const authorizationData = {
+    oauthAppId: 'app-1',
+    userId: 'user-1',
+    organizationId: 'org-1',
+    authorizationCode: 'sha256:new-code',
+    codeExpiresAt: new Date(Date.now() + 60_000),
+  };
+
+  it('revoking an authorization destroys its access and refresh credentials', async () => {
+    const { repo, update } = makeRepo();
+    await repo.revokeAuthorization('user-1', 'auth-1');
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'auth-1', userId: 'user-1' },
+      data: {
+        revokedAt: expect.any(Date),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
+      },
+    });
+  });
+
+  it('re-authorization clears credentials left on a previously revoked row', async () => {
+    const { repo, upsert } = makeRepo();
+    await repo.createAuthorization(authorizationData);
+
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          revokedAt: null,
+          accessToken: null,
+          tokenExpiresAt: null,
+          refreshToken: null,
+          refreshTokenExpiresAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('revoking every authorization for an app destroys their credentials too', async () => {
+    const { repo, updateMany } = makeRepo();
+    await repo.revokeAllForApp('app-1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { oauthAppId: 'app-1', revokedAt: null },
+      data: {
+        revokedAt: expect.any(Date),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
+      },
+    });
+  });
+});
 
 describe('OAuthRepository org-scoped mutations (TI-12)', () => {
   const makeRepo = (overrides: any = {}) => {
@@ -185,5 +377,67 @@ describe('OAuthRepository refresh-token rotation', () => {
         refreshTokenExpiresAt,
       },
     });
+    });
+  });
+
+describe('OAuthRepository.findByCode membership checks', () => {
+  const makeRepo = () => {
+    const findFirst = vi.fn().mockResolvedValue(null);
+    const oauthAuth = { model: { oAuthAuthorization: { findFirst } } } as any;
+    const oauthApp = { model: { oAuthApp: {} } } as any;
+    return { repo: new OAuthRepository(oauthApp, oauthAuth), findFirst };
+  };
+
+  const makeAuth = (organizations: unknown[], activated = true) => ({
+    id: 'auth-1',
+    oauthAppId: 'app-1',
+    organizationId: 'org-1',
+    user: {
+      id: 'user-1',
+      activated,
+      organizations,
+    },
+  });
+
+  it('requires an activated user in the query', async () => {
+    const { repo, findFirst } = makeRepo();
+
+    await repo.findByCode('enc-code');
+
+    expect(findFirst.mock.calls[0][0].where.user).toEqual({
+      is: { activated: true },
+    });
+    expect(findFirst.mock.calls[0][0].where.revokedAt).toBeNull();
+  });
+
+  it('returns an authorization with an enabled matching membership', async () => {
+    const auth = makeAuth([{ organizationId: 'org-1', disabled: false }]);
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(auth);
+
+    await expect(repo.findByCode('enc-code')).resolves.toBe(auth);
+  });
+
+  it.each([
+    ['disabled', [{ organizationId: 'org-1', disabled: true }]],
+    ['removed', []],
+    [
+      'enabled only in another org',
+      [{ organizationId: 'org-2', disabled: false }],
+    ],
+  ])('rejects a %s membership', async (_name, organizations) => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(makeAuth(organizations));
+
+    await expect(repo.findByCode('enc-code')).resolves.toBeNull();
+  });
+
+  it('rejects a deactivated granting user even with an enabled membership', async () => {
+    const { repo, findFirst } = makeRepo();
+    findFirst.mockResolvedValue(
+      makeAuth([{ organizationId: 'org-1', disabled: false }], false),
+    );
+
+    await expect(repo.findByCode('enc-code')).resolves.toBeNull();
   });
 });
