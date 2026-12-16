@@ -732,7 +732,11 @@ export class FileRepository {
     // run mints ~15 internal files. Hidden by default; internal AI-designer
     // code paths that genuinely need them opt in. Direct access (getFileById,
     // path loads) is unaffected, so delivered designs keep rendering.
-    includeAiDesigner?: boolean
+    includeAiDesigner?: boolean,
+    // A `?highlight=` deep link names one file to surface (agent/studio result
+    // cards). It is pinned onto the first page when the folder listing would
+    // page it out; see the tail of this method.
+    highlight?: string
   ) {
     const pageNum = (page || 1) - 1;
     const pageSize = limit || 18;
@@ -792,6 +796,32 @@ export class FileRepository {
 
     const query = { where };
 
+    // The listing shape shared by the page query and the highlight pin below.
+    const listSelect = {
+      id: true,
+      name: true,
+      originalName: true,
+      path: true,
+      thumbnail: true,
+      alt: true,
+      thumbnailTimestamp: true,
+      fileSize: true,
+      type: true,
+      tags: true,
+      description: true,
+      folderId: true,
+      createdAt: true,
+      // metadata.dimensions lets the designer media picker place an image
+      // without a blocking full-image probe.
+      metadata: true,
+      folder: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    };
+
     // Count and page are independent reads over the same `where` — awaiting
     // them one after the other doubled the latency of every folder click.
     const [total, results] = await Promise.all([
@@ -799,34 +829,28 @@ export class FileRepository {
       this._file.model.file.findMany({
         where,
         orderBy,
-        select: {
-          id: true,
-          name: true,
-          originalName: true,
-          path: true,
-          thumbnail: true,
-          alt: true,
-          thumbnailTimestamp: true,
-          fileSize: true,
-          type: true,
-          tags: true,
-          description: true,
-          folderId: true,
-          createdAt: true,
-          // metadata.dimensions lets the designer media picker place an image
-          // without a blocking full-image probe.
-          metadata: true,
-          folder: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-        },
+        select: listSelect,
         skip: pageNum * pageSize,
         take: pageSize,
       }),
     ]);
+
+    // A `?highlight=` deep link must find its file even in a busy folder where
+    // the artifact sorts onto a later page. Pin it to page 1 — same `where`, so
+    // it stays org-scoped, non-deleted, inside the requested folder and inside
+    // the user's filters. Later pages never pin: the user has moved on.
+    if (
+      highlight &&
+      pageNum === 0 &&
+      !results.some((file: { id: string }) => file.id === highlight)
+    ) {
+      const pinned = await this._file.model.file.findMany({
+        where: { ...where, id: highlight },
+        select: listSelect,
+        take: 1,
+      });
+      if (pinned.length) results.unshift(pinned[0]);
+    }
 
     const pages = Math.ceil(total / pageSize);
 

@@ -1138,3 +1138,32 @@ describe('FilesController', () => {
   });
 
 });
+
+describe('FilesController — listing highlight passthrough', () => {
+  it('forwards ?highlight to the file listing so the folder page can pin it', async () => {
+    mockGetFiles.mockResolvedValue({ pages: 0, results: [] });
+    const controller = makeController();
+
+    await controller.getFiles(org, {
+      page: 1,
+      folderId: 'folder-1',
+      highlight: 'file-1',
+    } as any);
+
+    expect(mockGetFiles).toHaveBeenCalledWith(
+      'org-1',
+      1,
+      undefined,
+      'folder-1',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      // AI-designer inclusion stays off for a highlight link…
+      undefined,
+      // …and the id reaches the dedicated highlight slot.
+      'file-1'
+    );
+  });
+});

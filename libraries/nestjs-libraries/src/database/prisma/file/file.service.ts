@@ -854,9 +854,10 @@ export class FileService {
     sort?: string,
     order?: string,
     limit?: number,
-    includeAiDesigner?: boolean
+    includeAiDesigner?: boolean,
+    highlight?: string
   ) {
-    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner);
+    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner, highlight);
   }
 
   /**

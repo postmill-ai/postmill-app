@@ -800,13 +800,13 @@ export class MediaJobLifecycleService {
       );
       if (finalized !== 1) return 'lost';
 
-      return this._afterBufferCompletion(current, options);
+      return this._afterBufferCompletion(current, options, stored?.mediaId);
     } catch (err) {
       // updateMediaJob can commit and still throw (e.g. the connection drops before
       // the reply arrives). Re-read the row: if it already points at this attempt's
       // artifact, the completion landed — keep the artifact and do not fail the job.
       if (stored && (await this._completionLanded(current, stored))) {
-        return this._afterBufferCompletion(current, options);
+        return this._afterBufferCompletion(current, options, stored?.mediaId);
       }
       // The sweep may have completed this job from the artifact while the live run
       // was still saving ancillary state. Never overwrite a completed row with a
@@ -835,6 +835,7 @@ export class MediaJobLifecycleService {
   private async _afterBufferCompletion(
     job: AIMediaJob,
     options?: { notify?: boolean },
+    fileId?: string,
   ): Promise<BufferCompletionResult> {
     if (options?.notify !== false) {
       await this._notify(
@@ -842,6 +843,9 @@ export class MediaJobLifecycleService {
         'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
+        fileId
+          ? { link: `/files?highlight=${encodeURIComponent(fileId)}` }
+          : undefined,
       );
     }
     return 'completed';
@@ -1063,6 +1067,7 @@ export class MediaJobLifecycleService {
         'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
+        { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
       );
     }
     return true;

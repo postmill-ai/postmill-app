@@ -354,6 +354,14 @@ export const FileManager: FC<{
     );
   }, [urlSync, foldersData, urlSegments, queryFolderId, router]);
 
+  // The listing asks the server to pin the highlighted artifact onto page 1.
+  // Once the by-ids lookup resolves, the target id survives the canonical
+  // folder navigation (which drops the query) until the reveal completes.
+  const highlightId =
+    highlightTarget?.id ??
+    highlightedFileId ??
+    (urlSync ? searchParams?.get('highlight') || null : null);
+
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
   if (selectedFolderId) params.set('folderId', selectedFolderId);
@@ -362,10 +370,11 @@ export const FileManager: FC<{
   if (filterTag) params.set('tag', filterTag);
   if (sortField) params.set('sort', sortField);
   if (sortOrder) params.set('order', sortOrder);
+  if (highlightId) params.set('highlight', highlightId);
   params.set('limit', '24');
 
   const { data, mutate, isLoading, isValidating } = useSWR(
-    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}`,
+    `files-${page}-${debouncedSearch}-${selectedFolderId || 'root'}-${filterType}-${filterTag}-${sortField}-${sortOrder}-${refreshKey ?? 0}-${highlightId || ''}`,
     async () => (await fetch(`/files?${params.toString()}`)).json(),
     // Keep the previous folder's grid on screen while the next one loads —
     // blanking to a full-area spinner on every folder click made navigation

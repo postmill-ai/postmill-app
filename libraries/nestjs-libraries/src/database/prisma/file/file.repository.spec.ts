@@ -1093,3 +1093,72 @@ describe('FileRepository — getFolderTree provider scoping (KAN-1435)', () => {
     expect(foreign.storageProviderId).toBeNull();
   });
 });
+
+describe('FileRepository — getFiles highlight pin', () => {
+  it('pins a highlighted file that the folder page would not include', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(30);
+    model.file.findMany
+      .mockResolvedValueOnce([{ id: 'other-file' }])
+      .mockResolvedValueOnce([{ id: 'target-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results[0]).toEqual({ id: 'target-file' });
+    expect(model.file.findMany).toHaveBeenCalledTimes(2);
+    // The pin reuses the listing's own scope: same org, not deleted, same folder.
+    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'target-file',
+          organizationId: 'org-1',
+          folderId: 'folder-1',
+          deletedAt: null,
+        }),
+        take: 1,
+      })
+    );
+  });
+
+  it('does not re-query when the highlighted file is already on the page', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValueOnce([{ id: 'target-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'null', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'target-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not pin on later pages', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(60);
+    model.file.findMany.mockResolvedValueOnce([{ id: 'other-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 2, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'other-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not leak a highlighted file from another folder or organization', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany
+      .mockResolvedValueOnce([{ id: 'other-file' }])
+      .mockResolvedValueOnce([]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'foreign-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'other-file' }]);
+  });
+});
