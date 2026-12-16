@@ -1073,8 +1073,8 @@ export class MediaJobLifecycleService {
   // Compensate the charge recorded when the provider accepted this job. The
   // charge row is the source of truth: the budget service only refunds it when
   // `media-charge-<jobId>` exists, so failures from jobs that were never
-  // charged (Replicate Studio, HeyGen, caption/slide pipelines) leave the
-  // ledger untouched. The deterministic refund id makes this idempotent per
+  // charged (caption/slide pipelines) leave the ledger untouched. The
+  // deterministic refund id makes this idempotent per
   // job: a webhook replay or sweep re-run collides with the credit already
   // written and is a no-op.
   private async _reverseSpend(job: AIMediaJob): Promise<void> {

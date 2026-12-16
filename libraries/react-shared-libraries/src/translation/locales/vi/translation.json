@@ -1851,6 +1851,7 @@
   "heygen_translate_intro": "Dịch một video từ Tệp của bạn sang các ngôn ngữ khác với đồng bộ khẩu hình. Mỗi ngôn ngữ trở thành một bản dựng riêng. Nguồn phải có thể truy cập được bởi HeyGen — video lưu trên đám mây cho kết quả tốt nhất.",
   "heygen_translate_to_files": "Dịch → Tệp",
   "heygen_translating_into_n_languages": "Đang dịch sang {{count}} ngôn ngữ — theo dõi trong hàng đợi",
+  "heygen_translation_budget_partial": "Đã bắt đầu {{started}}/{{requested}} bản dịch — đã đạt giới hạn ngân sách AI, nên bỏ qua {{refused}} ngôn ngữ.",
   "heygen_translation_needs_video": "Bản dịch cần một video",
   "heygen_type_script_to_read_aloud": "Nhập kịch bản để đọc thành tiếng…",
   "heygen_use": "Dùng",

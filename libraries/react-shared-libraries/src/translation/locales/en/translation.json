@@ -1891,6 +1891,7 @@
   "heygen_translate_intro": "Translate a video from your Files into other languages with lip-sync. Each language becomes its own render. The source must be reachable by HeyGen — cloud-stored videos work best.",
   "heygen_translate_to_files": "Translate → Files",
   "heygen_translating_into_n_languages": "Translating into {{count}} language(s) — track them in the queue",
+  "heygen_translation_budget_partial": "Started {{started}} of {{requested}} translations — the AI budget was reached, so {{refused}} language(s) were skipped.",
   "heygen_translation_needs_video": "Translation needs a video",
   "heygen_type_script_to_read_aloud": "Type the script to read aloud…",
   "heygen_use": "Use",

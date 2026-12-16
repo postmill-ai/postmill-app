@@ -1859,6 +1859,7 @@
   "heygen_translate_intro": "Переведите видео из ваших Файлов на другие языки с синхронизацией губ. Каждый язык становится отдельным рендером. Источник должен быть доступен HeyGen — лучше всего подходят видео, хранящиеся в облаке.",
   "heygen_translate_to_files": "Перевести → Файлы",
   "heygen_translating_into_n_languages": "Перевод на {{count}} язык(ов) — отслеживайте их в очереди",
+  "heygen_translation_budget_partial": "Запущено переводов: {{started}} из {{requested}} — достигнут лимит бюджета ИИ, поэтому пропущено языков: {{refused}}.",
   "heygen_translation_needs_video": "Для перевода нужно видео",
   "heygen_type_script_to_read_aloud": "Введите текст сценария для озвучивания…",
   "heygen_use": "Использовать",

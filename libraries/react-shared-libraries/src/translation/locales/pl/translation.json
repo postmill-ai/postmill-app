@@ -1890,6 +1890,7 @@
   "heygen_translate_intro": "Przetłumacz wideo z Plików na inne języki z synchronizacją ruchu warg. Każdy język staje się osobnym renderem. Źródło musi być dostępne dla HeyGen — najlepiej sprawdzają się filmy przechowywane w chmurze.",
   "heygen_translate_to_files": "Przetłumacz → Pliki",
   "heygen_translating_into_n_languages": "Tłumaczenie na języki ({{count}}) — śledź je w kolejce",
+  "heygen_translation_budget_partial": "Rozpoczęto {{started}} z {{requested}} tłumaczeń — osiągnięto limit budżetu AI, więc pominięto języki ({{refused}}).",
   "heygen_translation_needs_video": "Tłumaczenie wymaga wideo",
   "heygen_type_script_to_read_aloud": "Wpisz scenariusz do odczytania…",
   "heygen_use": "Użyj",

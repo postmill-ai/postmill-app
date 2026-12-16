@@ -1867,6 +1867,7 @@
   "heygen_translate_intro": "ترجم فيديو من ملفاتك إلى لغات أخرى مع مزامنة حركة الشفاه. تصبح كل لغة عملية تصيير منفصلة. يجب أن يكون المصدر قابلًا للوصول من HeyGen — تعمل الفيديوهات المخزنة على السحابة بشكل أفضل.",
   "heygen_translate_to_files": "ترجمة ← الملفات",
   "heygen_translating_into_n_languages": "جارٍ الترجمة إلى {{count}} لغة (لغات) — تابعها في قائمة الانتظار",
+  "heygen_translation_budget_partial": "بدأت {{started}} من {{requested}} ترجمة — تم بلوغ حد ميزانية الذكاء الاصطناعي، لذا تم تخطي {{refused}} لغة (لغات).",
   "heygen_translation_needs_video": "الترجمة تحتاج إلى فيديو",
   "heygen_type_script_to_read_aloud": "اكتب النص المراد قراءته بصوت عالٍ…",
   "heygen_use": "استخدام",

@@ -1851,6 +1851,7 @@
   "heygen_translate_intro": "Files'taki bir videoyu dudak senkronizasyonuyla başka dillere çevirin. Her dil kendi render'ı olur. Kaynağın HeyGen tarafından erişilebilir olması gerekir — bulutta depolanan videolar en iyi sonucu verir.",
   "heygen_translate_to_files": "Çevir → Files",
   "heygen_translating_into_n_languages": "{{count}} dile çevriliyor — sırada takip edin",
+  "heygen_translation_budget_partial": "{{requested}} çeviriden {{started}} tanesi başlatıldı — AI bütçesine ulaşıldı, bu yüzden {{refused}} dil atlandı.",
   "heygen_translation_needs_video": "Çeviri bir videoya ihtiyaç duyuyor",
   "heygen_type_script_to_read_aloud": "Sesli okunacak senaryoyu yazın…",
   "heygen_use": "Kullan",

@@ -1851,6 +1851,7 @@
   "heygen_translate_intro": "将您文件中的视频翻译成其他语言，并自动生成唇形同步。每种语言会生成独立的渲染。源视频必须能被 HeyGen 访问 — 云端存储的视频效果最佳。",
   "heygen_translate_to_files": "翻译 → 文件",
   "heygen_translating_into_n_languages": "正在翻译成 {{count}} 种语言 — 可在队列中查看进度",
+  "heygen_translation_budget_partial": "已开始 {{started}}/{{requested}} 个翻译 — 已达到 AI 预算上限，因此跳过了 {{refused}} 种语言。",
   "heygen_translation_needs_video": "翻译需要一个视频",
   "heygen_type_script_to_read_aloud": "输入要朗读的脚本…",
   "heygen_use": "使用",

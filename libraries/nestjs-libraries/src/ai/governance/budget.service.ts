@@ -968,8 +968,8 @@ export class BudgetService {
    * report) nets to zero, and decrements the in-process accumulator.
    *
    * The reversal is keyed to the charge row (`chargeId`) rather than to a job
-   * estimate: rows written outside the charge funnels (Replicate Studio, HeyGen,
-   * caption/slide pipelines) leave the ledger untouched when they fail, and a
+   * estimate: rows written outside the charge funnels (caption/slide pipelines)
+   * leave the ledger untouched when they fail, and a
    * charge whose write was swallowed is not credited either. The refund copies
    * the charge row's amount, provider, model and scope, so it can never hand
    * back more headroom than was actually spent.

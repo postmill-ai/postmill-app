@@ -1880,6 +1880,7 @@
   "heygen_translate_intro": "Vertaal een video uit je Bestanden naar andere talen met lipsynchronisatie. Elke taal wordt een eigen render. De bron moet bereikbaar zijn voor HeyGen — video's in cloudopslag werken het best.",
   "heygen_translate_to_files": "Vertalen → Bestanden",
   "heygen_translating_into_n_languages": "Vertalen naar {{count}} taal/talen — volg ze in de wachtrij",
+  "heygen_translation_budget_partial": "{{started}} van {{requested}} vertalingen gestart — het AI-budget is bereikt, dus {{refused}} taal/talen zijn overgeslagen.",
   "heygen_translation_needs_video": "Vertaling heeft een video nodig",
   "heygen_type_script_to_read_aloud": "Typ het script dat moet worden voorgelezen…",
   "heygen_use": "Gebruiken",

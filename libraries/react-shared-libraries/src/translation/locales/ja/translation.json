@@ -1851,6 +1851,7 @@
   "heygen_translate_intro": "ファイル内の動画をリップシンク付きで他言語に翻訳します。各言語ごとに個別のレンダリングが作成されます。元動画はHeyGenからアクセス可能である必要があります — クラウド保存された動画が最適です。",
   "heygen_translate_to_files": "翻訳 → ファイル",
   "heygen_translating_into_n_languages": "{{count}}言語へ翻訳中 — キューで進行状況を確認できます",
+  "heygen_translation_budget_partial": "{{requested}}件中{{started}}件の翻訳を開始しました — AI予算の上限に達したため、{{refused}}言語をスキップしました。",
   "heygen_translation_needs_video": "翻訳には動画が必要です",
   "heygen_type_script_to_read_aloud": "読み上げる台本を入力…",
   "heygen_use": "使用",

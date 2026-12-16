@@ -1854,6 +1854,7 @@
   "heygen_translate_intro": "Traduza um vídeo dos seus Arquivos para outros idiomas com sincronização labial. Cada idioma se torna sua própria renderização. A origem precisa estar acessível pelo HeyGen — vídeos armazenados na nuvem funcionam melhor.",
   "heygen_translate_to_files": "Traduzir → Arquivos",
   "heygen_translating_into_n_languages": "Traduzindo para {{count}} idioma(s) — acompanhe na fila",
+  "heygen_translation_budget_partial": "{{started}} de {{requested}} traduções iniciadas — o orçamento de IA foi atingido, então {{refused}} idioma(s) foram ignorados.",
   "heygen_translation_needs_video": "A tradução precisa de um vídeo",
   "heygen_type_script_to_read_aloud": "Digite o roteiro para ser lido em voz alta…",
   "heygen_use": "Usar",

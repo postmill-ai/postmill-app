@@ -1880,6 +1880,7 @@
   "heygen_translate_intro": "Terjemahkan video dari File Anda ke bahasa lain dengan lip-sync. Setiap bahasa menjadi render tersendiri. Sumber harus dapat dijangkau oleh HeyGen — video yang disimpan di cloud memberikan hasil terbaik.",
   "heygen_translate_to_files": "Terjemahkan → File",
   "heygen_translating_into_n_languages": "Menerjemahkan ke {{count}} bahasa — pantau di antrean",
+  "heygen_translation_budget_partial": "{{started}} dari {{requested}} terjemahan dimulai — anggaran AI tercapai, jadi {{refused}} bahasa dilewati.",
   "heygen_translation_needs_video": "Terjemahan memerlukan video",
   "heygen_type_script_to_read_aloud": "Ketik naskah yang akan dibacakan…",
   "heygen_use": "Gunakan",

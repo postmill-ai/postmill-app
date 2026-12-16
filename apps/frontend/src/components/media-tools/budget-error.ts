@@ -15,3 +15,13 @@ export function isBudgetExceededBody(body: unknown): boolean {
     (body as { error?: unknown }).error === 'BudgetExceeded'
   );
 }
+
+/**
+ * Clone a failed response and decide whether it is a budget refusal. Callers
+ * that use this must not have consumed the body yet.
+ */
+export async function isBudgetExceededResponse(res: Response): Promise<boolean> {
+  if (res.status !== 429) return false;
+  const body = await res.clone().json().catch(() => null);
+  return isBudgetExceededBody(body);
+}

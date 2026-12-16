@@ -396,6 +396,17 @@ super-admin branch to the billing path.
   happened at transcription time, so saving writes no second spend row). A refusal
   answers the same 429 `BudgetExceeded` envelope as the other media routes; a failed
   provider call is not charged.
+- **Bespoke HeyGen Studio runs are budget-gated too.** `HeyGenService` admits avatar/video,
+  talking photo, voiceover and each translation language through
+  `BudgetService.checkBudget('media', org, 'heygen')` with the media facade's per-operation
+  estimate before creating the job or calling HeyGen — including before the talking-photo
+  asset upload. It charges only after HeyGen accepts the submission, under
+  `media-charge-<jobId>`, and writes `AIMediaJob.costUsd`; a rejected submission stays
+  uncharged and the lifecycle reverses a charged job that later fails. A refusal answers the
+  same 429 `BudgetExceeded` envelope as the other media routes. A translation batch admits
+  each language separately: if the cap is reached mid-batch the accepted jobs stay and the
+  response's `refusedLanguages` lists every skipped language so the Studio can report the
+  actual started count.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

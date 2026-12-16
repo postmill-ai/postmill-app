@@ -1851,6 +1851,7 @@
   "heygen_translate_intro": "Übersetzen Sie ein Video aus Ihren Dateien mit Lippensynchronisation in andere Sprachen. Jede Sprache wird zu einem eigenen Render. Die Quelle muss für HeyGen erreichbar sein – in der Cloud gespeicherte Videos funktionieren am besten.",
   "heygen_translate_to_files": "Übersetzen → Dateien",
   "heygen_translating_into_n_languages": "Übersetzung in {{count}} Sprache(n) läuft – verfolgen Sie den Fortschritt in der Warteschlange",
+  "heygen_translation_budget_partial": "{{started}} von {{requested}} Übersetzungen gestartet – das KI-Budget wurde erreicht, daher wurden {{refused}} Sprache(n) übersprungen.",
   "heygen_translation_needs_video": "Für die Übersetzung wird ein Video benötigt",
   "heygen_type_script_to_read_aloud": "Geben Sie den vorzulesenden Text ein…",
   "heygen_use": "Verwenden",
