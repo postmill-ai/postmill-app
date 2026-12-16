@@ -33,6 +33,7 @@ import {
   oauthStateMatchesCookie,
   requiresBrowserBoundOAuthState,
 } from '@postmill-ai/helpers/auth/oauth.state';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@postmill-ai/nestjs-libraries/user/user.agent';
@@ -85,7 +86,7 @@ const oauthStateCookieOptions = () => ({
   httpOnly: true,
   sameSite: 'lax' as const,
   maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
-  ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+  ...(!isNotSecuredDev(process.env)
     ? { secure: true }
     : {}),
 });
@@ -161,7 +162,7 @@ export class AuthController {
 
       response.cookie('auth', jwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -173,7 +174,7 @@ export class AuthController {
 
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -188,7 +189,7 @@ export class AuthController {
       if (typeof addedOrg !== 'boolean' && addedOrg?.organizationId) {
         response.cookie('showorg', addedOrg.organizationId, {
           domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-          ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+          ...(!isNotSecuredDev(process.env)
             ? {
                 secure: true,
                 httpOnly: true,
@@ -244,7 +245,7 @@ export class AuthController {
 
       response.cookie('auth', jwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -256,7 +257,7 @@ export class AuthController {
 
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -269,7 +270,7 @@ export class AuthController {
       if (typeof addedOrg !== 'boolean' && addedOrg?.organizationId) {
         response.cookie('showorg', addedOrg.organizationId, {
           domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-          ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+          ...(!isNotSecuredDev(process.env)
             ? {
                 secure: true,
                 httpOnly: true,
@@ -393,7 +394,7 @@ export class AuthController {
 
     response.cookie('auth', activate, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -494,7 +495,7 @@ export class AuthController {
 
     response.cookie('auth', jwt, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -507,7 +508,7 @@ export class AuthController {
     if (userId && refreshToken) {
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -526,7 +527,7 @@ export class AuthController {
       if (typeof addedOrg !== 'boolean' && addedOrg?.organizationId) {
         response.cookie('showorg', addedOrg.organizationId, {
           domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-          ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+          ...(!isNotSecuredDev(process.env)
             ? {
                 secure: true,
                 httpOnly: true,
@@ -576,7 +577,7 @@ export class AuthController {
 
       response.cookie('auth', jwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -588,7 +589,7 @@ export class AuthController {
 
       response.cookie('refresh_token', newRefreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,

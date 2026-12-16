@@ -11,6 +11,24 @@ describe('isNotSecuredDev', () => {
     ).toBe(true);
   });
 
+  it('accepts the explicit boolean spellings true and 1', () => {
+    expect(
+      isNotSecuredDev({ NODE_ENV: 'development', NOT_SECURED: 'TRUE' })
+    ).toBe(true);
+    expect(
+      isNotSecuredDev({ NODE_ENV: 'development', NOT_SECURED: '1' })
+    ).toBe(true);
+  });
+
+  it('does not relax when NOT_SECURED is false or 0', () => {
+    expect(
+      isNotSecuredDev({ NODE_ENV: 'development', NOT_SECURED: 'false' })
+    ).toBe(false);
+    expect(
+      isNotSecuredDev({ NODE_ENV: 'development', NOT_SECURED: '0' })
+    ).toBe(false);
+  });
+
   it('does not relax in production even when NOT_SECURED is set', () => {
     expect(
       isNotSecuredDev({ NODE_ENV: 'production', NOT_SECURED: 'true' })
