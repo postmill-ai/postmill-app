@@ -345,8 +345,8 @@ export const FileManager: FC<{
     ? selectedFolderPath.map((folder) => folder.name).join(' / ')
     : null;
   const selectedFolderHref = selectedFolderPath.length
-    ? `${FILES_ROUTE}/${selectedFolderPath
-        .map((folder) => encodeURIComponent(folder.name))
+    ? `${FILES_ROUTE}/${folderPathSegments(foldersData || [], selectedFolderId)
+        .map((segment) => encodeURIComponent(segment))
         .join('/')}`
     : FILES_ROUTE;
 

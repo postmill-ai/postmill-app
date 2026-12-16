@@ -312,6 +312,13 @@ export function useUppyUploader(props: {
    * dialog is gone. Defaults to true.
    */
   active?: boolean;
+  /**
+   * Cancel an in-flight upload when the host unmounts. Composer uploads are
+   * bound to a thread item and must not settle after it is gone (default);
+   * Files/picker uploads stay alive so a late completion can record where the
+   * saved rows landed.
+   */
+  cancelOnUnmount?: boolean;
   preserveFilesOnError?: boolean;
   validateBeforeAdd?: boolean;
   /**
@@ -344,6 +351,7 @@ export function useUppyUploader(props: {
     folderName,
     folderHref,
     active = true,
+    cancelOnUnmount = true,
     onStart,
     onEnd,
     preserveFilesOnError = false,
@@ -374,6 +382,7 @@ export function useUppyUploader(props: {
   const folderNameRef = useRef(folderName);
   const folderHrefRef = useRef(folderHref);
   const activeRef = useRef(active);
+  const cancelOnUnmountRef = useRef(cancelOnUnmount);
   // Destination snapshot per queued file: the folder is add-time metadata, so
   // it must not drift when the user navigates while the upload is in flight.
   const fileDestinationsRef = useRef(
@@ -423,6 +432,7 @@ export function useUppyUploader(props: {
   folderNameRef.current = folderName ?? null;
   folderHrefRef.current = folderHref ?? null;
   activeRef.current = active;
+  cancelOnUnmountRef.current = cancelOnUnmount;
   callbacksRef.current = {
     onUploadSuccess,
     onUploadFinished,
@@ -471,14 +481,19 @@ export function useUppyUploader(props: {
     hostMountedRef.current = true;
     return () => {
       hostMountedRef.current = false;
-      disposedRef.current = true;
       const uppy = uppyRef.current;
-      uppy?.cancelAll();
       // Unmounting must release this uploader's own lock slice even if its
       // queued batches are still in flight; otherwise a closed composer would
       // pin the shared lock forever. Settling later is harmless: releaseLock
       // ignores an owner that no longer holds the lock.
       releaseLockRef.current(lockOwner);
+      if (!cancelOnUnmountRef.current) {
+        // Files/picker uploads stay alive after their host closes so already
+        // queued files can finish saving and record their destination notice.
+        return;
+      }
+      disposedRef.current = true;
+      uppy?.cancelAll();
       if (!uppy) {
         return;
       }
