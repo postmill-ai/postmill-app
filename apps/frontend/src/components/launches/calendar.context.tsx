@@ -84,9 +84,14 @@ export const CalendarContext = createContext({
   platformNames: {} as Record<string, string>,
   trendings: [] as string[],
   posts: [] as CalendarPost[],
+  allPosts: [] as CalendarPost[],
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
+  undatedError: null as any,
+  reloadUndatedDrafts: () => {
+    /** empty **/
+  },
   reloadCalendarView: async () => {
     /** empty **/
   },
@@ -194,6 +199,8 @@ export interface Integrations {
   id: string;
   disabled?: boolean;
   inBetweenSteps: boolean;
+  refreshNeeded?: boolean;
+  commentsRefreshNeeded?: boolean;
   editor: 'none' | 'normal' | 'markdown' | 'html';
   stripLinks?: boolean;
   display: string;
@@ -432,6 +439,7 @@ export const CalendarWeekProvider: FC<{
   const {
     data: undatedDraftData,
     isLoading: undatedIsLoading,
+    error: undatedError,
     mutate: mutateUndatedDrafts,
   } = useSWR('undated-drafts', loadUndatedDrafts, {
     refreshWhenOffline: false,
@@ -676,7 +684,7 @@ export const CalendarWeekProvider: FC<{
 
     // Recurring only.
     if (recurringOnly) {
-      base = base.filter((post: any) => post.intervalInDays != null);
+      base = base.filter((post: any) => (post.intervalInDays ?? 0) > 0);
     }
 
     // Unread comments only.
@@ -815,6 +823,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
+  const reloadUndatedDrafts = useCallback(
+    () => mutateUndatedDrafts(),
+    [mutateUndatedDrafts]
+  );
+
   const reloadCalendarView = useCallback(async () => {
     // Settle both revalidations before resolving so callers can drop an
     // optimistic date override only once the server-authoritative data is in
@@ -837,9 +850,12 @@ export const CalendarWeekProvider: FC<{
         reloadPauseStatus,
         ...filters,
         posts: calendarIsLoading ? [] : filteredPosts,
+        allPosts: calendarIsLoading ? [] : internalData,
         undatedPosts: undatedIsLoading ? [] : filteredUndatedPosts,
         undatedLoading: undatedIsLoading,
         undatedLimitReached: undatedPosts.length >= 100,
+        undatedError,
+        reloadUndatedDrafts,
         loading,
         error: calendarError,
         brands,

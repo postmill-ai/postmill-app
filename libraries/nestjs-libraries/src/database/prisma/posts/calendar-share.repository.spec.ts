@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CalendarShareRepository, type CalendarShareTarget } from './calendar-share.repository';
 
+// The release page size. Kept literal so the regression still runs (and fails)
+// against the unfixed repository, which does not export the constant.
+const PAGE_SIZE = 1000;
+
 const target = (scope: 'CAMPAIGN' | 'BRAND' | 'ALL'): CalendarShareTarget => ({
   organizationId: 'org-1',
   scope,
@@ -17,10 +21,10 @@ describe('CalendarShareRepository', () => {
   beforeEach(() => {
     calendarShare = {
       findUnique: vi.fn(),
-      upsert: vi.fn(),
+      create: vi.fn(),
       updateMany: vi.fn(),
     };
-    post = { findMany: vi.fn(), updateMany: vi.fn() };
+    post = { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() };
     repository = new CalendarShareRepository({ model: { calendarShare, post } } as any);
   });
 
@@ -50,7 +54,8 @@ describe('CalendarShareRepository', () => {
       ...(scope === 'CAMPAIGN' ? { campaignId: 'campaign-1' } : {}),
       ...(scope === 'BRAND' ? { brandId: 'brand-1' } : {}),
     });
-    expect(query.take).toBe(1000);
+    expect(query.take).toBe(PAGE_SIZE);
+    expect(query.orderBy).toEqual({ id: 'asc' });
     expect(query.select.integration.select).not.toHaveProperty('token');
     expect(query.select.integration.select).not.toHaveProperty('refreshToken');
     expect(query.select).not.toHaveProperty('settings');
@@ -91,6 +96,7 @@ describe('CalendarShareRepository', () => {
     const windowPosts = Array.from({ length: 1000 }, (_, index) => ({ id: `window-${index}` }));
     post.findMany
       .mockResolvedValueOnce(windowPosts)
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'recurring-root' }]);
 
     const result = await repository.listPublicPosts(
@@ -99,11 +105,48 @@ describe('CalendarShareRepository', () => {
       new Date('2026-12-14T00:00:00.000Z'),
     );
 
-    expect(post.findMany).toHaveBeenCalledTimes(2);
+    expect(post.findMany).toHaveBeenCalledTimes(3);
     expect(post.findMany.mock.calls[0][0].take).toBe(1000);
     expect(post.findMany.mock.calls[0][0].where).not.toHaveProperty('intervalInDays');
     expect(result).toHaveLength(1001);
-    expect(result.at(-1)).toEqual({ id: 'recurring-root' });
+    expect(result).toContainEqual({ id: 'recurring-root' });
+  });
+
+  it('pages through the whole window instead of dropping posts beyond the first page', async () => {
+    const start = new Date('2026-12-07T00:00:00.000Z');
+    const end = new Date('2026-12-14T00:00:00.000Z');
+    const page = (from: number, count: number) => Array.from({ length: count }, (_, index) => ({
+      id: `post-${String(from + index).padStart(4, '0')}`,
+      publishDate: new Date(start.getTime() + (from + index) * 1000),
+    }));
+    post.findMany
+      .mockResolvedValueOnce(page(0, PAGE_SIZE))
+      .mockResolvedValueOnce(page(PAGE_SIZE, 1));
+
+    const posts = await repository.listPublicPosts(target('ALL'), start, end);
+
+    expect(posts).toHaveLength(PAGE_SIZE + 1);
+    expect(post.findMany).toHaveBeenCalledTimes(3);
+    expect(post.findMany.mock.calls[0][0].where.publishDate).toEqual({ gte: start, lte: end });
+    expect(post.findMany.mock.calls[1][0].where.id).toEqual({ gt: 'post-0999' });
+    expect(post.findMany.mock.calls[1][0].where.publishDate).toEqual({ gte: start, lte: end });
+  });
+
+  it('restores publish-date order after paging by id', async () => {
+    const start = new Date('2026-12-07T00:00:00.000Z');
+    const end = new Date('2026-12-14T00:00:00.000Z');
+    post.findMany
+      .mockResolvedValueOnce(Array.from({ length: PAGE_SIZE }, (_, index) => ({
+        id: `post-${String(index).padStart(4, '0')}`,
+        publishDate: new Date(start.getTime() + (PAGE_SIZE - index) * 60000),
+      })))
+      .mockResolvedValueOnce([{ id: 'post-1000', publishDate: start }]);
+
+    const posts = await repository.listPublicPosts(target('ALL'), start, end);
+
+    expect(posts[0].id).toBe('post-1000');
+    const times = posts.map((post) => post.publishDate?.getTime() ?? 0);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
   it('limits review candidates to pending campaign drafts', async () => {
@@ -174,15 +217,48 @@ describe('CalendarShareRepository', () => {
     });
   });
 
-  it('upserts one link per derived scope and disables through org scope', async () => {
-    calendarShare.upsert.mockResolvedValue({});
-    calendarShare.findUnique.mockResolvedValue({});
+  it('creates the first link and reuses the winner on a unique race', async () => {
     const data = { token: 'token', enabled: true, approvalsEnabled: true, expiresAt: new Date() };
-    await repository.saveShare(target('BRAND'), data);
-    expect(calendarShare.upsert.mock.calls[0][0].where).toEqual({
-      organizationId_scopeKey: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
+    calendarShare.create.mockResolvedValue({ id: 'share-1' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).resolves.toEqual({ id: 'share-1' });
+    expect(calendarShare.create).toHaveBeenCalledWith({
+      data: { ...target('BRAND'), ...data },
+      include: expect.anything(),
     });
 
+    calendarShare.create.mockRejectedValue({ code: 'P2002' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).resolves.toBeNull();
+
+    calendarShare.create.mockRejectedValue({ code: 'P2025' });
+    await expect(repository.createShareIfAbsent(target('BRAND'), data)).rejects.toEqual({ code: 'P2025' });
+  });
+
+  it('rotates only a disabled link and updates settings in place otherwise', async () => {
+    const data = { token: 'new-token', enabled: true, approvalsEnabled: true, expiresAt: new Date() };
+    calendarShare.findUnique.mockResolvedValue({ token: 'persisted-token' });
+
+    calendarShare.updateMany.mockResolvedValue({ count: 0 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'brand:brand-1', data)).resolves.toBeNull();
+
+    calendarShare.updateMany.mockResolvedValue({ count: 1 });
+    await expect(repository.rotateTokenIfDisabled('org-1', 'brand:brand-1', data)).resolves.toEqual({
+      token: 'persisted-token',
+    });
+    expect(calendarShare.updateMany).toHaveBeenLastCalledWith({
+      where: { organizationId: 'org-1', scopeKey: 'brand:brand-1', enabled: false },
+      data,
+    });
+
+    const settings = { enabled: true, approvalsEnabled: true, expiresAt: data.expiresAt };
+    await repository.updateShare('org-1', 'brand:brand-1', settings);
+    expect(calendarShare.updateMany).toHaveBeenLastCalledWith({
+      where: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
+      data: settings,
+    });
+  });
+
+  it('disables through org scope', async () => {
+    calendarShare.findUnique.mockResolvedValue({});
     await repository.disableShare('org-1', 'brand:brand-1');
     expect(calendarShare.updateMany).toHaveBeenCalledWith({
       where: { organizationId: 'org-1', scopeKey: 'brand:brand-1' },
