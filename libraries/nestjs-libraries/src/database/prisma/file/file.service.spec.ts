@@ -1576,11 +1576,15 @@ describe('FileService — importFromPath error mapping', () => {
         .fn()
         .mockResolvedValue(['https://app.example.com/uploads/']),
       isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
       resolveAdapterForFolderWithConfigId: vi
         .fn()
         .mockResolvedValue({ adapter, configId: null }),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
     const service = new FileService({} as any, storageService as any);
     return { service, adapter, storageService };
