@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   scrubBreadcrumb,
   scrubEvent,
+  scrubLog,
   scrubReplayEvent,
   scrubRequestBody,
   scrubUrl,
@@ -611,5 +612,178 @@ describe('shared Sentry scrubber', () => {
       'plain text',
       'keep=1',
     ]);
+  });
+
+  it('reduces absolute URLs in replay messages and console arguments to the origin', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 5,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'console',
+          message:
+            'failed https://cdn.example.test/reset/secret-token?email=user@example.test',
+          data: {
+            arguments: [
+              'failed https://cdn.example.test/reset/secret-token?email=user@example.test',
+              'token=raw-console-secret',
+              'slow click on /posts?access_token=raw-slow-token&keep=1',
+            ],
+          },
+        },
+      },
+    });
+
+    expect(frame.data.payload.message).toBe('failed https://cdn.example.test');
+    expect(frame.data.payload.data.arguments).toEqual([
+      'failed https://cdn.example.test',
+      'token=[REDACTED]',
+      'slow click on /posts?access_token=[REDACTED]&keep=1',
+    ]);
+    expect(JSON.stringify(frame)).not.toContain('secret-token');
+    expect(JSON.stringify(frame)).not.toContain('user@example.test');
+    expect(JSON.stringify(frame)).not.toContain('raw-console-secret');
+    expect(JSON.stringify(frame)).not.toContain('raw-slow-token');
+  });
+
+  it('redacts signed asset query credentials across structured URL fields', () => {
+    const azureUrl =
+      'https://acct.blob.core.windows.net/container/clip.mp4?sv=2022-11-02&se=2027-01-01&sp=r&sr=b&skoid=oid&sig=azureSecretSig&keep=1';
+    const genericUrl =
+      'https://cdn.example.test/clip.mp4?sig=genericSecretSig&key=genericSecretKey&exp=123&keep=1';
+    const expectedAzure =
+      'https://acct.blob.core.windows.net/container/clip.mp4?sv=2022-11-02&se=[REDACTED]&sp=[REDACTED]&sr=[REDACTED]&skoid=[REDACTED]&sig=[REDACTED]&keep=1';
+    const expectedGeneric =
+      'https://cdn.example.test/clip.mp4?sig=[REDACTED]&key=[REDACTED]&exp=123&keep=1';
+
+    const event = scrubEvent({
+      request: {
+        url: azureUrl,
+        headers: { referer: genericUrl },
+      },
+      contexts: {
+        trace: {
+          data: { 'http.url': azureUrl, 'url.full': genericUrl },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: { 'http.target': genericUrl, 'url.full': azureUrl },
+        },
+      ],
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: {
+        url: azureUrl,
+        from: genericUrl,
+        to: azureUrl,
+        route: genericUrl,
+      },
+    });
+    const log = scrubLog({
+      level: 'error',
+      message: `signed asset failed ${azureUrl}`,
+      attributes: {
+        'http.url': azureUrl,
+        'url.full': genericUrl,
+      },
+    });
+
+    expect(event.request.url).toBe(expectedAzure);
+    expect(event.request.headers.referer).toBe(expectedGeneric);
+    expect(event.contexts.trace.data['http.url']).toBe(expectedAzure);
+    expect(event.contexts.trace.data['url.full']).toBe(expectedGeneric);
+    expect(event.spans[0].data['http.target']).toBe(expectedGeneric);
+    expect(event.spans[0].data['url.full']).toBe(expectedAzure);
+    expect(breadcrumb.data).toEqual({
+      url: expectedAzure,
+      from: expectedGeneric,
+      to: expectedAzure,
+      route: expectedGeneric,
+    });
+    expect(log.message).toBe('signed asset failed https://acct.blob.core.windows.net');
+    expect(log.attributes['http.url']).toBe(expectedAzure);
+    expect(log.attributes['url.full']).toBe(expectedGeneric);
+    expect(JSON.stringify({ event, breadcrumb, log })).not.toContain('Secret');
+  });
+
+  it('redacts signed asset query credentials in replay URL fields', () => {
+    const azureUrl =
+      'https://acct.blob.core.windows.net/container/clip.mp4?se=2027-01-01&sp=r&sr=b&skoid=oid&sig=azureSecretSig&keep=1';
+    const genericUrl =
+      'https://cdn.example.test/clip.mp4?sig=genericSecretSig&key=genericSecretKey&exp=123&keep=1';
+    const expectedAzure =
+      'https://acct.blob.core.windows.net/container/clip.mp4?se=[REDACTED]&sp=[REDACTED]&sr=[REDACTED]&skoid=[REDACTED]&sig=[REDACTED]&keep=1';
+    const expectedGeneric =
+      'https://cdn.example.test/clip.mp4?sig=[REDACTED]&key=[REDACTED]&exp=123&keep=1';
+
+    const navigation = scrubReplayEvent({
+      type: 5,
+      timestamp: 6,
+      data: {
+        tag: 'performanceSpan',
+        payload: {
+          op: 'navigation.push',
+          description: azureUrl,
+          name: genericUrl,
+          startTimestamp: 1,
+          endTimestamp: 1,
+          data: { previous: genericUrl },
+        },
+      },
+    });
+    const resource = scrubReplayEvent({
+      type: 5,
+      timestamp: 7,
+      data: {
+        tag: 'performanceSpan',
+        payload: {
+          op: 'resource.fetch',
+          description: genericUrl,
+          name: azureUrl,
+          startTimestamp: 1,
+          endTimestamp: 1,
+        },
+      },
+    });
+    const breadcrumb = scrubReplayEvent({
+      type: 5,
+      timestamp: 8,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'navigation',
+          message: `visited ${azureUrl}`,
+          data: {
+            url: azureUrl,
+            from: genericUrl,
+            to: azureUrl,
+            previous: genericUrl,
+            route: genericUrl,
+          },
+        },
+      },
+    });
+
+    expect(navigation.data.payload.description).toBe(expectedAzure);
+    expect(navigation.data.payload.name).toBe(expectedGeneric);
+    expect(navigation.data.payload.data.previous).toBe(expectedGeneric);
+    expect(resource.data.payload.description).toBe(expectedGeneric);
+    expect(resource.data.payload.name).toBe(expectedAzure);
+    expect(breadcrumb.data.payload.message).toBe(
+      'visited https://acct.blob.core.windows.net'
+    );
+    expect(breadcrumb.data.payload.data).toEqual({
+      url: expectedAzure,
+      from: expectedGeneric,
+      to: expectedAzure,
+      previous: expectedGeneric,
+      route: expectedGeneric,
+    });
+    expect(JSON.stringify({ navigation, resource, breadcrumb })).not.toContain(
+      'Secret'
+    );
   });
 });

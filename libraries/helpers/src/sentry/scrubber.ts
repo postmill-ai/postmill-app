@@ -27,6 +27,9 @@ const SENSITIVE_QUERY_PARAMS = new Set([
   'proxy-authorization', 'client_secret',
   'password', 'secret', 'auth', 'authorization', 'cookie', 'set-cookie',
   'access_token', 'refresh_token', 'id_token', 'token',
+  // Signed-asset URL parameters (S3/GCS/Azure SAS/generic presigned URLs),
+  // mirroring SIGNED_URL_PARAMS in the media provider guards.
+  'sig', 'key', 'se', 'sp', 'sr', 'skoid',
 ]);
 
 // `code` and `state` are single-use secrets in OAuth handshakes and account
@@ -223,34 +226,6 @@ function scrubText(value: string): string {
   return redactUrlsInText(scrubbed);
 }
 
-// Replay custom frames are the only recording events `beforeAddRecordingEvent`
-// can rewrite. URLs arrive as the navigation/resource span `description` and
-// `name`, as breadcrumb `data.url` / `data.from` / `data.to` / `data.previous`,
-// and in messages/console arguments. Scrub every string: `scrubUrl` redacts
-// credential query values (including relative paths) while keeping safe path
-// and query context, and inline `pm_live_`/`pos_` tokens and `token=…` pairs
-// are masked in free-form text.
-function scrubReplayValue(value: unknown): unknown {
-  if (typeof value === 'string') return scrubTextPreservingUrls(scrubUrl(value));
-  if (Array.isArray(value)) return value.map((entry) => scrubReplayValue(entry));
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    for (const [childKey, childValue] of Object.entries(record)) {
-      record[childKey] = scrubReplayValue(childValue);
-    }
-  }
-  return value;
-}
-
-/**
- * Redacts OAuth codes/states and other credential query parameters from the
- * custom frames Sentry Replay emits (navigation/resource spans and breadcrumbs).
- */
-export function scrubReplayEvent(event: any): any {
-  if (!event || typeof event !== 'object') return event;
-  return scrubReplayValue(event);
-}
-
 // Sentry's server span copies the raw request into URL-shaped trace fields.
 // `url.path` is the pathname-only variant and `http.route` starts as the raw
 // path until a framework renames it, so both carry path credentials too.
@@ -275,6 +250,73 @@ const URL_FIELD_KEYS = new Set([
   'previous',
   'route',
 ]);
+
+// Replay custom frames are the only recording events `beforeAddRecordingEvent`
+// can rewrite. Structured URL fields on navigation/resource spans (`description`,
+// `name`, `data.previous`) and breadcrumbs (`data.url` / `from` / `to` /
+// `previous` / `route`) keep their path and safe query parameters with
+// credentials redacted. Free-form messages and console arguments are reduced to
+// the URL origin, while relative paths still have query secrets redacted and
+// inline `pm_live_`/`pos_` tokens and `token=…` pairs are masked.
+type ReplayScrubMode = 'free' | 'span' | 'breadcrumb';
+
+const REPLAY_SPAN_URL_FIELDS = new Set(['description', 'name']);
+
+const isReplayNavigationOrResourceSpan = (record: Record<string, unknown>): boolean => {
+  const payload = record.payload;
+  if (!payload || typeof payload !== 'object') return false;
+  const op = (payload as Record<string, unknown>).op;
+  return typeof op === 'string' && /^(?:navigation|resource)(?:\.|$)/i.test(op);
+};
+
+function scrubReplayString(value: string, structuredUrl: boolean): string {
+  if (structuredUrl) return scrubStructuredUrl(value);
+  // Keep relative-path slow-click redaction and inline secret masking, then
+  // reduce every embedded absolute URL to scheme + host.
+  return scrubText(scrubUrl(value));
+}
+
+function scrubReplayValue(
+  value: unknown,
+  mode: ReplayScrubMode = 'free',
+  key?: string,
+): unknown {
+  if (typeof value === 'string') {
+    const normalizedKey = key?.toLowerCase();
+    const structuredUrl =
+      normalizedKey !== undefined &&
+      ((mode === 'breadcrumb' && URL_FIELD_KEYS.has(normalizedKey)) ||
+        (mode === 'span' &&
+          (REPLAY_SPAN_URL_FIELDS.has(normalizedKey) ||
+            URL_FIELD_KEYS.has(normalizedKey))));
+    return scrubReplayString(value, structuredUrl);
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => scrubReplayValue(entry, mode));
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    let childMode: ReplayScrubMode = mode;
+    if (record.tag === 'performanceSpan') {
+      childMode = isReplayNavigationOrResourceSpan(record) ? 'span' : 'free';
+    } else if (record.tag === 'breadcrumb') {
+      childMode = 'breadcrumb';
+    }
+    for (const [childKey, childValue] of Object.entries(record)) {
+      record[childKey] = scrubReplayValue(childValue, childMode, childKey);
+    }
+  }
+  return value;
+}
+
+/**
+ * Redacts credential query values and other secrets from the custom frames
+ * Sentry Replay emits (navigation/resource spans and breadcrumbs).
+ */
+export function scrubReplayEvent(event: any): any {
+  if (!event || typeof event !== 'object') return event;
+  return scrubReplayValue(event);
+}
 
 /**
  * Scrub a telemetry data bag that may hold Sentry's split URL fields. Sentry's
