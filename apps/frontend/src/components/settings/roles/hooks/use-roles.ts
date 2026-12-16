@@ -6,10 +6,11 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { createFetchError } from '../../shared/fetch-error';
 
-// These reads are gated Read/TEAM_MEMBERS, so a seat-capped org gets a 402 that
-// LayoutContext.afterRequest has already surfaced. Tag the status so the hook's
-// retry policy can skip it: re-requesting cannot succeed and re-opens the
-// payment dialog the user just dismissed.
+// These reads carry the Read/TEAM_MEMBERS policy (seat capacity gates only
+// adding a member), and final 4xx refusals are already surfaced by
+// LayoutContext.afterRequest. Tag the status so the hook's retry policy can
+// skip them: re-requesting cannot succeed and re-opens the payment dialog the
+// user just dismissed.
 const throwLoadError = (
   response: Response,
   messageKey: string,

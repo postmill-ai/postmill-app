@@ -182,6 +182,7 @@ model User {
   pausedOrganizations   Organization[]     @relation("organizationPausedBy")
 
   @@unique([email, providerName])
+  @@unique([providerName, providerId])
   @@index([lastReadNotifications])
   @@index([inviteId])
   @@index([lastOnline])
@@ -355,10 +356,14 @@ model SubscriptionCancellationFeedback {
 // Webhook idempotency ledger for every payment provider. Mapped onto the
 // historical StripeEvent table; `id` is the raw vendor event id.
 model PaymentEvent {
-  id          String   @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
+  id          String    @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
   type        String
-  provider    String   @default("stripe")
-  processedAt DateTime @default(now())
+  provider    String    @default("stripe")
+  processedAt DateTime  @default(now())
+  // Webhook processing lease. `null` means done (a completed apply, a reminder
+  // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
+  // that a duplicate must not replay; an expired lease may be taken over.
+  leaseUntil  DateTime?
 
   @@map("StripeEvent")
 }
@@ -805,19 +810,27 @@ model NotificationPreference {
 }
 
 model NotificationDigestQueue {
-  id             String   @id @default(uuid())
-  userId         String
-  organizationId String
-  title          String
-  message        String
-  html           String?
-  category       String
-  createdAt      DateTime @default(now())
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id                  String    @id @default(uuid())
+  userId              String
+  organizationId      String
+  title               String
+  message             String
+  html                String?
+  category            String
+  createdAt           DateTime  @default(now())
+  // Non-null while a digest batch owns this row. A retry reuses the same
+  // deliveryId (and therefore the same email event id) instead of enqueueing
+  // the consumed batch again.
+  deliveryId          String?
+  // Set once the email/send event for this delivery was accepted. Retries that
+  // only need to finish cleanup must not enqueue another event.
+  deliveryEnqueuedAt  DateTime?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([deliveryId])
 }
 
 model PushToken {

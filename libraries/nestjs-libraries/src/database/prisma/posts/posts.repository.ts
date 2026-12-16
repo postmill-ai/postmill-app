@@ -1706,6 +1706,97 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Persist every selected channel/thread/tag/old-group change for one create
+   * or update request in a single transaction. Either the whole request lands
+   * or none of it does, so callers can dispatch publishing workflows only
+   * after this resolves.
+   */
+  async createOrUpdatePosts(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        const db = {
+          post: tx.post,
+          tagsPosts: tx.tagsPosts,
+          tags: tx.tags,
+        };
+
+        // A group edit submits one body per channel. Persisting each body on
+        // its own would mint a separate group and reconcile (soft-delete) the
+        // old group after the first body, dropping the remaining channels.
+        // Bodies that share a group value share one fresh group and reconcile
+        // the old group once, while the whole request stays in one transaction.
+        const groupCounts = new Map<string, number>();
+        for (const body of bodies) {
+          if (body.group) {
+            groupCounts.set(body.group, (groupCounts.get(body.group) || 0) + 1);
+          }
+        }
+        const sharedGroups = new Map<string, string>();
+        for (const [oldGroup, count] of groupCounts) {
+          if (count > 1) {
+            sharedGroups.set(oldGroup, uuidv4());
+          }
+        }
+
+        const oldGroups: string[] = [];
+        const upserted: { posts: any[] }[] = [];
+
+        for (const body of bodies) {
+          const group = (body.group ? sharedGroups.get(body.group) : undefined) || uuidv4();
+          if (body.group && !oldGroups.includes(body.group)) {
+            oldGroups.push(body.group);
+          }
+          const posts = await this._upsertPostValues(
+            db,
+            state,
+            orgId,
+            date,
+            body,
+            tags,
+            creationMethod,
+            inter,
+            campaignId,
+            brandId,
+            createdById,
+            group
+          );
+          upserted.push({ posts });
+        }
+
+        // Reconcile only after every upsert so an old-group cleanup cannot
+        // soft-delete a row that a later body in the same request is updating.
+        const previousByGroup = new Map<string, string | undefined>();
+        for (const oldGroup of oldGroups) {
+          previousByGroup.set(oldGroup, await this._reconcileGroup(db, orgId, oldGroup));
+        }
+
+        const included = new Set<string>();
+        return upserted.map(({ posts }, index) => {
+          const oldGroup = bodies[index].group;
+          let previousPost: string | undefined;
+          if (oldGroup && !included.has(oldGroup)) {
+            previousPost = previousByGroup.get(oldGroup);
+            included.add(oldGroup);
+          }
+          return { previousPost, posts };
+        });
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
+  }
+
   async getPostById(id: string, org: string) {
     const post = await this._post.model.post.findUnique({
       where: {
