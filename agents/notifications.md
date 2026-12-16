@@ -209,11 +209,12 @@ reintroduce the lost-update race.
   deliberately stores no frequency: rows are always interpreted under the user's
   current cadence, and a batched→instant switch is the only transition that consumes
   them immediately.
-- Queue rows are membership-scoped. Self-service leave
-  (`OrganizationRepository.leaveOrganization`) deletes the member's
-  `notificationDigestQueue` rows for that organization in the same transaction as
-  the membership, so re-joining cannot deliver items queued before the leave.
-  Rows for the user's other organizations are kept.
+- Queue rows are membership-scoped. Removing a member
+  (`OrganizationRepository.deleteTeamMember`) and self-service leave
+  (`OrganizationRepository.leaveOrganization`) both delete the member's
+  `notificationDigestQueue` rows for that organization in the same transaction
+  as the membership, so re-inviting or re-joining cannot deliver items queued
+  before the removal or leave. Rows for the user's other organizations are kept.
 
 ## Email delivery path
 

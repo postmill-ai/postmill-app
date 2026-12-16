@@ -123,6 +123,37 @@ describe('OrganizationRepository', () => {
     });
   });
 
+  describe('deleteTeamMember', () => {
+    it('deletes the member’s queued digest rows for the organization in the same transaction', async () => {
+      const membership = { id: 'uo-1', userId: 'u-1', organizationId: 'org-1' };
+      digestQueueModel.deleteMany.mockResolvedValue({ count: 2 });
+      userOrgModel.delete.mockResolvedValue(membership);
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).resolves.toEqual(membership);
+
+      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1' },
+      });
+      expect(userOrgModel.delete).toHaveBeenCalledWith({
+        where: {
+          userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
+        },
+      });
+    });
+
+    it('does not remove the membership when the digest cleanup fails', async () => {
+      digestQueueModel.deleteMany.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).rejects.toThrow('db down');
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
+    });
+  });
+
   describe('leaveOrganization', () => {
     beforeEach(() => {
       appRoleModel.findMany.mockResolvedValue([{ id: 'role-owner' }]);
