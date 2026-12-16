@@ -369,7 +369,7 @@ super-admin branch to the billing path.
   before calling the provider and charge only after the provider accepts. A failure writing
   the job row or attaching the provider reference is terminal for that request — it never
   falls through and submits (and charges) a second provider.
-- **Replicate Studio generations are budget-gated and charged like the other media paths.**
+- **Every descriptor studio is budget-gated and charged like the other media paths.**
   `ReplicateRunnerService` admits every sync/async run through
   `BudgetService.checkBudget('media', org, 'replicate')` before touching the provider, so an
   exhausted org or Replicate cap refuses the run (429 `org_budget_exceeded` /
@@ -379,7 +379,12 @@ super-admin branch to the billing path.
   media facade's conservative per-operation estimate, so an unpriced community model still
   reserves and records spend. `AIMediaJob.costUsd` is written only after that spend row
   exists, so a rejected submission stays uncharged and the reversal path leaves the ledger
-  untouched.
+  untouched. The generic descriptor-driven studio route
+  (`POST /media/studio/:provider/generate` → `MediaStudioService.generate`) applies the same
+  admission/charge/reversal contract to **every** provider studio (Replicate, Runway, Luma,
+  MiniMax, Kling, …): Replicate uses its exact price table, the rest use the media facade's
+  per-operation estimate. A storage failure after provider completion keeps the charge, and a
+  refusal on this route answers the same 429 envelope as the dedicated Replicate routes.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
