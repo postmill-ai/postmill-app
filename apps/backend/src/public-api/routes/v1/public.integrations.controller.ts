@@ -3,12 +3,14 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpException,
   Param,
   Post,
   Put,
   Query,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
@@ -32,6 +34,7 @@ import { Organization } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -50,6 +53,7 @@ import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifica
 import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
@@ -92,6 +96,7 @@ import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/medi
 import { VideoDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { TriggerIntegrationToolDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/trigger-integration-tool.dto';
 
 @ApiTags('Public API')
@@ -203,20 +208,31 @@ export class PublicIntegrationsController {
     if (!detected || !PUBLIC_API_ALLOWED_MIME.has(detected.mime)) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);
     }
-    const mimetype = detected.mime;
-    const ext = detected.ext;
-    const limitCheck = checkUploadLimit({ size: buffer.length, mimetype });
+    let mimetype = detected.mime;
+    let ext = detected.ext;
+    let bytes = buffer;
+    if (mimetype === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(bytes);
+        bytes = png.data;
+        mimetype = 'image/png';
+        ext = 'png';
+      } catch {
+        throw new HttpException({ msg: 'Unsupported file type.' }, 400);
+      }
+    }
+    const limitCheck = checkUploadLimit({ size: bytes.length, mimetype });
     if (!limitCheck.ok) {
       throw new HttpException({ msg: limitCheck.reason }, 400);
     }
 
     // Check before writing: an over-quota import must not leave an orphaned object.
-    await this._storageService.assertWithinQuota(org.id, buffer.length);
+    await this._storageService.assertWithinQuota(org.id, bytes.length);
     const adapter = await this._storageService.getLocalAdapterForOrg(org.id);
     const getFile = await adapter.uploadFile({
-      buffer,
+      buffer: bytes,
       mimetype,
-      size: buffer.length,
+      size: bytes.length,
       path: '',
       fieldname: '',
       destination: '',
@@ -226,7 +242,7 @@ export class PublicIntegrationsController {
       encoding: '',
     });
 
-    return this._saveOrRemove(org.id, adapter, getFile, buffer.length);
+    return this._saveOrRemove(org.id, adapter, getFile, bytes.length);
   }
 
   @Get('/find-slot')
@@ -272,7 +288,13 @@ export class PublicIntegrationsController {
     // at the hard max when no paging params are sent.
     const offset = query.cursor ?? 0;
     const limit = query.limit ?? PUBLIC_POSTS_MAX_LIMIT;
-    const posts = all.slice(offset, offset + limit);
+    const posts = all.slice(offset, offset + limit).map((post) => {
+      const releaseURLs = splitReleaseUrls(post.releaseURL);
+      // Multi-destination posts store a comma-joined releaseURL. Keep the
+      // singular field a usable URL and expose the full list additively.
+      if (!releaseURLs.length) return post;
+      return { ...post, releaseURL: releaseURLs[0], releaseURLs };
+    });
 
     const nextOffset = offset + limit;
     const cursor = nextOffset < all.length ? nextOffset : null;
@@ -287,7 +309,7 @@ export class PublicIntegrationsController {
   @Post('/posts')
   @RequirePermission('posts', 'create')
   @ApiHeader({
-    name: 'Idempotency-Key',
+    name: 'idempotency-key',
     required: false,
     description:
       'Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.',
@@ -299,7 +321,8 @@ export class PublicIntegrationsController {
   )
   async createPost(
     @GetOrgFromRequest() org: Organization,
-    @Body() rawBody: CreatePostDto
+    @Body() rawBody: CreatePostDto,
+    @Headers('idempotency-key') idempotencyKey?: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
 
@@ -337,6 +360,8 @@ export class PublicIntegrationsController {
       rawBody,
       creationMethod,
       true,
+      undefined,
+      idempotencyKey,
     );
   }
 
@@ -395,6 +420,7 @@ export class PublicIntegrationsController {
   }
 
   @Get('/social/:integration')
+  @UseGuards(ChannelOAuthGuard)
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.API],
     [AuthorizationActions.Create, Sections.CHANNEL]

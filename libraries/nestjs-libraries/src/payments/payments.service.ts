@@ -316,7 +316,10 @@ export class PaymentsService {
 
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
-   * checkout; an org that already has a subscription row → in-place upgrade.
+   * checkout; an org whose subscription is billed by this provider → in-place
+   * upgrade. Manual (admin-granted) and lifetime rows have no vendor
+   * subscription, so they take the checkout path instead — the plan-change path
+   * must never create a customer.
    * Response shapes are the historical wire contract.
    */
   async startCheckout(
@@ -336,10 +339,14 @@ export class PaymentsService {
     ) as Record<string, string>;
 
     const current = await this._subscriptionService.getSubscription(organizationId);
-    if (current && !current.isLifetime) {
-      const customerRef = await this._ensureCustomer(org, binding);
+    // A manual (admin-granted) row has no vendor subscription. Treat it like a
+    // first purchase: start a fresh checkout (which creates the customer
+    // legitimately) instead of attempting an in-place change at the vendor.
+    // Also never create a customer just to attempt an in-place upgrade.
+    if (current && !current.isLifetime && current.provider !== MANUAL_PROVIDER && binding.customerRef) {
+      const customerRef = this._requireCustomer(binding);
       const result = await this._require(binding, 'changePlan')({
-        customerRef: customerRef!,
+        customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
         period,
@@ -583,7 +590,7 @@ export class PaymentsService {
         return { success: false };
       }
       const nextPackage: BillingTier = 'AGENCY';
-      await this._subscriptionService.createOrUpdateSubscription(
+      const granted = await this._subscriptionService.createOrUpdateSubscription(
         false,
         makeId(10),
         organizationId,
@@ -595,7 +602,9 @@ export class PaymentsService {
         organizationId,
         MANUAL_PROVIDER
       );
-      return { success: true };
+      // `false` means a concurrent request reserved the code first; the
+      // repository transaction rolled back this org's grant.
+      return { success: granted !== false };
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
       return { success: false };
@@ -628,10 +637,15 @@ export class PaymentsService {
 
   async cancelAddon(organizationId: string, type: AddonType) {
     const org = await this._org(organizationId);
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'cancelAddon')(customerRef!, type);
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+    const binding = await this.resolveOrgProvider(org);
+    // Cancelling never creates a vendor customer. An org that never subscribed,
+    // or holds a manual/lifetime grant, has no add-on to cancel.
+    const customerRef = binding?.customerRef;
+    if (!binding || !customerRef) {
+      return { ok: true };
+    }
+    await this._require(binding, 'cancelAddon')(customerRef, type);
+    await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
     return { ok: true };
   }
 
@@ -809,7 +823,16 @@ export class PaymentsService {
         return result;
       }
       case 'subscription.past_due':
+        return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'payment.failed':
+        if (event.isAddon) {
+          await this._notifyPaymentFailed(
+            providerId,
+            event.customerRef,
+            "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+          );
+          return { ok: true };
+        }
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
       case 'subscription.canceled': {
         // The BASE subscription ended (an add-on's own end arrives as
@@ -903,6 +926,7 @@ export class PaymentsService {
         .filter(
           (member) =>
             member.roleRef?.key === 'owner' &&
+            member.roleRef.isSystem &&
             !member.disabled &&
             member.user.activated !== false,
         )
@@ -1220,25 +1244,34 @@ export class PaymentsService {
     const until = new Date(now.getTime() + this.GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
     await this._paymentEventRepository.setGracePeriod(customerRef, providerId, until);
 
-    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
-    if (org?.id) {
-      try {
-        await this._notificationService.notify({
-          orgId: org.id,
-          category: 'budget',
-          title: 'Payment failed — action needed',
-          message: `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
-          link: (process.env.FRONTEND_URL || '') + '/billing',
-        });
-      } catch (err) {
-        this._logger.warn(
-          `Failed to send dunning notification for customer ${customerRef}: ${
-            (err as Error)?.message ?? String(err)
-          }`
-        );
-      }
-    }
+    await this._notifyPaymentFailed(
+      providerId,
+      customerRef,
+      `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
+    );
     return { ok: true, grace: true };
+  }
+
+  private async _notifyPaymentFailed(providerId: string, customerRef: string, message: string) {
+    const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
+    if (!org?.id) {
+      return;
+    }
+    try {
+      await this._notificationService.notify({
+        orgId: org.id,
+        category: 'budget',
+        title: 'Payment failed — action needed',
+        message,
+        link: (process.env.FRONTEND_URL || '') + '/billing',
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Failed to send dunning notification for customer ${customerRef}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
   }
 
   // F2(b): record a subscription state transition as a non-fatal audit event.

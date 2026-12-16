@@ -7,6 +7,37 @@ import { uniq } from 'lodash';
 import striptags from 'striptags';
 import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
 
+const URL_REGEX = /https?:\/\/[^\s<>"']+/g;
+const TRAILING_URL_PUNCTUATION = /[)\].,!?'"<]$/;
+
+const count = (text: string, char: string) => text.split(char).length - 1;
+
+// Trim punctuation that ends the sentence, not the URL. A closing bracket stays
+// when the URL opened it, e.g. https://en.wikipedia.org/wiki/Mercury_(planet).
+const trimTrailingPunctuation = (url: string) => {
+  const opened: Record<string, number> = { ')': count(url, '('), ']': count(url, '[') };
+  const closed: Record<string, number> = { ')': count(url, ')'), ']': count(url, ']') };
+  let end = url.length;
+  while (end > 0 && TRAILING_URL_PUNCTUATION.test(url[end - 1])) {
+    const char = url[end - 1];
+    if (char in opened) {
+      if (opened[char] >= closed[char]) break;
+      closed[char]--;
+    }
+    end--;
+  }
+  return url.slice(0, end);
+};
+
+const extractUrls = (text: string) =>
+  (text.match(URL_REGEX) ?? []).map(trimTrailingPunctuation);
+
+const replaceUrls = (text: string, replacementMap: Record<string, string>) =>
+  text.replace(URL_REGEX, (matchedUrl) => {
+    const url = trimTrailingPunctuation(matchedUrl);
+    return `${replacementMap[url] ?? url}${matchedUrl.slice(url.length)}`;
+  });
+
 @Injectable()
 export class ShortLinkService {
   private readonly _logger = new Logger(ShortLinkService.name);
@@ -17,8 +48,19 @@ export class ShortLinkService {
     private _resolution: ProviderResolutionService,
   ) {}
 
+  /**
+   * Resolve the org's active short-link provider.
+   *
+   * Returns `null` only when no provider is configured (or the resolver hands
+   * back nothing). Lifecycle failures from the kernel — a retired version
+   * (410) or an unregistered provider (404), both mapped by the global
+   * ProviderExceptionFilter — are swallowed for best-effort callers, but a
+   * caller that answers a read endpoint with a retryable error state passes
+   * `surfaceResolutionErrors` so they are not converted into an empty success.
+   */
   private async _resolve(
-    orgId: string
+    orgId: string,
+    options: { surfaceResolutionErrors?: boolean } = {}
   ): Promise<{ adapter: any; ctx: ShortLinkContext; version: string } | null> {
     const active = await this._settingsService.getActiveProvider(orgId);
     if (!active) return null;
@@ -41,7 +83,8 @@ export class ShortLinkService {
         },
         version,
       };
-    } catch {
+    } catch (err) {
+      if (options.surfaceResolutionErrors) throw err;
       return null;
     }
   }
@@ -91,9 +134,8 @@ export class ShortLinkService {
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
-    const urls = mergeMessages.match(urlRegex);
-    const ask = urls ? urls.some((url) => !isShortLinkUrl(url, domain)) : false;
+    const urls = extractUrls(mergeMessages);
+    const ask = urls.some((url) => !isShortLinkUrl(url, domain));
 
     return {
       ask,
@@ -119,11 +161,10 @@ export class ShortLinkService {
         .replace(/&amp;/g, '&');
     });
 
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(text.match(urlRegex));
-        if (!urls) return text;
+        const urls = uniq(extractUrls(text));
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -153,7 +194,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceUrls(text, replacementMap);
       })
     );
   }
@@ -166,11 +207,10 @@ export class ShortLinkService {
 
     if (!adapter.expandShortLink) return messages;
 
-    const urlRegex = /https?:\/\/[^\s/$.?#].[^\s]*/g;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = text.match(urlRegex);
-        if (!urls) return text;
+        const urls = extractUrls(text);
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -187,13 +227,13 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceUrls(text, replacementMap);
       })
     );
   }
 
   async getStatistics(orgId: string, messages: string[]) {
-    const resolved = await this._resolve(orgId);
+    const resolved = await this._resolve(orgId, { surfaceResolutionErrors: true });
     if (!resolved) return [];
     const { adapter, ctx } = resolved;
     const domain = adapter.resolveDomain(ctx);
@@ -201,9 +241,10 @@ export class ShortLinkService {
     if (!adapter.linkStatistics) return [];
 
     const mergeMessages = messages.join(' ');
-    const regex = new RegExp(`https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^\\s]*`, 'g');
-    const urls = striptags(mergeMessages).match(regex);
-    if (!urls) return [];
+    const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
+    const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
+    const urls = extractUrls(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
+    if (!urls.length) return [];
 
     let statistics;
     try {

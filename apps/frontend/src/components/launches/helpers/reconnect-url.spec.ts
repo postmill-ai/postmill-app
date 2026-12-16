@@ -34,6 +34,18 @@ describe('buildReconnectUrl', () => {
       })
     ).toBe('/integrations/social/name%20with%2Fslash?refresh=channel-1');
   });
+
+  it('encodes every path and query segment', () => {
+    expect(
+      buildReconnectUrl({
+        providerIdentifier: 'linkedin page',
+        integrationId: 'channel 1',
+        providerConfigId: 'config 1',
+      }),
+    ).toBe(
+      '/integrations/social/linkedin%20page?refresh=channel%201&config=config%201',
+    );
+  });
 });
 
 describe('usesCredentialForm', () => {

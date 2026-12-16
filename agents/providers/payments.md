@@ -83,7 +83,7 @@ open dunning grace window and restores the paid tier without payment.
 | Event | Carries | Orchestrator does |
 |---|---|---|
 | `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
-| `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?` | `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing` |
+| `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | Base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; add-on failures only send the `budget` notification and never change organization grace or tier |
 | `subscription.canceled` | — | `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; clear grace on `active\|trialing`; `TrackService` purchase; apply + clear `pendingTier`, then `commitPendingTier` |
 | `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities` |
@@ -144,7 +144,7 @@ return URL to `/billing/check/:id?ref=`.
 ## HTTP surface
 
 - `GET /billing/config` — `{ enabled, defaultProvider, providers[{providerId, displayName, checkoutMode, publicKey?}], org: { provider, checkoutMode, capabilities, manageUrl } | null }`. The billing UI branches on this; no secret ever appears.
-- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org that already has a row → in-place upgrade (`{id}` / `{portal}` / `{url}`).
+- `POST /billing/embedded` / `POST /billing/subscribe` — first purchase → vendor checkout (`{client_secret, auto_apply_coupon?}` for embedded, `{url}` for hosted); an org whose row is billed by the resolved provider and has a bound customer ref → in-place upgrade (`{id}` / `{portal}` / `{url}`); a manual (admin-granted) row, or one without a bound customer, starts a new checkout.
 - `GET /billing/check/:id?ref=` — 2 = landed, 1 = abandoned, 0 = keep polling; `ref` lets `pullSubscription` reconcile before the webhook.
 - `POST /billing/native/verify { provider, payload }` (`billing:manage`) — store purchase handover.
 - `POST /payments/webhooks/:provider`; `POST /stripe` (deprecated alias).

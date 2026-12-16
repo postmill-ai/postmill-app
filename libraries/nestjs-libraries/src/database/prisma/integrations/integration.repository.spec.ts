@@ -13,6 +13,7 @@ import {
   PrismaRepository,
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationRepository } from './integration.repository';
 
 describe('IntegrationRepository', () => {
@@ -344,6 +345,29 @@ describe('IntegrationRepository', () => {
         })
       );
     });
+
+    it('returns the included integration with decrypted tokens', async () => {
+      const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+      const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+      mockPlugs.findFirst.mockResolvedValue({
+        id: 'plug-1',
+        integration: {
+          id: 'int-1',
+          token: encryptedToken,
+          refreshToken: encryptedRefreshToken,
+        },
+      });
+
+      const plug = await repository.getPlugForSystem('plug-1');
+
+      expect(encryptedToken).toMatch(/^v2:/);
+      expect(encryptedRefreshToken).toMatch(/^v2:/);
+      expect(plug?.integration).toEqual({
+        id: 'int-1',
+        token: 'decrypted-access-token',
+        refreshToken: 'decrypted-refresh-token',
+      });
+    });
   });
 
   describe('createOrUpdateIntegration — rootInternalId', () => {
@@ -400,6 +424,60 @@ describe('IntegrationRepository', () => {
       await connect('pinterest', '   ');
       const { update } = mockIntegration.upsert.mock.calls[0][0];
       expect(update).not.toHaveProperty('name');
+    });
+  });
+
+  describe('createOrUpdateIntegration — provider version pin', () => {
+    const connect = (providerVersion?: string) =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'Name',
+        undefined,
+        'social',
+        'internal-1',
+        'skool',
+        'tok',
+        '',
+        3600,
+        'user',
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        providerVersion
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('creates a new row on the requested version and defaults to v1', async () => {
+      await connect();
+      let { create } = mockIntegration.upsert.mock.calls[0][0];
+      expect(create.providerVersion).toBe('v1');
+
+      mockIntegration.upsert.mockClear();
+      await connect('v2');
+      ({ create } = mockIntegration.upsert.mock.calls[0][0]);
+      expect(create.providerVersion).toBe('v2');
+    });
+
+    it('does not reset the stored version when a refresh omits it', async () => {
+      await connect();
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      // A refresh/re-auth caller passes no version: the update must leave the
+      // row's pin untouched (AGENTS.md: rows keep their version until an
+      // explicit upgrade) instead of writing the v1 default.
+      expect(update).not.toHaveProperty('providerVersion');
+    });
+
+    it('writes an explicitly supplied version so a connect can pin v2', async () => {
+      await connect('v2');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.providerVersion).toBe('v2');
     });
   });
 

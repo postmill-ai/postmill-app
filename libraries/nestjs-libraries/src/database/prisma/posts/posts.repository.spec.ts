@@ -138,6 +138,25 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('changePostStatus', () => {
+    it('atomically restricts public status changes to mutable source states', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await expect(repository.changePostStatus('post-1', 'QUEUE', 'org-1')).resolves.toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'post-1',
+          organizationId: 'org-1',
+          state: { in: ['DRAFT', 'QUEUE', 'ERROR'] },
+          deletedAt: null,
+        },
+        data: { state: 'QUEUE' },
+      });
+    });
+  });
+
   describe('deletePost', () => {
     it('soft-deletes the whole group and returns every parent post id', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
@@ -579,6 +598,38 @@ describe('PostsRepository', () => {
         },
       });
     });
+    it('org-qualifies campaign and brand relation connects', async () => {
+      const upsert = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const tagsDeleteMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { upsert } } };
+      (repository as any)._tagsPosts = {
+        model: { tagsPosts: { deleteMany: tagsDeleteMany } },
+      };
+
+      await repository.createOrUpdatePost(
+        'schedule',
+        'org-1',
+        '2030-01-01T00:00:00.000Z',
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'hello', image: [] }],
+        } as any,
+        [],
+        'WEB' as any,
+        7,
+        'campaign-1',
+        'brand-1'
+      );
+
+      expect(upsert.mock.calls[0][0].create.campaign).toEqual({
+        connect: { id: 'campaign-1', organizationId: 'org-1' },
+      });
+      expect(upsert.mock.calls[0][0].create.brand).toEqual({
+        connect: { id: 'brand-1', organizationId: 'org-1' },
+      });
+    });
   });
 });
 
@@ -925,6 +976,56 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
 
       expect(posts).toHaveLength(1);
       expect(posts[0].publishDate).toEqual(basePost.publishDate);
+    });
+
+    it('expands only occurrences inside the requested window', async () => {
+      const publishDate = new Date('2026-01-01T09:00:00.000Z');
+      const repository = repoWith([{ ...basePost, publishDate, intervalInDays: 1 }]);
+
+      const posts = await repository.getPosts('org-1', {
+        startDate: '2026-06-01T00:00:00.000Z',
+        endDate: '2026-06-07T23:59:59.999Z',
+      } as any);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual(
+        Array.from({ length: 7 }, (_, index) =>
+          new Date(Date.UTC(2026, 5, index + 1, 9)).toISOString()
+        )
+      );
+      expect(posts.every((post: any) => post.actualDate === publishDate)).toBe(true);
+    });
+
+    it('retains occurrences exactly on the start and end boundaries', async () => {
+      const repository = repoWith([
+        {
+          ...basePost,
+          publishDate: new Date('2026-01-01T09:00:00.000Z'),
+          intervalInDays: 7,
+        },
+      ]);
+
+      const posts = await repository.getPosts('org-1', {
+        startDate: '2026-01-08T09:00:00.000Z',
+        endDate: '2026-01-22T09:00:00.000Z',
+      } as any);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual([
+        '2026-01-08T09:00:00.000Z',
+        '2026-01-15T09:00:00.000Z',
+        '2026-01-22T09:00:00.000Z',
+      ]);
+    });
+
+    it('preserves a recurring series that begins inside the requested window', async () => {
+      const repository = repoWith([{ ...basePost, intervalInDays: 7 }]);
+
+      const posts = await repository.getPosts('org-1', query);
+
+      expect(posts.map((post: any) => post.publishDate.toISOString())).toEqual([
+        '2026-06-10T12:00:00.000Z',
+        '2026-06-17T12:00:00.000Z',
+        '2026-06-24T12:00:00.000Z',
+      ]);
     });
 
     it('derives a lean thumb (first path + count) and strips the raw image JSON', async () => {

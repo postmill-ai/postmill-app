@@ -7,7 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EditorWrapper } from './editor';
+import { EditorWrapper, replacePostContents } from './editor';
 import { PostComment } from './providers/post-comment.enum';
 import { useLaunchStore } from './store';
 
@@ -424,5 +424,44 @@ describe('EditorWrapper scheduled comment support note', () => {
     expect(
       screen.queryByText(/these platforms do not accept comments from Postmill/)
     ).toBeNull();
+  });
+});
+
+describe('replacePostContents', () => {
+  it('preserves persisted row identity, delays, and media while adding fresh trailing rows', () => {
+    const media = [{ id: 'file-1', path: '/uploads/image.png' }];
+    const result = replacePostContents(
+      [
+        { id: 'post-1', key: 'post-1-key', delay: 0, media, content: 'Old root' },
+        { id: 'post-2', key: 'post-2-key', delay: 45, media: [], content: 'Old reply' },
+      ],
+      ['New root', 'New reply', 'New trailing reply']
+    );
+
+    expect(result[0]).toEqual({
+      id: 'post-1',
+      key: 'post-1-key',
+      delay: 0,
+      media,
+      content: 'New root',
+    });
+    expect(result[1]).toEqual({
+      id: 'post-2',
+      key: 'post-2-key',
+      delay: 45,
+      media: [],
+      content: 'New reply',
+    });
+    expect(result[2]).toMatchObject({
+      delay: 0,
+      media: [],
+      content: 'New trailing reply',
+    });
+    expect(result[2].id).toBeTruthy();
+    expect(result[2].key).toBeTruthy();
+    expect(result[2].id).not.toBe('post-1');
+    expect(result[2].id).not.toBe('post-2');
+    expect(result[2].key).not.toBe('post-1-key');
+    expect(result[2].key).not.toBe('post-2-key');
   });
 });

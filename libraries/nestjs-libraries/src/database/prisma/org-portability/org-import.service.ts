@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -23,7 +25,10 @@ import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encr
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import {
+  assertCustomRoleKey,
+  RolesService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { assertSupportedDesignerDocVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
 import { rewriteDocFileRefs, type FileRefRemap } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
@@ -203,10 +208,32 @@ export class OrgImportService {
     }
   }
 
-  private async _assertDestination(orgId: string): Promise<void> {
+  private async _assertDestination(orgId: string) {
     const destination = await this._repository.destination(orgId);
     if (!destination.organization || destination.organization.setupCompletedAt) {
       throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.nonEmptyDomains.length) {
+      throw new BadRequestException('Import requires an empty destination organization.');
+    }
+    return destination;
+  }
+
+  private async _assertDestinationAtCommit(
+    tx: OrgImportTransaction,
+    orgId: string,
+    importerId: string,
+    expectedUpdatedAt: Date,
+  ): Promise<void> {
+    const destination = await this._repository.lockDestination(tx, orgId);
+    if (!(await this._repository.lockImporterMembership(tx, orgId, importerId))) {
+      throw new BadRequestException('Only an organization owner or admin can import an organization.');
+    }
+    if (!destination.organization || destination.organization.setupCompletedAt) {
+      throw new BadRequestException('Import is available only while organization setup is incomplete.');
+    }
+    if (destination.organization.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+      throw new BadRequestException('The destination organization changed while the import was staging. Retry the import.');
     }
     if (destination.nonEmptyDomains.length) {
       throw new BadRequestException('Import requires an empty destination organization.');
@@ -342,12 +369,12 @@ export class OrgImportService {
 
   async commitImport(orgId: string, ownerId: string, jobId: string, passphrase: string) {
     await this._assertOwner(orgId, ownerId);
-    await this._assertDestination(orgId);
     if (!isInngestEnabled()) {
       throw new ServiceUnavailableException('Organization import requires Inngest background processing.');
     }
     const job = await this._ownedJob(orgId, ownerId, jobId);
     if (['pending', 'processing', 'completed'].includes(job.status)) return this._publicJob(job);
+    await this._assertDestination(orgId);
     if (job.status !== 'ready' || !job.spoolPath || !job.archiveSha256 || !job.archiveKeyCiphertext) {
       throw new BadRequestException('Wait for background archive validation before starting import.');
     }
@@ -410,7 +437,7 @@ export class OrgImportService {
       if ((await sha256File(job.spoolPath)) !== job.archiveSha256) {
         throw new BadRequestException('Archive checksum changed before background import.');
       }
-      await this._assertDestination(job.organizationId);
+      const destination = await this._assertDestination(job.organizationId);
       await this._cleanupStagedPaths(job.organizationId, (job.progress as any)?.stagedAssets || []);
       archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
       extraction = await extractOrgArchive(job.spoolPath, path.dirname(job.spoolPath));
@@ -423,9 +450,17 @@ export class OrgImportService {
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
       const result = await this._repository.transaction(async (tx) => {
+        await this._assertDestinationAtCommit(
+          tx,
+          job.organizationId,
+          job.ownerId,
+          destination.organization!.updatedAt,
+        );
         const maps = await this._initialMaps(tx, job.organizationId, extraction!, stages);
+        const importer = await this._repository.userById(tx, job.ownerId);
+        if (!importer) throw new BadRequestException('Importing user not found.');
         await this._updateOrganization(tx, job.organizationId, extraction!);
-        await this._importCustomRoles(tx, extraction!, maps);
+        await this._importCustomRoles(tx, extraction!, maps, importer as User);
         const invites = await this._mapMembers(extraction!, maps);
         for (const model of orgPortabilityImportOrder()) {
           await this._importModel(tx, model, extraction!, maps, secrets);
@@ -591,8 +626,13 @@ export class OrgImportService {
     const adapter = await this._storage.getLocalAdapterForOrg(orgId, false);
     const stages: Record<string, AssetStage> = {};
     const byHash = new Map<string, AssetStage>();
+    const fileIds = new Set((await readOrgDomainRows(extraction, 'File')).map((row) => row.id));
     for (const asset of Object.values(extraction.manifest.assets)) {
       if (asset.missing) continue;
+      // Fonts are stored as brand-profile paths rather than File rows. Every other asset must
+      // have a matching File row in this archive, or staging it would leave an orphan storage
+      // object that no imported row can meter or delete.
+      if (asset.kind !== 'font' && !fileIds.has(asset.fileId)) continue;
       const existing = byHash.get(asset.sha256);
       if (existing) {
         stages[asset.fileId] = existing;
@@ -717,11 +757,14 @@ export class OrgImportService {
     tx: OrgImportTransaction,
     extraction: OrgArchiveExtraction,
     maps: ImportMaps,
+    importer: User,
   ): Promise<void> {
     const roles: Record<string, unknown>[] = [];
     const assignments: Record<string, unknown>[] = [];
     for (const source of await readOrgDomainRows(extraction, 'customRoles')) {
+      assertCustomRoleKey(source.key);
       const roleId = maps.roles.get(source.id)!;
+      const rolePermissions: { permission: { resource: string; action: string } }[] = [];
       roles.push({
         id: roleId,
         organizationId: maps.organizationId,
@@ -736,6 +779,18 @@ export class OrgImportService {
         const permissionId = maps.permissions.get(`${assignment.permission.resource}:${assignment.permission.action}`);
         if (!permissionId) throw new BadRequestException('Archive role permission is unavailable on this deployment.');
         assignments.push({ roleId, permissionId });
+        rolePermissions.push({ permission: assignment.permission });
+      }
+      try {
+        await this._roles.assertCanGrantPermissions(maps.organizationId, importer, rolePermissions);
+      } catch (error) {
+        if (error instanceof HttpException && error.getStatus() === HttpStatus.FORBIDDEN) {
+          throw new HttpException(
+            `Cannot import role ${JSON.stringify(source.name)}: ${error.message}`,
+            HttpStatus.FORBIDDEN,
+          );
+        }
+        throw error;
       }
     }
     if (roles.length) await this._repository.createManyModel(tx, 'appRole', roles);

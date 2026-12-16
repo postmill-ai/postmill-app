@@ -125,6 +125,12 @@ plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
 The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
+Before the import transaction may write, it locks the destination `Organization` row, rechecks the
+importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
+ordinary write or membership change that committed during staging fails the import instead of
+merging with it, and writes that arrive after the lock wait until the import commits.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written.
 
 ---
 
@@ -240,6 +246,9 @@ Invariants:
   `globalEnabled && Organization.ragEnabled !== false`. NULL preserves inheritance. `PUT /rag/enabled`
   changes only the current org and requires `ai-config:update`; deployment vector configuration, its
   secrets, and its read/write/test endpoints are super-admin only.
+- External vector-store resolution probes once per settings signature: a healthy store stays cached,
+  a failed probe is retried after a bounded window, and an admin backfill forces a fresh probe, so a
+  recovered store resumes indexing without a restart or a settings change.
 - `AIContentIndex.brandProfileId` associates brand-owned Knowledge. Indexing, replacement, vector
   and text search, item lists, delete, and backfill all scope by org + requested brand; legacy null
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
@@ -274,6 +283,9 @@ Invariants:
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
   `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
   `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
+  or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
+  as the Postmill session logout — and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
@@ -293,7 +305,7 @@ Invariants:
 | Rule | Mechanism | Path |
 |---|---|---|
 | All user-influenced outbound HTTP | `safeFetch` (`isSafePublicHttpsUrl` + `ssrfSafeDispatcher` + per-hop redirect re-validation); never bare `fetch(userUrl)` | `libraries/nestjs-libraries/src/dtos/webhooks/safe.fetch.ts` |
-| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts:100` |
+| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts` |
 | User-facing notifications | **Only** `NotificationService.notify` — never `EmailService` directly from feature code | `libraries/nestjs-libraries/src/database/prisma/notifications/notification.service.ts`; `agents/notifications.md` |
 | Redis | Never blocking commands (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client — they stall the per-request throttler. Use `ioRedis.duplicate()` | `libraries/nestjs-libraries/src/redis/redis.service.ts` |
 | Throttling | On by default: `ThrottlerBehindProxyGuard`, 600/h (`API_LIMIT` env) **per (controller, handler, org)** — per client IP only for unauthenticated routes, not one global budget. Sensitive routes add `@Throttle({ default: { limit, ttl } })` (login 10/min, register 5/min); polled job-status endpoints raise the hourly cap | `app.module.ts:58-73`; examples in `auth.controller.ts`, `heygen.controller.ts` |

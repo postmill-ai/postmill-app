@@ -776,6 +776,35 @@ describe('OutputTabs follow-up regressions', () => {
     expect(store.getState().doc.outputs[1].name).toBe('X');
   });
 
+  it('keeps Remove Undo available when a no-op commit is suppressed', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'headline', type: 'text', x: 0, y: 0, width: 200, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false, text: 'Linked',
+    });
+    store.getState().addOutput({ formatId: 'x-post', name: 'X', width: 1200, height: 675 });
+    render(<OutputTabs store={store} />);
+    const outputId = store.getState().doc.outputs[1].id;
+    const card = document.querySelector(`[data-format-card="${outputId}"]`) as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Remove format' }));
+    const removalHistoryIndex = store.getState().historyIndex;
+
+    // A value-identical write is committed after the removal. The suppressed
+    // commit must adopt the live doc, or this identity check hides Undo.
+    act(() => {
+      store.getState().updateElement('headline', { x: 25 });
+      store.getState().updateElement('headline', { x: 0 });
+      store.getState().pushHistory('Move back');
+    });
+
+    expect(store.getState().historyIndex).toBe(removalHistoryIndex);
+    expect(store.getState().doc).toBe(store.getState().history[removalHistoryIndex]);
+    expect(screen.getByRole('status')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    expect(store.getState().doc.outputs).toHaveLength(2);
+    expect(store.getState().doc.outputs[1].name).toBe('X');
+  });
+
   it('invalidates Remove Undo for a silent edit before a history commit', () => {
     const store = createDesignerStore();
     store.getState().addElement({

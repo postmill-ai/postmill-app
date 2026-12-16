@@ -9,6 +9,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 vi.mock('@postmill-ai/nestjs-libraries/utils/capped-stream', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@postmill-ai/nestjs-libraries/utils/capped-stream')>();
   return {
+    ...actual,
     readResponseCapped: (
       response: Parameters<typeof actual.readResponseCapped>[0],
       _maxBytes: number,

@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
+import sharp from 'sharp';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DesignService } from './design.service';
@@ -38,6 +39,7 @@ describe('DesignService', () => {
     update: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
+    deleteTemplate: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -101,6 +103,7 @@ describe('DesignService', () => {
       update: vi.fn(),
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
+      deleteTemplate: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -529,6 +532,22 @@ describe('DesignService', () => {
   });
 
   describe('updateDesign', () => {
+    it('rejects a stale updatedAt revision with a conflict', async () => {
+      repository.update.mockResolvedValue(null);
+      repository.findById.mockResolvedValue({ id: 'd1', updatedAt: new Date('2026-12-10T12:01:00.000Z') });
+
+      await expect(service.updateDesign('org-1', 'd1', {
+        name: 'Stale save',
+        updatedAt: '2026-12-10T12:00:00.000Z',
+      })).rejects.toThrow(ConflictException);
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        { name: 'Stale save', isUserNamed: true },
+        new Date('2026-12-10T12:00:00.000Z'),
+      );
+    });
+
     it('derives width/height from doc when doc is provided', async () => {
       const doc = makeDoc({ output: { width: 1920, height: 1080 } });
       await service.updateDesign('org-1', 'd1', {
@@ -722,6 +741,10 @@ describe('DesignService', () => {
   });
 
   describe('updateTemplate', () => {
+    beforeEach(() => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
+    });
+
     it('validates the doc when present', async () => {
       const doc = makeDoc();
       await service.updateTemplate('org-1', 't1', { doc });
@@ -733,6 +756,22 @@ describe('DesignService', () => {
           doc: expect.objectContaining({ mode: 'image' }),
         })
       );
+    });
+
+    it('404s on a deleted or foreign template before writing', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(
+        service.updateTemplate('org-1', 't1', { name: 'Renamed' })
+      ).rejects.toThrow(NotFoundException);
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+    });
+
+    it('deleteTemplate 404s on a deleted or foreign template and never deletes', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(service.deleteTemplate('org-1', 't1')).rejects.toThrow(NotFoundException);
+      expect(repository.deleteTemplate).not.toHaveBeenCalled();
     });
   });
 
@@ -1106,6 +1145,7 @@ describe('DesignService', () => {
     });
 
     it('updateTemplate rejects a foreign thumbnailFileId', async () => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
       fileService.getFileById.mockResolvedValue(null);
 
       await expect(
@@ -2384,6 +2424,59 @@ describe('DesignService', () => {
         );
         expect(repository.create).not.toHaveBeenCalled();
       });
+
+      it.each(['image/tiff', 'image/png'])(
+        'converts a bundled TIFF whose manifest mime is %s',
+        async (manifestMime) => {
+          const tiff = await sharp({
+            create: {
+              width: 37,
+              height: 21,
+              channels: 4,
+              background: { r: 7, g: 8, b: 9, alpha: 1 },
+            },
+          })
+            .tiff()
+            .toBuffer();
+          const doc = docWithMedia();
+          const manifest = buildPostmillManifest(doc, 'Bundled TIFF', {
+            'old-file-1': {
+              path: 'assets/old-file-1.tif',
+              mime: manifestMime,
+              originalName: 'scan.tif',
+              size: tiff.length,
+            },
+          });
+          const bundle = zipSync({
+            'manifest.json': strToU8(JSON.stringify(manifest)),
+            'doc.json': strToU8(JSON.stringify(doc)),
+            'assets/old-file-1.tif': new Uint8Array(tiff),
+          });
+          const adapter = mockLocalAdapter();
+          fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+          repository.create.mockImplementation((payload: any) => payload);
+
+          await service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(bundle),
+            originalname: 'bundle.pdesign',
+          });
+
+          expect(adapter.writeBuffer).toHaveBeenCalledTimes(1);
+          const [stored, mime] = adapter.writeBuffer.mock.calls[0];
+          expect(mime).toBe('image/png');
+          expect((stored as Buffer).subarray(0, 8)).toEqual(
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          );
+          expect(fileService.saveFile).toHaveBeenCalledWith(
+            'org-1',
+            'scan.png',
+            'https://host.test/uploads/org-1/newpath.png',
+            'scan.png',
+            undefined,
+            (stored as Buffer).length
+          );
+        }
+      );
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {
         mockLocalAdapter();

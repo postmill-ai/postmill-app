@@ -182,4 +182,15 @@ describe('HealthSection', () => {
     expect(screen.getByText('Reconnect disconnected')).toBeTruthy();
     expect(mockReconnect).toHaveBeenCalledWith(expect.objectContaining({ customFields }));
   });
+
+  it('passes the channel credential config to Reconnect', () => {
+    mockIntegrations.data = [{ id: 'disconnected', providerConfigId: 'config-1' }] as any;
+    stub({ data: [row({ integrationId: 'disconnected', refreshNeeded: true })] });
+    render(<HealthSection />);
+
+    expect(screen.getByText('Reconnect disconnected')).toBeTruthy();
+    expect(mockReconnect).toHaveBeenCalledWith(
+      expect.objectContaining({ providerConfigId: 'config-1' })
+    );
+  });
 });

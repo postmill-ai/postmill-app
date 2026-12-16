@@ -680,6 +680,44 @@ describe('SocialCommentsRepository', () => {
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
     });
+
+    it('marks an existing row as own when the sync proves it', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'new' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        isOwn: true,
+        platformCreatedAt: new Date('2024-01-01'),
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update.isOwn).toBe(true);
+    });
+
+    it('never clears isOwn on an existing row', async () => {
+      mockSocialComment.upsert.mockResolvedValue({ id: 'new' });
+
+      await repository.upsertComment({
+        organizationId: 'org-1',
+        postId: 'p1',
+        integrationId: 'i1',
+        platformCommentId: 'pc1',
+        authorId: 'a1',
+        authorName: 'Author',
+        content: 'Hello',
+        isOwn: false,
+        platformCreatedAt: new Date('2024-01-01'),
+      });
+
+      const call = mockSocialComment.upsert.mock.calls[0][0];
+      expect(call.update).not.toHaveProperty('isOwn');
+    });
   });
 
   describe('getKnownCommentIds', () => {
@@ -990,6 +1028,37 @@ describe('SocialCommentsRepository', () => {
       expect(secondPage.map((post) => post.id)).toEqual(
         Array.from({ length: 10 }, (_, index) => `p${String(index + 51).padStart(3, '0')}`)
       );
+    });
+
+    it('returns LinkedIn roots and X thread posts, but not LinkedIn comment children', async () => {
+      const posts = [
+        { id: 'linkedin-root', parentPostId: null, integration: { providerIdentifier: 'linkedin' } },
+        { id: 'linkedin-comment', parentPostId: 'linkedin-root', integration: { providerIdentifier: 'linkedin' } },
+        { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+        { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+      ];
+      mockPost.findMany.mockImplementation(async ({ where }: any) =>
+        posts.filter((post) => {
+          if (!where.OR) return true;
+          return where.OR.some((clause: any) => {
+            if (clause.parentPostId === null) return post.parentPostId === null;
+            const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+            return post.parentPostId !== null && notIn &&
+              !notIn.includes(post.integration.providerIdentifier);
+          });
+        })
+      );
+
+      const result = await repository.getPublishedPostsForSync(
+        'org1',
+        new Date('2024-01-01')
+      );
+
+      expect(result.map((post) => post.id)).toEqual([
+        'linkedin-root',
+        'x-root',
+        'x-thread',
+      ]);
     });
   });
 

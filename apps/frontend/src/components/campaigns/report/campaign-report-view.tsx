@@ -15,6 +15,7 @@ import {
   formatGoalValue,
 } from '@postmill-ai/frontend/components/campaigns/goal-metrics';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const stripHtml = (html?: string | null): string =>
   (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -163,10 +164,12 @@ const CopyIcon: FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
-export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boolean; token?: string }> = ({
-  report,
-  publicMode,
-}) => {
+const CampaignReportViewContent: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+  canShare?: boolean;
+}> = ({ report, publicMode, canShare = true }) => {
   const t = useT();
   const fetch = useFetch();
   const toast = useToaster();
@@ -257,7 +260,7 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
   );
 
   const createShare = useCallback(async () => {
-    if (publicMode) return;
+    if (publicMode || !canShare) return;
     setCreatingShare(true);
     let url: string | null = null;
     try {
@@ -287,7 +290,7 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
         'warning'
       );
     }
-  }, [campaign.id, fetch, publicMode, toast, t]);
+  }, [campaign.id, canShare, fetch, publicMode, toast, t]);
 
   const kpiItems = useMemo(
     () => [
@@ -390,12 +393,14 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
               {t('download_pdf', 'Download PDF')}
             </span>
           </Button>
-          <Button secondary onClick={createShare} loading={creatingShare}>
-            <span className="flex items-center gap-[8px]">
-              <ShareIcon className="shrink-0" />
-              {t('share_report', 'Share Report')}
-            </span>
-          </Button>
+          {canShare && (
+            <Button secondary onClick={createShare} loading={creatingShare}>
+              <span className="flex items-center gap-[8px]">
+                <ShareIcon className="shrink-0" />
+                {t('share_report', 'Share Report')}
+              </span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -547,6 +552,33 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       </div>
     </div>
   );
+};
+
+const AuthenticatedCampaignReportView: FC<{ report: CampaignReport; token?: string }> = ({
+  report,
+  token,
+}) => {
+  const permissions = usePermissions();
+  const canShare = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  return <CampaignReportViewContent report={report} token={token} canShare={canShare} />;
+};
+
+export const CampaignReportView: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+}> = ({ report, publicMode, token }) => {
+  if (publicMode) {
+    return (
+      <CampaignReportViewContent
+        report={report}
+        publicMode
+        token={token}
+        canShare={false}
+      />
+    );
+  }
+  return <AuthenticatedCampaignReportView report={report} token={token} />;
 };
 
 function statePillClass(state: string): string {

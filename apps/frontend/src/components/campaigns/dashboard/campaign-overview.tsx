@@ -8,6 +8,7 @@ import { DashboardKpis } from '@postmill-ai/frontend/components/campaigns/dashbo
 import { CampaignAnalyticsSection } from '@postmill-ai/frontend/components/campaigns/dashboard/campaign-analytics-section';
 import { useCampaignNotes } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import {
   CampaignPostFilter,
   campaignDashboardUrl,
@@ -30,7 +31,12 @@ export const CampaignOverview: FC<{
   onSelectPosts: (filter: CampaignPostFilter) => void;
 }> = ({ campaignId, dashboard, onSelectPosts }) => {
   const t = useT();
-  const { data: notes, isLoading: notesLoading } = useCampaignNotes(campaignId);
+  const {
+    data: notes,
+    error: notesError,
+    isLoading: notesLoading,
+    mutate: retryNotes,
+  } = useCampaignNotes(campaignId);
   const upcoming = (dashboard.upcoming || []) as UpcomingPost[];
   const latestNote = notes?.[0];
   const teamNotesUrl = campaignDashboardUrl(campaignId, 'team-notes');
@@ -105,6 +111,11 @@ export const CampaignOverview: FC<{
           </div>
           {notesLoading ? (
             <p className="text-[13px] text-newTableText">{t('loading', 'Loading')}</p>
+          ) : notesError && !notes ? (
+            <ErrorState
+              title={t('failed_to_load_discussion', 'Failed to load discussion')}
+              onRetry={() => retryNotes()}
+            />
           ) : latestNote ? (
             <div className="flex flex-col gap-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[12px]">
               <SafeContent

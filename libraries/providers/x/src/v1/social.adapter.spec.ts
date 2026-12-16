@@ -8,7 +8,7 @@ vi.mock('twitter-api-v2', () => ({
 
 // Media bytes come through readOrFetch (safeFetch for URLs, readFileSync for
 // local-storage paths) — stub it at the module boundary.
-const readOrFetchMock = vi.fn(async () => Buffer.from([1, 2, 3, 4]));
+const readOrFetchMock = vi.fn(async (..._args: unknown[]) => Buffer.from([1, 2, 3, 4]));
 vi.mock('@postmill-ai/helpers/utils/read.or.fetch', () => ({
   readOrFetch: (...args: unknown[]) => readOrFetchMock(...args),
 }));

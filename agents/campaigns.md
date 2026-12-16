@@ -69,7 +69,7 @@ in the permission catalog.
 | `GET /:id/analytics` | Read, `POSTS_PER_MONTH` | Composes `CampaignsService.get` (ownership) + `AnalyticsService.getOverview({campaignIds:[id]})`; default window = last 90 days; `validateDateRange`/`validateToGteFrom`/`validateWindowCap` from `analytics/date-range.validation.ts` |
 | `GET /:id/report?format=json\|csv\|pdf` | Read, `POSTS_PER_MONTH` | `CampaignReportService.dispatchReport` |
 | `POST /:id/copy` | `posts:create` + Create, `CAMPAIGNS` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token. Copying creates a campaign, so it uses the plan flag like `POST /` |
-| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` + Create, `POSTS_PER_MONTH` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')` |
+| `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` + Create, `POSTS_PER_MONTH` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')`. Optional `x-idempotency-key` uses the shared Redis replay guard (`idem:campaign-drafts:<org>:<key>`; 24h replay of the completed result, 15m in-flight claim, 409 for pending or different-body reuse) |
 | `POST /:id/drafts/:postId/approve` · `/reject` | `posts:update` + Update, `POSTS_PER_MONTH` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
 | `POST /:id/promote` | `posts:update` + **Create, `POSTS_PER_MONTH`** | Only campaign action that consumes post allowance — it moves approved drafts into the scheduled queue |
 | `POST /:id/share` · `DELETE /:id/share` | `posts:update` + Update, `POSTS_PER_MONTH` | Mint/revoke the campaign analytics-report `shareToken` |
@@ -149,7 +149,9 @@ Two unrelated "utm" codepaths — do not conflate:
   new followers, engagement rate, video views, and published posts. Post metrics reuse the
   campaign-scoped `AnalyticsService` window/baselines; clicks and published-post counts use the
   same campaign dates; follower growth uses channel snapshots. Missing provider data reads as
-  zero, never as a fabricated value.
+  zero, never as a fabricated value. Follower goals resolve **every** tagged channel; the
+  Channels panel caps its own display at 10 with a "+N more" control, so the cap never changes
+  goal progress.
 - Campaign logic belongs in `libraries/nestjs-libraries/src/database/prisma/campaigns/`;
   the controller composes services (`PostsService`, `AnalyticsService`,
   `CampaignReportService`) and stays thin. Repositories are the only Prisma touchpoints.

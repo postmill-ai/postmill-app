@@ -193,6 +193,47 @@ describe('CommonInspector group geometry', () => {
     expect((screen.getByRole('spinbutton', { name: 'W' }) as HTMLInputElement).value).toBe('155');
     expect((screen.getByRole('spinbutton', { name: 'H' }) as HTMLInputElement).value).toBe('115');
   });
+  it('aligns multiple groups through their member-derived bounds', () => {
+    const store = createDesignerStore(1000, 1000);
+    store.getState().addElement({ ...element('shape'), id: 'a1', x: 0, width: 100 });
+    store.getState().addElement({ ...element('shape'), id: 'a2', x: 100, width: 100 });
+    store.getState().groupSelection(['a1', 'a2']);
+    store.getState().addElement({ ...element('shape'), id: 'b1', x: 400, width: 50 });
+    store.getState().addElement({ ...element('shape'), id: 'b2', x: 450, width: 50 });
+    store.getState().groupSelection(['b1', 'b2']);
+    const groups = children(store).filter((el) => el.type === 'group');
+    const ids = groups.map((group) => group.id);
+    store.getState().setSelectedIds(ids);
+    render(<CommonInspector selected={groups} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Align horizontal centers' }));
+
+    expect(children(store).find((el) => el.id === 'a1')).toMatchObject({ x: 150 });
+    expect(children(store).find((el) => el.id === 'a2')).toMatchObject({ x: 250 });
+    expect(children(store).find((el) => el.id === 'b1')).toMatchObject({ x: 200 });
+    expect(children(store).find((el) => el.id === 'b2')).toMatchObject({ x: 250 });
+  });
+
+  it('distributes multiple groups through their member-derived bounds', () => {
+    const store = createDesignerStore(1000, 1000);
+    store.getState().addElement({ ...element('shape'), id: 'a1', x: 0, width: 100 });
+    store.getState().addElement({ ...element('shape'), id: 'a2', x: 100, width: 100 });
+    store.getState().groupSelection(['a1', 'a2']);
+    store.getState().addElement({ ...element('shape'), id: 'b1', x: 300, width: 50 });
+    store.getState().addElement({ ...element('shape'), id: 'b2', x: 350, width: 50 });
+    store.getState().groupSelection(['b1', 'b2']);
+    store.getState().addElement({ ...element('shape'), id: 'solo', x: 800, width: 100 });
+    const groups = children(store).filter((el) => el.type === 'group');
+    const selected = [...groups, children(store).find((el) => el.id === 'solo')!];
+    const ids = selected.map((el) => el.id);
+    store.getState().setSelectedIds(ids);
+    render(<CommonInspector selected={selected} ids={ids} store={store} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Distribute horizontally' }));
+
+    expect(children(store).find((el) => el.id === 'b1')).toMatchObject({ x: 450 });
+    expect(children(store).find((el) => el.id === 'b2')).toMatchObject({ x: 500 });
+  });
 });
 
 describe('CommonInspector geometry history', () => {

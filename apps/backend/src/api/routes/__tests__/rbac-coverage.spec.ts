@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import 'reflect-metadata';
 import { RequestMethod } from '@nestjs/common';
-import { PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { PATH_METADATA, METHOD_METADATA, GUARDS_METADATA } from '@nestjs/common/constants';
 import fs from 'fs';
 import path from 'path';
 
@@ -396,6 +396,17 @@ describe('RBAC coverage — every org-resource mutation is gated or explicitly a
       `INTENTIONALLY_UNGATED lists handler(s) that carry @RequirePermission. Remove them:\n` +
         stale.join('\n')
     ).toEqual([]);
+  });
+
+  it.each([
+    ['IntegrationsController', IntegrationsController],
+    ['PublicIntegrationsController', PublicIntegrationsController],
+  ])('%s authorizes the state-changing OAuth-start GET', (_name, ctor) => {
+    const guards = Reflect.getMetadata(
+      GUARDS_METADATA,
+      ctor.prototype.getIntegrationUrl,
+    ) ?? [];
+    expect(guards.map((guard: any) => guard.name)).toContain('ChannelOAuthGuard');
   });
 
   it('the named org-resource controllers have every mutation RBAC-gated (no allowlist leakage)', () => {

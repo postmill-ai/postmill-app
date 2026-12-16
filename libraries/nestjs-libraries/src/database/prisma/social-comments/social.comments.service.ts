@@ -112,6 +112,41 @@ export class SocialCommentsService {
     }
   }
 
+  private _tryParseJson(value: string | null | undefined): any {
+    if (!value) return undefined;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Discord is addressed by guild (`internalId`) everywhere else, but its
+  // comment endpoints need a channel id. Prefer the channel the comment itself
+  // lives in (thread comments carry `channel_id`), then the post's target
+  // channel, and only then fall back to the integration id. Every other
+  // provider keeps using `integration.internalId`.
+  private _commentTargetId(
+    post: Post & { integration: Integration },
+    comment?: { raw?: string | null },
+  ): string {
+    if (post.integration.providerIdentifier !== 'discord') {
+      return post.integration.internalId;
+    }
+
+    const rawChannelId = this._tryParseJson(comment?.raw)?.channel_id;
+    if (typeof rawChannelId === 'string' && rawChannelId) {
+      return rawChannelId;
+    }
+
+    const settingsChannel = this._tryParseJson(post.settings)?.channel;
+    if (typeof settingsChannel === 'string' && settingsChannel) {
+      return settingsChannel;
+    }
+
+    return post.integration.internalId;
+  }
+
   // Optional idempotency for the two outward-dispatching reply routes. A client
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
@@ -322,7 +357,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0 };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -336,7 +371,7 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
   }
 
   // Capability check shared by the agent tool (before it drafts) and the two
@@ -407,7 +442,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -469,6 +504,9 @@ export class SocialCommentsService {
     if (!provider?.likeComment) {
       throw new BadRequestException('Comments not supported for this channel');
     }
+    if (provider.commentsCapabilities?.like === false) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
+    }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
@@ -480,7 +518,7 @@ export class SocialCommentsService {
 
     try {
       const result = await provider.likeComment(
-        post.integration.internalId,
+        this._commentTargetId(post, comment),
         token,
         post.releaseId,
         comment.platformCommentId,
@@ -588,6 +626,58 @@ export class SocialCommentsService {
     return this._socialCommentsRepository.assignComment(commentId, orgId, assigneeId);
   }
 
+  // A synced comment authored by the connected account itself must never show
+  // up as unread incoming work. Match the provider's platform author id against
+  // the integration's platform id; LinkedIn reports the author as an actor URN
+  // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
+  // bare id. When a provider can only expose the author's handle (Threads), the
+  // channel profile is the fallback. Providers whose own author id genuinely
+  // differs from internalId (Discord stores the guild id) assert ownership on
+  // the DTO instead — see `SocialCommentDTO.isOwn`.
+  private _isOwnComment(
+    comment: SocialCommentDTO,
+    integration: Integration,
+  ): boolean {
+    const authorId = (comment.author?.id || '').trim();
+    const internalId = (integration.internalId || '').trim();
+
+    if (authorId && internalId) {
+      if (authorId === internalId) return true;
+
+      // Reddit fullnames carry a `t2_` prefix; the integration stores the bare
+      // base-36 account id returned by `/api/v1/me`.
+      if (
+        integration.providerIdentifier === 'reddit' &&
+        authorId === `t2_${internalId}`
+      ) {
+        return true;
+      }
+
+      if (integration.providerIdentifier.startsWith('linkedin')) {
+        const actor = integration.providerIdentifier === 'linkedin-page'
+          ? `urn:li:organization:${internalId}`
+          : `urn:li:person:${internalId}`;
+        if (authorId.toLowerCase() === actor.toLowerCase()) return true;
+      }
+
+      // TikTok's authenticate strips dashes from the open_id it stores.
+      if (integration.providerIdentifier === 'tiktok') {
+        if (authorId.replace(/-/g, '') === internalId.replace(/-/g, '')) return true;
+      }
+    }
+
+    const normalizeHandle = (value?: string) =>
+      (value || '').trim().replace(/^@/, '').toLowerCase();
+    // Only Threads replies expose a handle but no usable author id. WordPress
+    // and Slack also put free text in `username`, so a guest commenter who
+    // types the channel's name must never be marked own (and `isOwn` is
+    // one-way, so a wrong match could not be corrected by a later sync).
+    if (integration.providerIdentifier !== 'threads') return false;
+    const profile = normalizeHandle(integration.profile || undefined);
+    const username = normalizeHandle(comment.author?.username);
+    return !!profile && profile === username;
+  }
+
   async syncComments(orgId: string, post: Post & { integration: Integration }): Promise<string[]> {
     if (!post.releaseId || post.releaseId === 'missing') return [];
 
@@ -641,7 +731,7 @@ export class SocialCommentsService {
       attempts++;
       try {
         const result = await provider.fetchComments(
-          post.integration.internalId,
+          this._commentTargetId(post),
           token,
           post.releaseId,
           cursor,
@@ -650,13 +740,19 @@ export class SocialCommentsService {
         );
 
         const comments = result.comments ?? [];
+        cursor = result.nextCursor;
 
         if (!comments.length) {
-          hasMore = false;
+          // An empty page is only authoritative when the provider has no next
+          // page; otherwise keep paging instead of ending the listing early
+          // (which would let reconciliation soft-delete unfetched comments).
+          if (!cursor) hasMore = false;
           continue;
         }
 
         for (const comment of comments) {
+          const isOwn =
+            comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
@@ -672,9 +768,14 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
+            isOwn: isOwn || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
+
+          // Our own replies are not incoming work: they must not fire the
+          // comment.new webhook (classification already excludes isOwn rows).
+          if (isOwn) continue;
 
           if (!knownCommentIds.has(comment.platformCommentId)) {
             newCommentIds.push(comment.platformCommentId);
@@ -693,7 +794,6 @@ export class SocialCommentsService {
           }
         }
 
-        cursor = result.nextCursor;
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
@@ -940,6 +1040,8 @@ Return valid JSON matching the requested schema.`,
       aiSuggestionsEnabled,
       comments: inbox.comments.map((comment) => ({
         ...comment,
+        canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -1058,6 +1160,30 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
   }
 
+  private canLikeComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.like !== false;
+  }
+
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
+  }
+
   private async _assertBrandInOrg(orgId: string, brandId: string) {
     const brand = await this._brands.getBrand(orgId, brandId);
     if (!brand) throw new BadRequestException('Brand not found');
@@ -1090,7 +1216,7 @@ Return valid JSON matching the requested schema.`,
 
     try {
       const result = await provider.replyToComment(
-        post.integration.internalId,
+        this._commentTargetId(post),
         token,
         post.releaseId,
         post.releaseId,

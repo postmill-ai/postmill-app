@@ -132,8 +132,13 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   that imports the batch itself (the AI Designer does). SVG stock assets are rasterized client-side
   and uploaded through `/files/upload-simple` instead of sending active SVG markup to `/files/import`;
   raster assets still use `/files/import`. Premium content-pack items always use `/files/import` with
-  `downloadLocation` (the licensed asset is minted server-side); a licensed SVG download is rendered
-  to PNG server-side (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  `downloadLocation` set to the provider **asset id** (the licensed asset is minted server-side);
+  forward the stock browser kind (`stockType`: photo/vector/video/sticker/icon/audio) so the backend
+  resolves the right pack capability. A licensed SVG download is rendered to PNG server-side
+  (`importFromUrl` `rasterizeSvg`), never stored as SVG. Folder, attribution and AI-reference metadata are preserved.
+  The same contract holds on the server: the AI Designer asset agent mints content-pack results by
+  asset id, and `stockSearch` hands the chat agent `id` + `source` (never a preview URL) for
+  `uploadFromUrlTool` to mint by id.
 - The picker opens on **My Files**, not stock. `FileManager` embedded there renders no page chrome —
   that is gated on its `standalone` prop.
 - Successful existing-file selections record org-scoped `insert` usage after `onSelect`/`onConfirm`
@@ -142,7 +147,7 @@ return <><Button onClick={picker.open} />{picker.element}</>;
   rejected action or a string array of only the successfully used file IDs for partial batches. Listing,
   selection highlighting, and previews never count; outbound drags record only after the target accepts
   the insert/replace.
-- Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline.
+- Designer's docked **Elements** tab is the intentional inline-browsing exception, not another modal picker. It reuses the six stock browser components and `use-designer-media-insertion.ts` for click and drag; do not create a parallel stock search/import path or render `MediaSelectorModal` inline. Content-pack items are minted through `useImportStockMedia` before insertion (and before "Open in Designer" navigates) so the canvas/timeline only ever receives the licensed file, never the preview URL.
 - Designer media pickers may enable outbound metadata drags through `onMediaDragStart`. My Files grid/list and stock tiles emit the same validated payload with `copyMove` negotiation; the picker remains mounted and becomes pointer-transparent only in a macrotask after `dragstart`, so Chromium does not cancel the origin before the canvas can highlight and accept a target. A cancelled drag restores the picker, an accepted copy drop closes it, and drag never also fires click selection. While that outbound gesture routes to the canvas, the transparent picker cannot also be an in-dialog folder target; ordinary folder organization and standalone `/files` drag-to-folder are unchanged.
 
 Name collisions to be aware of:

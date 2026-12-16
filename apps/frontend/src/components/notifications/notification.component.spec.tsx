@@ -235,3 +235,44 @@ describe('NotificationRow full date localization', () => {
     expect(dayjs.locale()).toBe('en');
   });
 });
+
+describe('NotificationRow relative time localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The component must not depend on the global Dayjs locale, which the app
+    // only sets when the calendar has been visited.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+  });
+
+  afterEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders relative time in the selected UI language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      render(
+        <NotificationRow
+          notification={{
+            id: 'n1',
+            type: 'post_published',
+            content: 'Your post went out',
+            createdAt: '2026-03-09T11:55:00Z',
+          }}
+          onMarkRead={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

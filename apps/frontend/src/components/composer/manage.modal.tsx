@@ -123,6 +123,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
+  // One idempotency key and one group id per submit attempt: reused while the
+  // request may still have succeeded server-side, so a 502/504 retry dedups
+  // instead of creating a second group (or publishing twice). The server binds
+  // the key to the payload, so the retry must send the same group too. Cleared
+  // after a successful response so the next deliberate submit is a new create.
+  const submitIdempotencyKey = useRef<string | null>(null);
+  const submitGroup = useRef<string | null>(null);
   const {
     runPreflight,
     data: preflightData,
@@ -257,10 +264,31 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         !(props.integrations || []).some(
           (item) => item.id === existingData.integration
         );
+      // A mixed group can contain a disconnected channel that is not part of
+      // the connected channel scope passed to the composer. Saving a connected
+      // channel back under the old group would reconcile (soft-delete) that
+      // detached channel's live rows, so move the submitted channels to a
+      // fresh group and leave the detached rows untouched.
+      const hasUnavailableGroupChannel =
+        !isDisconnectedRecovery &&
+        (existingData.posts || []).some((post: any) => {
+          if (post.parentPostId) {
+            return false;
+          }
+          const integrationId = post.integration?.id || post.integrationId;
+          return (
+            !!integrationId &&
+            !(props.integrations || []).some(
+              (item) => item.id === integrationId
+            )
+          );
+        });
       const group =
-        existingData.group && !isDisconnectedRecovery
+        existingData.group &&
+        !isDisconnectedRecovery &&
+        !hasUnavailableGroupChannel
           ? existingData.group
-          : makeId(10);
+          : (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -314,6 +342,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       colorize,
       existingData.group,
       existingData.integration,
+      existingData.posts,
       global,
       props.integrations,
       selectedIntegrations.length,
@@ -554,7 +583,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       customClose();
       return;
     }
-    modal.closeAll();
+    // The post is gone — close the composer, but never every modal on the
+    // stack: the composer may itself sit above unrelated dialogs.
+    modal.closeCurrent();
     return;
   }, [existingData, mutate, modal, customClose, fetch, t, toaster]);
 
@@ -574,7 +605,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
     modal.openModal({
       title: t('save_as_template', 'Save as Template'),
-      children: (
+      // Close only this dialog on save/cancel — closeAll() would also close the
+      // composer (and any modal beneath it), discarding the post.
+      children: (close) => (
         <div className="flex flex-col gap-4 p-[16px]">
           <form
             onSubmit={async (e) => {
@@ -596,7 +629,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
-                modal.closeAll();
+                close();
                 toaster.show(
                   t('template_saved', 'Template saved successfully'),
                   'success'
@@ -623,11 +656,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             />
 
             <div className="flex gap-2 justify-end">
-              <Button
-                type="button"
-                secondary
-                onClick={() => modal.closeAll()}
-              >
+              <Button type="button" secondary onClick={close}>
                 {t('cancel', 'Cancel')}
               </Button>
               <Button type="submit">{t('save', 'Save')}</Button>
@@ -838,6 +867,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
+                        // Resolve before closing: close() runs the modal's
+                        // onClose synchronously, which resolves to 'cancel'.
                         resolve('update');
                         close();
                       }}
@@ -850,6 +881,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
+                        // Resolve before closing — see the update handler.
                         resolve('republish');
                         close();
                       }}
@@ -1045,14 +1077,39 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             campaignId && type === 'draft'
               ? `/campaigns/${campaignId}/drafts`
               : '/posts';
+          if (!submitIdempotencyKey.current) {
+            submitIdempotencyKey.current = makeId(20);
+          }
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
+            headers: {
+              'x-idempotency-key': submitIdempotencyKey.current,
+            },
           });
+          if (res.status === 409) {
+            // The key already belongs to a create that finished or is still
+            // running: a changed payload after a 502, a concurrent duplicate,
+            // or a process that crashed mid-create. Retrying with the same key
+            // would keep returning 409, so keep the loading lock and ask for a
+            // refresh (the new submit gets a fresh key). Same treatment as an
+            // ambiguous final save (#983).
+            mutate();
+            toaster.show(
+              t(
+                'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+                'We are experiencing some difficulty, try to refresh the page'
+              ),
+              'warning'
+            );
+            return;
+          }
           if (!res.ok) {
             // 0.11: the shared fetch does not throw on 4xx/5xx — surface the
             // server message, keep the modal open, and clear loading so the
-            // user can retry without losing their composed content.
+            // user can retry without losing their composed content. Keep the
+            // idempotency key: the server may have created the post before the
+            // error, and the retry must replay that result rather than duplicate.
             toaster.show(
               (await res.json().catch(() => null))?.message ||
                 t('failed_to_save_post', 'Failed to save your post'),
@@ -1061,6 +1118,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             setLoading(false);
             return;
           }
+          // Success is final for this submit → the next one is a new create.
+          submitIdempotencyKey.current = null;
+          submitGroup.current = null;
         }
 
         if (!addEditSets) {
@@ -1081,7 +1141,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         }
 
         if (!addEditSets) {
-          modal.closeAll();
+          // Close the composer modal only; closeAll() would tear down unrelated
+          // dialogs stacked beneath it.
+          modal.closeCurrent();
         }
       }
     },
@@ -1147,13 +1209,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     modal.openModal({
       title: t('post_color', 'Post color'),
       withCloseButton: true,
-      children: (
+      // Close only this picker on apply — closeAll() would close the composer
+      // too and discard the post.
+      children: (close) => (
         <ColorPick
           initial={groupColor}
           onApply={(color) => {
             colorUserToggled.current = true;
             setGroupColor(color);
-            modal.closeAll();
+            close();
           }}
         />
       ),
@@ -1163,13 +1227,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const openRepeat = useCallback(() => {
     modal.openModal({
       title: t('repeat', 'Repeat'),
-      children: (
+      children: (close) => (
         <div className="min-w-[280px]">
           <RepeatComponent
             repeat={repeater}
             onChange={(value) => {
               setRepeater(value);
-              modal.closeAll();
+              close();
             }}
           />
         </div>
@@ -1260,14 +1324,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         onClick={() =>
                           modal.openModal({
                             title: t('templates_and_drafts', 'Templates & drafts'),
-                            children: (
+                            // Applying a template/signature closes only the
+                            // library — the composer must stay open with its
+                            // content. Loading a draft navigates to it, so that
+                            // one also closes this composer when it is
+                            // modal-mounted (no-op on the route composer).
+                            children: (close) => (
                               <ComposerLibraryModal
-                                onLoadDraft={
-                                  props.onLoadDraft ||
-                                  ((group) =>
-                                    router.push(`/posts/post/${group}`))
-                                }
-                                onClose={() => modal.closeAll()}
+                                onLoadDraft={(group) => {
+                                  if (props.onLoadDraft) {
+                                    props.onLoadDraft(group);
+                                  } else {
+                                    router.push(`/posts/post/${group}`);
+                                  }
+                                  modal.closeCurrent();
+                                }}
+                                onClose={close}
                               />
                             ),
                           })
@@ -1498,13 +1570,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   modal.openModal({
                     title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
-                    children: (
+                    // Self-close on apply so the composer (and the post) stay.
+                    children: (close) => (
                       <ColorPick
                         initial={groupColor}
                         onApply={(color) => {
                           colorUserToggled.current = true;
                           setGroupColor(color);
-                          modal.closeAll();
+                          close();
                         }}
                       />
                     ),

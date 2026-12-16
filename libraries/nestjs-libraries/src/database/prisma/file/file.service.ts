@@ -5,9 +5,13 @@ import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -47,6 +51,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
   'image/gif': ['gif'],
   'image/webp': ['webp'],
   'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
   'video/mp4': ['mp4'],
   'video/webm': ['webm'],
   'video/quicktime': ['mov'],
@@ -873,10 +879,20 @@ export class FileService {
         'File too large (max 512 MB)',
       );
     } catch (e) {
-      throw new HttpException(
-        (e as Error)?.message || 'File too large (max 512 MB)',
-        413,
+      // Only the cap itself is a 413. A connection dropped mid-download (or any
+      // other transport/stream failure) must not masquerade as "File too large".
+      if (e instanceof CappedStreamError) {
+        throw new HttpException(
+          e.message || 'File too large (max 512 MB)',
+          413,
+        );
+      }
+      // Log the host only: callers pass signed URLs (content packs, AI Designer
+      // assets), so the path/query must never reach the logs.
+      this._logger.warn(
+        `URL import download failed (host=${new URL(data.url).host}): ${(e as Error)?.message}`
       );
+      throw new HttpException('Could not download the file', 502);
     }
 
     // Validate the ACTUAL downloaded MIME, not the caller's category hint
@@ -900,12 +916,30 @@ export class FileService {
     if (!ALLOWED_MIME_TYPES.has(contentType)) {
       throw new HttpException(`File type not allowed: ${contentType}`, 415);
     }
+
+    let dimensions: { width: number; height: number } | undefined;
+    // Some sources mislabel TIFF bytes as image/png; writeBuffer re-sniffs the
+    // bytes, so decide from the bytes here too rather than trusting the header.
+    if ((await fromBuffer(buffer))?.mime === 'image/tiff') {
+      contentType = 'image/tiff';
+    }
+    if (contentType === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        contentType = 'image/png';
+        dimensions = { width: png.width, height: png.height };
+      } catch {
+        throw new HttpException('File type not allowed: image/tiff', 415);
+      }
+    }
+
     if (buffer.length > MAX_IMPORT_SIZE) {
       throw new HttpException('File too large (max 512 MB)', 413);
     }
 
     // Quota is checked once, against the bytes actually written — a converted
-    // SVG→PNG can be much larger than the download.
+    // SVG→PNG or TIFF→PNG can be much larger than the download.
     await this._storageService.assertWithinProviderQuota(
       adapter,
       orgId,
@@ -928,6 +962,7 @@ export class FileService {
         folderId: ownedFolderId,
         fileSize,
         metadata: {
+          ...(dimensions ? { dimensions } : {}),
           ...(data.source ? { source: data.source } : {}),
           ...(data.attribution ? { attribution: data.attribution } : {}),
           ...(data.aiDesigner

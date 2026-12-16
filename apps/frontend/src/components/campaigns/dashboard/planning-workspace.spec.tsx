@@ -6,8 +6,17 @@ const fetchMock = vi.fn();
 const mutateDraftsMock = vi.fn();
 const onMutateMock = vi.fn();
 let draftData: Record<string, unknown[]> = {};
+let canUpdate = true;
+let permissionsResolved = true;
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionsResolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update' ? canUpdate : false,
+  }),
+}));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
     Object.entries(params || {}).reduce(
@@ -36,6 +45,8 @@ const approved = { ...pending, id: 'p2', group: 'g2', content: 'Approved draft',
 
 beforeEach(() => {
   draftData = { g1: [pending], g2: [approved] };
+  canUpdate = true;
+  permissionsResolved = true;
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, json: async () => [] });
   mutateDraftsMock.mockClear();
@@ -123,5 +134,33 @@ describe('PlanningWorkspace', () => {
       '/campaigns/c1/promote',
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ postIds: ['p1', 'p2'] }) })
     ));
+  });
+
+  it('keeps drafts readable while hiding mutation controls without posts:update', () => {
+    canUpdate = false;
+    draftData = { g1: [pending] };
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} embedded approvalFilter="all" />);
+
+    expect(screen.getByText('Pending draft')).toBeTruthy();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /Promote/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Draft actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Open in composer' })).toBeTruthy();
+    for (const action of ['Approve', 'Reject', 'Promote']) {
+      expect(screen.queryByRole('menuitem', { name: action })).toBeNull();
+    }
+  });
+
+  it('retains mutation controls while permissions are unresolved', () => {
+    canUpdate = false;
+    permissionsResolved = false;
+    draftData = { g1: [pending] };
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} embedded approvalFilter="all" />);
+
+    expect(screen.getAllByRole('checkbox').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Draft actions' }));
+    for (const action of ['Approve', 'Reject', 'Promote']) {
+      expect(screen.getByRole('menuitem', { name: action })).toBeTruthy();
+    }
   });
 });

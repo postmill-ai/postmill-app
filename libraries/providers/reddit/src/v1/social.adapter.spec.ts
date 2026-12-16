@@ -12,6 +12,15 @@ import { RedditProvider } from './social.adapter';
 
 class NonRetriableBadBodyError extends Error {
   override name = 'BadBodyError';
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+  }
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -145,6 +154,74 @@ describe('RedditProvider.post — multiple subreddits in one call', () => {
     // The first subreddit submits once; the second's four attempts are the
     // only retries.
     expect(submits).toBe(5);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
+
+describe('RedditProvider.post — 200 responses with json.errors', () => {
+  const details = (subreddits: string[]) =>
+    [
+      {
+        id: 'post-1',
+        message: 'hello',
+        media: [],
+        settings: {
+          subreddit: subreddits.map((name) => ({
+            value: { type: 'self', title: name, subreddit: `/r/${name}` },
+          })),
+        },
+      },
+    ] as any;
+
+  it('maps a first-submit RATELIMIT body to a retriable rate-limit error', async () => {
+    let submits = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        submits += 1;
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .post('post-1', 'token', details(['one']))
+      .catch((err) => err);
+
+    expect(submits).toBe(1);
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('does not resubmit the first subreddit when a later one is ratelimited', async () => {
+    let submits = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        submits += 1;
+        if (submits === 1) {
+          return jsonResponse({
+            json: {
+              data: { id: 'aaa', name: 't3_aaa', url: 'https://redd.it/aaa' },
+            },
+          });
+        }
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .post('post-1', 'token', details(['one', 'two']))
+      .catch((err) => err);
+
+    expect(submits).toBe(2);
     expect(error).toBeInstanceOf(NonRetriableBadBodyError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
   });

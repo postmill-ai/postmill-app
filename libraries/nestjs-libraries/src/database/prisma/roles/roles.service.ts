@@ -3,6 +3,14 @@ import { User } from '@prisma/client';
 import { RolesRepository } from './roles.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 
+export const RESERVED_SYSTEM_ROLE_KEYS = ['owner', 'admin', 'editor', 'member', 'viewer'] as const;
+
+export function assertCustomRoleKey(key: string) {
+  if ((RESERVED_SYSTEM_ROLE_KEYS as readonly string[]).includes(key)) {
+    throw new BadRequestException('Role key is reserved for system roles');
+  }
+}
+
 type RolePermissionRow = {
   permission: { id?: string; resource: string; action: string };
 };
@@ -49,6 +57,7 @@ export class RolesService {
     actor: User,
     data: { key: string; name: string; description?: string; permissionIds: string[] },
   ) {
+    assertCustomRoleKey(data.key);
     if (!data.permissionIds || data.permissionIds.length === 0) {
       throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
     }
@@ -63,7 +72,7 @@ export class RolesService {
       );
     }
 
-    await this._assertCanGrantPermissions(
+    await this.assertCanGrantPermissions(
       orgId,
       actor,
       permissions
@@ -115,7 +124,7 @@ export class RolesService {
       const currentPermissionIds = new Set(
         role.permissions.map((rolePermission) => rolePermission.permission.id),
       );
-      await this._assertCanGrantPermissions(
+      await this.assertCanGrantPermissions(
         orgId,
         actor,
         permissions
@@ -278,7 +287,7 @@ export class RolesService {
     return expanded;
   }
 
-  private async _assertCanGrantPermissions(
+  async assertCanGrantPermissions(
     orgId: string,
     actor: User,
     permissions: RolePermissionRow[],
@@ -301,7 +310,7 @@ export class RolesService {
 
   private _assertAssignableRole(
     targetRole: AssignableRole,
-    actorEff: { role: string; permissions: string[] }
+    actorEff: { role: string; isSystem: boolean; permissions: string[] }
   ) {
     const actorPerms = this._expandManage(actorEff.permissions);
     const targetPerms = this._expandManage(
@@ -321,7 +330,7 @@ export class RolesService {
     if (
       targetRole.isSystem &&
       targetRole.key === 'owner' &&
-      actorEff.role !== 'owner'
+      (actorEff.role !== 'owner' || !actorEff.isSystem)
     ) {
       throw new HttpException(
         'Only an owner can assign the owner role',
@@ -371,7 +380,7 @@ export class RolesService {
   async getEffectivePermissions(
     orgId: string,
     userId: string,
-  ): Promise<{ role: string; permissions: string[] } | null> {
+  ): Promise<{ role: string; isSystem: boolean; permissions: string[] } | null> {
     const membership = await this._repository.getMemberEffectivePermissions(
       orgId,
       userId,
@@ -382,6 +391,7 @@ export class RolesService {
 
     return {
       role: membership.roleRef.key,
+      isSystem: membership.roleRef.isSystem,
       permissions: membership.roleRef.permissions.map(
         (rp) => `${rp.permission.resource}:${rp.permission.action}`,
       ),

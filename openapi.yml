@@ -2390,6 +2390,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -3043,7 +3049,13 @@ paths:
         - Posts
     post:
       operationId: PostsController_createPost
-      parameters: []
+      parameters:
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first create's result is replayed for 24h instead of creating another post group.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -4908,6 +4920,21 @@ paths:
     post:
       operationId: NotificationsController_markAllAsRead
       parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
+  /notifications/designer-export-complete:
+    post:
+      operationId: NotificationsController_designerExportComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesignerExportCompleteDto"
       responses:
         "201":
           description: ""
@@ -10081,10 +10108,10 @@ paths:
     post:
       operationId: PublicIntegrationsController_createPost
       parameters:
-        - name: Idempotency-Key
+        - name: idempotency-key
+          required: false
           in: header
           description: Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.
-          required: false
           schema:
             type: string
       requestBody:
@@ -11383,7 +11410,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11391,6 +11417,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11448,7 +11475,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11456,6 +11482,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -13397,6 +13424,15 @@ components:
       required:
         - provider
         - payload
+    DesignerExportCompleteDto:
+      type: object
+      properties:
+        count:
+          type: number
+          minimum: 1
+          maximum: 1000
+      required:
+        - count
     ChannelTogglesDto:
       type: object
       properties:
@@ -14225,6 +14261,8 @@ components:
           nullable: true
         isUserNamed:
           type: boolean
+        updatedAt:
+          type: string
     RegenPreviewsDto:
       type: object
       properties:

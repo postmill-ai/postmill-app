@@ -179,7 +179,11 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   Nest context. The shared `RBAC_SEED_ON_INIT` provider therefore skips RBAC seeding, backfills,
   featured-provider writes, and DesignTemplate reseeding for every CLI invocation (including
   audit/dry-run commands); ordinary backend bootstrap leaves the flag unset and retains the normal
-  RBAC → backfill → featured → DesignTemplate sequence. Explicit command tasks still perform their
+  RBAC seed first, then the backfill, featured-provider, and DesignTemplate steps concurrently (the
+  two seeders do not wait on the slow File-size backfill, and each step's failure is isolated).
+  The dev-only demo fixtures (`DEV_SEED_DEMO=true`) join that second group, so they start after the
+  system roles exist instead of racing the RBAC seed.
+  Explicit command tasks still perform their
   own documented writes. Touch this directory when adding an operator/maintenance command; **never** put request-path logic here.
 - **`apps/extension`** (`postmill-extension`) — Vite + `@crxjs` browser extension for cookie-based
   platform auth. `src/background.ts` is the service worker; `src/providers/` holds the per-site

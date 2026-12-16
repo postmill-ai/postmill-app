@@ -222,7 +222,11 @@ export class AuthController {
       });
     } catch (e: any) {
       Logger.error('Login failed', e instanceof Error ? e.message : String(e), AuthController.name);
-      response.status(400).send('Invalid credentials');
+      response.status(400).send(
+        e?.message === 'User is not activated'
+          ? 'User is not activated'
+          : 'Invalid credentials'
+      );
     }
   }
 
@@ -283,7 +287,10 @@ export class AuthController {
       datafast_visitor_id
     );
     if (!activate) {
-      return response.status(200).json({ can: false });
+      return response.status(200).json({
+        can: false,
+        reason: activate === null ? 'invalid' : 'already_activated',
+      });
     }
 
     response.cookie('auth', activate, {
@@ -348,13 +355,15 @@ export class AuthController {
       clearInviteCookie(response);
     }
 
-    const { jwt, token, userId, emailRequired, addedOrg } =
+    const { jwt, token, refreshToken, userId, emailRequired, addedOrg } =
       await this._authService.checkExists(
         provider,
         code,
         redirect_uri,
         state,
-        invite
+        invite,
+        ip,
+        userAgent
       );
 
     if (token) {
@@ -375,8 +384,7 @@ export class AuthController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (userId) {
-      const refreshToken = await this._authService.createSession(userId, ip, userAgent);
+    if (userId && refreshToken) {
       response.cookie('refresh_token', refreshToken, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
         ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'

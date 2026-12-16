@@ -1,5 +1,6 @@
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -703,6 +704,16 @@ export class AnalyticsRepository {
         organizationId: orgId,
         releaseId: { not: null },
         publishDate: { gte: since },
+        OR: [
+          { parentPostId: null },
+          {
+            integration: {
+              is: {
+                providerIdentifier: { notIn: PARENT_COMMENT_PROVIDER_IDS },
+              },
+            },
+          },
+        ],
         // Soft-deleted posts must not keep being polled for provider metrics.
         deletedAt: null,
       },
@@ -1170,7 +1181,12 @@ export class AnalyticsRepository {
   }
 
   getShareByToken(token: string) {
-    return this._prisma.analyticsShare.findUnique({ where: { token } });
+    // Load the owning organization in the same read: a token whose organization
+    // no longer exists must resolve as unknown rather than generate a report.
+    return this._prisma.analyticsShare.findUnique({
+      where: { token },
+      include: { organization: { select: { id: true } } },
+    });
   }
 
   upsertShare(

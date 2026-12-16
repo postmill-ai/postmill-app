@@ -1,4 +1,5 @@
 import React from 'react';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PostsTab } from './posts.tab';
@@ -9,6 +10,13 @@ const mockUsePostDetail = vi.fn().mockReturnValue({
   isLoading: false,
   error: undefined,
 });
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
 
 vi.mock('../hooks/usePostDetail', () => ({
   usePostDetail: (...args: any[]) => mockUsePostDetail(...args),
@@ -65,6 +73,7 @@ const baseProps = {
 
 describe('PostsTab', () => {
   beforeEach(() => {
+    localStorage.removeItem('timezone');
     mockUsePostDetail.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -127,6 +136,40 @@ describe('PostsTab', () => {
     );
 
     expect(screen.getAllByText('Published earlier')).toHaveLength(1);
+  });
+
+  it('renders post dates in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostsTab
+        {...baseProps}
+        posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+        total={1}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026')).toBeTruthy();
+    expect(screen.queryByText('01/02/2026')).toBeNull();
+  });
+
+  it('renders post dates in the UI language and configured timezone', () => {
+    const previousLanguage = i18next.resolvedLanguage;
+    i18next.resolvedLanguage = 'de';
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+
+    try {
+      render(
+        <PostsTab
+          {...baseProps}
+          posts={[{ ...samplePosts[0], publishedAt: '2026-01-02T01:00:00.000Z' }]}
+          total={1}
+        />
+      );
+
+      expect(screen.getByText('01.01.2026')).toBeTruthy();
+    } finally {
+      i18next.resolvedLanguage = previousLanguage;
+    }
   });
 
   it('renders post table with content and metrics', () => {

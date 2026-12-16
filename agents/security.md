@@ -80,6 +80,31 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `uploadSimple` remote reads go through `readRemoteUploadBody` (20 MB running cap) so a
   malicious picture host with a missing/false header cannot exhaust the backend heap.
 
+## Media paths — owned rows or safeFetch, never raw user paths
+
+- **Never read a filesystem path straight from a request.** `MediaDto.path` accepts an
+  absolute `http(s)` URL or an uploaded file reference. `PostsService.createPost` resolves
+  every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
+  and persists the stored `File.path`; an id or path that does not belong to the caller's
+  organization is rejected with **400**. A relative `../` path has no `File` row and can
+  never reach a filesystem sink.
+- **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
+  It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
+  agent's `posts.get` tool. A File row deleted after scheduling must still let the user
+  open the post (writes were already gated by `createPost`).
+- **Local reads are confined to `UPLOAD_DIRECTORY`.** `readOrFetch`
+  (`libraries/helpers/src/utils/read.or.fetch.ts`) routes absolute `http(s)` URLs through
+  `safeFetch` and resolves every local path with
+  `resolveUploadPath` (`libraries/helpers/src/utils/media.path.ts`): NUL/`..` shape
+  checks, `path.resolve` + `path.relative` containment, then a canonical `realpath`
+  check so a symlink inside the upload root cannot escape it. Keep the return value as the
+  sink argument — never `readFileSync(userSuppliedPath)`.
+- **`ValidUrlPath` is an origin check, not a substring check.** When
+  `RESTRICT_UPLOAD_DOMAINS` is set, `MediaDto` parses the URL and compares `host`
+  (exact hostname, optional explicit port) against the comma-separated allowlist; traversal
+  segments and non-`http(s)` schemes are rejected even when the variable is unset. Do not
+  reintroduce `path.indexOf(domain) > -1`.
+
 ## Secrets at rest — EncryptionService
 
 - **Never store secrets plaintext.** Encrypt via `EncryptionService`
@@ -133,21 +158,65 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   may answer `User is not activated` for a pending account, but only after the
   password matches, so a caller without the password learns nothing. Specs:
   `auth.controller.spec.ts`, `auth.service.spec.ts`.
+- `POST /auth/forgot` responds `{ forgot: true }` for unknown, provider-backed and
+  LOCAL addresses. Only a LOCAL account enqueues reset mail, and the request does
+  not await the enqueue; failures are logged without changing the response.
+  Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
-  Enforcement: `AuthService.verifyJWT` in `libraries/helpers/src/auth/auth.service.ts`.
-- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94) with sliding renewal.
-  v1.0.0: session-auth verify sites **require** `exp` (`auth-context.resolver.ts`, including
-  the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less session tokens
-  are rejected. Non-session flows (invite/reset/activation/webhook/extension) verify
-  only tokens they minted via `signJWT`, which always embeds `exp`.
+  Enforcement: `AuthService.verifyJWT`, `libraries/helpers/src/auth/auth.service.ts:97`.
+- New tokens carry `exp` (`signJWT` → `expiresIn: '30d'`, :93-94). Browser session
+  JWTs also carry `sid`; `AuthContextResolver` and `getValidSession` reject a missing,
+  revoked, expired, or wrong-user `Session` on every HTTP and collaboration resolution.
+  Sliding renewal preserves `sid` and extends the session for 30 days when either the
+  JWT or session enters the seven-day renewal window; refresh-token rotation also extends
+  it. Guarded extension never revives a revoked or expired session. Legacy unbound session
+  tokens remain valid only until their existing `exp` and are not sliding-renewed.
+  Session-auth verify sites **require** `exp` (`auth-context.resolver.ts`,
+  including the `/collaboration` socket via `CollaborationGateway`) — legacy exp-less
+  session tokens are rejected. Non-session flows (invite/reset/activation/webhook/extension)
+  verify only tokens they minted via `signJWT`, which always embeds `exp`.
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.
+- **Enterprise provisioning is a separate credential domain.** The `/enterprise/create-user`,
+  `/enterprise/url`, and `/enterprise/delete-channel` routes verify HS256 with
+  `ENTERPRISE_PROVISIONING_SECRET`, never `JWT_SECRET`; they require
+  `purpose: 'enterprise-provision'`, `iat`/`exp`, and a positive lifetime of at most five minutes.
+  The secret must be at least 32 characters and different from `JWT_SECRET`; unset or invalid
+  configuration disables provisioning. Session, reset, activation, invite, wrong-purpose, expired,
+  and session-secret-signed tokens cannot reach `createMaxUser`, the organization lookup, or channel
+  deletion. The `create-user` route also requires a
+  non-empty `id`, a valid `email`, and a 1–64 character `saasName` restricted to letters, digits,
+  `_`, and `-` (alphanumeric at both ends); missing or literal `undefined` values are rejected.
+  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+
+## Collaboration rooms, permissions, and resource limits
+
+- `/collaboration` accepts only rooms named `design_<id>`, resolved to an active, non-deleted design
+  in the authenticated organization before joining. Other room names and unknown, foreign, or
+  unreadable designs are refused with close code `4003`; members need `media:read` or
+  `media:manage` to join.
+- Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
+  Read-only members still receive the initial document and peers' updates, but their outbound
+  updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
+- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
+  member who loses read access, or whose design is deleted, is closed with `4003`.
+- WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
+  equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
+  oversized frames with `1009`. A document above the ceiling is checked without mutating the live
+  document, is not broadcast, and closes only its sender with `1009`. The Designer treats these
+  closes as final instead of reconnecting, so a design too large to sync stays save-only.
+- An organization may retain at most 50 rooms and a room may have at most 20 connections. When a
+  new room would exceed the organization cap, an empty room awaiting cleanup is evicted first;
+  only when no empty room exists is the join refused with `4004`. Excess connections close with
+  `4005`. Enforcement: `CollaborationGateway._authorizeRoom`, `_handleConnection`,
+  `_evictEmptyRoom`, and `WebSocketServer` options in
+  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)
 
@@ -271,7 +340,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Sensitive routes carry tighter per-minute `@Throttle()` overrides (login 10/min,
   register 5/min, AI 10-30/min, billing native verify 10/min — comment :62-68). Endpoints the
   frontend **polls** at a few seconds (job status, notifications) must raise the hourly cap
-  instead — a 5s poll is 720/h and blows the 600/h default on its own.
+  instead — a 5s poll is 720/h and blows the 600/h default on its own. Organization export
+  status (`GET /org-portability/jobs`) polls every 2s while a job is active (1,800/h) and
+  carries a 3,600/h per-(handler, org) override; its hook also pauses polling on failure and
+  surfaces a retry instead of revalidating a throttled bucket.
 - CopilotKit `/copilot/chat` is policy-, guardrail- and budget-gated:
   `@CheckPolicies([AuthorizationActions.Create, Sections.MCP])`, `AiGuardMiddleware`
   (reads user messages out of the `{ method, params, body }` single-route envelope), and the
@@ -372,6 +444,19 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
 
+## System role keys and custom roles
+
+- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
+  Custom-role create requests and setup imports reject them with a bad-request error before any role
+  rows are written; role updates cannot change a key. Role-key privilege checks must also require
+  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
+  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
+  closed for custom roles.
+- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
+  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
+  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
+  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
+
 ## Two orthogonal access gates
 
 - **Billing gate** — `@CheckPolicies(...)`
@@ -402,6 +487,10 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   RBAC. Role demotion applies without credential reissue. Their separate entitlement read
   parity (waived on reads, enforced on mutations) and OAuth consented-scope checks are
   orthogonal to RBAC.
+- Channel OAuth-start GETs are state-changing and use `ChannelOAuthGuard`: new connections
+  require `channels:create`, reconnects require `channels:update`, and the reconnect row ID or
+  provider `internalId` must resolve in the current org before Redis state is minted. This guard
+  applies to both dashboard and public-credential callers.
 
 ## Brand Kits and Knowledge isolation
 
@@ -421,7 +510,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   of internal prefixes. Disabled Knowledge is a typed client error and optional for visual generation,
   not an internal server error.
 
-## Channel credentials — org config wins, env fallback is channels-only
+## Credential resolution — org config wins, env fallback is channels-only
 
 - Resolution funnels through `IntegrationManager.getClientInformation(integration,
   orgId, configId?, requireEnabledConfig = false)` (`libraries/nestjs-libraries/src/integrations/integration.manager.ts`):
@@ -432,9 +521,23 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - New connections opt into `requireEnabledConfig`: an explicitly selected config must
   exist in the org, match the provider, and be enabled before any env fallback.
   Reconnect and maintenance callers retain the default disabled-config exception.
-- The env path is **live, per-request, presence-based, never persisted** to a tenant
-  row — and **channels only**. AI, short-link, and other provider domains get NO env
-  fallback (their creds come from encrypted org config rows via the kernel).
+- The channels env path is **live, per-request, presence-based, never persisted** to a
+  tenant row — and **channels only**. AI, short-link, and other provider domains get NO
+  env fallback (their creds come from encrypted org config rows via the kernel).
+- **Comms platform apps are the explicit, opt-in exception to "channels-only" — not an
+  implicit env fallback.** When the operator configures a comms provider's platform app
+  (`COMMS_PLATFORM_ENV_MAPPINGS`, `libraries/nestjs-libraries/src/comms/comms-platform-env.ts`),
+  a user clicking Connect copies those credentials into the org's encrypted
+  `CommsProviderConfig.credentials` and enables the row
+  (`CommsConfigService.platformConnect` and
+  `CommsConfigService.handleSlackOAuthCallback` in
+  `libraries/nestjs-libraries/src/comms/comms-config.service.ts`). Resolution then
+  reads that persisted per-org row. Without the user action nothing is copied.
+  Org-scoped comms resolution (outbound delivery, the per-org token webhook) reads
+  only the persisted row and never falls back to env. The shared platform webhook
+  (`CommsPlatformWebhookService.handle`) uses the env credentials per request only to
+  verify inbound signatures, under `orgId: 'platform'`. AI, short-link, and other
+  domains still get no env fallback.
 - CI guard: `tools/security/check-provider-credentials.mjs` scans the
   `libraries/nestjs-libraries/src/integrations/social` shims, the shared social
   base classes in `libraries/providers/kernel/src/domains/social-families`, and
@@ -516,15 +619,21 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   entries are removed, thumbnails regenerate, and source bucket paths are never retained. Existing
   destination users are never auto-joined: active members receive the standard team invite flow
   issued as the importing owner/admin, disabled memberships are skipped, and historical authorship
-  falls back to the destination organization owner (not the importing admin). An archive role above
-  the importer's own assignment ceiling is not invited; it is listed as a skipped invitation in the
-  job result and audit metadata so the owner can send it.
+  falls back to the destination organization owner (not the importing admin). Every imported custom
+  role is checked against the importer's own permission ceiling before any role rows are written; a
+  role above that ceiling fails the import job (status `failed`, nothing written, the archive must be
+  uploaded again) with an error naming the role. Reserved system role keys are rejected the same way.
+  Owners retain their full grant ceiling, and super admins retain the shared check's bypass, but super
+  admins still need an owner/admin membership to import.
+  An archive role above the importer's own assignment ceiling is not invited; it is listed as a
+  skipped invitation in the job result and audit metadata so the owner can send it.
 
 ## Checklist
 
 - [ ] No env AI-key read added anywhere; AI-off path still throws `AI_NOT_CONFIGURED_MESSAGE`.
 - [ ] Provider resolution goes through `ProviderResolutionService` — no legacy registry references.
 - [ ] New outbound HTTP to user-influenced URLs uses `safeFetch` (undici), not global `fetch`.
+- [ ] New media/file reads resolve to an org-owned `File` row and stay inside `UPLOAD_DIRECTORY` (no raw `readFileSync` on request paths).
 - [ ] New secrets encrypted via `EncryptionService` (`v2:` GCM); no plaintext secret columns.
 - [ ] No `BRPOP`/`BLPOP`/`BRPOPLPUSH` on shared `ioRedis` — used `ioRedis.duplicate()`.
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).
@@ -536,4 +645,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] No secrets/PII in Sentry breadcrumbs, logs, or stored errors.
 - [ ] New gated routes chose the right gate(s): `@CheckPolicies` (402) and/or `@RequirePermission` (403); `isSuperAdmin` not treated as a billing bypass.
 - [ ] Plan-granting and refund routes are operator-only (`SuperAdminGuard` + explicit super-admin check), not merely `billing:manage` — signed lifetime-code redemption excepted.
-- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback.
+- [ ] Channel credential changes keep org-config-wins order and channels-only env fallback;
+      comms platform connect stays explicit and persists an encrypted per-org row (never a
+      per-request env fallback).
