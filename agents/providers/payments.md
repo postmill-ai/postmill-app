@@ -69,10 +69,10 @@ vendor's redelivery retries the activation. Never acknowledge a transient failur
 card — that permanently drops a legitimate trial.
 
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
-entering grace, and the authoritative-state check before an update may recreate a torn-down
-subscription — without it the vendor's word is final for grace but an update can never recreate a
-row), `pullSubscription(providerRef)` (poll fallback for vendors whose webhooks lag the checkout
-redirect), `commitPendingTier`.
+entering grace, and before an update clears an existing grace marker; also the authoritative-state
+check before an update may recreate a torn-down subscription — without it the vendor's word is final
+for grace but an update can never recreate a row), `pullSubscription(providerRef)` (poll fallback
+for vendors whose webhooks lag the checkout redirect), `commitPendingTier`.
 
 Store notifications are historical snapshots, and a vendor may replay one after a newer failure.
 Apple therefore derives a `DID_RENEW`'s `subscriptionStatus` (and its `subscription.updated`) from
@@ -84,7 +84,7 @@ open dunning grace window and restores the paid tier without payment.
 
 | Event | Carries | Orchestrator does |
 |---|---|---|
-| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | Ordering guard when the org has no live row: `updated` is reconciled via `fetchSubscriptionState` and only an active/trialing live state may recreate the row (a stale canceled snapshot is ignored); an `activated` event is rejected on an explicit non-entitled live state but falls back to its snapshot only when the vendor reports no state (`null`); a live lookup that throws leaves either event unapplied, so the webhook answers 500 and the vendor redelivers, and a first native purchase (`POST /billing/native/verify`) answers 500 and writes no row while the store's lookup is down. Then `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
+| `subscription.activated` / `subscription.updated` | `state` (`tier`, `period`, `status`, `identifier` = app purchase id, `providerSubscriptionRef`, `isTrialing`, `cancelAt?`, `pendingTier?`), `requiresCardCheck?` | Ordering guard when the org has no live row: `updated` is reconciled via `fetchSubscriptionState` and only an active/trialing live state may recreate the row (a stale canceled snapshot is ignored); an `activated` event is rejected on an explicit non-entitled live state but falls back to its snapshot only when the vendor reports no state (`null`); a live lookup that throws leaves either event unapplied, so the webhook answers 500 and the vendor redelivers, and a first native purchase (`POST /billing/native/verify`) answers 500 and writes no row while the store's lookup is down. Then `incomplete` ⇒ `{ok:false}` (recorded, no row); card check for trial orgs; `updated` + `active\|trialing` clears grace **only after the live subscription confirms paid** (a rejected live lookup stays retryable); a re-bind + `active\|trialing` clears it outright; audit; `createOrUpdateSubscription(..., provider)`; `pendingTier` ≠ tier ⇒ `setPendingTier` |
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | Base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; add-on failures only send the `budget` notification and never change organization grace or tier |
 | `subscription.canceled` | — | `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?` (**must be the vendor's live status at payment time**, never assumed), `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; `TrackService` purchase; only when `active\|trialing`: clear grace, apply + clear `pendingTier`, then `commitPendingTier` |

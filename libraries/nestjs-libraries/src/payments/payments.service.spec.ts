@@ -959,9 +959,14 @@ describe('applyEvent — org resolution by hint', () => {
     const DAY = 24 * 3600 * 1000;
     const graceLapsed = build(fakeCapability({ name: 'google' }), { paymentId: 'tok_zombie', paymentProvider: 'google' });
     graceLapsed.subscriptionService.getSubscription.mockResolvedValue({ provider: 'google', gracePeriodEnd: new Date(Date.now() - DAY) });
+    graceLapsed.paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() - DAY));
+    // A re-bind is a fresh purchase on a new ref, not a replayed update: it clears the lapsed
+    // marker even when the store's live lookup finds nothing.
+    graceLapsed.capability.fetchSubscriptionState.mockResolvedValue(null);
     await graceLapsed.service.applyEvent('google', activated({ customerRef: 'tok_fresh', orgIdHint: 'org-1' }));
     expect(graceLapsed.subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'tok_fresh', 'google');
     expect(graceLapsed.paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('tok_fresh', 'google', null);
+    expect(graceLapsed.capability.fetchSubscriptionState).toHaveBeenCalledTimes(1);
     expect(graceLapsed.subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
     expect(graceLapsed.subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
 
@@ -1030,13 +1035,53 @@ describe('applyEvent — org resolution by hint', () => {
 });
 
 describe('dunning grace (F5)', () => {
-  it('updated with status active/trialing clears the grace marker', async () => {
-    for (const status of ['active', 'trialing']) {
-      const { service, subscriptionService, paymentEventRepository } = build();
+  it('updated with status active/trialing clears the grace marker once the live subscription is paid', async () => {
+    for (const status of ['active', 'trialing'] as const) {
+      const { service, capability, subscriptionService, paymentEventRepository } = build();
       subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+      paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+      capability.fetchSubscriptionState.mockResolvedValue(state({ status }));
       await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status }));
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(1);
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+      });
       expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe', null);
     }
+  });
+
+  it('leaves an open grace window when a late active update disagrees with the live past_due subscription', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }));
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_1',
+    });
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+  });
+
+  it('does not consult the vendor when there is no grace marker to clear', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }));
+    expect(paymentEventRepository.getGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+  });
+
+  it('keeps the event retryable when the live lookup fails instead of clearing grace unverified', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
+    await expect(
+      service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }))
+    ).rejects.toThrow('api down');
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
   });
 
   it('a suspended PayPal subscription that is re-activated clears its grace marker', async () => {
@@ -1060,6 +1105,7 @@ describe('dunning grace (F5)', () => {
     );
 
     // …and RE-ACTIVATED arrives as `subscription.updated` for the bound ref.
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
     capability.fetchSubscriptionState.mockResolvedValue(
       state({ status: 'active', providerSubscriptionRef: 'I-1' })
     );
