@@ -27,7 +27,15 @@ import { CompactReplicate } from './compact-replicate';
 import { useReplicateStore } from './replicate.store';
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
-const notOk = (body: unknown) => ({ ok: false, json: async () => body }) as Response;
+const notOk = (body: unknown) =>
+  ({
+    ok: false,
+    status: 400,
+    json: async () => body,
+    clone() {
+      return this;
+    },
+  }) as Response;
 
 const CATEGORIES = [
   { key: 'text-to-image', medium: 'image', label: 'Text to Image', execution: 'sync' },
@@ -354,6 +362,49 @@ describe('CompactReplicate', () => {
     expect(onError).toHaveBeenCalledWith(message);
     // The paid prediction was refused before it ran, so there is nothing to import.
     expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
+    expect(onGenerated).not.toHaveBeenCalled();
+  });
+
+  it('maps a 429 BudgetExceeded envelope to budget copy and a settings link', async () => {
+    const budgetResponse = {
+      ok: false,
+      status: 429,
+      clone() {
+        return this;
+      },
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    } as unknown as Response;
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/run/sync')) return Promise.resolve(budgetResponse);
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(MODEL_DETAIL));
+      return Promise.resolve(ok({}));
+    });
+    const onGenerated = vi.fn();
+    const onError = vi.fn();
+    wrap(
+      <CompactReplicate operation="image" prompt="a cat" onGenerated={onGenerated} onError={onError} />
+    );
+    await pickModel('text-to-image');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+    expect(alert.textContent).not.toContain('org_budget_exceeded');
+    expect(screen.getByRole('link', { name: 'Open settings' }).getAttribute('href')).toBe(
+      '/settings/ai/llm-providers'
+    );
+    expect(onError).toHaveBeenCalledWith(
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
     expect(onGenerated).not.toHaveBeenCalled();
   });
 

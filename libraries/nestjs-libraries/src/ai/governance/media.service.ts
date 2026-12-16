@@ -48,6 +48,7 @@ import type {
   GenerationOperation,
   MediaOperation,
 } from '@postmill-ai/nestjs-libraries/ai/governance/media-operation.types';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 import {
   AI_MEDIA_CATEGORIES,
   MEDIA_CATEGORY_OPERATION,
@@ -187,28 +188,6 @@ const OPERATION_CREDIT_TYPE: Record<MediaOperation, undefined> = {
   caption: undefined,
   'video-bg': undefined,
   'video-upscale': undefined,
-};
-
-// Rough default per-operation USD cost. The @reaatech/media-pipeline-mcp-cost ledger
-// records the `usd` it is given (it carries no pricing table), so the facade supplies
-// these estimates. They populate AIMediaJob.costUsd and feed the §6 budget view as the
-// $-denominated layer on top of the count-based credit allowance (§6.4).
-const OPERATION_COST_USD: Record<MediaOperation, number> = {
-  image: 0.04,
-  video: 0.5,
-  audio: 0.1,
-  avatar: 0.5,
-  upscale: 0.01,
-  'bg-remove': 0.01,
-  inpaint: 0.02,
-  outpaint: 0.05,
-  tts: 0.015,
-  stt: 0.01,
-  'focal-point': 0.005,
-  slide: 0.5,
-  caption: 0.05,
-  'video-bg': 0.5,
-  'video-upscale': 0.5,
 };
 
 // Operations whose output is freshly generated/edited visual media — eligible for
