@@ -521,4 +521,82 @@ describe('useUppyUploader', () => {
       ])
     );
   });
+
+  it('holds the composer lock while a retained failed file is retried', async () => {
+    const { uppy, onFileUploadSuccess, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, {
+        message: 'Temporary failure',
+      });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(mockPendingOperations.size).toBe(0);
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(mockPendingOperations.size).toBe(1);
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[1].succeed(
+        savedFile('saved-retry', 'retry.png')
+      );
+      await retryPromise;
+    });
+
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'saved-retry' }),
+      expect.objectContaining({ id })
+    );
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(mockPendingOperations.size).toBe(0);
+  });
+
+  it('releases the composer lock when a single-file retry fails', async () => {
+    const { uppy, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry-fail.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, {
+        message: 'Temporary failure',
+      });
+    });
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
+    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[1].fail(400, {
+        message: 'Still rejected',
+      });
+      await retryPromise;
+    });
+    await waitFor(() =>
+      expect(onFileUploadError).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id }),
+        'Still rejected'
+      )
+    );
+    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    expect(mockPendingOperations.size).toBe(0);
+  });
 });

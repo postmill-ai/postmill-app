@@ -227,6 +227,9 @@ export function useUppyUploader(props: {
   if (!operationIdRef.current) operationIdRef.current = makeId(12);
   const operationActiveRef = useRef(false);
   const pendingFileIdsRef = useRef<Set<string>>(new Set());
+  // Completion handlers keep the lock while they await save-media and attach
+  // the saved rows even after the upload itself has left pendingFileIds.
+  const processingRef = useRef(0);
   const beginOperationRef = useRef(beginPendingOperation);
   const endOperationRef = useRef(endPendingOperation);
   const toast = useToaster();
@@ -284,7 +287,7 @@ export function useUppyUploader(props: {
   // work releases here.
   useEffect(
     () => () => {
-      if (pendingFileIdsRef.current.size > 0) return;
+      if (pendingFileIdsRef.current.size > 0 || processingRef.current > 0) return;
       if (operationActiveRef.current) {
         operationActiveRef.current = false;
         endOperationRef.current(operationIdRef.current);
@@ -337,9 +340,10 @@ export function useUppyUploader(props: {
     };
 
     const endOperation = () => {
-      // A file may have been added while a previous batch was still saving.
-      // Only release the lock once this instance has no pending files left.
-      if (pendingFileIdsRef.current.size > 0) return;
+      // A file may have been added while a previous batch was still saving,
+      // or a completion may still be awaiting save-media/attachment. Only
+      // release the lock once both are settled.
+      if (pendingFileIdsRef.current.size > 0 || processingRef.current > 0) return;
       if (!operationActiveRef.current) return;
       operationActiveRef.current = false;
       endOperationRef.current(operationIdRef.current);
@@ -486,10 +490,12 @@ export function useUppyUploader(props: {
         fileOrderIndex = 0;
       }
       pendingFileIdsRef.current.clear();
+      retryingFileIds.clear();
       endOperation();
       callbacksRef.current.onEnd();
     });
     uppy.on('file-removed', (file) => {
+      retryingFileIds.delete(file.id);
       if (!pendingFileIdsRef.current.delete(file.id)) return;
       endOperation();
     });
@@ -499,29 +505,43 @@ export function useUppyUploader(props: {
     });
     uppy.on('upload-retry', (file) => {
       retryingFileIds.add(file.id);
+      // Uppy emits upload-retry for a single-file retry (for example from the
+      // media-selector Dashboard), which does not go through file-added or
+      // emit complete. Treat it as a new pending operation in its own right.
+      beginOperation(file.id);
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
-      const fallback = tRef.current(
-        'could_not_upload_file',
-        'Could not upload {{fileName}}.',
-        { fileName: file.name }
-      );
-      const message = await readXhrErrorMessage(error, response, fallback);
-      if (!uppy.getState().files[file.id]) return;
-      uppy.setFileState(file.id, { error: message });
-      const info = uppy.getState().info;
-      const hasErrorInfo = info.some((item) => item.type === 'error');
-      uppy.setState({
-        error: message,
-        info: info.map((item) =>
-          item.type === 'error' ? { ...item, message, details: null } : item
-        ),
-      });
-      if (!hasErrorInfo) uppy.info(message, 'error', 5000);
-      callbacksRef.current.onFileUploadError?.(file, message);
+      try {
+        const fallback = tRef.current(
+          'could_not_upload_file',
+          'Could not upload {{fileName}}.',
+          { fileName: file.name }
+        );
+        const message = await readXhrErrorMessage(error, response, fallback);
+        if (!uppy.getState().files[file.id]) return;
+        uppy.setFileState(file.id, { error: message });
+        const info = uppy.getState().info;
+        const hasErrorInfo = info.some((item) => item.type === 'error');
+        uppy.setState({
+          error: message,
+          info: info.map((item) =>
+            item.type === 'error' ? { ...item, message, details: null } : item
+          ),
+        });
+        if (!hasErrorInfo) uppy.info(message, 'error', 5000);
+        callbacksRef.current.onFileUploadError?.(file, message);
+      } finally {
+        // A single-file retryUpload never emits complete, so release its lock
+        // here after the failure is recorded.
+        if (retryingFileIds.delete(file.id)) {
+          pendingFileIdsRef.current.delete(file.id);
+          endOperation();
+        }
+      }
     });
     uppy.on('complete', async (result) => {
+      processingRef.current += 1;
       try {
         for (const file of [...result.successful, ...(result.failed ?? [])]) {
           pendingFileIdsRef.current.delete(file.id);
@@ -699,6 +719,7 @@ export function useUppyUploader(props: {
       } finally {
         // Keep this upload's lock until its media has been attached (or the
         // save failed), then release only this instance's operation.
+        processingRef.current -= 1;
         endOperation();
         fileOrderIndex = 0;
       }
@@ -717,7 +738,9 @@ export function useUppyUploader(props: {
         callbacksRef.current.onFileUploadSuccess?.(response.body, file);
         // Uppy's single-file retryUpload does not emit `complete`.
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
+          pendingFileIdsRef.current.delete(file.id);
           removeSuccessfulFiles([file.id]);
+          endOperation();
         }
       }
     });
