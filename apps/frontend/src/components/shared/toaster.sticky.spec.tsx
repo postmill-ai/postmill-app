@@ -112,6 +112,24 @@ describe('Toaster sticky notices', () => {
     expect(screen.queryByText('Saved')).toBeNull();
   });
 
+  it('lets a transient toast finish before showing a sticky notice that arrives while it is visible', () => {
+    render(<Harness />);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByText('show transient'));
+    fireEvent.click(screen.getByText('show sticky'));
+
+    // A warning shown just before a late-save notice must not be cut off.
+    expect(screen.getByText('Saved')).toBeTruthy();
+    expect(screen.queryByText('Saved to Files: a.png')).toBeNull();
+
+    act(() => {
+      vi.advanceTimersByTime(4200);
+    });
+    expect(screen.queryByText('Saved')).toBeNull();
+    expect(screen.getByText('Saved to Files: a.png')).toBeTruthy();
+  });
+
   it('queues a second sticky notice instead of replacing the first', () => {
     render(<Harness />);
 
