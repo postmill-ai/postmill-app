@@ -5,6 +5,15 @@ import {
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
 import { google } from 'googleapis';
+import { randomBytes } from 'crypto';
+import {
+  buildOAuthState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 import { metadata as providerMetadata } from './auth.metadata';
 
@@ -38,6 +47,14 @@ interface AuthProviderRepoLike {
 
 const defaultRedirect = () =>
   `${process.env.FRONTEND_URL}/integrations/social/youtube`;
+
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('Google auth provider requires Redis (login state store)');
+  }
+  return redis;
+}
 
 async function resolveConfig(ctx: ProviderRuntimeContext): Promise<{
   clientId: string;
@@ -78,10 +95,15 @@ class GoogleAuthCapability implements AuthCapability {
   async generateLink(query?: { redirect_uri?: string }): Promise<string> {
     const redirectUri = query?.redirect_uri || defaultRedirect();
     const client = await this.makeClient(redirectUri);
+    // Per-attempt random state, remembered server-side so only this login can
+    // redeem it once. The signed-out frontend proxy treats a tagged state as a
+    // login callback (vs. a channel-connect callback).
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'GOOGLE', nonce);
     return client.generateAuthUrl({
       access_type: 'online',
       prompt: 'consent',
-      state: 'login',
+      state: buildOAuthState('GOOGLE', nonce),
       redirect_uri: redirectUri,
       scope: [
         'https://www.googleapis.com/auth/userinfo.profile',
@@ -90,7 +112,27 @@ class GoogleAuthCapability implements AuthCapability {
     });
   }
 
-  async getToken(code: string, redirectUri?: string): Promise<string> {
+  async getToken(
+    code: string,
+    redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Fail closed before resolving credentials or calling the token endpoint:
+    // a missing, forged, reused, expired, or other-provider state is never
+    // exchanged.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'GOOGLE') {
+      throw new OAuthLoginStateError(
+        'Google login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (
+      !(await claimOAuthState(redisFrom(this.ctx), 'GOOGLE', parsed.nonce))
+    ) {
+      throw new OAuthLoginStateError(
+        'Google login state was not issued by this server or has expired — restart the login'
+      );
+    }
     const client = await this.makeClient(redirectUri || defaultRedirect());
     const { tokens } = await client.getToken(code);
     return tokens.access_token!;

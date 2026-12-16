@@ -7,8 +7,25 @@ function mockResponse(body: any) {
   return { json: async () => body } as any;
 }
 
+function makeRedis() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    set: vi.fn(async (key: string, value: string, ..._args: unknown[]) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    getdel: vi.fn(async (key: string) => {
+      const value = store.get(key) ?? null;
+      store.delete(key);
+      return value;
+    }),
+  };
+}
+
 function makeCtx(overrides?: { fetch?: any; extras?: any }) {
   const fetchMock = overrides?.fetch ?? vi.fn();
+  const redis = overrides?.extras?.redis ?? makeRedis();
   const ctx = {
     credentials: {},
     encryption: {
@@ -18,9 +35,9 @@ function makeCtx(overrides?: { fetch?: any; extras?: any }) {
     fetch: fetchMock,
     logger: { log: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     telemetry: { recordCall: vi.fn() },
-    extras: overrides?.extras ?? {},
+    extras: { ...overrides?.extras, redis },
   } as any;
-  return { ctx, fetchMock };
+  return { ctx, fetchMock, redis };
 }
 
 function setEnv() {
@@ -52,18 +69,27 @@ describe('facebookAuthModule', () => {
   });
 
   describe('generateLink', () => {
-    it('builds the Facebook dialog URL with state=login from env creds', async () => {
-      const { ctx } = makeCtx();
+    it('builds the Facebook dialog URL with a per-attempt provider-tagged state from env creds', async () => {
+      const { ctx, redis } = makeCtx();
       const link = await facebookAuthModule.create(ctx).generateLink();
+      const url = new URL(link);
 
-      expect(link).toBe(
-        'https://www.facebook.com/v20.0/dialog/oauth' +
-          `?client_id=fb-app-id` +
-          `&redirect_uri=${encodeURIComponent(
-            'https://app.example.com/integrations/social/facebook'
-          )}` +
-          `&state=login` +
-          `&scope=public_profile,email`
+      expect(url.origin + url.pathname).toBe(
+        'https://www.facebook.com/v20.0/dialog/oauth'
+      );
+      expect(url.searchParams.get('client_id')).toBe('fb-app-id');
+      expect(url.searchParams.get('redirect_uri')).toBe(
+        'https://app.example.com/integrations/social/facebook'
+      );
+      expect(url.searchParams.get('state')).toMatch(
+        /^postmill:facebook:[A-Za-z0-9_-]{16,}$/
+      );
+      expect(url.searchParams.get('scope')).toBe('public_profile,email');
+      expect(redis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^login:facebook:sso:state:/),
+        '1',
+        'EX',
+        600
       );
     });
 
@@ -120,7 +146,7 @@ describe('facebookAuthModule', () => {
       expect(link).toContain('&config_id=login%20cfg%201');
       expect(link).not.toContain('scope=');
       expect(link).toContain('client_id=fb-app-id');
-      expect(link).toContain('&state=login');
+      expect(link).toContain('&state=postmill%3Afacebook%3A');
     });
 
     it('falls back to the channel FACEBOOK_CONFIG_ID when no login Configuration is set', async () => {
@@ -166,13 +192,17 @@ describe('facebookAuthModule', () => {
   });
 
   describe('getToken', () => {
-    it('exchanges the code against the Graph token endpoint', async () => {
+    it('exchanges a state this server minted against the Graph token endpoint', async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValue(mockResponse({ access_token: 'fb-token' }));
       const { ctx } = makeCtx({ fetch: fetchMock });
+      const capability = facebookAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
 
-      const token = await facebookAuthModule.create(ctx).getToken('code-123');
+      const token = await capability.getToken('code-123', undefined, state);
 
       expect(token).toBe('fb-token');
       const [url] = fetchMock.mock.calls[0];
@@ -187,6 +217,41 @@ describe('facebookAuthModule', () => {
           'https://app.example.com/integrations/social/facebook'
         )}`
       );
+    });
+
+    it.each([
+      ['a missing state', undefined],
+      ['an untagged state', 'login'],
+      ['a state tagged for another provider', `postmill:google:${'a'.repeat(22)}`],
+    ])(
+      'rejects %s before calling the token endpoint',
+      async (_label, state) => {
+        const { ctx, fetchMock } = makeCtx();
+        const capability = facebookAuthModule.create(ctx);
+
+        await expect(
+          capability.getToken('code-123', undefined, state as string | undefined)
+        ).rejects.toThrow('Facebook login state');
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a replayed state after the first exchange', async () => {
+      const { ctx, fetchMock } = makeCtx({
+        fetch: vi.fn().mockResolvedValue(mockResponse({ access_token: 'fb' })),
+      });
+      const capability = facebookAuthModule.create(ctx);
+      const state = new URL(await capability.generateLink()).searchParams.get(
+        'state'
+      )!;
+
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).resolves.toBe('fb');
+      await expect(
+        capability.getToken('code-123', undefined, state)
+      ).rejects.toThrow('Facebook login state was not issued');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
   });
 

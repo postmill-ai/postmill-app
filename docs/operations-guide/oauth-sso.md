@@ -46,12 +46,16 @@ Example redirect URI: `https://postmill.example.com/settings`
 GitHub and generic OIDC share that callback path, so Postmill identifies the provider from
 the OAuth `state` value it adds when a login starts, never from an environment flag. The state
 also carries a one-time nonce that Postmill stores in Redis for 600 seconds: the callback is
-exchanged only when the nonce was issued by that provider and has not already been used. That
-lets one deployment offer both logins, including a generic provider enabled only through the
-administration app, and always exchanges the callback against the provider the user picked.
+exchanged only when the nonce was issued by that provider and has not already been used. At the
+same time, `GET /auth/oauth/:provider` sets an HttpOnly, `SameSite=Lax` cookie holding that state,
+and the callback must present the same value — so a callback URL replayed into a different
+browser fails closed. That lets one deployment offer both logins, including a generic provider
+enabled only through the administration app, and always exchanges the callback against the
+provider the user picked in the browser that started it.
 
-A callback without Postmill's `state` — a sign-in started before this version was deployed —
-is refused. Restart the sign-in to get a state for the current version.
+A callback without Postmill's `state` or its browser cookie — a sign-in started before this
+version was deployed, or a callback link sent to someone else — is refused. Restart the sign-in
+to get a state for the current version.
 
 ### 2. Configure the provider
 
@@ -252,7 +256,11 @@ X_CLIENT_SECRET: '<oauth-2.0-client-secret>'
 by the login flow.
 
 Each login attempt gets its own PKCE verifier, bound to a nonce inside the OAuth `state`
-(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so concurrent logins never collide. Login
+(`state=login.<nonce>`, Redis-backed, 10-minute TTL), so logins in different browsers never
+collide. In one browser only the most recent sign-in can finish: starting another replaces the
+cookie, and an earlier unfinished tab must restart. The same state is also stored in an HttpOnly,
+`SameSite=Lax` browser cookie when the login starts, and the callback must echo it, so a callback
+URL cannot be replayed into another browser. Login
 requests the `tweet.read users.read users.email` scopes: X's `/2/users/me` needs the first two
 (with `users.read` alone the profile lookup is refused), and `users.email` returns the user's
 `confirmed_email` when the app has **Request email from users** enabled. Without it the account
@@ -331,7 +339,8 @@ Two Apple quirks to be aware of:
 
 - **The callback is a form POST.** Requesting the `email` scope forces
   `response_mode=form_post`; a frontend route handler converts the POST into the standard
-  `/auth?code=…&state=login&provider=APPLE` redirect. Ensure your reverse proxy forwards
+  `/auth?code=…&state=…&provider=APPLE` redirect, preserving the state so the browser-bound
+  login cookie can be checked. Ensure your reverse proxy forwards
   POSTs to `/auth/callback/apple` unchanged.
 - **The email can be missing.** Apple only sends the email claim on the user's first consent,
   and users can hide it behind Apple's private relay. When no email arrives, Postmill does
@@ -343,12 +352,15 @@ Callback to register: `https://<your-domain>/auth/callback/apple`.
 ## Login callback routes
 
 OAuth callbacks do **not** land on a single `/auth/callback` endpoint. Each login provider
-redirects back to its own path carrying `state=login` (X: `state=login.<nonce>`), and the
-frontend proxy (`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider=<NAME>`:
+redirects back to its own path carrying a per-attempt state (X: `state=login.<nonce>`; the
+others: `postmill:<provider>:<nonce>`), and the frontend proxy
+(`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider=<NAME>`. The same state is
+checked against the HttpOnly browser cookie set when the login started; a missing or different
+browser cookie is refused.
 
 | Provider | Callback path to register |
 |----------|---------------------------|
-| Google | `https://<your-domain>/integrations/social/youtube?state=login` (register the path without the query) |
+| Google | `https://<your-domain>/integrations/social/youtube` |
 | Facebook | `https://<your-domain>/integrations/social/facebook` |
 | X | `https://<your-domain>/integrations/social/x` |
 | LinkedIn | `https://<your-domain>/integrations/social/linkedin` |
@@ -357,7 +369,7 @@ frontend proxy (`apps/frontend/src/proxy.ts`) forwards it to `/auth?…&provider
 | Apple | `https://<your-domain>/auth/callback/apple` (Apple POSTs a form body here; a frontend route handler converts it to the `/auth?…&provider=APPLE` redirect) |
 
 The dual-use paths are shared with channel OAuth: channel-connect callbacks hit the same
-`/integrations/social/<provider>` paths **without** `state=login` and pass straight through to the
+`/integrations/social/<provider>` paths **without** a login state and pass straight through to the
 channel flow. Ensure your reverse proxy passes these paths (and `/settings`) through to the
 frontend without modification.
 

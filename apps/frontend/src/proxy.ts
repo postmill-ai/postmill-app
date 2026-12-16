@@ -80,9 +80,16 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
+  const callbackState = nextUrl.searchParams.get('state');
+  // Login callbacks carry either X's `login.<nonce>` state or the shared
+  // `postmill:<provider>:<nonce>` tag. Channel-connect callbacks have neither
+  // and are passed through to the integrations page.
+  const isLoginCallback =
+    nextUrl.href.indexOf('state=login') > -1 ||
+    !!oauthProviderFromState(callbackState);
   if (
     nextUrl.pathname.startsWith('/integrations/social/') &&
-    nextUrl.href.indexOf('state=login') === -1
+    !isLoginCallback
   ) {
     return topResponse;
   }

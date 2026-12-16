@@ -17,6 +17,63 @@ const OAUTH_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,}$/;
 // abandoned attempt must not leave a redeemable state behind forever.
 export const OAUTH_STATE_TTL_SECONDS = 600;
 
+/**
+ * HttpOnly cookie that binds one OAuth login attempt to the browser that
+ * started it. The value is the same per-attempt `state` sent to the provider;
+ * the callback must present both the URL state and this cookie.
+ */
+export const OAUTH_STATE_COOKIE = 'postmill_oauth_state';
+
+// Providers whose login callback is an OAuth authorization code exchange. They
+// all carry a per-attempt `state` and require the browser-bound cookie above.
+// Farcaster/Wallet use their own non-OAuth login handshakes.
+const BROWSER_BOUND_OAUTH_PROVIDERS = new Set([
+  'APPLE',
+  'FACEBOOK',
+  'GENERIC',
+  'GITHUB',
+  'GOOGLE',
+  'LINKEDIN',
+  'X',
+]);
+
+/** True when this provider's callback must prove it started in this browser. */
+export function requiresBrowserBoundOAuthState(provider?: string | null) {
+  return !!provider && BROWSER_BOUND_OAUTH_PROVIDERS.has(provider.toUpperCase());
+}
+
+/**
+ * Read the `state` query parameter from an authorize URL minted by an adapter.
+ * Returns null for non-URL links (e.g. Wallet) or links without a state.
+ */
+export function oauthStateFromAuthorizeUrl(url: string): string | null {
+  try {
+    const state = new URL(url).searchParams.get('state');
+    return state || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare the callback state with the browser cookie set when the login
+ * started. A missing/mismatched pair fails closed. The loop is constant-time
+ * for the same length so the comparison does not leak a matching prefix.
+ */
+export function oauthStateMatchesCookie(
+  state?: string | null,
+  cookie?: string | null
+): boolean {
+  if (!state || !cookie || state.length !== cookie.length) {
+    return false;
+  }
+  let difference = 0;
+  for (let index = 0; index < state.length; index++) {
+    difference |= state.charCodeAt(index) ^ cookie.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
 /** Redis surface the shared-callback adapters need for the one-time nonce. */
 export interface OAuthStateRedis {
   set(key: string, value: string, ...args: unknown[]): Promise<unknown>;

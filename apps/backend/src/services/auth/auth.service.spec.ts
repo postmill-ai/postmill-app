@@ -3089,6 +3089,9 @@ describe('AuthService (backend)', () => {
   // ── OAuth helpers ──
 
   describe('oauthLink / checkExists', () => {
+    const stateFor = (provider: string) =>
+      `postmill:${provider.toLowerCase()}:abcdefghijklmnop`;
+
     it('oauthLink delegates to the provider', () => {
       providerInstance.generateLink.mockReturnValue('https://gh.example.com/auth');
       expect(service.oauthLink('GITHUB', { state: 's' })).toBe(
@@ -3101,7 +3104,7 @@ describe('AuthService (backend)', () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue(null);
 
-      await expect(service.checkExists('GITHUB', 'code')).rejects.toThrow(
+      await expect(service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))).rejects.toThrow(
         'Invalid user'
       );
     });
@@ -3111,7 +3114,7 @@ describe('AuthService (backend)', () => {
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
-      const result = await service.checkExists('GITHUB', 'code');
+      const result = await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
       expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
@@ -3137,7 +3140,7 @@ describe('AuthService (backend)', () => {
         emailVerified: true,
       });
 
-      expect(await service.checkExists('GITHUB', 'code')).toMatchObject({
+      expect(await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
       });
@@ -3157,7 +3160,7 @@ describe('AuthService (backend)', () => {
         emailVerified: false,
       });
 
-      await service.checkExists('GITHUB', 'code');
+      await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
 
       expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
 
@@ -3167,7 +3170,7 @@ describe('AuthService (backend)', () => {
         emailVerified: false,
       });
 
-      await service.checkExists('GITHUB', 'code');
+      await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
 
       expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
     });
@@ -3184,7 +3187,8 @@ describe('AuthService (backend)', () => {
         'GITHUB',
         'code',
         undefined,
-        undefined,
+        stateFor('GITHUB'),
+        stateFor('GITHUB'),
         {
           id: 'invite-1',
           orgId: 'org-1',
@@ -3221,7 +3225,8 @@ describe('AuthService (backend)', () => {
         'GITHUB',
         'code',
         undefined,
-        undefined,
+        stateFor('GITHUB'),
+        stateFor('GITHUB'),
         {
           id: 'invite-1',
           orgId: 'org-1',
@@ -3253,7 +3258,7 @@ describe('AuthService (backend)', () => {
       );
 
       expect(
-        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+        await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'), {
           id: 'invite-1',
           orgId: 'org-1',
           role: 'USER',
@@ -3356,7 +3361,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      const result = (await service.checkExists('GITHUB', 'code')) as {
+      const result = (await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))) as {
         token?: string;
         userId?: string;
       };
@@ -3375,12 +3380,73 @@ describe('AuthService (backend)', () => {
       });
     });
 
+    it('checkExists rejects a callback with no browser-bound state cookie before exchanging the code', async () => {
+      await expect(
+        service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'))
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a state that belongs to a different browser', async () => {
+      const state = stateFor('GITHUB');
+
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          state,
+          stateFor('GENERIC')
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns a missing, forged or reused adapter state into the same recoverable 400', async () => {
+      providerInstance.getToken.mockRejectedValue(
+        new OAuthLoginStateError('GitHub login state is missing — restart the login')
+      );
+
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          stateFor('GITHUB'),
+          stateFor('GITHUB')
+        )
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          stateFor('GITHUB'),
+          stateFor('GITHUB')
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+    });
+
     it('checkExists passes the callback state through to getToken (X binds its PKCE verifier to it)', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'x-1' });
       usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
-      await service.checkExists('X', 'code', undefined, 'login.nonce-123');
+      await service.checkExists('X', 'code', undefined, 'login.nonce-123', 'login.nonce-123');
 
       expect(providerInstance.getToken).toHaveBeenCalledWith(
         'code',
@@ -3397,11 +3463,11 @@ describe('AuthService (backend)', () => {
         })
       );
 
-      await expect(service.checkExists('GOOGLE', 'expired-code')).rejects.toMatchObject({
+      await expect(service.checkExists('GOOGLE', 'expired-code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toMatchObject({
         response: { message: 'Sign-in could not be completed. Please restart the sign-in and try again.' },
         status: 400,
       });
-      await expect(service.checkExists('GOOGLE', 'expired-code')).rejects.toBeInstanceOf(
+      await expect(service.checkExists('GOOGLE', 'expired-code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toBeInstanceOf(
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
@@ -3413,7 +3479,7 @@ describe('AuthService (backend)', () => {
       );
 
       await expect(
-        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged', 'postmill:github:forged')
       ).rejects.toMatchObject({
         response: {
           message:
@@ -3422,7 +3488,7 @@ describe('AuthService (backend)', () => {
         status: 400,
       });
       await expect(
-        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged', 'postmill:github:forged')
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
@@ -3431,7 +3497,7 @@ describe('AuthService (backend)', () => {
       const failure = new Error('Google token endpoint unavailable');
       providerInstance.getToken.mockRejectedValue(failure);
 
-      await expect(service.checkExists('GOOGLE', 'code')).rejects.toBe(failure);
+      await expect(service.checkExists('GOOGLE', 'code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toBe(failure);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 
@@ -3470,7 +3536,7 @@ describe('AuthService (backend)', () => {
         });
         usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
 
-        await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+        await expect(service.checkExists('FACEBOOK', 'code', undefined, stateFor('FACEBOOK'), stateFor('FACEBOOK'))).rejects.toBeInstanceOf(
           BadRequestException
         );
 
@@ -3486,7 +3552,7 @@ describe('AuthService (backend)', () => {
         email: 'fb_123@facebook.login.postmill.local',
       });
 
-      await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+      await expect(service.checkExists('FACEBOOK', 'code', undefined, stateFor('FACEBOOK'), stateFor('FACEBOOK'))).rejects.toBeInstanceOf(
         BadRequestException
       );
 
@@ -3510,7 +3576,7 @@ describe('AuthService (backend)', () => {
       providerInstance.getUser.mockResolvedValue({ id: 'apple-1' });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      const result = (await service.checkExists('APPLE', 'code')) as {
+      const result = (await service.checkExists('APPLE', 'code', undefined, stateFor('APPLE'), stateFor('APPLE'))) as {
         token?: string;
         userId?: string;
         emailRequired?: boolean;

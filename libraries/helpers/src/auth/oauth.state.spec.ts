@@ -2,10 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildOAuthState,
   claimOAuthState,
+  OAUTH_STATE_COOKIE,
   OAUTH_STATE_TTL_SECONDS,
   oauthProviderFromState,
+  oauthStateFromAuthorizeUrl,
   oauthStateKey,
+  oauthStateMatchesCookie,
   parseOAuthState,
+  requiresBrowserBoundOAuthState,
   storeOAuthState,
 } from './oauth.state';
 
@@ -76,6 +80,68 @@ describe('parseOAuthState', () => {
     `postmill:git hub:${'a'.repeat(16)}`,
   ])('rejects a state that is not a minted tag: %s', (state) => {
     expect(parseOAuthState(state)).toBeNull();
+  });
+});
+
+describe('browser binding for OAuth login state', () => {
+  it('names the HttpOnly state cookie', () => {
+    expect(OAUTH_STATE_COOKIE).toBe('postmill_oauth_state');
+  });
+
+  it.each([
+    'APPLE',
+    'FACEBOOK',
+    'GENERIC',
+    'GITHUB',
+    'GOOGLE',
+    'LINKEDIN',
+    'X',
+    'google',
+  ])('requires browser binding for %s', (provider) => {
+    expect(requiresBrowserBoundOAuthState(provider)).toBe(true);
+  });
+
+  it.each([undefined, null, '', 'LOCAL', 'FARCASTER', 'WALLET'])(
+    'does not require an OAuth state cookie for %s',
+    (provider) => {
+      expect(requiresBrowserBoundOAuthState(provider)).toBe(false);
+    }
+  );
+
+  it('reads the state from an authorize URL', () => {
+    expect(
+      oauthStateFromAuthorizeUrl(
+        'https://idp.example.com/authorize?client_id=x&state=postmill%3Agithub%3Aabcdefghijklmnop'
+      )
+    ).toBe('postmill:github:abcdefghijklmnop');
+  });
+
+  it.each(['not-a-url', 'https://idp.example.com/authorize?client_id=x'])(
+    'returns null when the URL has no state: %s',
+    (link) => {
+      expect(oauthStateFromAuthorizeUrl(link)).toBeNull();
+    }
+  );
+
+  it('matches only the exact state issued to this browser', () => {
+    const state = 'postmill:github:abcdefghijklmnop';
+
+    expect(oauthStateMatchesCookie(state, state)).toBe(true);
+    expect(oauthStateMatchesCookie(state, `${state}x`)).toBe(false);
+    expect(oauthStateMatchesCookie(state, state.slice(0, -1))).toBe(false);
+    expect(oauthStateMatchesCookie(state, 'postmill:github:zyxwvutsrqponmlk')).toBe(
+      false
+    );
+  });
+
+  it.each([
+    [undefined, undefined],
+    [undefined, 'postmill:github:abcdefghijklmnop'],
+    ['postmill:github:abcdefghijklmnop', undefined],
+    ['', ''],
+    ['postmill:github:abcdefghijklmnop', ''],
+  ])('fails closed for missing state (%s) or cookie (%s)', (state, cookie) => {
+    expect(oauthStateMatchesCookie(state, cookie)).toBe(false);
   });
 });
 

@@ -5,6 +5,15 @@ import {
   AuthCapability,
   AuthUserInfo,
 } from '@postmill-ai/provider-kernel';
+import { randomBytes } from 'crypto';
+import {
+  buildOAuthState,
+  claimOAuthState,
+  OAuthLoginStateError,
+  OAuthStateRedis,
+  parseOAuthState,
+  storeOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 
 // Self-contained kernel auth module for LinkedIn OAuth login (SSO).
 //
@@ -32,6 +41,14 @@ interface AuthProviderRepoLike {
 
 const defaultRedirect = () =>
   `${process.env.FRONTEND_URL}/integrations/social/linkedin`;
+
+function redisFrom(ctx: ProviderRuntimeContext): OAuthStateRedis {
+  const redis = (ctx.extras as { redis?: OAuthStateRedis })?.redis;
+  if (!redis) {
+    throw new Error('LinkedIn auth provider requires Redis (login state store)');
+  }
+  return redis;
+}
 
 async function resolveConfig(ctx: ProviderRuntimeContext): Promise<{
   clientId: string;
@@ -66,17 +83,37 @@ class LinkedinAuthCapability implements AuthCapability {
 
   async generateLink(): Promise<string> {
     const { clientId } = await resolveConfig(this.ctx);
+    const nonce = randomBytes(16).toString('base64url');
+    await storeOAuthState(redisFrom(this.ctx), 'LINKEDIN', nonce);
     return (
       'https://www.linkedin.com/oauth/v2/authorization' +
       `?response_type=code` +
       `&client_id=${clientId}` +
       `&redirect_uri=${encodeURIComponent(defaultRedirect())}` +
-      `&state=login` +
+      `&state=${encodeURIComponent(buildOAuthState('LINKEDIN', nonce))}` +
       `&scope=openid%20profile%20email`
     );
   }
 
-  async getToken(code: string): Promise<string> {
+  async getToken(
+    code: string,
+    _redirectUri?: string,
+    state?: string
+  ): Promise<string> {
+    // Fail closed before resolving credentials or calling the token endpoint.
+    const parsed = parseOAuthState(state);
+    if (!parsed || parsed.provider !== 'LINKEDIN') {
+      throw new OAuthLoginStateError(
+        'LinkedIn login state is missing or belongs to another provider — restart the login'
+      );
+    }
+    if (
+      !(await claimOAuthState(redisFrom(this.ctx), 'LINKEDIN', parsed.nonce))
+    ) {
+      throw new OAuthLoginStateError(
+        'LinkedIn login state was not issued by this server or has expired — restart the login'
+      );
+    }
     const { clientId, clientSecret } = await resolveConfig(this.ctx);
     const { access_token } = await (
       await this.ctx.fetch('https://www.linkedin.com/oauth/v2/accessToken', {
