@@ -463,3 +463,79 @@ describe('scrubLog', () => {
     expect(log.message.__sentry_template_values__).toEqual(['[REDACTED]']);
   });
 });
+
+describe('OAuth request bodies', () => {
+  it('redacts code and state in the channel-connect body', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: 'https://app.example.test/integrations/social/x/connect',
+        data: JSON.stringify({
+          code: 'oauth-code',
+          state: 'oauth-state',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('oauth-code');
+    expect(event.request.data).not.toContain('oauth-state');
+  });
+
+  it('keeps a body field named code on another route', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/integrations/provider/x/settings',
+        data: JSON.stringify({ code: 'validation_error', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: 'validation_error',
+      keep: 'visible',
+    });
+  });
+
+  it('redacts the activation code on /auth/activate', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/auth/activate',
+        data: JSON.stringify({
+          code: 'activation-token',
+          datafast_visitor_id: 'visitor-1',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      datafast_visitor_id: 'visitor-1',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('activation-token');
+  });
+
+  it('redacts the reset token on /auth/forgot-return', () => {
+    const event = scrubEvent({
+      type: 'event',
+      request: {
+        url: '/auth/forgot-return',
+        data: JSON.stringify({ token: 'reset-token', keep: 'visible' }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      token: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('reset-token');
+  });
+});

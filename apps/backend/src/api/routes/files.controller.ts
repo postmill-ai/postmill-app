@@ -170,6 +170,7 @@ export class FilesController {
             ...(body.sourceDesignName
               ? { source: 'designer', sourceDesignName: body.sourceDesignName }
               : {}),
+            mimeType: uploadedFile.mimetype || file?.mimetype,
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -242,6 +243,7 @@ export class FilesController {
           outputId: body.outputId,
           formatId: body.formatId,
           pageNumber: body.pageNumber,
+          mimeType: getFile.mimetype || file?.mimetype,
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
@@ -273,43 +275,59 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
-    const imported = await this._fileService.importFromPath(
-      org.id,
-      body.path,
-      body.folderId
-    );
-    // A cross-provider copy can be impossible (for example the folder's
-    // provider rejects the artifact type). importFromPath then keeps the
-    // source-owned path, so file it at the library root instead of under a
-    // folder whose provider cannot serve it.
-    const folderId = imported.fallback ? undefined : body.folderId;
-    let saved: Awaited<ReturnType<FileService['saveFile']>>;
     try {
-      saved = await this._fileService.saveFile(
+      const imported = await this._fileService.importFromPath(
         org.id,
-        body.name,
-        imported.path ?? body.path,
-        body.originalName || undefined,
-        folderId,
-        imported.fileSize
+        body.path,
+        body.folderId
       );
+      // A cross-provider copy can be impossible (for example the folder's
+      // provider rejects the artifact type). importFromPath then keeps the
+      // source-owned path, so file it at the library root instead of under a
+      // folder whose provider cannot serve it.
+      const folderId = imported.fallback ? undefined : body.folderId;
+      let saved: Awaited<ReturnType<FileService['saveFile']>>;
+      try {
+        saved = await this._fileService.saveFile(
+          org.id,
+          body.name,
+          imported.path ?? body.path,
+          body.originalName || undefined,
+          folderId,
+          imported.fileSize
+        );
+      } catch (err) {
+        // A cross-provider import copied the bytes into the folder's provider;
+        // if the row cannot be written, do not leave the copy behind.
+        await imported.cleanup?.();
+        throw err;
+      }
+      // The durable fallback notice must follow the File row: a rejected save
+      // must not leave a claim that the file is in the library.
+      if (imported.fallback) {
+        await this._fileService.notifyImportFallback(
+          org.id,
+          imported.path,
+          body.name,
+          imported.fallback.reason
+        );
+      }
+      return saved;
     } catch (err) {
-      // A cross-provider import copied the bytes into the folder's provider;
-      // if the row cannot be written, do not leave the copy behind.
-      await imported.cleanup?.();
+      // The Transloadit export is already written to storage before this route
+      // runs. A refused save (quota, folder ownership, DB error) must not leave
+      // that paid object behind as untracked bytes. Best-effort: the helper only
+      // removes org-owned paths no File row references, and the original
+      // refusal always surfaces.
+      try {
+        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
+        );
+      }
       throw err;
     }
-    // The durable fallback notice must follow the File row: a rejected save
-    // must not leave a claim that the file is in the library.
-    if (imported.fallback) {
-      await this._fileService.notifyImportFallback(
-        org.id,
-        imported.path,
-        body.name,
-        imported.fallback.reason
-      );
-    }
-    return saved;
   }
 
   @Delete('/:id')
@@ -629,7 +647,7 @@ export class FilesController {
         // Attribution disclosed by the provider on the download response (e.g.
         // Vecteezy's requires_attribution/required_attribution_url) is persisted
         // on the imported file and overrides any client-supplied value.
-        return this._fileService.importFromUrl(org.id, {
+        return await this._fileService.importFromUrl(org.id, {
           ...body,
           url: licensedUrl,
           ...(attribution ? { attribution: { ...body.attribution, ...attribution } } : {}),
@@ -638,6 +656,11 @@ export class FilesController {
       } catch (err) {
         if (err instanceof ContentPackDailyCapError) {
           throw new HttpException(err.message, 402);
+        }
+        // The org's own storage limits (402 hosted quota, 413 size or BYO
+        // quota) carry fixed messages with nothing from the provider in them.
+        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+          throw err;
         }
         if (
           err instanceof Error &&

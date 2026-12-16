@@ -31,6 +31,7 @@ describe('AiDefaultsService', () => {
   const mockMediaService = {
     generateImage: vi.fn(),
     generateVideo: vi.fn(),
+    generateVideoResult: vi.fn(),
     textToSpeech: vi.fn(),
     generateAudio: vi.fn(),
     upscaleImage: vi.fn(),
@@ -250,28 +251,85 @@ describe('AiDefaultsService', () => {
       });
     });
 
-    it('textToVideo delegates to generateVideo', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+    it('textToVideo delegates to generateVideoResult and returns the artifact', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: null,
+      });
       await service.textToVideo('org-1', 'prompt');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', { orgId: 'org-1' });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+      });
     });
 
+    it.each(['vertical', 'horizontal'] as const)(
+      'textToVideo forwards the %s orientation',
+      async (orientation) => {
+        vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+        await service.textToVideo('org-1', 'prompt', { orientation });
+        expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+          orgId: 'org-1',
+          orientation,
+        });
+      },
+    );
+
     it('imageToVideo passes sourceUrl', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
       await service.imageToVideo('org-1', 'prompt', 'https://img');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://img',
       });
     });
 
+    it('imageToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.imageToVideo('org-1', 'prompt', 'https://img', {
+        orientation: 'horizontal',
+      });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://img',
+        orientation: 'horizontal',
+      });
+    });
+
     it('videoToVideo passes category video-to-video so resolver prefers it over image-to-video', async () => {
-      vi.mocked(mockMediaService.generateVideo).mockResolvedValue('id');
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
       await service.videoToVideo('org-1', 'prompt', 'https://video');
-      expect(mockMediaService.generateVideo).toHaveBeenCalledWith('prompt', {
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
         sourceUrl: 'https://video',
         category: 'video-to-video',
+      });
+    });
+
+    it('videoToVideo forwards the requested orientation', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.videoToVideo('org-1', 'prompt', 'https://video', {
+        orientation: 'vertical',
+      });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        sourceUrl: 'https://video',
+        category: 'video-to-video',
+        orientation: 'vertical',
       });
     });
 
@@ -494,6 +552,57 @@ describe('AiDefaultsService', () => {
         'low-reasoning',
         expect.objectContaining({ settings: { temperature: 0.7 } }),
       );
+    });
+
+    it('rejects a transcription-only model as a text default', async () => {
+      vi.mocked(mockResolution.candidates).mockResolvedValue([
+        { providerId: 'openai', version: 'v1', metadata: { kind: 'hub', hasModelList: true } },
+      ] as any);
+      vi.mocked(mockOrgAiSettings.getByIdentifier).mockResolvedValue({
+        credentials: {},
+      } as any);
+      mockKernel.get.mockReturnValue({
+        create: () => ({
+          listModels: vi.fn().mockResolvedValue([
+            { id: 'whisper-1', capabilities: { text: false, vision: false, speech: true } },
+            { id: 'gpt-4.1', capabilities: { text: true, vision: false, speech: false } },
+          ]),
+        }),
+      });
+
+      await expect(
+        service.setModelDefault('org-1', 'low-reasoning', {
+          providerId: 'openai',
+          version: 'v1',
+          model: 'whisper-1',
+        } as any),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(mockDefaultsRepository.upsert).not.toHaveBeenCalled();
+    });
+
+    it('rejects a transcription-only model even when it is the only catalog entry', async () => {
+      vi.mocked(mockResolution.candidates).mockResolvedValue([
+        { providerId: 'openai', version: 'v1', metadata: { kind: 'hub', hasModelList: true } },
+      ] as any);
+      vi.mocked(mockOrgAiSettings.getByIdentifier).mockResolvedValue({
+        credentials: {},
+      } as any);
+      mockKernel.get.mockReturnValue({
+        create: () => ({
+          listModels: vi.fn().mockResolvedValue([
+            { id: 'whisper-1', capabilities: { text: false, vision: false, speech: true } },
+          ]),
+        }),
+      });
+
+      await expect(
+        service.setModelDefault('org-1', 'low-reasoning', {
+          providerId: 'openai',
+          version: 'v1',
+          model: 'whisper-1',
+        } as any),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(mockDefaultsRepository.upsert).not.toHaveBeenCalled();
     });
 
     it('clearModelDefault removes a default', async () => {

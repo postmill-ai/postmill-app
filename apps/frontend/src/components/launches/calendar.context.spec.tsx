@@ -30,6 +30,24 @@ const mocks = vi.hoisted(() => ({
       integration: null,
     },
   ],
+  posts: [
+    {
+      id: 'post-1',
+      group: 'group-1',
+      state: 'QUEUE',
+      campaignId: null,
+      tags: [],
+      integration: { id: 'int-1', providerIdentifier: 'x' },
+    },
+    {
+      id: 'post-2',
+      group: 'group-1',
+      state: 'PUBLISHED',
+      campaignId: null,
+      tags: [],
+      integration: { id: 'int-2', providerIdentifier: 'facebook' },
+    },
+  ],
   brands: [
     {
       id: 'brand-1',
@@ -65,7 +83,7 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 vi.mock('swr', () => ({
   default: (key: string) => ({
     data: key.startsWith('/posts-')
-      ? { posts: [], comments: [] }
+      ? { posts: mocks.posts, comments: [] }
       : key === 'undated-drafts'
         ? mocks.undatedPosts
         : [],
@@ -89,9 +107,19 @@ const Consumer = () => {
     <div>
       <span data-testid="timezone">{calendar.timezone}</span>
       <span data-testid="brand">{calendar.activeBrandId}</span>
+      <span data-testid="posts">
+        {calendar.posts.map((post) => post.id).join(',')}
+      </span>
       <span data-testid="undated-posts">
         {calendar.undatedPosts.map((post) => post.id).join(',')}
       </span>
+      <span data-testid="visible-posts">
+        {calendar.posts.map((post) => post.id).join(',')}
+      </span>
+      <span data-testid="all-posts">
+        {calendar.allPosts.map((post) => post.id).join(',')}
+      </span>
+      <button onClick={() => calendar.setChannelFilter(['int-1'])}>One channel</button>
       <button onClick={() => calendar.setCampaignFilter([NO_CAMPAIGN_FILTER])}>
         No campaign
       </button>
@@ -183,6 +211,21 @@ describe('CalendarWeekProvider brand timezone', () => {
       }),
     );
     expect(mocks.mutateBrands).toHaveBeenCalled();
+  });
+});
+
+describe('CalendarWeekProvider deletion post scope', () => {
+  it('keeps complete group posts available while visible posts are filtered', () => {
+    render(
+      <CalendarWeekProvider integrations={[]}>
+        <Consumer />
+      </CalendarWeekProvider>
+    );
+
+    fireEvent.click(screen.getByText('One channel'));
+
+    expect(screen.getByTestId('visible-posts').textContent).toBe('post-1');
+    expect(screen.getByTestId('all-posts').textContent).toBe('post-1,post-2');
   });
 });
 
@@ -280,4 +323,29 @@ describe('CalendarWeekProvider undated draft shared filters', () => {
       'higher,lower',
     );
   });
+});
+
+describe('CalendarWeekProvider recurring filter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([-3, 0])(
+    'excludes a stored interval of %i days and keeps positive intervals',
+    (intervalInDays) => {
+      mocks.posts = [
+        { id: 'nonpositive', intervalInDays, campaignId: null, tags: [] },
+        { id: 'positive', intervalInDays: 7, campaignId: null, tags: [] },
+      ];
+      render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>
+      );
+
+      fireEvent.click(screen.getByText('Recurring only'));
+
+      expect(screen.getByTestId('posts').textContent).toBe('positive');
+    }
+  );
 });
