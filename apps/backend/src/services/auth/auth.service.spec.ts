@@ -71,6 +71,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
 
 import { AuthService, DUMMY_PASSWORD_HASH, issueProviderLoginTicket } from './auth.service';
 import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
+import walletProviderModules from '@postmill-ai/provider-wallet';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -3277,6 +3278,23 @@ describe('AuthService (backend)', () => {
         'wallet-payload'
       );
       expect(result.token).not.toBe('wallet-payload');
+    });
+
+    it('checkExists turns an undecodable wallet callback into a 400, not a 500 (KAN-1349)', async () => {
+      const redis = {
+        set: vi.fn().mockResolvedValue('OK'),
+        get: vi.fn().mockResolvedValue(null),
+        getdel: vi.fn().mockResolvedValue(null),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+
+      await expect(service.checkExists('WALLET', 'abc')).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {
