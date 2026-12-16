@@ -1341,7 +1341,10 @@ same dialog and media-create policy/RBAC checks; choosing a template loads an un
 without creating a duplicate source Design. Image assignment targets show their source thumbnail and a
 meaningful layer/location label, never a raw element id. Each enqueue creates an org-scoped `DesignBatch`
 whose id is carried by the job payload and every generated Design; failed batches remove that metadata
-during rollback. Batch list/detail routes are org-scoped media reads. My Designs shows batch cards plus
+during rollback. The job row also records the batch folder and whether enqueue created it, so a pending
+job whose 24 h payload expired fails through a `pending → failed` claim and removes the empty batch and
+its auto-created folder; a caller-selected folder is preserved. Batch list/detail routes are org-scoped
+media reads. My Designs shows batch cards plus
 unbatched root designs, while `/media/designer?batchId=<id>` opens the sibling variations directly. A
 variation loads its batch identity with the document and exposes Back to batch after save/reload.
 
