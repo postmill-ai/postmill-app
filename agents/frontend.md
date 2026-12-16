@@ -1232,7 +1232,10 @@ render of every row. The export activity
 ceiling, reads each file through its folder-resolved adapter, streams the zip (never `zipSync`)
 and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. The media-jobs sweep routes
 export jobs to their own event (never the provider-poll path) and fails stuck ones past a 15 min
-budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
+budget plus a 60 s grace, only after an atomic `processing → failed` claim — the runner marks
+`completed` through the same kind of conditional claim, so a job the sweep already declared dead is
+never late-completed (its late artifact File row + blob is removed instead). Import
+(`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
 `fileId`/`originalFileId`/`maskFileId` + their paired `/uploads/…` srcs

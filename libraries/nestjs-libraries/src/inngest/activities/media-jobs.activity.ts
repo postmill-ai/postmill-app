@@ -275,15 +275,33 @@ export class MediaJobsActivity {
 
       // A crashed export runner strands the job in `processing` the same way —
       // fail it past the fixed export budget (no payload-derived budget here:
-      // exports are storage-I/O bound, not frame-scaled).
+      // exports are storage-I/O bound, not frame-scaled). The extra grace margin
+      // keeps a live-but-large export (or one that finished between this sweep's
+      // pending-row read and here) from being declared dead on the bare budget.
       for (const job of stuckExportJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
-        if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
+        const budgetMs =
+          DESIGN_EXPORT_TIMEOUT_MS + MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
+        if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
+          // Atomic confirm-and-fail: the sampled row may have completed (or been
+          // failed by another sweep) since the pending read, so only a job that is
+          // STILL `processing` is dead. A conditional write — not a separate read
+          // then update — closes the race against a runner finishing right now, so
+          // the member gets exactly one outcome.
+          const failed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            { error: 'Export exceeded its wall-clock budget with no live runner' },
+          );
+          if (failed !== 1) {
+            this.logger.log(
+              `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+            );
+            continue;
+          }
           // The initiating member's poll is long gone by now; the sweep owns
           // the user-facing outcome for a dead runner.
           await this._designExportActivity.notifyExportFailed(

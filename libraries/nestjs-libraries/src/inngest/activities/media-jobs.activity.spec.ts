@@ -41,6 +41,22 @@ function makeActivity(opts: {
       const job = opts.jobsById?.[id];
       if (job) job.creditDueAt = null;
     }),
+    // Mirrors the repository's conditional update: only an eligible row flips.
+    claimMediaJobStatus: vi.fn(
+      async (
+        _orgId: string,
+        id: string,
+        from: string[],
+        to: string,
+        patch?: Record<string, unknown>
+      ) => {
+        const job = opts.jobsById?.[id] ?? (opts.pending ?? []).find((p) => p.id === id);
+        if (!job || !from.includes(job.status)) return 0;
+        job.status = to;
+        Object.assign(job, patch ?? {});
+        return 1;
+      }
+    ),
   };
   const videoRender = {
     // A successful render transitions the job pending→completed (so the after-read passes).
@@ -278,7 +294,7 @@ describe('MediaJobsActivity', () => {
     );
   });
 
-  it('fails a design-export job stuck in processing past the export budget', async () => {
+  it('fails a design-export job stuck in processing past the export budget + grace', async () => {
     const { activity, aiSettings, designExportActivity } = makeActivity({
       pending: [
         {
@@ -295,16 +311,65 @@ describe('MediaJobsActivity', () => {
 
     const result = await activity.processPendingMediaJobs();
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'x1', {
-      status: 'failed',
+    // Atomic confirm-and-fail: only a row that is STILL processing is failed.
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith('org-1', 'x1', ['processing'], 'failed', {
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     // The initiator's poll is long gone; the sweep must deliver the notice.
     expect(designExportActivity.notifyExportFailed).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'x1', organizationId: 'org-1', userId: 'user-1' }),
       'Export exceeded its wall-clock budget with no live runner'
     );
     expect(result.failed).toBe(1);
+  });
+
+  it('keeps a stuck export alive through the grace margin past the budget', async () => {
+    const { activity, aiSettings } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          // Past DESIGN_EXPORT_TIMEOUT_MS (15 min) but inside the 60s grace.
+          updatedAt: new Date(Date.now() - (15 * 60 * 1000 + 30_000)),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
+  });
+
+  it('leaves an export that completed after the sweep sampled it alone', async () => {
+    // The pending read saw `processing`; by the time the stuck loop runs the
+    // runner has finished. The conditional claim loses and nothing is rewritten.
+    const { activity, aiSettings, designExportActivity } = makeActivity({
+      pending: [
+        {
+          id: 'x1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+      jobsById: { x1: { id: 'x1', organizationId: 'org-1', provider: 'design-export', status: 'completed' } },
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1', 'x1', ['processing'], 'failed', expect.anything()
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(designExportActivity.notifyExportFailed).not.toHaveBeenCalled();
+    expect(result.failed).toBe(0);
   });
 
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});
