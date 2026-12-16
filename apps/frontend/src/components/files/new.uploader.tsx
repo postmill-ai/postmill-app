@@ -722,6 +722,7 @@ export function useUppyUploader(props: {
               return {
                 status: 'refused' as const,
                 name,
+                path,
                 order,
                 response,
               };
@@ -775,8 +776,25 @@ export function useUppyUploader(props: {
       // lost. A network drop that truly left no row stays a definite save
       // failure (the release behavior); an unreadable 2xx body stays an
       // unconfirmed result that points the user at the Files library.
+      // A non-OK response can also arrive after the row committed; probe it
+      // when the batch has no unconfirmed results to reconcile (a mixed batch
+      // keeps its definite-refusal notice and only probes the unconfirmed
+      // files).
+      const hasUnconfirmed = outcomes.some(
+        (outcome) =>
+          outcome.status === 'unconfirmed' || outcome.status === 'uncertain'
+      );
       const confirmed = await Promise.all(
         outcomes.map(async (outcome) => {
+          if (outcome.status === 'refused') {
+            if (!hasUnconfirmed && outcome.path) {
+              const file = await findSavedMedia(outcome.name, outcome.path);
+              if (file) {
+                return { status: 'saved' as const, file, order: outcome.order };
+              }
+            }
+            return outcome;
+          }
           if (
             outcome.status !== 'unconfirmed' &&
             outcome.status !== 'uncertain'
@@ -806,6 +824,7 @@ export function useUppyUploader(props: {
         ): outcome is {
           status: 'refused';
           name: string;
+          path?: string;
           order: number;
           response?: any;
         } => outcome.status === 'refused'
