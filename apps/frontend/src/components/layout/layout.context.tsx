@@ -74,24 +74,44 @@ function isResponseHandlingExempt(pathname: string): boolean {
 // The payment dialog is a chokepoint, so it has to be idempotent per user action.
 // One click can produce many 402s: an export loop posts one render per output, a
 // paywalled page mounts several SWR resources at once, and SWR retries a failing
-// loader. Without coordination each pass stacked another modal and opened another
-// /billing tab. Concurrent responses share the dialog that is already open, and a
-// later response from the same endpoint is suppressed; each suppressed retry
-// refreshes the window, so a retry budget longer than one window still cannot
-// re-prompt. Module scope, like the 429 toast window above, because afterRequest
-// is rebuilt whenever its deps change.
+// loader. Concurrent responses share one pending decision/dialog, and a later
+// response from the same endpoint is suppressed; each suppressed retry refreshes
+// the window, so a retry budget longer than one window still cannot re-prompt.
+// Module scope, like the 429 toast window above, because afterRequest is rebuilt
+// whenever its deps change.
 const PAYMENT_PROMPT_WINDOW_MS = 60000;
 const promptedEndpoints = new Map<string, number>();
-let paymentDialogInFlight: Promise<boolean> | null = null;
 
-const sharePaymentDialog = (open: () => Promise<boolean>): Promise<boolean> => {
-  if (!paymentDialogInFlight) {
-    paymentDialogInFlight = open().finally(() => {
-      paymentDialogInFlight = null;
-    });
+type RefusalGate = 'payment' | 'trial';
+
+// A multi-file Transloadit batch persists each artifact through its own POST
+// /files/save-media, all in parallel. An org over its hosting cap (or on trial)
+// therefore gets one 402/406 per artifact at almost the same instant. Without
+// coalescing, every response opens its own decision dialog and every acceptance
+// opens another billing tab. Keep one pending decision per gate at module scope
+// (afterRequest is rebuilt whenever its deps change) and put the billing-tab
+// side effect inside that shared decision, so N waiters still produce one prompt
+// and at most one tab.
+const pendingRefusalDecisions = new Map<RefusalGate, Promise<boolean>>();
+
+function decideRefusal(
+  gate: RefusalGate,
+  ask: () => Promise<boolean>
+): Promise<boolean> {
+  const pending = pendingRefusalDecisions.get(gate);
+  if (pending) {
+    return pending;
   }
-  return paymentDialogInFlight;
-};
+  const decision = ask();
+  pendingRefusalDecisions.set(gate, decision);
+  const clear = () => {
+    if (pendingRefusalDecisions.get(gate) === decision) {
+      pendingRefusalDecisions.delete(gate);
+    }
+  };
+  decision.then(clear, clear);
+  return decision;
+}
 
 // Key by endpoint, not full URL: a retried or repeated request keeps the same
 // path while its query string may differ (analytics windows, pagination cursors).
@@ -210,20 +230,20 @@ function LayoutContextInner(params: { children: ReactNode }) {
         );
       }
       if (response.status === 406) {
-        if (
-          await deleteDialog(
+        await decideRefusal('trial', async () => {
+          const finishTrial = await deleteDialog(
             t(
               'currently_on_trial_finish_to_use_feature',
               'You are currently on trial, in order to use the feature you must finish the trial'
             ),
             t('finish_the_trial_charge_me_now', 'Finish the trial, charge me now'),
-            t('trial', 'Trial'),
-
-          )
-        ) {
-          window.open('/billing?finishTrial=true', '_blank');
-          return false;
-        }
+            t('trial', 'Trial')
+          );
+          if (finishTrial) {
+            window.open('/billing?finishTrial=true', '_blank');
+          }
+          return finishTrial;
+        });
         return false;
       }
 
@@ -232,7 +252,9 @@ function LayoutContextInner(params: { children: ReactNode }) {
           return true;
         }
         const endpoint = paymentEndpointKey(url);
-        if (wasPaymentPrompted(endpoint)) {
+        const prompted = wasPaymentPrompted(endpoint);
+        const decisionInFlight = pendingRefusalDecisions.has('payment');
+        if (prompted && !decisionInFlight) {
           // Already surfaced for this user action (retry/loop/parallel panel).
           // Refresh the window so retries that outlive it still stay suppressed,
           // leave the body untouched for the caller, and do not re-prompt.
@@ -240,20 +262,20 @@ function LayoutContextInner(params: { children: ReactNode }) {
           return true;
         }
         markPaymentPrompted(endpoint);
-        // Clone before reading so the caller can still report the server's
-        // reason after the dialog is dismissed.
-        const paymentMessage =
-          (await response
-            .clone()
-            .json()
-            .then((body) =>
-              typeof body?.message === 'string' && body.message
-                ? body.message
-                : null
-            )
-            .catch(() => null)) ||
-          t('upgrade_required', 'You need to upgrade to use this feature');
-        const moveToBilling = await sharePaymentDialog(async () => {
+        const moveToBilling = await decideRefusal('payment', async () => {
+          // Clone before reading so the caller can still report the server's
+          // reason after the dialog is dismissed.
+          const paymentMessage =
+            (await response
+              .clone()
+              .json()
+              .then((body) =>
+                typeof body?.message === 'string' && body.message
+                  ? body.message
+                  : null
+              )
+              .catch(() => null)) ||
+            t('upgrade_required', 'You need to upgrade to use this feature');
           const approved = await deleteDialog(
             t('payment_required_message', '{{message}}', {
               message: paymentMessage,
