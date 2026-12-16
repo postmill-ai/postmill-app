@@ -6,6 +6,7 @@ import {
   RETURN_URL_PARAM,
   sameOriginPath,
 } from '@postmill-ai/frontend/lib/return-url';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import acceptLanguage from 'accept-language';
 import {
   cookieName,
@@ -24,6 +25,12 @@ export async function proxy(request: NextRequest) {
     sameOriginPath(value, nextUrl.origin);
   const safeReturnUrl = (params: URLSearchParams) =>
     safeDestination(params.get(RETURN_URL_PARAM));
+  // A stray production NOT_SECURED must not drop Secure/HttpOnly from these
+  // cookies; only the documented development relaxation may do that.
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   if (nextUrl.pathname === '/.well-known/postmill-identity') {
     const backendUrl = process.env.BACKEND_INTERNAL_URL!.replace(/\/+$/, '');
     return NextResponse.rewrite(
@@ -94,7 +101,7 @@ export async function proxy(request: NextRequest) {
     const response = NextResponse.redirect(loginUrl);
     response.cookies.set('auth', '', {
       path: '/',
-      ...(!process.env.NOT_SECURED
+      ...(!notSecuredDev
         ? {
             secure: true,
             httpOnly: true,
@@ -212,12 +219,12 @@ export async function proxy(request: NextRequest) {
     if (org) {
       const redirect = NextResponse.redirect(new URL(`/`, nextUrl.href));
       redirect.cookies.set('org', org, {
-        ...(!process.env.NOT_SECURED
+        sameSite: 'lax',
+        ...(!notSecuredDev
           ? {
               path: '/',
               secure: true,
               httpOnly: true,
-              sameSite: false,
               domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
             }
           : {}),
@@ -245,7 +252,7 @@ export async function proxy(request: NextRequest) {
       );
       if (id) {
         redirect.cookies.set('showorg', id, {
-          ...(!process.env.NOT_SECURED
+          ...(!notSecuredDev
             ? {
                 path: '/',
                 secure: true,
