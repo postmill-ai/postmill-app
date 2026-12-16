@@ -477,30 +477,34 @@ describe('FileService — retention hard-purge', () => {
 
   function makePurgeService(
     removeFile: ReturnType<typeof vi.fn>,
-    resolveAdapterForFolder = vi.fn().mockResolvedValue({ removeFile })
+    resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: null })
   ) {
     const { fileRepo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
-    const storageService = { resolveAdapterForFolder };
+    const storageService = { resolveAdapterForFile };
     const service = new FileService(fileRepo, storageService as any);
-    return { service, model, resolveAdapterForFolder };
+    return { service, model, resolveAdapterForFile };
   }
 
   it('removes each storage object before hard-deleting the expired row', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
-    const { service, model, resolveAdapterForFolder } = makePurgeService(removeFile);
+    const { service, model, resolveAdapterForFile } = makePurgeService(removeFile);
     model.file.findMany
       .mockResolvedValueOnce([
         {
           id: 'f1',
           organizationId: 'org-1',
           folderId: 'folder-1',
+          storageProviderId: 'r2-1',
           path: 'org-1/a.png',
         },
         {
           id: 'f2',
           organizationId: 'org-2',
           folderId: null,
+          storageProviderId: null,
           path: 'https://cdn.example.com/b.png',
         },
       ])
@@ -509,8 +513,16 @@ describe('FileService — retention hard-purge', () => {
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
 
-    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(1, 'folder-1', 'org-1');
-    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(2, null, 'org-2');
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ storageProviderId: 'r2-1' }),
+      'org-1'
+    );
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ storageProviderId: null }),
+      'org-2'
+    );
     expect(removeFile).toHaveBeenNthCalledWith(1, 'org-1/a.png');
     expect(removeFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/b.png');
     expect(model.file.deleteMany).toHaveBeenNthCalledWith(1, {
@@ -527,6 +539,48 @@ describe('FileService — retention hard-purge', () => {
         deletedAt: { not: null, lt: cutoff },
       },
     });
+  });
+
+  it('resolves provenance from File.storageProviderId when the row is unfiled', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'r2-1',
+          path: 'https://cdn.example.com/org-1/a.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'f1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/a.png');
   });
 
   it('keeps the row when the storage delete fails so the next sweep can retry', async () => {
@@ -583,7 +637,7 @@ describe('FileService — retention hard-purge', () => {
 
   it('skips a row restored before its object is touched', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
-    const { service, model, resolveAdapterForFolder } =
+    const { service, model, resolveAdapterForFile } =
       makePurgeService(removeFile);
     model.file.findMany
       .mockResolvedValueOnce([
@@ -594,7 +648,7 @@ describe('FileService — retention hard-purge', () => {
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
 
-    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
     expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
@@ -3469,6 +3523,61 @@ describe('FileService — failed design export cleanup', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'artifact-file-1', organizationId: 'org-1' },
     });
+  });
+
+  it('removes the thumbnail through the File storage provider when its folder is unfiled', async () => {
+    const { fileRepo, model } = makeRepo();
+    const file = {
+      id: 'artifact-file-1',
+      path: '/r2/org-1/artifact.zip',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+      folderId: null,
+      storageProviderId: 'r2-1',
+    };
+    // Project the mock row through the repository's real select so this test
+    // fails if findDesignExportFilesByJob stops fetching storageProviderId.
+    model.file.findMany.mockImplementation(async (args: any) =>
+      [file].map((row) =>
+        Object.fromEntries(
+          Object.keys(args.select)
+            .filter((key) => args.select[key] && key in row)
+            .map((key) => [key, (row as Record<string, unknown>)[key]])
+        )
+      )
+    );
+    model.file.findUnique.mockResolvedValue(file);
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(
+      service.discardDesignExportArtifacts('org-1', 'job-1')
+    ).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ storageProviderId: true }),
+      })
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'artifact-file-1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/thumb.png');
   });
 
   it('can restrict cleanup to one runner’s file id', async () => {

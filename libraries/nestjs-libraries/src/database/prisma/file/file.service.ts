@@ -638,21 +638,22 @@ export class FileService {
   async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
     let total = 0;
     let afterId: string | undefined;
-    // Folder → adapter resolution is stable for the whole sweep; cache it so a
-    // library with many files in one folder does not re-walk the folder chain
-    // (and re-query storage configs) for every row.
+    // Resolve each row's adapter from its own storageProviderId (not its
+    // current folder): a forced folder delete unfiles the row while its bytes
+    // stay on the original backend. Cache per org+provider so a large sweep
+    // does not rebuild the same adapter for every row.
     const adapters = new Map<string, Promise<IStorageAdapter>>();
     const adapterFor = (file: {
       organizationId: string;
       folderId: string | null;
+      storageProviderId: string | null;
     }) => {
-      const key = `${file.organizationId}\0${file.folderId ?? ''}`;
+      const key = `${file.organizationId}\0${file.storageProviderId ?? ''}`;
       let adapter = adapters.get(key);
       if (!adapter) {
-        adapter = this._storageService.resolveAdapterForFolder(
-          file.folderId,
-          file.organizationId
-        );
+        adapter = this._storageService
+          .resolveAdapterForFile(file, file.organizationId)
+          .then(({ adapter }) => adapter);
         adapters.set(key, adapter);
       }
       return adapter;
@@ -769,8 +770,8 @@ export class FileService {
     for (const file of files) {
       if (file.thumbnail && file.thumbnail !== file.path) {
         try {
-          const adapter = await this._storageService.resolveAdapterForFolder(
-            file.folderId,
+          const { adapter } = await this._storageService.resolveAdapterForFile(
+            file,
             org
           );
           await adapter.removeFile(file.thumbnail);
