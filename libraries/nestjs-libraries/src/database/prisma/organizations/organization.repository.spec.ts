@@ -4,6 +4,11 @@ import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/p
 
 const mockExecuteRaw = vi.fn();
 const mockTxQueryRaw = vi.fn();
+const mockDigestQueue = {
+  notificationDigestQueue: {
+    deleteMany: vi.fn(),
+  },
+};
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -17,6 +22,7 @@ const mockOrganization = {
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
       appRole: mockAppRole.appRole,
+      notificationDigestQueue: mockDigestQueue.notificationDigestQueue,
       $executeRaw: mockExecuteRaw,
       $queryRaw: mockTxQueryRaw,
     })),
@@ -28,9 +34,9 @@ const mockUserOrg = {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
     findMany: vi.fn(),
+    count: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
-    count: vi.fn(),
     updateMany: vi.fn(),
   },
 };
@@ -58,6 +64,7 @@ const orgModel = mockOrganization.organization;
 const userOrgModel = mockUserOrg.userOrganization;
 const userModel = mockUser.user;
 const appRoleModel = mockAppRole.appRole;
+const digestQueueModel = mockDigestQueue.notificationDigestQueue;
 
 describe('OrganizationRepository', () => {
   let repository: OrganizationRepository;
@@ -113,6 +120,75 @@ describe('OrganizationRepository', () => {
       await repository.markSetupCompleted('org-1');
 
       expect(orgModel.update).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('leaveOrganization', () => {
+    beforeEach(() => {
+      appRoleModel.findMany.mockResolvedValue([{ id: 'role-owner' }]);
+      // #1882 adds a digest-cleanup failure case whose rejected implementation
+      // would otherwise survive `vi.clearAllMocks()` into this block.
+      digestQueueModel.deleteMany.mockResolvedValue({ count: 0 });
+    });
+
+    it('deletes this organization’s digest rows and the membership in one transaction', async () => {
+      userOrgModel.findFirst.mockResolvedValue({
+        roleId: 'role-member',
+        disabled: false,
+      });
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        repository.leaveOrganization('org-1', 'u-1')
+      ).resolves.toEqual({ id: 'uo-1' });
+
+      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1' },
+      });
+      expect(userOrgModel.delete).toHaveBeenCalledWith({
+        where: {
+          userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
+        },
+      });
+    });
+
+    it('refuses the last enabled owner before deleting digest rows or membership', async () => {
+      userOrgModel.findFirst.mockResolvedValue({
+        roleId: 'role-owner',
+        disabled: false,
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.leaveOrganization('org-1', 'u-1')
+      ).rejects.toThrow('Cannot remove the last owner');
+      expect(digestQueueModel.deleteMany).not.toHaveBeenCalled();
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
+    });
+
+    it('allows an owner to leave when another enabled owner remains', async () => {
+      userOrgModel.findFirst.mockResolvedValue({
+        roleId: 'role-owner',
+        disabled: false,
+      });
+      userOrgModel.count.mockResolvedValue(2);
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        repository.leaveOrganization('org-1', 'u-1')
+      ).resolves.toEqual({ id: 'uo-1' });
+      expect(digestQueueModel.deleteMany).toHaveBeenCalled();
+    });
+
+    it('404s when the membership disappeared before the transaction', async () => {
+      userOrgModel.findFirst.mockResolvedValue(null);
+
+      await expect(
+        repository.leaveOrganization('org-1', 'u-1')
+      ).rejects.toMatchObject({ status: 404 });
+      expect(digestQueueModel.deleteMany).not.toHaveBeenCalled();
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
     });
   });
 

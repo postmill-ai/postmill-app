@@ -124,6 +124,7 @@ export default defineConfig({
       'src/components/layout/organization.selector.spec.{ts,tsx}',
       'src/components/layout/use-preferred-language-sync.spec.{ts,tsx}',
       'src/components/layout/prompt-modal.spec.{ts,tsx}',
+      'src/components/layout/leave-organization.translations.spec.{ts,tsx}',
       'src/components/layout/decision-modal.spec.{ts,tsx}',
       'src/components/layout/new-modal.spec.{ts,tsx}',
       'src/components/layout/copilot.provider.spec.{ts,tsx}',

@@ -1,6 +1,6 @@
 import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, Provider, StorageProviderType, Prisma } from '@prisma/client';
-import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType, Prisma } from '@prisma/client';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
@@ -995,6 +995,48 @@ export class OrganizationRepository {
       ) {
         await assertAnotherEnabledOwnerRemains(tx, orgId);
       }
+
+      return tx.userOrganization.delete({
+        where: {
+          userId_organizationId: {
+            userId,
+            organizationId: orgId,
+          },
+        },
+      });
+    });
+  }
+
+  /**
+   * Self-service leave: remove the caller's own membership and the digest rows
+   * queued for this organization in one transaction, under the shared owner
+   * lock so a concurrent removal/demotion cannot leave the org ownerless.
+   * Other organizations' digest rows are untouched (KAN-1566).
+   */
+  async leaveOrganization(orgId: string, userId: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      await lockOwnerMembershipChanges(tx, orgId);
+
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId, organizationId: orgId },
+        select: { roleId: true, disabled: true },
+      });
+      if (!membership) {
+        throw new NotFoundException('User is not part of this organization');
+      }
+
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
+      if (
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
+        !membership.disabled
+      ) {
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
+      }
+
+      await tx.notificationDigestQueue.deleteMany({
+        where: { userId, organizationId: orgId },
+      });
 
       return tx.userOrganization.delete({
         where: {
