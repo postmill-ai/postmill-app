@@ -365,6 +365,30 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(h.locked).toBe(false);
   });
 
+  it('does not clear a newer composer lock when a late save settles after unmount', async () => {
+    h.transloadit = ['transloadit-key'];
+    const save = holdSaveMedia();
+    const { uppy, unmount } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    const { completion } = await startPendingSave(
+      uppy,
+      transloaditComplete(id, 'a.png')
+    );
+    unmount();
+    // A new composer opens and starts its own upload while the old save is
+    // still in flight.
+    h.locked = true;
+
+    await act(async () => {
+      save.resolveAll();
+      await completion;
+    });
+
+    expect(h.locked).toBe(true);
+  });
+
   it('names up to three saved files and counts the rest', async () => {
     h.transloadit = ['transloadit-key'];
     const save = holdSaveMedia();
