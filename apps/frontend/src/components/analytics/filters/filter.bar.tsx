@@ -44,11 +44,12 @@ interface AnalyticsFilterBarProps {
 }
 
 // The dashboard boots on the last 30 days; used to decide whether the date
-// filter counts as "applied" and what "Clear" resets to.
+// filter counts as "applied" and what "Clear" resets to. Read the configured
+// timezone so the reset matches the Today button and the Home tile.
 function defaultRange() {
   return {
-    from: dayjs().subtract(30, 'day').format(FMT),
-    to: dayjs().format(FMT),
+    from: newDayjs().subtract(29, 'day').format(FMT),
+    to: newDayjs().format(FMT),
   };
 }
 
@@ -241,9 +242,12 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
         !open && 'pointer-events-none'
       )}
     >
-      <div
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         className={clsx(
-          'absolute inset-0 bg-black/50 transition-opacity duration-200',
+          'absolute inset-0 cursor-default bg-black/50 transition-opacity duration-200',
           open ? 'opacity-100' : 'opacity-0'
         )}
         onClick={() => setOpen(false)}

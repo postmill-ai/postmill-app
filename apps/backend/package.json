@@ -4,7 +4,7 @@
   "description": "",
   "scripts": {
     "dev": "NODE_OPTIONS='--max-old-space-size=6144' dotenv -e ../../.env.dev.local -e ../../.env -- node ./dev.cjs",
-    "build": "cross-env NODE_ENV=production nest build",
+    "build": "cross-env NODE_ENV=production NODE_OPTIONS=--max-old-space-size=8192 nest build",
     "start": "dotenv -e ../../.env -- node --experimental-require-module ./dist/apps/backend/src/main.js",
     "pm2": "pm2 start pnpm --name backend -- start",
     "test": "vitest run"

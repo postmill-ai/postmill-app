@@ -17,10 +17,11 @@ export class ApiKeysRepository {
   }
 
   async findActiveByHash(hash: string) {
-    return this.prisma.apiKey.findFirst({
+    const apiKey = await this.prisma.apiKey.findFirst({
       where: {
         hashedKey: hash,
         revokedAt: null,
+        user: { is: { activated: true } },
         AND: [
           { OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] },
         ],
@@ -53,12 +54,73 @@ export class ApiKeysRepository {
         },
       },
     });
+
+    // A removed membership is deleted and a seat-disabled one is flagged, but
+    // neither touches the key row. Fail closed unless the granting user is
+    // activated and still has an enabled membership in the key's OWN
+    // organization; membership in another org must not keep this credential alive.
+    if (
+      !apiKey?.user.activated ||
+      !apiKey.user.organizations.some(
+        (membership) =>
+          membership.organizationId === apiKey.organizationId &&
+          !membership.disabled,
+      )
+    ) {
+      return null;
+    }
+
+    return apiKey;
   }
 
   async revoke(id: string, userId: string, orgId: string) {
-    return this.prisma.apiKey.update({
-      where: { id, userId, organizationId: orgId },
+    return this.prisma.apiKey.updateMany({
+      where: { id, userId, organizationId: orgId, revokedAt: null },
       data: { revokedAt: new Date() },
+    });
+  }
+
+  /**
+   * Read the expiry of an active key owned by the caller, scoped exactly like
+   * {@link revoke}. Rotation uses it to preserve the boundary before any write.
+   * A revoked key has no row here, so rotation of one cannot mint a replacement.
+   */
+  async findOwnedExpiry(id: string, userId: string, orgId: string) {
+    return this.prisma.apiKey.findFirst({
+      where: { id, userId, organizationId: orgId, revokedAt: null },
+      select: { expiresAt: true },
+    });
+  }
+
+  /**
+   * Revoke the old key and persist its replacement in one transaction.
+   *
+   * A rotation must never leave the caller with a revoked old key and no new
+   * key. Running both writes in a single transaction means a failed insert
+   * rolls back the revocation, so the old key keeps its prior validity.
+   *
+   * The revoke is a conditional `updateMany` (`revokedAt: null`) rather than an
+   * `update`: a key can be revoked once. If it is already revoked, or another
+   * concurrent rotation won the row lock first, `count` is 0 and this returns
+   * `null` without creating a replacement.
+   */
+  async rotate(
+    id: string,
+    userId: string,
+    orgId: string,
+    data: { name: string; hashedKey: string; prefix: string; expiresAt?: Date | null },
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const revoked = await tx.apiKey.updateMany({
+        where: { id, userId, organizationId: orgId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      if (revoked.count !== 1) {
+        return null;
+      }
+      return tx.apiKey.create({
+        data: { ...data, userId, organizationId: orgId },
+      });
     });
   }
 

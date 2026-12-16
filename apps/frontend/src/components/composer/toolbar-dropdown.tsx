@@ -130,15 +130,23 @@ export const ToolbarDropdown: FC<{
       place();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+      }
     };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKeyDown);
+    // Capture phase: the modal's Escape hotkey is a document bubble listener
+    // registered when the modal mounts. A bubble listener here would run after
+    // it (the menu's listener registers later), so the modal would close before
+    // this handler could prevent the event. Capturing runs first and marks the
+    // event handled wherever focus is, including outside the portaled menu.
+    document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onReflow);
     window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onReflow);
       window.removeEventListener('scroll', onScroll, true);
     };
@@ -172,6 +180,12 @@ export const ToolbarDropdown: FC<{
             tabIndex={-1}
             onClick={closeOnSelect ? close : undefined}
             onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+                return;
+              }
               const items = getMenuItems();
               const current = items.indexOf(document.activeElement as HTMLElement);
               let next: number | undefined;

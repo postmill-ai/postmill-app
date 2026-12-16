@@ -1,5 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastodonProvider } from './mastodon-base';
+import { setSocialFetchPorts } from '../social-base';
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: unknown,
+    message = ''
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 describe('MastodonProvider.listPublishedPosts', () => {
   it('paginates to the requested bound and normalizes statuses and media', async () => {
@@ -84,6 +97,30 @@ describe('MastodonProvider.listPublishedPosts', () => {
 });
 
 describe('MastodonProvider.fetchComments', () => {
+  const clientInformation = {
+    client_id: '',
+    client_secret: '',
+    instanceUrl: 'https://mastodon.example',
+  };
+
+  beforeEach(() => {
+    setSocialFetchPorts({ BadBodyError: TestBadBodyError } as any);
+  });
+
+  afterEach(() => {
+    setSocialFetchPorts({} as any);
+  });
+
+  const fetchComments = (provider: MastodonProvider) =>
+    provider.fetchComments(
+      'account-1',
+      'token',
+      'status-1',
+      undefined,
+      {} as any,
+      clientInformation
+    );
+
   it('treats a direct reply to the post as top-level and keeps reply-to-reply nesting', async () => {
     const provider = new MastodonProvider();
     vi.spyOn(provider, 'fetch').mockResolvedValue(
@@ -126,5 +163,126 @@ describe('MastodonProvider.fetchComments', () => {
     expect(result.comments).toHaveLength(2);
     expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
     expect(result.comments[1].parentPlatformCommentId).toBe('c1');
+  });
+
+  it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+    const provider = new MastodonProvider();
+    (provider as any).fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: 'The access token is invalid' }), { status: 200 })
+    );
+
+    await expect(fetchComments(provider)).rejects.toThrow('The access token is invalid');
+  });
+
+  it('throws on a 2xx body without a descendants array instead of reporting an empty set', async () => {
+    const provider = new MastodonProvider();
+    (provider as any).fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ancestors: [] }), { status: 200 })
+    );
+
+    await expect(fetchComments(provider)).rejects.toThrow(/malformed response/i);
+  });
+
+  it('throws when descendants is present but is not an array', async () => {
+    const provider = new MastodonProvider();
+    (provider as any).fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ancestors: [], descendants: null }), { status: 200 })
+    );
+
+    await expect(fetchComments(provider)).rejects.toThrow(/malformed response/i);
+  });
+
+  it('returns no comments for a successful authoritative empty descendants array', async () => {
+    const provider = new MastodonProvider();
+    (provider as any).fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ancestors: [], descendants: [] }), { status: 200 })
+    );
+
+    await expect(fetchComments(provider)).resolves.toEqual({
+      comments: [],
+      nextCursor: undefined,
+    });
+  });
+
+  it('returns comments from a successful descendants array', async () => {
+    const provider = new MastodonProvider();
+    (provider as any).fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ancestors: [],
+          descendants: [
+            {
+              id: 'status-2',
+              in_reply_to_id: 'status-1',
+              account: { id: 'account-2', display_name: 'Ada', acct: 'ada' },
+              content: '<p>Hello</p>',
+              created_at: '2026-12-13T10:00:00.000Z',
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await fetchComments(provider);
+
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0].platformCommentId).toBe('status-2');
+    expect(result.comments[0].content).toBe('Hello');
+  });
+});
+
+describe('MastodonProvider.post VPN redirect safety', () => {
+  it('blocks a custom-instance redirect to a private target under VPN egress', async () => {
+    const vpnDispatcher = { vpn: true };
+    const privateUrl = 'https://service.vpn.internal/internal';
+    const isSafePublicHttpsUrl = vi.fn(
+      async (url: string) => !url.startsWith('https://service.vpn.internal')
+    );
+    const undiciFetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: privateUrl },
+        })
+    );
+    setSocialFetchPorts({
+      getVpnDispatcher: () => vpnDispatcher,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl,
+      undiciFetch,
+      RefreshTokenError: class RefreshTokenError extends Error {} as any,
+      BadBodyError: TestBadBodyError as any,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    });
+
+    const provider = new MastodonProvider();
+
+    await expect(
+      provider.post(
+        'post-id',
+        'access-token',
+        [{ id: 'post-id', message: 'hello', settings: {}, media: [] }] as any,
+        undefined,
+        {
+          client_id: '',
+          client_secret: '',
+          instanceUrl: 'https://attacker.example',
+        }
+      )
+    ).rejects.toThrow('Blocked URL');
+
+    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(undiciFetch.mock.calls[0][0]).toBe(
+      'https://attacker.example/api/v1/statuses'
+    );
+    expect(undiciFetch.mock.calls[0][1]).toMatchObject({
+      dispatcher: vpnDispatcher,
+      redirect: 'manual',
+    });
+    expect(isSafePublicHttpsUrl).toHaveBeenLastCalledWith(privateUrl);
   });
 });

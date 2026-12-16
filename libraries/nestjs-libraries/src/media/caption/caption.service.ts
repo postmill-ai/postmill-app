@@ -9,6 +9,7 @@ import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 function getFfmpegPath(): string {
   try {
@@ -84,7 +85,8 @@ export class CaptionService {
       operation: 'caption',
       model: sttDefault.model,
       version: sttDefault.version,
-      inputJson: JSON.stringify({ videoUrl }),
+      // Persisted job metadata must not retain URL userinfo, path, query credentials, or fragment.
+      inputJson: JSON.stringify({ videoUrl: redactUrlForTelemetry(videoUrl) }),
     });
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-caption-'));
@@ -112,13 +114,13 @@ export class CaptionService {
       await this._burnCaptions(sourcePath, subtitlePath, outputPath, style);
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
         { provider: sttDefault.providerId, model: sttDefault.model, segments },
       );
-      if (!ok) throw new Error('Failed to store captioned video');
+      if (completion === 'failed') throw new Error('Failed to store captioned video');
 
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
@@ -136,9 +138,7 @@ export class CaptionService {
     // If videoUrl is a local file path managed by FileService, resolve through storage.
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
@@ -147,7 +147,11 @@ export class CaptionService {
     // Relative specifier for the same reason as slide.service's _downloadImage.
     const { safeFetch } = await import('../../dtos/webhooks/safe.fetch');
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
     const buffer = Buffer.from(await res.arrayBuffer());
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };

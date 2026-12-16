@@ -26,6 +26,8 @@ import {
   duplicatePageAt,
   movePage,
   cloneElementsForDuplication,
+  currentPageAfterReorder,
+  currentPageAfterHistory,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -43,7 +45,7 @@ import {
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
 import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
-import { canSplitClipAt } from './timeline-split';
+import { canSplitClipAt, splitClipAnimation, splitClipTransitions } from './timeline-split';
 import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
@@ -63,7 +65,13 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds, groupBounds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  moveLayers,
+  descendantIds,
+  groupBounds,
+  effectivelyLockedIds,
+  isEffectivelyLocked,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -362,7 +370,14 @@ export interface DesignerActions {
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
   // (slider/drag), which push a single history entry on release instead.
-  updateElementsSilent: (ids: string[], updates: Partial<DesignerElement>) => boolean;
+  // `target` writes to that exact output/page instead of the active one and
+  // skips linked propagation; late async metadata uses it to land where an
+  // element was inserted even after the user switched formats.
+  updateElementsSilent: (
+    ids: string[],
+    updates: Partial<DesignerElement>,
+    target?: { outputIndex: number; pageIndex: number }
+  ) => boolean;
   previewElements: (patches: Record<string, Partial<DesignerElement>>) => void;
   clearElementPreview: () => void;
   /**
@@ -420,7 +435,8 @@ export interface DesignerActions {
   // `commit: false` writes without a history entry — continuous controls
   // (texture sliders) write silently per tick and pushHistory once on release,
   // the same discipline `updateElementsSilent` gives element sliders.
-  setOutputBackground: (bg: DesignerBackground, commit?: boolean) => void;
+  /** Returns false when a frozen output rejected the write. */
+  setOutputBackground: (bg: DesignerBackground, commit?: boolean) => boolean;
   copySelection: () => void; cutSelection: () => void; paste: (at?: { x: number; y: number }) => void;
   groupSelection: (ids?: string[]) => void; ungroupSelection: (ids?: string[]) => void;
   /** Turn the selection into a reusable symbol, replacing it with an instance. */
@@ -767,21 +783,23 @@ export const createDesignerStore = (
       return Math.max(0, Math.min(page, max));
     };
     /**
-     * Async focal-point attach for a freshly inserted image. `pageIndex` is
-     * recorded AT INSERT TIME — detection resolves later, and the user may
-     * have switched pages by then; the write must still land on the page the
-     * element was inserted on. `copyIds` (page-1 inserts only) propagates the
-     * focal point to the linked copies seeded on the other outputs.
+     * Async focal-point attach for a freshly inserted image. `outputIndex` and
+     * `pageIndex` are recorded AT INSERT TIME — detection resolves later, and
+     * the user may have switched formats or pages by then; the write must
+     * still land where the element was inserted. `copyIds` (page-1 inserts
+     * only) propagates the focal point to the linked copies seeded on the
+     * other outputs.
      */
     const attachFocalPoint = (
       id: string,
       src: string,
+      outputIndex: number,
       pageIndex: number,
       copyIds?: Map<number, string>
     ) => {
       detectFocalPoint(src, fetch).then((fp) => {
         const state = get();
-        const source = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
+        const source = state.doc.outputs[outputIndex] as DesignerOutput | undefined;
         if (!source || !('children' in source)) return;
         // Stale guard: the element must still be on its page with the same src.
         const sourceEl = pageChildren(source, pageIndex).find((c) => c.id === id);
@@ -789,7 +807,7 @@ export const createDesignerStore = (
         if (pageIndex > 0 || !copyIds) {
           // Page-2+ inserts exist on their page only — no linked copies.
           const outs = [...state.doc.outputs];
-          outs[state.currentOutput] = withPageChildren(
+          outs[outputIndex] = withPageChildren(
             source,
             pageIndex,
             pageChildren(source, pageIndex).map((c) =>
@@ -801,7 +819,7 @@ export const createDesignerStore = (
         }
         const nextOutputs = state.doc.outputs.map((out, i) => {
           const target = out as DesignerOutput;
-          const targetId = i === state.currentOutput ? id : copyIds.get(i);
+          const targetId = i === outputIndex ? id : copyIds.get(i);
           if (!targetId) return out;
           return {
             ...out,
@@ -961,7 +979,7 @@ export const createDesignerStore = (
           if (accepted) {
             get().pushHistory(elementCreationHistoryLabel(baseEl.type));
             if (baseEl.type === 'image' && baseEl.src) {
-              attachFocalPoint(baseEl.id, baseEl.src, currentPage);
+              attachFocalPoint(baseEl.id, baseEl.src, currentOutput, currentPage);
             }
           }
           return result;
@@ -990,7 +1008,7 @@ export const createDesignerStore = (
         if (accepted) {
           get().pushHistory(elementCreationHistoryLabel(baseEl.type));
           if (baseEl.type === 'image' && baseEl.src) {
-            attachFocalPoint(baseEl.id, baseEl.src, 0, copyIds);
+            attachFocalPoint(baseEl.id, baseEl.src, currentOutput, 0, copyIds);
           }
         }
         return result;
@@ -998,6 +1016,18 @@ export const createDesignerStore = (
 
       updateElement: (id, updates) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return false;
+        // A locked layer — or one whose parent group is locked — must not take
+        // an arbitrary content/geometry write. The Layers panel still needs to
+        // toggle the lock itself (and visibility, which is not an edit), so
+        // those two keys are the only writes a locked layer accepts.
+        const source = activePageChildren();
+        const target = source.find((el) => el.id === id);
+        if (target && isEffectivelyLocked(source, target)) {
+          const allowed = Object.keys(updates).every(
+            (key) => key === 'locked' || key === 'hidden'
+          );
+          if (!allowed) return false;
+        }
         get().clearElementPreview();
         const { doc, currentOutput, currentPage, editFormatOnly, linkedUpdateFlash } = get();
         if (currentPage > 0) {
@@ -1045,13 +1075,38 @@ export const createDesignerStore = (
         get().pushHistory(elementPatchHistoryLabel(updates));
       },
 
-      updateElementsSilent: (ids, updates) => {
-        if (isVideoMode() || isOutputFrozen(activeImage())) return false;
-        get().clearElementPreview();
-        const { doc, currentOutput, currentPage, editFormatOnly, linkedUpdateFlash } = get();
+      updateElementsSilent: (ids, updates, target) => {
+        if (isVideoMode()) return false;
+        const state = get();
         const mediaUpdates = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
+        if (target) {
+          const out = state.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
+          if (!out || !('children' in out) || isOutputFrozen(out)) return false;
+          const idSet = new Set(ids);
+          state.clearElementPreview();
+          return mutate({
+            doc: {
+              ...state.doc,
+              outputs: state.doc.outputs.map((o, i) =>
+                i === target.outputIndex
+                  ? withPageChildren(
+                      out,
+                      target.pageIndex,
+                      pageChildren(out, target.pageIndex).map((el) =>
+                        idSet.has(el.id) ? applyElementPatch(el, mediaUpdates) : el
+                      )
+                    )
+                  : o
+              ),
+            },
+            isDirty: true,
+          });
+        }
+        if (isOutputFrozen(activeImage())) return false;
+        get().clearElementPreview();
+        const { doc, currentOutput, currentPage, editFormatOnly, linkedUpdateFlash } = get();
         if (currentPage > 0) {
           const idSet = new Set(ids);
           return mutate({
@@ -1115,9 +1170,19 @@ export const createDesignerStore = (
         const { doc, currentOutput, currentPage } = get();
         const out = doc.outputs[currentOutput] as DesignerOutput | undefined;
         if (!out || !('children' in out)) return false;
-        const byId = new Map(patches.map(({ id, updates }) => [id, updates]));
+        const source = pageChildren(out, currentPage);
+        // Inherited locks apply to gesture frames too. Blocking only the final
+        // commit would still let a locked member move and mark the doc dirty
+        // while the drag is in flight.
+        const lockedIds = effectivelyLockedIds(source);
+        const byId = new Map(
+          patches
+            .filter(({ id }) => !lockedIds.has(id))
+            .map(({ id, updates }) => [id, updates])
+        );
+        if (!byId.size) return false;
         let changed = false;
-        const children = pageChildren(out, currentPage).map((el) => {
+        const children = source.map((el) => {
           const updates = byId.get(el.id);
           if (!updates) return el;
           changed = true;
@@ -1166,8 +1231,16 @@ export const createDesignerStore = (
         if (isVideoMode() || !patches.length || isOutputFrozen(activeImage())) return;
         const state = get();
         const { doc, currentOutput, currentPage, editFormatOnly } = state;
+        // A locked layer — or one whose parent group is locked — must not
+        // accept a gesture commit. Filter here as the final gate: the canvas
+        // already excludes it from drag/transform, but a mixed selection or a
+        // stale Transformer binding must still leave its geometry, dirty state
+        // and history untouched.
+        const lockedIds = effectivelyLockedIds(activePageChildren());
+        const allowedPatches = patches.filter(({ id }) => !lockedIds.has(id));
+        if (!allowedPatches.length) return;
         if (currentPage > 0) {
-          const byId = new Map(patches.map(({ id, updates }) => [id, updates]));
+          const byId = new Map(allowedPatches.map(({ id, updates }) => [id, updates]));
           const accepted = mutate({
             doc: {
               ...doc,
@@ -1185,7 +1258,7 @@ export const createDesignerStore = (
         }
         let nextDoc = doc;
         const affected = new Set<number>();
-        for (const { id, updates } of patches) {
+        for (const { id, updates } of allowedPatches) {
           const result = applyLinked(
             nextDoc,
             currentOutput,
@@ -1365,7 +1438,7 @@ export const createDesignerStore = (
           get().pushHistory(label);
           removedIds.forEach(disposeElementBuffers);
           baseEls.forEach((el) => {
-            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentPage);
+            if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentOutput, currentPage);
           });
           return;
         }
@@ -1391,7 +1464,7 @@ export const createDesignerStore = (
         get().pushHistory(label);
         removedIds.forEach(disposeElementBuffers);
         baseEls.forEach((el) => {
-          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, 0, copyIdsByEl.get(el.id));
+          if (el.type === 'image' && el.src) attachFocalPoint(el.id, el.src, currentOutput, 0, copyIdsByEl.get(el.id));
         });
       },
 
@@ -1424,15 +1497,30 @@ export const createDesignerStore = (
         // One remap per selection: copies of elements that shared a reflow group
         // must share one NEW group, not get a separate group per element.
         const groupRemap: Record<string, string> = {};
+        const selected = [...new Set(ids)];
+        // A selected group already takes its members with it. Copy those ids
+        // only through the group, so a select-all does not duplicate them twice
+        // (or leave the extra copy parented to the ORIGINAL group).
+        const subtrees = new Map(selected.map((id) => {
+          const el = children.find((e) => e.id === id);
+          return [id, new Set(el?.type === 'group' ? descendantIds(children, id) : [])] as const;
+        }));
+        // A cyclic parentId chain makes a group its own descendant; only a
+        // strict ancestor takes the id with it.
+        const insideSelectedGroup = new Set(selected.filter((id) => selected.some((groupId) =>
+          groupId !== id && subtrees.get(groupId)?.has(id) && !subtrees.get(id)?.has(groupId))));
+        const copied = new Set<string>();
         const selectedIds: string[] = [];
         const copiedIds = new Map<string, string>();
-        const copies = [...new Set(ids)].flatMap((id) => {
+        const copies = selected.flatMap((id) => {
+          if (insideSelectedGroup.has(id) || copied.has(id)) return [];
           const el = children.find((e) => e.id === id);
           if (!el) return [];
 
           // Duplicating a group takes its contents with it.
           const subtree = el.type === 'group' ? descendantIds(children, id) : [];
           const sourceIds = [id, ...subtree];
+          sourceIds.forEach((sourceId) => copied.add(sourceId));
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
           idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
           selectedIds.push(idMap.get(id) as string);
@@ -1484,7 +1572,7 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         const outs = [...doc.outputs];
         const out = outs[currentOutput];
-        if (!out || isOutputFrozen(out)) return;
+        if (!out || isOutputFrozen(out)) return false;
         outs[currentOutput] = doc.mode === 'video'
           ? { ...(out as VideoOutput), bg }
           : {
@@ -1494,8 +1582,9 @@ export const createDesignerStore = (
                 : (out as DesignerOutput).background,
               bg,
             };
-        mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
-        if (commit) get().pushHistory('change_canvas_background');
+        const accepted = mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
+        if (accepted && commit) get().pushHistory('change_canvas_background');
+        return accepted;
       },
 
       copySelection: () => {
@@ -1985,6 +2074,7 @@ export const createDesignerStore = (
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
         const trimmed = name.trim().slice(0, 200);
+        if ((out.pages[pageNumber - 1].name ?? '') === trimmed) return;
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -2006,7 +2096,7 @@ export const createDesignerStore = (
         outs[currentOutput] = next;
         mutate({
           doc: { ...doc, outputs: outs },
-          currentPage: currentPage === from ? to : currentPage,
+          currentPage: currentPageAfterReorder(currentPage, from, to),
           selectedIds: [],
           isDirty: true,
         });
@@ -2478,7 +2568,7 @@ export const createDesignerStore = (
 
       jumpToHistory: (index) => {
         const {
-          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
@@ -2492,7 +2582,11 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         // The restored `src` is now the truth for every raster layer — the
         // live paint buffers have to catch up or the canvas keeps showing the
@@ -2502,7 +2596,7 @@ export const createDesignerStore = (
 
       undo: () => {
         const {
-          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (historyIndex <= 0) return;
@@ -2517,14 +2611,18 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
 
       redo: () => {
         const {
-          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage, doc,
           selectedClip, selectedClips,
         } = get();
         if (historyIndex >= history.length - 1) return;
@@ -2539,7 +2637,11 @@ export const createDesignerStore = (
           ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
-          currentPage: clampPage(nextDoc, clampedOutput, currentPage),
+          currentPage: currentPageAfterHistory(
+            doc.outputs[currentOutput],
+            currentPage,
+            nextDoc.outputs[clampedOutput]
+          ),
         });
         reconcileBuffersWithDoc(nextDoc);
       },
@@ -3050,15 +3152,34 @@ export const createDesignerStore = (
             // the points for the source window it plays, re-based to its own
             // start. Both ramped and constant-speed clips split their trim-in
             // through the same forward/reverse source mapping.
-            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
-            const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
+            const cutOffsetMs = splitPoint - original.startMs;
+            const sourceSplit = splitSourceForClip(original, cutOffsetMs);
+            const curveSplit = splitSpeedCurveForClip(original, cutOffsetMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
-              splitPoint - original.startMs,
+              cutOffsetMs,
               original.endMs - original.startMs
             );
+            // Clip-relative animation and timed text must be divided at the cut.
+            // Destructure the originals out so the spread cannot copy them back
+            // onto each half. Transitions are partitioned separately so their
+            // durations clamp to the shortened external edges.
+            const {
+              fadeInMs: _fadeInMs,
+              fadeOutMs: _fadeOutMs,
+              keyframes: _keyframes,
+              transitionIn: _transitionIn,
+              transitionOut: _transitionOut,
+              textReveal: _textReveal,
+              words: _words,
+              wordsOffsetMs: _wordsOffsetMs,
+              ...baseClip
+            } = original;
+            const animationSplit = splitClipAnimation(original, cutOffsetMs);
+            const transitions = splitClipTransitions(original, splitPoint);
             const first: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.first,
               id: genId(),
               endMs: splitPoint,
               // The freeze tail hangs off the clip's end, so it belongs to the
@@ -3069,14 +3190,20 @@ export const createDesignerStore = (
               motionPath: motionSplit.first,
               trimInMs: sourceSplit.first.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
+              ...transitions.first,
             };
             const second: VideoClip = {
-              ...original,
+              ...baseClip,
+              ...animationSplit.second,
               id: genId(),
               startMs: splitPoint,
+              // Only the first half keeps the generating job's id; collaboration
+              // dedupes landed clips per job id, so the copy must not collide.
+              jobId: undefined,
               motionPath: motionSplit.second,
               trimInMs: sourceSplit.second.trimInMs,
               ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
+              ...transitions.second,
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
@@ -3391,6 +3518,9 @@ export const createDesignerStore = (
           ...source,
           id: genId(),
           groupId: source.groupId ? genId() : undefined,
+          // A copy is a new clip, not another landing of the source's job:
+          // keep it out of the per-job collaboration dedupe.
+          jobId: undefined,
           startMs,
           endMs: startMs + duration,
           // A frozen hold is not part of the copy: duplicating a half-frozen
@@ -3576,6 +3706,9 @@ export const createDesignerStore = (
             ...JSON.parse(JSON.stringify(p.entry.clip)),
             id: genId(),
             groupId: sourceGroupId ? groupRemap.get(sourceGroupId) : undefined,
+            // A pasted clip is a new clip, not another landing of the source's
+            // job: keep it out of the per-job collaboration dedupe.
+            jobId: undefined,
             startMs: p.startMs,
             endMs: p.endMs,
           };

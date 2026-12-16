@@ -26,6 +26,7 @@ import { Response, Request } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import {
   pricing,
   SELF_HOST_PLAN,
@@ -67,6 +68,14 @@ export class UsersController {
     private _deletionService: DeletionService,
     private _dataExportService: DataExportService
   ) {}
+
+  private _currentSessionId(req: Request) {
+    return this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies?.auth) as string | undefined,
+      req.cookies?.refresh_token
+    );
+  }
+
   @Get('/agent-media-sso')
   async getAgentMediaSsoUrl(
     @GetUserFromRequest() user: User,
@@ -184,7 +193,7 @@ export class UsersController {
 
     response.cookie('impersonate', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -209,7 +218,7 @@ export class UsersController {
       this._logger.warn(`Failed to audit impersonation: ${(err as any)?.message}`);
     }
 
-    if (process.env.NODE_ENV === 'development' && process.env.NOT_SECURED) {
+    if (isNotSecuredDev(process.env)) {
       response.header('impersonate', id);
     }
   }
@@ -234,10 +243,20 @@ export class UsersController {
 
   @Post('/change-password')
   async changePassword(
-    @GetUserFromRequest() user: User,
-    @Body() body: ChangePasswordDto
+    @GetActorFromRequest() actor: User,
+    @Body() body: ChangePasswordDto,
+    @Req() req: Request
   ) {
-    await this._userService.changePassword(user.id, body.currentPassword, body.newPassword);
+    const currentSessionId = await this._authService.getCurrentSessionId(
+      (req.headers.auth || req.cookies.auth) as string,
+      req.cookies?.refresh_token
+    );
+    await this._userService.changePassword(
+      actor.id,
+      body.currentPassword,
+      body.newPassword,
+      currentSessionId
+    );
     return { success: true };
   }
 
@@ -301,7 +320,7 @@ export class UsersController {
   ) {
     response.cookie('showorg', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -311,7 +330,7 @@ export class UsersController {
       expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
     });
 
-    if (process.env.NODE_ENV === 'development' && process.env.NOT_SECURED) {
+    if (isNotSecuredDev(process.env)) {
       response.header('showorg', id);
     }
 
@@ -343,7 +362,7 @@ export class UsersController {
     response.header('logout', 'true');
     response.cookie('auth', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -356,7 +375,7 @@ export class UsersController {
 
     response.cookie('showorg', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -369,7 +388,7 @@ export class UsersController {
 
     response.cookie('impersonate', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -382,7 +401,7 @@ export class UsersController {
 
     response.cookie('refresh_token', '', {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -455,8 +474,11 @@ export class UsersController {
   }
 
   @Get('/sessions')
-  async getSessions(@GetActorFromRequest() actor: User) {
-    return this._authService.getUserSessions(actor.id);
+  async getSessions(@GetActorFromRequest() actor: User, @Req() req: Request) {
+    return this._authService.getUserSessions(
+      actor.id,
+      await this._currentSessionId(req)
+    );
   }
 
   @Post('/sessions/:id/revoke')
@@ -473,12 +495,10 @@ export class UsersController {
     @GetActorFromRequest() actor: User,
     @Req() req: Request
   ) {
-    const refreshToken = req.cookies?.refresh_token;
-    let currentTokenHash: string | undefined;
-    if (refreshToken) {
-      currentTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    }
-    await this._authService.revokeAllSessions(actor.id, currentTokenHash || '');
+    await this._authService.revokeAllSessions(
+      actor.id,
+      await this._currentSessionId(req)
+    );
     return { success: true };
   }
 
@@ -506,7 +526,7 @@ export class UsersController {
     if (!req.cookies.track) {
       res.cookie('track', uniqueId, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? {
               secure: true,
               httpOnly: true,
@@ -571,7 +591,7 @@ export class UsersController {
     for (const name of ['auth', 'showorg', 'impersonate', 'refresh_token']) {
       response.cookie(name, '', {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+        ...(!isNotSecuredDev(process.env)
           ? { secure: true, httpOnly: true, sameSite: 'none' }
           : {}),
         maxAge: -1,

@@ -41,6 +41,22 @@ const RETRYABLE_KINDS: ReadonlySet<UpstreamErrorKind> = new Set([
 
 const DETAIL_MAX = 300;
 
+// A caller-closed request (chat Stop, a cancelled HTTP request, or an abort
+// signalled through AbortSignal) is not a provider failure. The AI SDK rejects
+// an aborted `doGenerate`/`doStream` with an `AbortError`, and `safeFetch`
+// rethrows a caller-owned abort as a plain Error, so recognize both shapes.
+// Callers must keep this out of provider health and circuit-breaker accounting:
+// five user cancellations must not pause the org's provider.
+export function isCallerCancellation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: string; message?: string };
+  return (
+    e.name === 'AbortError' ||
+    e.code === 'ABORT_ERR' ||
+    (typeof e.message === 'string' && /aborted by the caller/i.test(e.message))
+  );
+}
+
 export class ProviderUpstreamError extends Error {
   readonly retryable: boolean;
 
@@ -278,7 +294,12 @@ export function upstreamErrorFromUnknown(
     );
   }
 
-  if (e.name === 'AbortError' || e.name === 'TimeoutError') {
+  // A caller abort is not an upstream timeout: the provider never said no.
+  // Leave it unconverted so the AI budget/health/breaker accounting can see
+  // the cancellation and skip failure treatment (KAN-1920). A TimeoutError
+  // remains a timeout — an SDK/transport deadline is an upstream outage.
+  if (isCallerCancellation(e)) return null;
+  if (e.name === 'TimeoutError') {
     return new ProviderUpstreamError(ctx, 'timeout', extractUpstreamDetail(e.message || ''));
   }
   // safeFetch rethrows its abort as a plain Error ("safeFetch request timed

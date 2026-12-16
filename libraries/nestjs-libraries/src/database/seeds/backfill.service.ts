@@ -1,20 +1,209 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
+import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
+import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { stat } from 'node:fs/promises';
+import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
+  TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
+} from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.constants';
+import {
+  inngest,
+  isInngestEnabled,
+} from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
+import {
+  ConvertedPng,
+  convertTiffToPng,
+} from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import {
+  pickPostCounters,
+  POST_COUNTER_METRICS,
+  MASTODON_FAMILY_PROVIDERS,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
 
-function deriveFingerprint(data: (string | null | undefined)[]): string {
-  const hash = createHash('sha1');
-  for (const part of data) {
-    if (part) hash.update(part);
+// Providers whose pre-KAN-1136 channel analytics stored a lifetime or
+// multi-day range total on a single day. Their stored rows are rebuilt by the
+// one-off 90-day backfill below rather than deleted.
+const CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS = [
+  'x',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'tiktok',
+];
+
+const TIFF_MEDIA_BATCH_SIZE = 500;
+const TIFF_CONVERSION_CONCURRENCY = 4;
+// A compare-and-set repoint can lose to a concurrent save or to another
+// worker converting a second inline asset in the same document. Re-read and
+// re-apply a bounded number of times before giving the row back for a later boot.
+const DESIGN_REPOINT_ATTEMPTS = 5;
+const DESIGN_INLINE_SOURCE = 'designer-inline';
+const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
+
+type TiffBackfillRow = {
+  id: string;
+  path: string;
+  thumbnail: string | null;
+  name: string;
+  originalName: string | null;
+  metadata: Prisma.JsonValue | null;
+  organizationId: string;
+  folderId: string | null;
+  storageProviderId: string | null;
+  fileSize: number;
+};
+
+function isTiffPath(path: string): boolean {
+  // Ignore query strings/hash fragments on remote URLs before reading the extension.
+  const cleanPath = path.split(/[?#]/, 1)[0];
+  const ext = extname(cleanPath).toLowerCase();
+  return ext === '.tif' || ext === '.tiff';
+}
+
+function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      // A non-JSON string is not a metadata object; replace it below.
+    }
+    return {};
   }
-  return hash.digest('hex').substring(0, 16);
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
+// The stored bytes become PNG, so the display/download name must say so too
+// (`scan.tif` -> `scan.png`), as the store-time conversion names new uploads.
+function pngName<T extends string | null>(name: T): T {
+  return (name === null ? name : name.replace(/\.tiff?$/i, '.png')) as T;
+}
+
+// Rows are read in bounded pages so a large pre-v1.0 deployment does not load
+// every candidate into memory at once. Each row's write is its own short
+// statement, so work completed before a crash/boot timeout is never redone.
+const BACKFILL_BATCH_SIZE = 100;
+function isDesignerInlineTiff(row: TiffBackfillRow): boolean {
+  const metadata = metadataRecord(row.metadata);
+  if (metadata.source !== DESIGN_INLINE_SOURCE) return false;
+  const mime = typeof metadata.mime === 'string' ? metadata.mime.toLowerCase() : '';
+  return mime.startsWith('image/tiff') || isTiffPath(row.path);
+}
+
+/**
+ * Repoint the inline-asset sources inside a Designer document from the old
+ * stored path to the converted PNG. `fileId` stays the same because the File
+ * row is converted in place; only the path changes.
+ */
+function repointDesignerAssetSources(
+  node: unknown,
+  oldPath: string,
+  newPath: string,
+): boolean {
+  if (Array.isArray(node)) {
+    let changed = false;
+    for (const item of node) {
+      if (repointDesignerAssetSources(item, oldPath, newPath)) changed = true;
+    }
+    return changed;
+  }
+  if (!node || typeof node !== 'object') return false;
+  const object = node as Record<string, unknown>;
+  let changed = false;
+  for (const key of DESIGN_ASSET_SRC_KEYS) {
+    if (object[key] === oldPath) {
+      object[key] = newPath;
+      changed = true;
+    }
+  }
+  for (const value of Object.values(object)) {
+    if (repointDesignerAssetSources(value, oldPath, newPath)) changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Decrypt a stored credentials blob (`v2:` GCM, or legacy CBC before the
+ * re-encryption step has run) and parse it. Returns null when the value is
+ * absent, not decryptable, or not a JSON object — the fingerprint is left
+ * unset rather than written from a value the live paths would never produce.
+ */
+function decryptCredentials(
+  value: string | null | undefined,
+): Record<string, string> | null {
+  if (!value) return null;
+  let plaintext: string;
+  try {
+    plaintext = AuthService.fixedDecryption(value);
+  } catch {
+    try {
+      plaintext = decryptLegacyCbc(value);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirror `StorageService.#computeFingerprint`: Backblaze B2 keys on `keyId`,
+ * every other S3-compatible provider on `accessKeyId`. Uses the shared
+ * `accountFingerprint` util so a backfilled value matches the one the live
+ * save paths compute (and therefore the unique/dedupe checks).
+ */
+function storageAccountFingerprint(
+  type: string,
+  credentials: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed) return undefined;
+  const key =
+    type === 'BACKBLAZE_B2' ? parsed.keyId : parsed.accessKeyId;
+  return key ? accountFingerprint(type, key) : undefined;
+}
+
+/**
+ * Mirror `OrgShortLinkSettingsService.computeAccountFingerprint`: identifier,
+ * custom domain, then the canonical sorted credentials.
+ */
+function shortLinkAccountFingerprint(
+  identifier: string,
+  credentials: string | null | undefined,
+  customDomain: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed || Object.keys(parsed).length === 0) return undefined;
+  const canonical = Object.keys(parsed)
+    .sort()
+    .map((k) => `${k}=${parsed[k]}`)
+    .join('&');
+  return accountFingerprint(identifier, customDomain ?? '', canonical);
 }
 
 @Injectable()
@@ -25,6 +214,9 @@ export class BackfillService {
     private prisma: PrismaService,
     private _ledger: MigrationLedgerRepository,
     private _defaultsSeed?: DefaultsSeedService,
+    // Optional so the existing unit specs and non-storage deployments can still
+    // construct the service; production DI always supplies it.
+    @Optional() private _storage?: StorageService,
   ) {}
 
   async backfill() {
@@ -50,8 +242,50 @@ export class BackfillService {
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
     );
+    // One-time repair for fingerprints written by the old backfill, whose
+    // SHA-1 hash of the encrypted blob never matched the live SHA-256 value.
+    await this._runStep(
+      'account fingerprint repair',
+      (tx) => this.repairAccountFingerprints(tx),
+      true,
+    );
+    // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
+    // `.tif` were stored as documents. New legacy rows can keep appearing until
+    // that fix is deployed, so re-scan every boot; after the first pass this is
+    // a no-op. Deliberately outside `_runStep`: each row's write commits on its
+    // own, so a backlog that outlives Prisma's 5 s interactive-transaction
+    // timeout keeps progressing instead of rolling back and repeating forever.
+    try {
+      await this.backfillTiffMediaTypes();
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "TIFF media rows" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+    }
+
+    // KAN-1574: inline Designer assets saved before #1839 are `type: 'image'`
+    // rows whose bytes are still TIFF, so browsers cannot draw them. Convert
+    // them in place and repoint the design documents that reference them.
+    // Like the document-row backfill above, each row commits on its own and a
+    // converted row no longer matches the scan, so a re-run is a no-op.
+    try {
+      await this.backfillInlineTiffAssets();
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "inline TIFF design assets" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+    }
 
     // One-time data migrations (oneTime = true): ledger-gated so they run once.
+    await this._runStep(
+      'local storage mount repair',
+      (tx) => this.detachLocalStorageMounts(tx),
+      true,
+    );
     // RAG media providers self-disables by stripping its blob, but ledger-gate it too so a
     // re-add of the blob doesn't silently re-run the migration.
     await this._runStep(
@@ -59,10 +293,13 @@ export class BackfillService {
       (tx) => this.migrateRagSettingsMediaProviders(tx),
       true,
     );
-    await this._runStep(
+    // Per-org seeding runs 21 category resolutions/upserts per org — far more
+    // than Prisma's 5 s interactive-transaction budget on a multi-org instance,
+    // even though it uses the base client. Run it outside the transaction so a
+    // large deployment can finish and be ledger-marked applied.
+    await this._runOneTimeStepOutsideTransaction(
       'AI/media default models',
       () => this.backfillDefaultModels(),
-      true,
     );
     await this._runStep(
       'fal Kling default models',
@@ -74,19 +311,56 @@ export class BackfillService {
       (tx) => this.backfillFileMetadataJson(tx),
       true,
     );
-    await this._runStep(
-      'file size zero rows',
-      (tx) => this.backfillFileSize(tx),
-      true,
+    // These two steps do per-row FS/network (file size) and crypto work (secret
+    // re-encryption). Running them inside Prisma's interactive transaction would
+    // hit its 5 s default timeout on any non-trivial deployment, so they run
+    // outside one: values are gathered first and each row is written through a
+    // short updateMany. Rows already rewritten no longer match the step's query,
+    // so a crash/restart resumes where the previous boot stopped.
+    await this._runOneTimeStepOutsideTransaction('file size zero rows', () =>
+      this.backfillFileSize(),
     );
     await this._runStep(
       'agent design preview visibility',
       (tx) => this.backfillAgentDesignPreviews(tx),
       true,
     );
+    // KAN-1171: repair the folder-derived provenance migration for generated
+    // media that was moved (or attached to a folder on another backend) after
+    // it was written. The stored path is authoritative; metadata is not.
+    // Runs outside a single interactive transaction: it pages the whole File
+    // table in idempotent batches, which would exceed Prisma's 5s transaction
+    // timeout on a real deployment. Partial progress is safe to keep.
+    await this._runStep(
+      'file storage provenance',
+      (tx) => this.backfillFileStorageProvenance(tx),
+      true,
+      false,
+      undefined,
+      { transaction: false },
+    );
+    // Reconciliation step (oneTime = false): legacy rows get an empty array
+    // from the additive column migration, and rows written by older replicas
+    // during a rolling deploy can also leave it empty. Re-scan every boot so
+    // those rows are healed; the cleanup reference guard fails closed until
+    // then. Runs outside the boot transaction: each row write is its own short
+    // updateMany so a large table cannot hit Prisma's 5 s interactive timeout.
+    await this._runReconciliationStepOutsideTransaction(
+      'file storage identity keys',
+      () => this.backfillFileStorageIdentityKeys(),
+    );
     await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
+      true,
+    );
+    // Builds before the cleanupErrorCode fix overwrote a failed submission's
+    // original error code with cleanup_pending. Repair rows still waiting for a
+    // cleanup and rows that already settled with no error code, so the failed
+    // handler_unavailable submission keeps its Resume action.
+    await this._runStep(
+      'template store cleanup errors',
+      (tx) => this.backfillTemplateStoreCleanupErrors(tx),
       true,
     );
     // KAN-1601: Pinterest PIN_CLICK_RATE used to be stored as a 0–1 fraction
@@ -101,12 +375,182 @@ export class BackfillService {
       true,
       true,
     );
+    // KAN-1136 upgrades: rebuild the daily channel flow points written by the
+    // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
+    // existing 90-day per-integration backfill (idempotent upserts) once. X and
+    // TikTok emit explicit zeroes for empty window days, so the re-run
+    // overwrites the inflated rows; rows older than 90 days keep their values.
+    if (isInngestEnabled()) {
+      await this._runOneTimeSideEffect(
+        'channel analytics attribution backfill',
+        () => this.enqueueChannelAnalyticsAttributionBackfill(),
+      );
+    }
+    await this._runStep(
+      'Mastodon favourites into post lastLikes',
+      (tx) => this.backfillMastodonFavouriteLikes(tx),
+      true,
+      false,
+      15 * 60_000,
+    );
+    // Heals rules left behind by channels deleted before the delete route
+    // removed them. The sweep already ignores them, but the rule list must not
+    // keep showing a rule for a channel that no longer exists.
+    await this._runStep(
+      'alert rules for deleted channels',
+      (tx) => this.deleteAlertRulesForDeletedChannels(tx),
+      true,
+    );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
-    await this._runStep(
+    await this._runOneTimeStepOutsideTransaction(
       'legacy secret re-encryption',
-      (tx) => this.reencryptLegacySecrets(tx),
-      true,
+      () => this.reencryptLegacySecrets(),
+    );
+
+    // Must run AFTER "legacy secret re-encryption": pre-v1.0 the Skool connect
+    // path stored the cookie with the AES-CBC writer, which this step cannot
+    // recognize as a signed JWT. Running first would flag (and look like) an
+    // unrecoverable row before the legacy step had a chance to re-encrypt it.
+    // A reconciliation step (oneTime = false) so a rolling deploy where an
+    // older binary still writes the signed-JWT shape self-heals on the next
+    // boot. Rewrites are idempotent.
+    await this._runStep('skool legacy cookie rows', (tx) =>
+      this.repairLegacySkoolCookieRows(tx),
+    );
+  }
+
+  // Pre-v1.7 Skool extension refreshes signed the cookie JSON instead of
+  // encrypting it (see recoverLegacySkoolCookieJson). Recover those rows in
+  // place so a channel whose extension is gone keeps working and organization
+  // export no longer has to ship an unreadable JWT. A row that cannot prove it
+  // was minted here (rotated JWT_SECRET, tampered value, or a different
+  // provider) is left alone; for Skool it is flagged for reconnect and the
+  // stored value is kept (the UI already asks for a reconnect on that flag, so
+  // clearing it would only lose evidence for a manual recovery).
+  private async repairLegacySkoolCookieRows(tx: Prisma.TransactionClient) {
+    const rows = await tx.integration.findMany({
+      where: {
+        AND: [
+          { customInstanceDetails: { not: null } },
+          { NOT: { customInstanceDetails: { startsWith: 'v2:' } } },
+        ],
+      },
+      select: {
+        id: true,
+        providerIdentifier: true,
+        customInstanceDetails: true,
+      },
+    });
+
+    let repaired = 0;
+    let flagged = 0;
+    for (const row of rows) {
+      const stored = row.customInstanceDetails;
+      if (typeof stored !== 'string' || !stored) continue;
+
+      const recovered = recoverLegacySkoolCookieJson(stored);
+      if (recovered) {
+        await tx.integration.updateMany({
+          // Compare-and-set: an extension refresh may have written a fresh
+          // `v2:` cookie between the scan and this write (rolling deploys are
+          // exactly when both binaries run). Never overwrite that newer value.
+          where: { id: row.id, customInstanceDetails: stored },
+          data: { customInstanceDetails: AuthService.fixedEncryption(recovered) },
+        });
+        repaired++;
+        continue;
+      }
+
+      if (row.providerIdentifier === 'skool') {
+        await tx.integration.updateMany({
+          where: { id: row.id, customInstanceDetails: stored },
+          data: { refreshNeeded: true },
+        });
+        flagged++;
+      }
+    }
+
+    if (repaired || flagged) {
+      this._logger.log(
+        `skool legacy cookie rows: ${repaired} re-encrypted, ` +
+          `${flagged} flagged for reconnect (${rows.length} non-v2: rows scanned)`,
+      );
+    }
+  }
+
+  // One-time side effect (event emission) that must not run inside the
+  // backfill transaction. The ledger marker is written only after the action
+  // completes, so an enqueue failure is retried on the next boot.
+  private async _runOneTimeSideEffect(
+    label: string,
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    try {
+      if (await this._ledger.wasApplied(key)) return;
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+    }
+    try {
+      await fn();
+      try {
+        await this._ledger.markApplied(key);
+      } catch {
+        // Ledger write failure must not fail the boot; the step simply re-runs next time.
+      }
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "${label}" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`
+      );
+    }
+  }
+
+  // KAN-1905: the normal channel-delete route used to soft-delete the channel
+  // without deleting its scoped alert rules. Ledger-gated one-time cleanup of
+  // the rows that survived before the route fix. Org-wide rules
+  // (integrationId null) and live channels' rules are untouched.
+  private async deleteAlertRulesForDeletedChannels(tx: Prisma.TransactionClient) {
+    const removed = await tx.analyticsAlertRule.deleteMany({
+      where: {
+        integration: { is: { deletedAt: { not: null } } },
+      },
+    });
+    if (removed.count) {
+      this._logger.log(
+        `alert rules for deleted channels: removed ${removed.count} rule(s)`,
+      );
+    }
+  }
+
+  private async enqueueChannelAnalyticsAttributionBackfill(): Promise<void> {
+    const integrations = await this.prisma.integration.findMany({
+      where: {
+        type: 'social',
+        providerIdentifier: {
+          in: CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS,
+        },
+        deletedAt: null,
+      },
+      select: { id: true, organizationId: true },
+    });
+
+    for (const integration of integrations) {
+      await inngest.send({
+        // Stable id: a boot retried after a partial enqueue is deduplicated.
+        id: `analytics-attribution-backfill:${integration.id}`,
+        name: 'analytics/backfill',
+        data: {
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+        },
+      });
+    }
+
+    this._logger.log(
+      `Channel analytics attribution backfill enqueued for ${integrations.length} integration(s)`
     );
   }
 
@@ -119,8 +563,8 @@ export class BackfillService {
   // Ledger-gated one-time: post-cut-over writes are always v2:, so a re-run
   // would find nothing. Delete this step (and legacy-cbc.crypto.ts) once every
   // supported deployment has booted v1.0.0.
-  private async reencryptLegacySecrets(tx: Prisma.TransactionClient) {
-    // [tx delegate, column, plaintextFallback]
+  private async reencryptLegacySecrets(db: PrismaService = this.prisma) {
+    // [model delegate, column, plaintextFallback]
     // plaintextFallback: a value that fails CBC decryption is legacy PLAINTEXT
     // (the old read path passed it through raw) — encrypt it as-is. For every
     // other column an undecryptable value is logged and left untouched.
@@ -145,62 +589,83 @@ export class BackfillService {
     ];
 
     for (const [model, column, plaintextFallback] of targets) {
-      await this._reencryptColumn(tx, model, column, plaintextFallback);
+      await this._reencryptColumn(db, model, column, plaintextFallback);
     }
   }
 
   private async _reencryptColumn(
-    tx: Prisma.TransactionClient,
+    db: PrismaService,
     model: string,
     column: string,
     plaintextFallback: boolean,
   ) {
-    const delegate = (tx as any)[model];
+    const delegate = (db as any)[model];
     // NOTE: no `{ [column]: { not: null } }` clause — Prisma rejects `not: null`
     // on NON-nullable String fields (Integration.token), and the
     // typeof guard below already skips null values for the nullable columns.
-    const rows: Array<{ id: string; [key: string]: unknown }> =
-      await delegate.findMany({
-        where: {
-          AND: [
-            { [column]: { not: '' } },
-            { NOT: { [column]: { startsWith: 'v2:' } } },
-          ],
-        },
-        select: { id: true, [column]: true },
-      });
-
+    let cursor: string | undefined;
     let rewritten = 0;
     let undecryptable = 0;
-    for (const row of rows) {
-      const value = row[column];
-      if (typeof value !== 'string' || !value) continue;
-      let plaintext: string | null = null;
-      try {
-        plaintext = decryptLegacyCbc(value);
-      } catch {
-        if (plaintextFallback) {
-          plaintext = value;
+    let skipped = 0;
+    let scanned = 0;
+
+    for (;;) {
+      const rows: Array<{ id: string; [key: string]: unknown }> =
+        await delegate.findMany({
+          where: {
+            AND: [
+              { [column]: { not: '' } },
+              { NOT: { [column]: { startsWith: 'v2:' } } },
+              ...(cursor ? [{ id: { gt: cursor } }] : []),
+            ],
+          },
+          select: { id: true, [column]: true },
+          orderBy: { id: 'asc' },
+          take: BACKFILL_BATCH_SIZE,
+        });
+      if (rows.length === 0) break;
+      scanned += rows.length;
+
+      for (const row of rows) {
+        const value = row[column];
+        if (typeof value !== 'string' || !value) continue;
+        // Decrypt/encrypt outside any transaction: crypto is CPU-bound and can
+        // exceed Prisma's interactive-transaction timeout on large deployments.
+        let plaintext: string | null = null;
+        try {
+          plaintext = decryptLegacyCbc(value);
+        } catch {
+          if (plaintextFallback) {
+            plaintext = value;
+          }
         }
+        if (plaintext == null) {
+          undecryptable++;
+          this._logger.warn(
+            `legacy secret re-encryption: ${model}.${column} row ${row.id} is not ` +
+              `CBC-decryptable — left untouched (manual fix required)`,
+          );
+          continue;
+        }
+        // Compare-and-set on the value we read: a concurrent writer (e.g. a token
+        // refresh during a rolling upgrade) may have already replaced the legacy
+        // value with a `v2:` one. In that case the predicate matches nothing and
+        // the newer value is kept instead of being overwritten with stale data.
+        const { count } = await delegate.updateMany({
+          where: { id: row.id, [column]: value },
+          data: { [column]: AuthService.fixedEncryption(plaintext) },
+        });
+        if (count > 0) rewritten++;
+        else skipped++;
       }
-      if (plaintext == null) {
-        undecryptable++;
-        this._logger.warn(
-          `legacy secret re-encryption: ${model}.${column} row ${row.id} is not ` +
-            `CBC-decryptable — left untouched (manual fix required)`,
-        );
-        continue;
-      }
-      await delegate.update({
-        where: { id: row.id },
-        data: { [column]: AuthService.fixedEncryption(plaintext) },
-      });
-      rewritten++;
+
+      cursor = rows[rows.length - 1].id;
     }
 
     this._logger.log(
       `legacy secret re-encryption: ${model}.${column} — ${rewritten} rewritten, ` +
-        `${undecryptable} undecryptable (${rows.length} non-v2: rows scanned)`,
+        `${skipped} changed since read, ${undecryptable} undecryptable ` +
+        `(${scanned} non-v2: rows scanned)`,
     );
   }
 
@@ -209,46 +674,99 @@ export class BackfillService {
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
     ledgerInTransaction = false,
+    timeout?: number,
+    options: { transaction?: boolean } = {},
   ): Promise<void> {
     const key = `backfill:${label}`;
-    if (oneTime) {
-      let applied = false;
-      try {
-        applied = await this._ledger.wasApplied(key);
-      } catch {
-        // MigrationLedger table may not exist yet — treat as "not applied, proceed".
-        // Never let a missing ledger table silently skip a backfill.
-        applied = false;
-      }
-      if (applied) return;
-    }
+    if (oneTime && (await this._wasApplied(key))) return;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        if (oneTime && ledgerInTransaction) {
-          // Challenge the unique key BEFORE the mutation. Concurrent replicas
-          // both pass the wasApplied() read above; the loser blocks on this
-          // insert and then aborts on the unique violation, so it cannot scale
-          // the same rows again. A rolled-back step removes the marker too.
-          await tx.migrationLedger.create({ data: { key } });
-        }
-        await fn(tx);
-      });
+      if (options.transaction === false) {
+        // Long-running batch scans opt out: Prisma's interactive transactions
+        // time out after 5s, so a full-table backfill must page outside one.
+        await fn(this.prisma as unknown as Prisma.TransactionClient);
+      } else {
+        await this.prisma.$transaction(async (tx) => {
+          if (oneTime && ledgerInTransaction) {
+            // Challenge the unique key BEFORE the mutation. Concurrent replicas
+            // both pass the wasApplied() read above; the loser blocks on this
+            // insert and then aborts on the unique violation, so it cannot scale
+            // the same rows again. A rolled-back step removes the marker too.
+            await tx.migrationLedger.create({ data: { key } });
+          }
+          await fn(tx);
+        }, timeout ? { timeout } : undefined);
+      }
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
-      if (oneTime && !ledgerInTransaction) {
-        try {
-          await this._ledger.markApplied(key);
-        } catch {
-          // Ledger write failure must not fail the boot; the step simply re-runs next time.
-        }
-      }
+      if (oneTime && !ledgerInTransaction) await this._markApplied(key);
     } catch (e) {
-      this._logger.warn(
-        `Backfill step "${label}" skipped: ${
-          (e as Error).message.split('\n')[0]
-        }`,
-      );
+      this._logSkipped(label, e);
     }
+  }
+
+  /**
+   * One-time steps that can run past Prisma's 5 s interactive-transaction
+   * timeout (per-row FS/network or crypto work, per-org seeding) must not run
+   * inside one: it would abort the step with P2028 and it would rerun from
+   * scratch on every boot.
+   * The callback gathers values and writes each row with its own short statement;
+   * because it writes only rows still in the legacy state, a partial run resumes
+   * rather than redoing completed work.
+   */
+  private async _runOneTimeStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    if (await this._wasApplied(key)) return;
+    try {
+      await fn();
+      await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  /**
+   * Reconciliation steps that run on every boot and write per-row short
+   * statements outside an interactive transaction, so partial progress commits
+   * and a crash/timeout resumes from the rows that still need healing.
+   */
+  private async _runReconciliationStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  private async _wasApplied(key: string): Promise<boolean> {
+    try {
+      return await this._ledger.wasApplied(key);
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+      // Never let a missing ledger table silently skip a backfill.
+      return false;
+    }
+  }
+
+  private async _markApplied(key: string): Promise<void> {
+    try {
+      await this._ledger.markApplied(key);
+    } catch {
+      // Ledger write failure must not fail the boot; the step simply re-runs next time.
+    }
+  }
+
+  private _logSkipped(label: string, e: unknown): void {
+    this._logger.warn(
+      `Backfill step "${label}" skipped: ${
+        (e as Error).message.split('\n')[0]
+      }`,
+    );
   }
 
   private async backfillUserOrganizationRoles(tx: Prisma.TransactionClient) {
@@ -280,8 +798,10 @@ export class BackfillService {
         if (m.roleId) continue;
 
         const roleId = m.id === earliestId ? ownerRoleId : memberRoleId;
-        await tx.userOrganization.update({
-          where: { id: m.id },
+        // Compare-and-set: only fill the role while the membership is still
+        // unassigned, so a concurrent invite/role change is never overwritten.
+        await tx.userOrganization.updateMany({
+          where: { id: m.id, roleId: null },
           data: { roleId },
         });
       }
@@ -301,19 +821,38 @@ export class BackfillService {
     });
 
     for (const config of configs) {
-      const fp = deriveFingerprint([
-        config.type,
-        config.region,
-        config.bucket,
-        config.endpoint,
-        config.credentials,
-      ]);
+      // Same values and util as the live save path: a backfilled fingerprint
+      // has to match the one StorageService computes or dedupe misses the row.
+      const fp = storageAccountFingerprint(config.type, config.credentials);
+      if (!fp) continue;
+      if (await this._storageFingerprintTaken(tx, config, fp)) continue;
 
-      await tx.storageProviderConfig.update({
-        where: { id: config.id },
+      // Compare-and-set: only derive the fingerprint from the values we read
+      // while the column is still null; a concurrent config save may have
+      // written a fresh fingerprint already.
+      await tx.storageProviderConfig.updateMany({
+        where: { id: config.id, accountFingerprint: null },
         data: { accountFingerprint: fp },
       });
     }
+  }
+
+  /**
+   * KAN-1442: mount() used to accept the LOCAL config, creating FileFolder rows
+   * bound to it. LOCAL is the platform base, so those folders are hosted
+   * storage; detach the binding and clear the bogus mounted flag. mount() now
+   * refuses LOCAL, so this only repairs rows written before that guard.
+   */
+  private async detachLocalStorageMounts(tx: Prisma.TransactionClient) {
+    await tx.fileFolder.updateMany({
+      where: { storageProvider: { is: { type: StorageProviderType.LOCAL } } },
+      data: { storageProviderId: null },
+    });
+
+    await tx.storageProviderConfig.updateMany({
+      where: { type: StorageProviderType.LOCAL, mounted: true },
+      data: { mounted: false },
+    });
   }
 
   private async backfillShortLinkConfigs(tx: Prisma.TransactionClient) {
@@ -329,19 +868,136 @@ export class BackfillService {
       }
 
       if (config.accountFingerprint === null) {
-        updates.accountFingerprint = deriveFingerprint([
+        const fp = shortLinkAccountFingerprint(
           config.identifier,
           config.credentials,
-        ]);
+          config.customDomain,
+        );
+        if (fp && !(await this._shortLinkFingerprintTaken(tx, config, fp))) {
+          updates.accountFingerprint = fp;
+        }
       }
 
       if (Object.keys(updates).length > 0) {
-        await tx.orgShortLinkConfig.update({
-          where: { id: config.id },
+        // Compare-and-set per field we are filling: only write a field while it
+        // is still null, so a concurrent config save is never overwritten.
+        await tx.orgShortLinkConfig.updateMany({
+          where: {
+            id: config.id,
+            ...(updates.name !== undefined ? { name: null } : {}),
+            ...(updates.accountFingerprint !== undefined
+              ? { accountFingerprint: null }
+              : {}),
+          },
           data: updates,
         });
       }
     }
+  }
+
+  /**
+   * One-time repair for rows the old backfill stamped with its SHA-1/16-char
+   * hash of the *encrypted* credentials. That value never matches the live
+   * SHA-256 account fingerprint, and the `accountFingerprint: null` predicate
+   * never revisits it. Recompute from the decrypted credentials and correct
+   * mismatches; a row whose recomputed value would collide with another row's
+   * fingerprint is left alone (the duplicate is real data, not this step's job).
+   */
+  private async repairAccountFingerprints(tx: Prisma.TransactionClient) {
+    let repaired = 0;
+    let collisions = 0;
+
+    const storageConfigs = await tx.storageProviderConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of storageConfigs) {
+      const expected = storageAccountFingerprint(config.type, config.credentials);
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._storageFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.storageProviderConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    const shortLinks = await tx.orgShortLinkConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        identifier: true,
+        version: true,
+        customDomain: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of shortLinks) {
+      const expected = shortLinkAccountFingerprint(
+        config.identifier,
+        config.credentials,
+        config.customDomain,
+      );
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._shortLinkFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.orgShortLinkConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    this._logger.log(
+      `account fingerprints: ${repaired} repaired, ${collisions} left as duplicates`,
+    );
+  }
+
+  private async _storageFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.storageProviderConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
+  }
+
+  private async _shortLinkFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string; identifier: string; version: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.orgShortLinkConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        identifier: config.identifier,
+        version: config.version,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
   }
 
   private async backfillDefaultModels() {
@@ -447,9 +1103,14 @@ export class BackfillService {
 
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
+    // Compare-and-set on the value we read: a settings save that lands while
+    // this step runs must not be overwritten with the migrated copy of the old
+    // blob. The predicate matches nothing when the blob changed, so the newer
+    // value is kept. The step is ledger-gated and is not retried. A leftover
+    // mediaProviders key is inert, because no code uses it any more.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
   }
@@ -500,9 +1161,12 @@ export class BackfillService {
       });
     }
 
+    // Compare-and-set on the blob we read, like the RAG step above: a budget
+    // save that lands while the per-org caps are being copied must not be
+    // overwritten with the migrated copy of the old blob.
     const { perOrgCaps: _migrated, ...remaining } = budget;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, budgetSettings: aiSettings.budgetSettings },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
   }
@@ -594,6 +1258,729 @@ export class BackfillService {
   }
 
   /**
+   * KAN-998: before the upload MIME map learned `.tif`, `mimeFromName()` fell
+   * back to `application/octet-stream`, so TIFF uploads were persisted with
+   * `type: 'document'`. That leaves old rows invisible to the image pickers.
+   * Under the agreed approach (a) we cannot just relabel them: a raw TIFF in
+   * the Designer/pickers reintroduces the bug #1434 fixes. Convert each legacy
+   * object to PNG with {@link convertTiffToPng}, store the PNG through the
+   * row's own adapter, then update the row and remove the TIFF once the update
+   * commits and no live post still references it.
+   *
+   * Idempotent: converted rows are `image` rows with `.png` paths and no longer
+   * match the scan. Reads in id-ordered pages, processes rows with bounded
+   * concurrency, and writes each row in its own short round trip (outside the
+   * boot transaction), so a crash or a large backlog resumes on the next boot.
+   * Each update is compare-and-set on the path, names and metadata it read, so
+   * a concurrent edit or replacement leaves the row untouched for a later pass.
+   */
+  private async backfillTiffMediaTypes(
+    db: Pick<PrismaService, 'file' | 'post'> = this.prisma,
+  ) {
+    if (!this._storage) {
+      this._logger.warn(
+        'TIFF media conversion skipped: StorageService is unavailable',
+      );
+      return;
+    }
+    const storage = this._storage;
+    let cursor: string | undefined;
+    let converted = 0;
+    let referenced = 0;
+    let failed = 0;
+
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'document',
+          path: { contains: '.tif', mode: 'insensitive' },
+          // Keyset paging on the id, not a Prisma cursor: a converted row no
+          // longer matches `type: 'document'`, so a cursor + skip would drop
+          // the first unprocessed row of the page.
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          path: true,
+          thumbnail: true,
+          name: true,
+          originalName: true,
+          metadata: true,
+          organizationId: true,
+          folderId: true,
+          storageProviderId: true,
+          fileSize: true,
+        },
+        orderBy: { id: 'asc' },
+        take: TIFF_MEDIA_BATCH_SIZE,
+      });
+
+      if (!rows.length) break;
+
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(TIFF_CONVERSION_CONCURRENCY, rows.length) },
+        async () => {
+          while (next < rows.length) {
+            const row = rows[next++];
+            if (!isTiffPath(row.path)) continue;
+            const outcome = await this.convertTiffRow(db, storage, row);
+            if (outcome === 'converted') converted += 1;
+            else if (outcome === 'referenced') referenced += 1;
+            else failed += 1;
+          }
+        },
+      );
+      await Promise.all(workers);
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
+    }
+
+    if (converted || referenced || failed) {
+      this._logger.log(
+        `TIFF media rows: ${converted} converted to PNG, ${referenced} kept ` +
+          `(still referenced), ${failed} left as documents`,
+      );
+    }
+  }
+
+  private async convertTiffRow(
+    db: Pick<PrismaService, 'file' | 'post'>,
+    storage: StorageService,
+    row: TiffBackfillRow,
+  ): Promise<'converted' | 'referenced' | 'failed'> {
+    let adapter: IStorageAdapter;
+    try {
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: could not resolve its ` +
+          `storage adapter (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
+      const tiff = await adapter.readFile(row.path);
+      png = await convertTiffToPng(tiff);
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    let pngPath: string;
+    try {
+      pngPath = await adapter.writeBuffer(png.data, 'image/png');
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: could not store the PNG (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+      return 'failed';
+    }
+
+    let count = 0;
+    try {
+      const result = await db.file.updateMany({
+        where: {
+          id: row.id,
+          type: 'document',
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          // Compare-and-set what we read: a concurrent path, name or metadata
+          // edit leaves the row untouched and the next boot retries it.
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
+          name: pngName(row.name),
+          originalName: pngName(row.originalName),
+          type: 'image',
+          fileSize: png.data.length,
+          metadata: {
+            ...metadataRecord(row.metadata),
+            mimeType: 'image/png',
+            width: png.width,
+            height: png.height,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      count = result.count;
+    } catch (e) {
+      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    if (count === 0) {
+      // Another writer changed the row between our read and write; the PNG we
+      // just stored is orphaned and the TIFF must stay.
+      await this._removeTiffObject(adapter, pngPath, row.id, 'orphaned PNG');
+      return 'failed';
+    }
+
+    // The row now points at the PNG. Post.image is the JSON text of the post's
+    // media array (see PostsRepository), so match the path inside that text —
+    // an exact column match would never find a real post.
+    let post: { id: string } | null;
+    try {
+      post = await db.post.findFirst({
+        where: { image: { contains: row.path }, deletedAt: null },
+        select: { id: true },
+      });
+    } catch (e) {
+      // Without the reference check we cannot safely delete the TIFF.
+      this._logger.warn(
+        `TIFF media row ${row.id} converted, but its references could not be ` +
+          `checked; keeping the TIFF object (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'referenced';
+    }
+    if (post) {
+      this._logger.warn(
+        `TIFF media row ${row.id} converted, but post ${post.id} still ` +
+          `references ${row.path}; keeping the TIFF object`,
+      );
+      return 'referenced';
+    }
+
+    await this._removeTiffObject(adapter, row.path, row.id, 'old TIFF');
+    return 'converted';
+  }
+
+  private async _removeTiffObject(
+    adapter: IStorageAdapter,
+    path: string,
+    rowId: string,
+    what: string,
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (e) {
+      this._logger.warn(
+        `TIFF media row ${rowId}: could not remove ${what} ${path} (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+    }
+  }
+
+  /**
+   * Restore the error code of submissions caught by the pre-cleanupErrorCode bug.
+   *
+   * A retried cleanup used to write the stale `cleanup_pending` value back as the
+   * submission's errorCode, and the code after that bug settled the row as
+   * `failed` with no error code. That removed the Resume action for
+   * `handler_unavailable` submissions. The original message is never overwritten
+   * by cleanup, so its stable prefix identifies the rows whose code can be
+   * determined:
+   *
+   * - still `cleanup_pending`: seed cleanupErrorCode so the fixed cleanup can
+   *   remove artifacts and restore the original code on its next pass;
+   * - already settled with a null errorCode: write handler_unavailable directly.
+   *
+   * Conditional `updateMany` + the null/id checks keep this idempotent even
+   * when several instances boot together.
+   */
+  private async backfillTemplateStoreCleanupErrors(tx: Prisma.TransactionClient) {
+    const rows = await tx.templateStoreSubmission.findMany({
+      where: {
+        status: 'failed',
+        errorMessage: { startsWith: TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX },
+        OR: [{ errorCode: 'cleanup_pending' }, { errorCode: null }],
+      },
+      select: { id: true, errorCode: true, cleanupErrorCode: true },
+    });
+
+    let restored = 0;
+    let awaitingCleanup = 0;
+    for (const row of rows) {
+      if (row.errorCode === 'cleanup_pending') {
+        if (row.cleanupErrorCode !== null) continue;
+        const updated = await tx.templateStoreSubmission.updateMany({
+          where: { id: row.id, errorCode: 'cleanup_pending', cleanupErrorCode: null },
+          data: { cleanupErrorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE },
+        });
+        awaitingCleanup += updated.count;
+        continue;
+      }
+      const updated = await tx.templateStoreSubmission.updateMany({
+        where: { id: row.id, errorCode: null },
+        data: { errorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE },
+      });
+      restored += updated.count;
+    }
+
+    if (restored || awaitingCleanup) {
+      this._logger.log(
+        `template store cleanup errors: restored ${restored}, awaiting cleanup ${awaitingCleanup}`,
+      );
+    }
+  }
+
+  /**
+   * KAN-1574: inline Designer assets saved before #1839 were materialized as
+   * `type: 'image'` File rows containing raw TIFF bytes. The document row
+   * points at the stored TIFF (`src` + `fileId`), which browsers cannot draw.
+   * Convert each inline TIFF row to PNG with the same capped decoder used by
+   * the store path, update the row in place (so `fileId` stays valid), and
+   * repoint every design document that references the old path.
+   *
+   * Idempotent: the row becomes a `.png` image row and no longer matches the
+   * scan, so a re-run is a no-op. Rows are read in id-ordered pages and writes
+   * commit per row, outside the boot transaction, so a large backlog cannot hit
+   * Prisma's interactive-transaction timeout. The old TIFF object is kept so a
+   * Designer tab open across the deploy can still re-save its old path.
+   */
+  private async backfillInlineTiffAssets(db: PrismaService = this.prisma) {
+    if (!this._storage) {
+      this._logger.warn(
+        'Inline TIFF design assets skipped: StorageService is unavailable',
+      );
+      return;
+    }
+    const storage = this._storage;
+    let cursor: string | undefined;
+    let converted = 0;
+    let failed = 0;
+
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'image',
+          path: { contains: '.tif', mode: 'insensitive' },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: {
+          id: true,
+          path: true,
+          thumbnail: true,
+          name: true,
+          originalName: true,
+          metadata: true,
+          organizationId: true,
+          folderId: true,
+          storageProviderId: true,
+          fileSize: true,
+        },
+        orderBy: { id: 'asc' },
+        take: TIFF_MEDIA_BATCH_SIZE,
+      });
+
+      if (!rows.length) break;
+
+      let next = 0;
+      const workers = Array.from(
+        { length: Math.min(TIFF_CONVERSION_CONCURRENCY, rows.length) },
+        async () => {
+          while (next < rows.length) {
+            const row = rows[next++];
+            // The scan is intentionally path-based so it also finds rows whose
+            // metadata was rewritten; only materialized Designer assets are in
+            // scope here (regular TIFF images are handled by the upload path).
+            if (!isDesignerInlineTiff(row)) continue;
+            const outcome = await this.convertInlineTiffRow(db, storage, row);
+            if (outcome === 'converted') converted += 1;
+            else failed += 1;
+          }
+        },
+      );
+      await Promise.all(workers);
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
+    }
+
+    if (converted || failed) {
+      this._logger.log(
+        `Inline TIFF design assets: ${converted} converted to PNG, ` +
+          `${failed} left unchanged`,
+      );
+    }
+  }
+
+  private async convertInlineTiffRow(
+    db: PrismaService,
+    storage: StorageService,
+    row: TiffBackfillRow,
+  ): Promise<'converted' | 'failed'> {
+    let adapter: IStorageAdapter;
+    try {
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: could not resolve ` +
+          `its storage adapter (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    let png: ConvertedPng;
+    try {
+      const tiff = await adapter.readFile(row.path);
+      png = await convertTiffToPng(tiff);
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    let pngPath: string;
+    try {
+      pngPath = await adapter.writeBuffer(png.data, 'image/png');
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: could not store ` +
+          `the PNG (${(e as Error).message.split('\n')[0]})`,
+      );
+      return 'failed';
+    }
+
+    // Repoint the design documents BEFORE flipping the File row. The row's
+    // `.tif` path is what keeps it in the scan, so a crash or failed repoint
+    // after the row update would strand a converted row whose documents still
+    // point at the old path, and no later boot would retry it.
+    let repointed = { updated: 0, failed: 0 };
+    try {
+      repointed = await this.repointInlineTiffDesignDocs(
+        db,
+        row.path,
+        pngPath,
+      );
+    } catch (e) {
+      // No document was updated (the candidate query itself failed), so the
+      // PNG we just stored is unreferenced.
+      await this._removeTiffObject(adapter, pngPath, row.id, 'unreferenced PNG');
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: its design ` +
+          `references could not be updated (${
+            (e as Error).message.split('\n')[0]
+          })`,
+      );
+      return 'failed';
+    }
+
+    if (repointed.failed > 0) {
+      // Leave the row on its `.tif` path so the next boot retries it. A PNG
+      // that no document points at yet would only leak, so drop that one.
+      if (repointed.updated === 0) {
+        await this._removeTiffObject(
+          adapter,
+          pngPath,
+          row.id,
+          'unreferenced PNG',
+        );
+      }
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${repointed.failed} ` +
+          `design document(s) could not be repointed to ${pngPath}`,
+      );
+      return 'failed';
+    }
+
+    // The converted row dedupes by its PNG hash from now on, matching #1839's
+    // store-time path, rather than carrying the hash of the old TIFF bytes.
+    const pngHash = createHash('sha256').update(png.data).digest('hex');
+    let count = 0;
+    try {
+      const result = await db.file.updateMany({
+        where: {
+          id: row.id,
+          type: 'image',
+          path: row.path,
+          name: row.name,
+          originalName: row.originalName,
+          metadata:
+            row.metadata === null
+              ? { equals: Prisma.DbNull }
+              : { equals: row.metadata as Prisma.InputJsonValue },
+        },
+        data: {
+          path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
+          name: pngName(row.name),
+          originalName: pngName(row.originalName),
+          fileSize: png.data.length,
+          metadata: {
+            ...metadataRecord(row.metadata),
+            mime: 'image/png',
+            designerInlineSha256: pngHash,
+          } as Prisma.InputJsonValue,
+        },
+      });
+      count = result.count;
+    } catch (e) {
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: ${
+          (e as Error).message.split('\n')[0]
+        }`,
+      );
+      return 'failed';
+    }
+
+    if (count === 0) {
+      // Another writer changed the row between our read and write. The
+      // documents now point at the PNG, so keep it; the still-TIFF row makes
+      // the next boot retry against the new row state.
+      await this._discardInlinePngIfUnreferenced(db, adapter, pngPath, row.id);
+      return 'failed';
+    }
+
+    // The old TIFF object is deliberately kept: an open Designer tab autosaves
+    // the whole document and can write the old `.tif` path back after the
+    // repoint. Deleting it would make that path 404 in the editor.
+    return 'converted';
+  }
+
+  /**
+   * Remove a PNG written by the inline-asset backfill only when no Designer
+   * document references it; documents that already point at it must keep it.
+   */
+  private async _discardInlinePngIfUnreferenced(
+    db: PrismaService,
+    adapter: IStorageAdapter,
+    pngPath: string,
+    rowId: string,
+  ) {
+    if (await this.designerDocsReferencePath(db, pngPath)) return;
+    await this._removeTiffObject(adapter, pngPath, rowId, 'orphaned PNG');
+  }
+
+  /**
+   * Whether any live design, version snapshot or org template references the
+   * given stored path. A failed check conservatively reports a reference so
+   * callers keep the object rather than break a document.
+   */
+  private async designerDocsReferencePath(
+    db: Pick<PrismaService, '$queryRaw'>,
+    path: string,
+  ): Promise<boolean> {
+    try {
+      const rows = await db.$queryRaw<Array<{ found: number }>>(
+        Prisma.sql`
+          SELECT 1 AS "found" FROM "Design"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignVersion"
+            WHERE strpos("doc"::text, ${path}) > 0
+          UNION ALL
+          SELECT 1 AS "found" FROM "DesignTemplate"
+            WHERE strpos("doc"::text, ${path}) > 0
+          LIMIT 1
+        `,
+      );
+      return rows.length > 0;
+    } catch (e) {
+      this._logger.warn(
+        `Inline TIFF design assets: could not check references to ${path} (${
+          (e as Error).message.split('\n')[0]
+        })`,
+      );
+      return true;
+    }
+  }
+
+  /**
+   * Replace the old inline-asset path with the converted PNG path everywhere a
+   * Designer document references it. Covers live designs, version snapshots
+   * and org templates; each document is compare-and-set on its `doc` JSON so a
+   * concurrent save is never overwritten.
+   *
+   * A compare-and-set miss is retried: with `TIFF_CONVERSION_CONCURRENCY > 1`
+   * two inline assets in the same document are repointed by two workers, so
+   * the first write invalidates the second worker's snapshot. Re-reading and
+   * re-applying (up to {@link DESIGN_REPOINT_ATTEMPTS}) converges instead of
+   * leaving one asset's old path in the document forever. "Row gone" and
+   * "nothing left to change" count as done, not as a failure.
+   */
+  private async repointInlineTiffDesignDocs(
+    db: PrismaService,
+    oldPath: string,
+    newPath: string,
+  ): Promise<{ updated: number; failed: number }> {
+    const candidates = await db.$queryRaw<
+      Array<{ kind: 'design' | 'designVersion' | 'designTemplate'; id: string }>
+    >(
+      Prisma.sql`
+        SELECT 'design' AS "kind", "id" FROM "Design"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+        UNION ALL
+        SELECT 'designVersion' AS "kind", "id" FROM "DesignVersion"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+        UNION ALL
+        SELECT 'designTemplate' AS "kind", "id" FROM "DesignTemplate"
+          WHERE strpos("doc"::text, ${oldPath}) > 0
+      `,
+    );
+
+    let updated = 0;
+    let failed = 0;
+    for (const candidate of candidates) {
+      const delegate: any =
+        candidate.kind === 'design'
+          ? db.design
+          : candidate.kind === 'designVersion'
+            ? db.designVersion
+            : db.designTemplate;
+      try {
+        let done = false;
+        for (
+          let attempt = 0;
+          attempt < DESIGN_REPOINT_ATTEMPTS && !done;
+          attempt += 1
+        ) {
+          const row = await delegate.findUnique({
+            where: { id: candidate.id },
+            select: { id: true, doc: true },
+          });
+          // The document was deleted between the scan and this write.
+          if (!row) {
+            done = true;
+            break;
+          }
+          const next = structuredClone(row.doc);
+          // Already repointed by a concurrent worker (or never matched): done.
+          if (!repointDesignerAssetSources(next, oldPath, newPath)) {
+            done = true;
+            break;
+          }
+          const result = await delegate.updateMany({
+            where: {
+              id: row.id,
+              doc: { equals: row.doc as Prisma.InputJsonValue },
+            },
+            data: { doc: next as Prisma.InputJsonValue },
+          });
+          if (result.count > 0) {
+            updated += 1;
+            done = true;
+          }
+          // count === 0: a concurrent save/worker won; re-read and try again.
+        }
+        if (!done) failed += 1;
+      } catch (e) {
+        failed += 1;
+        this._logger.warn(
+          `Inline TIFF design ${candidate.kind} ${candidate.id} could not be ` +
+            `repointed (${(e as Error).message.split('\n')[0]})`,
+        );
+      }
+    }
+
+    return { updated, failed };
+  }
+
+  /**
+   * Mastodon-family providers have always stored favourites snapshots as the
+   * canonical `favorites` metric, but `Post.lastLikes` only read
+   * likes/reactions. The analytics sweep now resolves favourites, but it only
+   * revisits the last 30 days, so older posts would keep an empty counter for
+   * every consumer that reads the denormalized column. This one-off pass
+   * recomputes the counter from already-stored snapshots — no provider calls —
+   * and only fills posts whose `lastLikes` is still unset.
+   */
+  private async backfillMastodonFavouriteLikes(tx: Prisma.TransactionClient) {
+    const batchSize = 500;
+    let cursor: string | undefined;
+    let repaired = 0;
+
+    for (;;) {
+      const posts = await tx.post.findMany({
+        where: {
+          lastLikes: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          integration: {
+            providerIdentifier: { in: MASTODON_FAMILY_PROVIDERS },
+          },
+        },
+        select: { id: true, lastLikes: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+
+      if (posts.length === 0) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+
+      const snapshots = await tx.postAnalyticsSnapshot.findMany({
+        where: {
+          postId: { in: posts.map((post) => post.id) },
+          metric: { in: POST_COUNTER_METRICS },
+        },
+        orderBy: { date: 'desc' },
+        select: { postId: true, metric: true, value: true },
+      });
+
+      const latestByPost: Record<string, Record<string, number>> = {};
+      for (const snapshot of snapshots) {
+        const latest = (latestByPost[snapshot.postId] ??= {});
+        if (!(snapshot.metric in latest)) {
+          latest[snapshot.metric] = snapshot.value;
+        }
+      }
+
+      for (const post of posts) {
+        // A stored 0 is a valid counter; only fill posts that were never set.
+        if (post.lastLikes !== null && post.lastLikes !== undefined) continue;
+        const metrics = latestByPost[post.id];
+        if (!metrics) continue;
+        const { likes } = pickPostCounters(metrics);
+        if (likes === undefined) continue;
+        const { count } = await tx.post.updateMany({
+          where: { id: post.id, lastLikes: null },
+          data: { lastLikes: likes },
+        });
+        repaired += count;
+      }
+
+      if (posts.length < batchSize) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+      cursor = posts[posts.length - 1].id;
+    }
+  }
+
+  /**
    * Backfill File rows whose `metadata` column was stored as a JSON string
    * literal (legacy double-encoding) and rewrite them as JSON objects.
    */
@@ -624,8 +2011,16 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the value we read: only rewrite the legacy
+        // double-encoded metadata while the column still holds it. A concurrent
+        // metadata save (design metadata, reclassify) makes the predicate miss
+        // and the newer object is kept instead of being replaced by the parse
+        // of the stale string.
+        await tx.file.updateMany({
+          where: {
+            id: row.id,
+            metadata: { equals: raw as Prisma.InputJsonValue },
+          },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
       }
@@ -636,41 +2031,119 @@ export class BackfillService {
    * Backfill File rows with fileSize = 0. For local absolute paths, stat the
    * file. For cloud (https://) paths, issue a HEAD request to read the
    * Content-Length. Skips rows where the size cannot be determined.
+   *
+   * Runs OUTSIDE an interactive transaction: a single slow HEAD (up to 30 s)
+   * would blow Prisma's 5 s transaction limit. Rows are read in pages; each
+   * resolved row is written immediately, so a timeout/crash resumes from the
+   * rows still at fileSize = 0 instead of redoing completed ones.
    */
-  private async backfillFileSize(tx: Prisma.TransactionClient) {
-    const rows = await tx.file.findMany({
-      where: { fileSize: 0, deletedAt: null },
-      select: { id: true, path: true, metadata: true },
-    });
+  private async backfillFileSize(db: PrismaService = this.prisma) {
+    let cursor: string | undefined;
 
-    for (const row of rows) {
-      let size = 0;
-      try {
-        if (row.path.startsWith('/')) {
-          const s = await stat(row.path);
-          size = s.size;
-        } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
-          const res = await safeFetch(row.path, { method: 'HEAD' });
-          const len = res.headers.get('content-length');
-          if (len) size = parseInt(len, 10);
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          fileSize: 0,
+          deletedAt: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true, path: true },
+        orderBy: { id: 'asc' },
+        take: BACKFILL_BATCH_SIZE,
+      });
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        let size = 0;
+        try {
+          if (row.path.startsWith('/')) {
+            const s = await stat(row.path);
+            size = s.size;
+          } else if (row.path.startsWith('http://') || row.path.startsWith('https://')) {
+            const res = await safeFetch(row.path, { method: 'HEAD' });
+            // safeFetch does not throw on 4xx/5xx: an error page's length is not
+            // the file size, and the ledger gate would never revisit it.
+            const len = res.ok ? res.headers.get('content-length') : null;
+            if (len) size = parseInt(len, 10);
+          }
+        } catch (err) {
+          this._logger.warn(
+            `Could not resolve size for file ${row.id}: ${(err as Error).message}`,
+          );
+          continue;
         }
-      } catch (err) {
-        this._logger.warn(
-          `Could not resolve size for file ${row.id}: ${(err as Error).message}`,
-        );
-        continue;
+
+        if (size > 0) {
+          // The page was read before up to BACKFILL_BATCH_SIZE slow stat/HEAD
+          // calls. Re-read the row right before writing so a concurrent metadata
+          // save is merged instead of overwritten. If the row is no longer a
+          // zero-size live file, someone else already handled it: skip.
+          const current = await db.file.findFirst({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            select: { metadata: true },
+          });
+          if (!current) continue;
+
+          const metadata =
+            typeof current.metadata === 'object' && current.metadata !== null
+              ? { ...(current.metadata as Record<string, unknown>), fileSize: size }
+              : { fileSize: size };
+          // The `fileSize: 0` predicate keeps the write compare-and-set: a row
+          // rewritten since the page was read is not clobbered.
+          await db.file.updateMany({
+            where: { id: row.id, fileSize: 0, deletedAt: null },
+            data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
+          });
+        }
       }
 
-      if (size > 0) {
-        const metadata =
-          typeof row.metadata === 'object' && row.metadata !== null
-            ? { ...(row.metadata as Record<string, unknown>), fileSize: size }
-            : { fileSize: size };
-        await tx.file.update({
-          where: { id: row.id },
-          data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Persist canonical storage-object identity keys for every existing File row
+   * (path + thumbnail) so refused save-media cleanup can use the bounded,
+   * indexed reference lookup. New rows are populated by FileRepository.
+   * Processes empty arrays only; a canonicalization failure writes a global
+   * unresolved marker so cleanup fails closed across shared storage.
+   *
+   * Runs outside an interactive transaction: each page read and per-row
+   * compare-and-set updateMany is its own short statement, so partial progress
+   * commits and the next boot resumes from the rows still empty.
+   */
+  private async backfillFileStorageIdentityKeys(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
+    const BATCH_SIZE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageIdentityKeys: { isEmpty: true },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: { id: true, organizationId: true, path: true, thumbnail: true },
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and roll the whole step back on every boot.
+        await db.file.updateMany({
+          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          data: {
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+            ),
+          },
         });
       }
+      if (rows.length < BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
     }
   }
 
@@ -716,6 +2189,64 @@ export class BackfillService {
         where: { id: row.id, deletedAt: null },
         data: { metadata: metadata as Prisma.InputJsonValue },
       });
+    }
+  }
+
+  /**
+   * KAN-1171: resolve legacy `File.storageProviderId` from the file's stored path
+   * (rewritten by every move) against each storage config's public URL / bucket
+   * plus the platform prefixes. This corrects rows the SQL migration got wrong
+   * because `metadata.storageProviderId` is not maintained on move:
+   * - generated on platform, then moved into a BYO folder → path is the BYO URL;
+   * - generated into BYO, then moved to the Files root → path is the platform URL.
+   * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
+   * are written. Includes trashed rows: `restore` puts them back into use and
+   * permanent delete removes their object, both through the provenance column.
+   */
+  private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
+    const configs = await tx.storageProviderConfig.findMany({
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        publicUrl: true,
+        bucket: true,
+        region: true,
+      },
+    });
+    const resolve = createStorageProvenanceResolver(
+      configs,
+      getPlatformStorageConfig(),
+      process.env.FRONTEND_URL || '',
+    );
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: cursor ? { id: { gt: cursor } } : {},
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        await tx.file.update({
+          where: { id: row.id },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
     }
   }
 }
