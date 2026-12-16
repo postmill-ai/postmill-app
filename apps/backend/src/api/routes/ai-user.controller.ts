@@ -443,7 +443,9 @@ export class AiUserController {
         case 'stt': {
           const text = await this._aiMediaService.speechToText(
             Buffer.from(body.audio || '', 'base64'),
-            { orgId, userId },
+            // Explicit transcription keeps the §11.1 transcript document, and store
+            // emits a persistent notice so leaving before the response is harmless.
+            { orgId, userId, persistTranscript: true },
           );
           return { text };
         }

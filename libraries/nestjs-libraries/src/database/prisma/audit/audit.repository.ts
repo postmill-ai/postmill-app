@@ -1,5 +1,16 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+
+export interface AuditLogCreateData {
+  organizationId: string | null;
+  userId?: string;
+  action: string;
+  entity: string;
+  entityId?: string;
+  entityName?: string;
+  details?: string;
+}
 
 @Injectable()
 export class AuditRepository {
@@ -7,16 +18,21 @@ export class AuditRepository {
     private _auditLog: PrismaRepository<'auditLog'>
   ) {}
 
-  create(data: {
-    organizationId: string;
-    userId?: string;
-    action: string;
-    entity: string;
-    entityId?: string;
-    entityName?: string;
-    details?: string;
-  }) {
+  create(data: AuditLogCreateData & { organizationId: string }) {
     return this._auditLog.model.auditLog.create({ data });
+  }
+
+  /**
+   * Write an audit row as part of a caller-owned transaction. Used by the
+   * organization deletion tombstone: the organization row is already deleted in
+   * `tx`, so `organizationId` is null and the deleted id is carried in
+   * `entityId`/`details`.
+   */
+  createInTransaction(
+    tx: Prisma.TransactionClient,
+    data: AuditLogCreateData
+  ) {
+    return tx.auditLog.create({ data });
   }
 
   findByOrg(

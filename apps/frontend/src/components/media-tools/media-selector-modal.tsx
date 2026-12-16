@@ -411,7 +411,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       if (mediaDragActiveRef.current) setIsMediaDragging(true);
     }, 0);
   };
-  const stockDragProps = onMediaDragStart ? {
+  const stockDragProps = onMediaDragStart && canCreateMedia ? {
     onDragStart: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) =>
       startMediaDrag(mediaItemFromStockSelection(item), event),
   } : {};
@@ -429,6 +429,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     attribution?: Record<string, unknown>;
     downloadLocation?: string | null;
   }) => {
+    if (!canCreateMedia) return;
     finalize({
       source: 'stock',
       url: item.url,
@@ -537,13 +538,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             ariaLabel={t('more_media_sources', 'More media sources')}
             listAriaLabel={t('media_source_aria', 'Media source')}
             className="mt-3 pb-2"
-            renderItem={(item, { active, slotProps }) => (
+            renderItem={(item, { active, slotProps, tabProps }) => (
               <button
                 key={item.key}
                 type="button"
                 role="tab"
                 aria-selected={active}
                 data-overflow-slot={slotProps['data-overflow-slot']}
+                {...tabProps}
                 className={clsx(
                   'px-4 py-1.5 rounded-sm text-sm font-medium whitespace-nowrap transition-colors',
                   slotProps.className,
@@ -560,22 +562,22 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
         </div>
         <div className="flex-1 overflow-y-auto p-4">
           {activeTab === 'Stock Audio' && (
-            <StockAudio mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockAudio mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Photos' && (
-            <StockPhotos mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockPhotos mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Videos' && (
-            <StockVideos mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockVideos mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Vectors' && (
-            <StockVectors mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockVectors mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Stickers' && (
-            <StockStickers mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockStickers mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Icons' && (
-            <StockIcons mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockIcons mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'My Files' && (
             <div className="flex flex-col gap-3">

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 describe('background message listener', () => {
   let listeners: Array<(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => boolean | undefined> = [];
@@ -92,7 +92,7 @@ describe('background message listener', () => {
 
   it('responds to PING with version and ok status', async () => {
     const response = await sendMessage({ type: 'PING' });
-    expect(response).toMatchObject({ status: 'ok', version: '2.0.0' });
+    expect(response).toMatchObject({ status: 'ok', version: '2.0.1' });
   });
 
   it('rejects messages from unauthorized origins', async () => {
@@ -118,6 +118,35 @@ describe('background message listener', () => {
       provider: 'skool',
       missingCookies: expect.arrayContaining(['client_id', 'auth_token']),
     });
+  });
+
+  it('refreshes stored cookies against the configured backend when the alarm fires', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    storage['refreshEntries'] = {
+      'integration-1': {
+        jwt: 'jwt-token',
+        backendUrl: 'https://api.postmill.ai',
+        provider: 'skool',
+      },
+    };
+    (chrome.cookies.getAll as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { name: 'client_id', value: 'client' },
+      { name: 'auth_token', value: 'auth' },
+    ]);
+
+    alarmListeners[0]({ name: 'cookie-refresh' } as chrome.alarms.Alarm);
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.postmill.ai/integrations/extension-refresh',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: expect.stringContaining('jwt-token'),
+      }
+    );
   });
 
   it('stores and removes refresh tokens', async () => {
