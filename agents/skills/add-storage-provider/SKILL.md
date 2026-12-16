@@ -20,9 +20,10 @@ settings UI lists.
    - Author a committed migration containing only `ALTER TYPE "StorageProviderType" ADD VALUE 'EXAMPLE';`
      (precedent: `libraries/nestjs-libraries/src/database/prisma/migrations/20260714150606_add_medialocker_storage_type/migration.sql`).
    - Workflow per `agents/database.md`: `pnpm run prisma-migrate-dev`, then `pnpm run prisma-generate`.
-   - The enum value must exactly equal the factory `type`: `StorageService.#storageTypeToKernelId`
-     (`libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts`) maps it via
-     `type.toLowerCase()` with underscores preserved (`BACKBLAZE_B2` → `backblaze_b2`).
+   - The enum value must exactly equal the factory `type`: `storageProviderTypeToKernelId`
+     (`libraries/helpers/src/utils/storage-provider-id.ts`, used by `StorageService` and
+     Settings → Storage) maps it via `type.toLowerCase()` with underscores preserved
+     (`BACKBLAZE_B2` → `backblaze_b2`).
 2. **Scaffold the package** at `libraries/providers/<id>/` (S3 family). Model on
    `libraries/providers/backblaze-b2` or `libraries/providers/s3`
    (detail: `agents/providers/overview.md` § Package layout):
@@ -71,12 +72,17 @@ settings UI lists.
 7. **Mime allowlist invariant.** Uploads are restricted to image/video/audio/font mimes plus PDF and
    the five supported text-document types (`ALLOWED_MIME_TYPES` in `storage-helpers.ts`); because
    file-type cannot sniff plain text, `uploadFile` must fall back to `detectTextDocument`.
-   `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`. Bespoke adapters must preserve equivalent
-   gating.
-8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` calling
-   `runDomainConformance('storage', mod, { requiredMethods: ['uploadSimple', 'uploadFile', 'removeFile', 'testConnection', 'listFiles', 'getFileUrl', 'deleteFile', 'getUsageBytes', 'writeBuffer', 'writeFileStream', 'readFile', 'readFileStream'] })`.
-   Copy the spec's shape (finding the storage module in the package's default export) from
-   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts`. The repo-wide
+   `writeBuffer` uses `STORED_ARTIFACT_ALLOWED_MIME`, a superset of the upload
+   allowlist above that adds `video/x-m4v`, `audio/mp3` and `application/zip`; PDFs
+   and the upload text types are included so library files can move between providers.
+   Use the shared `resolveStoredArtifactType` helper so category hints such as
+   `document` are ignored and text documents keep their MIME/extension. Bespoke
+   adapters must preserve equivalent gating.
+8. **Tests.** Add `src/v1/__tests__/conformance.spec.ts` modeled on
+   `libraries/providers/cloudflare-r2/src/v1/__tests__/conformance.spec.ts` and call
+   `runDomainConformance('storage', mod, { requiredMethods: STORAGE_REQUIRED_METHODS })`,
+   importing the list from `@postmill-ai/provider-kernel` — never inline a copy; the kernel's
+   `src/domains/storage.ts` owns the twelve-method contract. The repo-wide
    `kernel/src/__tests__/all-providers.conformance.spec.ts` covers it once registered.
 9. **Inventory.** Update `libraries/providers/PROVIDERS_INVENTORY.md` by hand (no generator script
    exists): add the module row and bump the `storage=` count.

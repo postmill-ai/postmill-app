@@ -23,9 +23,19 @@ import {
   type SegmentWindow,
 } from './segment-regenerate';
 import { Stepper } from './controls';
-import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
+import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, findClipByJobId, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
+import {
+  planTimelineReattach,
+  type TimelineDesignTarget,
+  type TimelineJobRow,
+} from './timeline-job-reattach';
 import { landClipTransformArtifact, runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
-import { beginClipMediaOperation, clipAt } from './clip-media';
+import {
+  beginClipMediaOperation,
+  clipAt,
+  clipMediaOperationIsLatest,
+  clipMediaSourceMatches,
+} from './clip-media';
 import { postTextToSpeech } from './text-to-speech';
 import { readErrorMessage } from './read-error-message';
 import { clipEdgeUpdate, planTrackDrop, resolveClipPlacement } from './clip-geometry';
@@ -54,6 +64,7 @@ import { aspectBucketForDimensions } from '@postmill-ai/nestjs-libraries/media/s
 import { closestAspectRatio } from '@postmill-ai/frontend/components/media-tools/replicate/aspect-ratio';
 import { commitCaptionClips as commitCaptionOutput, freezeFrameAt } from './video-output-actions';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { useContentPackImport } from './use-content-pack-import';
 import {
   GenerationProviderPicker,
   useGenerationProviderChoice,
@@ -125,19 +136,6 @@ const TRACK_COLORS: Record<VideoTrack['type'], string> = {
   caption: '#22C55E',
   audio: '#DC2626',
   sticker: '#9333EA',
-};
-
-// Media-job operation → timeline clip type, for the mount-time re-attach of
-// in-flight generations (see the reattachRef effect below). Image / stt /
-// design-export jobs are skipped — they don't land as timeline clips here.
-const TIMELINE_JOB_TYPE: Record<string, 'video' | 'audio'> = {
-  video: 'video',
-  avatar: 'video',
-  slide: 'video',
-  caption: 'video',
-  'video-bg': 'video',
-  'video-upscale': 'video',
-  audio: 'audio',
 };
 
 const formatTime = (ms: number): string => {
@@ -867,6 +865,7 @@ interface AiVideoDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
   selectedImageSrc?: string;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -880,7 +879,7 @@ interface AiVideoDialogProps {
   onCharacterReferencesChange?: (references: CharacterReference[]) => void;
 }
 
-export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult, onGenerateVoiceover, outputWidth, outputHeight, initialCharacterReferences = [], onCharacterReferencesChange }) => {
+export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selectedImageSrc, designId, onResult, onGenerateVoiceover, outputWidth, outputHeight, initialCharacterReferences = [], onCharacterReferencesChange }) => {
   const t = useT();
   const modals = useModals();
   const [prompt, setPrompt] = useState('');
@@ -937,6 +936,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
         body: JSON.stringify({
           prompt,
           imageUrl: useImage ? selectedImageSrc : undefined,
+          ...(designId ? { designId } : {}),
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('video_generation_failed', 'Video generation failed')));
@@ -948,7 +948,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, voiceoverReady, useImage, selectedImageSrc, onResult, addVoiceover, toaster, modals, t]);
+  }, [fetch, prompt, voiceoverReady, useImage, selectedImageSrc, designId, onResult, addVoiceover, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -1080,6 +1080,7 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
 interface MusicDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -1088,7 +1089,7 @@ interface MusicDialogProps {
   ) => Promise<number | false>;
 }
 
-export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) => {
+export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, designId, onResult }) => {
   const t = useT();
   const modals = useModals();
   const [prompt, setPrompt] = useState('');
@@ -1108,7 +1109,7 @@ export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) 
       const res = await fetch('/media/generate-music', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, ...(designId ? { designId } : {}) }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('music_generation_failed', 'Music generation failed')));
       const data = await res.json();
@@ -1118,7 +1119,7 @@ export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, onResult }) 
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, onResult, toaster, modals, t]);
+  }, [fetch, prompt, designId, onResult, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -1171,6 +1172,7 @@ interface AvatarDialogProps {
   fetch: ReturnType<typeof useFetch>;
   toaster: ReturnType<typeof useToaster>;
   selectedImageSrc?: string;
+  designId?: string | null;
   onResult: (
     type: 'video' | 'audio',
     idOrUrl: string | false,
@@ -1179,15 +1181,31 @@ interface AvatarDialogProps {
   ) => Promise<number | false>;
 }
 
-export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, onResult }) => {
+export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedImageSrc, designId, onResult }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [script, setScript] = useState('');
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const portraitPicker = useMediaPicker({
     title: t('pick_portrait', 'Pick portrait'),
     kinds: ['image'],
-    onSelect: (item) => setImageUrl(item.url),
+    onSelect: async (item) => {
+      let resolved = item;
+      try {
+        // The avatar provider must receive the licensed file, never the
+        // content-pack comp URL the search returned.
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrl(resolved.url);
+      return resolved.fileId ? [resolved.fileId] : true;
+    },
   });
   const [loading, setLoading] = useState(false);
   // '' = org default avatar provider (legacy path); an explicit provider embeds
@@ -1205,7 +1223,7 @@ export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedIm
       const res = await fetch('/media/generate-avatar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ script, imageUrl }),
+        body: JSON.stringify({ script, imageUrl, ...(designId ? { designId } : {}) }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, t('avatar_generation_failed', 'Avatar generation failed')));
       const data = await res.json();
@@ -1215,7 +1233,7 @@ export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedIm
     } finally {
       setLoading(false);
     }
-  }, [fetch, script, imageUrl, onResult, toaster, modals, t]);
+  }, [fetch, script, imageUrl, designId, onResult, toaster, modals, t]);
 
   const handleStudioGenerated = useCallback(
     async (result: CompactStudioResult) => {
@@ -1299,13 +1317,15 @@ interface SlideshowDialogProps {
   ) => Promise<number | false>;
   // Current video output's canvas — drives the generated frames' aspect and
   // the server-side per-slide normalization. Absent = legacy server behavior.
+  designId?: string | null;
   outputWidth?: number;
   outputHeight?: number;
 }
 
-export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onResult, outputWidth, outputHeight }) => {
+export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, designId, onResult, outputWidth, outputHeight }) => {
   const t = useT();
   const modals = useModals();
+  const importContentPack = useContentPackImport();
   const [prompt, setPrompt] = useState('');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   // 'cover' default: filling the canvas (cropping overflow) is what social
@@ -1315,7 +1335,24 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
     title: t('add_images', 'Add images'),
     kinds: ['image'],
     multiple: true,
-    onConfirm: (items) => setImageUrls((prev) => [...prev, ...items.map((i) => i.url)]),
+    onConfirm: async (items) => {
+      let resolved = items;
+      try {
+        // Content-pack picks arrive as previews; mint every licensed file so
+        // the generation provider never receives (or stores) a comp URL.
+        resolved = await Promise.all(items.map((item) => importContentPack(item)));
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('import_failed', 'Import failed'),
+          'warning'
+        );
+        return false;
+      }
+      setImageUrls((prev) => [...prev, ...resolved.map((i) => i.url)]);
+      return resolved
+        .map((i) => i.fileId)
+        .filter((id): id is string => !!id);
+    },
   });
   const [loading, setLoading] = useState(false);
   const hasCanvas = !!(outputWidth && outputHeight);
@@ -1334,6 +1371,7 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
         body: JSON.stringify({
           prompt,
           imageUrls: imageUrls.length ? imageUrls : undefined,
+          ...(designId ? { designId } : {}),
           fitMode,
           ...(hasCanvas
             ? {
@@ -1352,7 +1390,7 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, onRe
     } finally {
       setLoading(false);
     }
-  }, [fetch, prompt, imageUrls, fitMode, hasCanvas, outputWidth, outputHeight, onResult, toaster, modals, t]);
+  }, [fetch, prompt, imageUrls, designId, fitMode, hasCanvas, outputWidth, outputHeight, onResult, toaster, modals, t]);
 
   return (
     <div className="flex flex-col gap-3 min-w-[280px]">
@@ -1482,6 +1520,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const videoAvatarAvailable = toolAvailable('video-avatar');
   const imageSlideAvailable = toolAvailable('image-slide');
   const doc = store((s) => s.doc);
+  const currentDesignId = store((s) => s.designId);
   const currentOutput = store((s) => s.currentOutput);
   // No root playheadMs subscription: the preview engine ticks per rAF, and a
   // subscription here reconciled the whole timeline at 60fps. The playhead is
@@ -3131,6 +3170,26 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const generateVoiceover = useCallback(
     async (text: string, voiceId: string, instructions?: string, provider?: string, startMs?: number) => {
       if (!vo) return;
+      // Capture the design that started this paid TTS request. The response can
+      // arrive after the user opened another design, and the artifact must never
+      // land in (or autosave) that design. `designSession` distinguishes
+      // reloads/switches even when the id is still null (an unsaved design that
+      // autosaves mid-request keeps the same session and may land).
+      const originDesignId = store.getState().designId;
+      const originDesignSession = store.getState().designSession;
+      const stillSameDesign = () => {
+        const current = store.getState();
+        if (current.designSession !== originDesignSession) return false;
+        return originDesignId === null || current.designId === originDesignId;
+      };
+      const announceSavedToFiles = () =>
+        toaster.show(
+          translate(
+            'voiceover_saved_to_files_design_switched',
+            'Voiceover saved to Files — it was not added because you switched designs'
+          ),
+          'warning'
+        );
       try {
         const res = await postTextToSpeech(fetch, { text, voiceId, instructions, provider });
         if (!res.ok) {
@@ -3141,6 +3200,10 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           return;
         }
         const { id, path } = await res.json();
+        if (!stillSameDesign()) {
+          if (mountedRef.current) announceSavedToFiles();
+          return;
+        }
         // Landing (probe → audio track → clip at the playhead) is shared with
         // the mic-recording dialog — see addVoiceoverToTimeline. The script,
         // voice, tone instructions and provider pin ride on the clip so the
@@ -3149,6 +3212,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           url: path,
           fileId: id,
           startMs,
+          designGuard: stillSameDesign,
           voiceover: {
             script: text,
             voice: voiceId,
@@ -3157,6 +3221,10 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           },
         });
         if (!mountedRef.current) return;
+        if (landed === 'design-switched') {
+          announceSavedToFiles();
+          return;
+        }
         if (!landed) {
           // Generation SUCCEEDED and the file is in Files — only the timeline
           // landing failed, so say that instead of "generation failed".
@@ -3416,6 +3484,23 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     fileId?: string,
     details?: Pick<CompactStudioResult, 'fileType' | 'metadata'>
   ) => {
+    // Capture the design that initiated this job. A long render can outlive a
+    // design switch, and the landing callback must never write A's artifact
+    // into B. `designSession` distinguishes reloads/switches even when the id
+    // is still null (an unsaved design that autosaves mid-render keeps the
+    // same session and is allowed to land).
+    const originDesignId = store.getState().designId;
+    const originDesignSession = store.getState().designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
+    // A real job id (not a direct artifact URL) is persisted on the landed
+    // clip, so re-landing the same job — from a remount re-attach or a second
+    // session's poll — is idempotent instead of inserting a duplicate.
+    const jobId =
+      typeof idOrUrl === 'string' && !isArtifactPath(idOrUrl) ? idOrUrl : undefined;
     // Generated clips land at the playhead. Seek/select the result so it is
     // visibly on the canvas instead of looking like nothing happened.
     const landAndReveal = async (
@@ -3424,6 +3509,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       fileType?: string | null,
       metadata?: CompactStudioResult['metadata']
     ): Promise<number | false> => {
+      if (!stillSameDesign()) return false;
       // A legacy or provider-specific video-operation job can complete with an
       // image artifact — land it as an image clip, not a video clip that can't
       // decode. addImageClipToTimeline places at the playhead and selects the
@@ -3434,6 +3520,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fileId: landedFileId,
           width: metadata?.dimensions?.width,
           height: metadata?.dimensions?.height,
+          jobId,
         });
         if (!clipId) {
           toaster.show(
@@ -3452,6 +3539,8 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         width: metadata?.dimensions?.width,
         height: metadata?.dimensions?.height,
         durationMs: metadata?.durationMs,
+        jobId,
+        isStillValid: stillSameDesign,
       });
       if (landed?.probeFailed) {
         toaster.show(
@@ -3481,6 +3570,9 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       toaster.show(translate('generation_was_blocked_or_returned_empty', 'Generation was blocked or returned empty.'), 'warning');
       return false;
     }
+    // This job already landed in this document — a peer's insert can arrive
+    // through collaboration before our poll finishes. Nothing left to do.
+    if (jobId && findClipByJobId(store, jobId)) return false;
     if (isArtifactPath(idOrUrl)) {
       return landAndReveal(idOrUrl, fileId, details?.fileType, details?.metadata);
     }
@@ -3515,34 +3607,130 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     return landAndReveal(outcome.url, outcome.fileId ?? undefined, outcome.fileType, outcome.metadata);
   }, [fetch, store, toaster, translate]);
 
+  // Resume a target-based transform (upscale / background removal /
+  // video-to-video / segment regenerate) into the clip it originally belonged
+  // to. This never inserts: a missing target means the job is ignored.
+  const resumeTargetJob = useCallback(async (
+    jobId: string,
+    target: TimelineDesignTarget,
+  ) => {
+    const originDesignId = store.getState().designId;
+    const originDesignSession = store.getState().designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
+    // A resumed transform must not overwrite media the user replaced after the
+    // reload, nor an older job landing after a newer one on the same clip. Use
+    // the same operation/source guards as the live transform path.
+    const before = clipAt(store, target);
+    if (!before?.src) return;
+    const operation = beginClipMediaOperation(store, target);
+    const resultIsCurrent = () =>
+      stillSameDesign() &&
+      clipMediaOperationIsLatest(store, target, operation) &&
+      clipMediaSourceMatches(before, clipAt(store, target));
+    let outcome: JobPollOutcome;
+    try {
+      outcome = await pollMediaJobArtifact({
+        jobId,
+        fetch,
+        isMounted: () => mountedRef.current,
+        messages: {
+          checkFailed: translate('failed_to_check_job_status', 'Failed to check job status'),
+          noArtifact: translate('job_completed_but_no_artifact', 'Job completed but no artifact'),
+          generationFailed: translate('generation_failed', 'Generation failed'),
+        },
+      });
+    } catch (e) {
+      if (mountedRef.current && stillSameDesign()) {
+        toaster.show((e as Error).message, 'warning');
+      }
+      return;
+    }
+    if (outcome.kind !== 'completed' || !mountedRef.current || !resultIsCurrent()) {
+      return;
+    }
+    const current = store.getState();
+    const output = current.doc.outputs[target.outputIndex] as VideoOutput | undefined;
+    const clip = output?.tracks
+      .find((track) => track.id === target.trackId)
+      ?.clips.find((candidate) => candidate.id === target.clipId);
+    if (!clip) return;
+
+    let endMs: number | undefined;
+    if (target.kind === 'segment') {
+      const { durationMs } = await probeVideoMetadata(outcome.url);
+      // The probe is async — re-check the design and the clip's source before
+      // touching the store.
+      if (!mountedRef.current || !resultIsCurrent()) return;
+      endMs = clip.startMs + durationMs;
+      if (endMs > (output?.durationMs ?? 0)) {
+        current.setVideoDuration(target.outputIndex, endMs);
+      }
+    }
+    const updated = current.updateClipSilent(
+      target.outputIndex,
+      target.trackId,
+      target.clipId,
+      {
+        src: outcome.url,
+        fileId: undefined,
+        ...(endMs !== undefined ? { trimInMs: 0, endMs } : {}),
+      }
+    );
+    if (updated) current.pushHistory();
+  }, [fetch, store, toaster, translate]);
+
   // In-flight generations used to be lost on a designer remount: the server
   // lifecycle finished them (the artifact surfaced in Files later) but the
   // timeline never re-attached its poll loop, so the user only saw the error
-  // toast. On mount, adopt the org's still-running video/audio jobs and drive
-  // each through the same landOrPoll path a fresh generate uses.
-  const reattachRef = useRef(false);
+  // toast. On mount (and on design switch), adopt only the still-running jobs
+  // owned by THIS design: inserts land at the playhead, target transforms
+  // resume into their original clip. Org-scoped jobs without a design id are
+  // deliberately ignored.
+  const reattachedDesignRef = useRef<string | null>(null);
   useEffect(() => {
-    if (reattachRef.current || !isVideo) return;
-    reattachRef.current = true;
+    if (!isVideo || !currentDesignId) return;
+    if (reattachedDesignRef.current === currentDesignId) return;
+    reattachedDesignRef.current = currentDesignId;
     (async () => {
-      let jobs: Array<{ id: string; operation: string; status: string }>;
-      try {
-        const res = await fetch('/dashboard/media-jobs');
-        if (!res.ok) return;
+      const load = async (status: 'pending' | 'processing'): Promise<TimelineJobRow[]> => {
+        const res = await fetch(
+          `/dashboard/media-jobs?designId=${encodeURIComponent(currentDesignId)}&status=${status}&limit=100`
+        );
+        if (!res.ok) return [];
         const data = await res.json();
-        jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+        return Array.isArray(data?.jobs) ? (data.jobs as TimelineJobRow[]) : [];
+      };
+      let jobs: TimelineJobRow[];
+      try {
+        const [pending, processing] = await Promise.all([
+          load('pending'),
+          load('processing'),
+        ]);
+        jobs = [...pending, ...processing];
       } catch {
         return;
       }
       if (!mountedRef.current) return;
-      for (const job of jobs) {
-        if (job.status !== 'pending' && job.status !== 'processing') continue;
-        const type = TIMELINE_JOB_TYPE[job.operation];
-        if (!type) continue;
-        void landOrPoll(type, job.id);
+      // The user may have switched designs while the list was loading.
+      if (store.getState().designId !== currentDesignId) return;
+      for (const plan of planTimelineReattach(jobs, currentDesignId)) {
+        if (plan.mode === 'insert') {
+          // The clip may already be here: this session's own live poll landed
+          // it, or a collaborator's insert arrived through Yjs while this
+          // design was loading. Insertion is idempotent per job id anyway;
+          // skipping the poll avoids a redundant duplicate completion.
+          if (findClipByJobId(store, plan.jobId)) continue;
+          void landOrPoll(plan.type, plan.jobId);
+        } else {
+          void resumeTargetJob(plan.jobId, plan.target);
+        }
       }
     })();
-  }, [isVideo, fetch, landOrPoll]);
+  }, [isVideo, currentDesignId, fetch, store, landOrPoll, resumeTargetJob]);
 
   const runClipTransform = useCallback(async (
     endpoint: string,
@@ -3584,6 +3772,13 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
     prompt: string
   ) => {
     const state = store.getState();
+    const originDesignId = state.designId;
+    const originDesignSession = state.designSession;
+    const stillSameDesign = () => {
+      const current = store.getState();
+      if (current.designSession !== originDesignSession) return false;
+      return originDesignId === null || current.designId === originDesignId;
+    };
     const vo = state.doc.outputs[menu.outputIndex] as VideoOutput;
     const track = vo.tracks.find((t) => t.id === menu.trackId);
     const clip = track?.clips.find((c) => c.id === menu.clipId);
@@ -3645,6 +3840,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       wholeClip,
       probe: probeVideoMetadata,
       isMounted: () => mountedRef.current,
+      isStillSameDesign: stillSameDesign,
     });
 
     try {
@@ -3653,11 +3849,22 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(
-            wholeClip
+          body: JSON.stringify({
+            ...(wholeClip
               ? { videoUrl: clip.src, prompt }
-              : { videoUrl: clip.src, prompt, trimStartMs: trim.trimStartMs, trimEndMs: trim.trimEndMs }
-          ),
+              : { videoUrl: clip.src, prompt, trimStartMs: trim.trimStartMs, trimEndMs: trim.trimEndMs }),
+            ...(state.designId
+              ? {
+                  designId: state.designId,
+                  designTarget: {
+                    kind: wholeClip ? 'clip' : 'segment',
+                    outputIndex: menu.outputIndex,
+                    trackId: menu.trackId,
+                    clipId: targetClipId,
+                  },
+                }
+              : {}),
+          }),
         }
       );
       if (!res.ok) throw new Error(translate('transform_failed', 'Transform failed'));
@@ -3722,6 +3929,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fetch={fetch}
           toaster={toaster}
           selectedImageSrc={selectedImageSrc}
+          designId={currentDesignId}
           onResult={landOrPoll}
           onGenerateVoiceover={generateVoiceover}
           outputWidth={vo?.width}
@@ -3731,7 +3939,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         />
       ),
     });
-  }, [modals, store, fetch, toaster, selectedImageSrc, landOrPoll, generateVoiceover, translate, vo?.width, vo?.height]);
+  }, [modals, store, fetch, toaster, selectedImageSrc, currentDesignId, landOrPoll, generateVoiceover, translate, vo?.width, vo?.height]);
 
   const handleGenerateMusic = useCallback(() => {
     modals.openModal({
@@ -3740,11 +3948,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         <MusicDialog
           fetch={fetch}
           toaster={toaster}
+          designId={currentDesignId}
           onResult={landOrPoll}
         />
       ),
     });
-  }, [modals, fetch, toaster, landOrPoll, translate]);
+  }, [modals, fetch, toaster, currentDesignId, landOrPoll, translate]);
 
   const handleGenerateAvatar = useCallback(() => {
     modals.openModal({
@@ -3754,11 +3963,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
           fetch={fetch}
           toaster={toaster}
           selectedImageSrc={selectedImageSrc}
+          designId={currentDesignId}
           onResult={landOrPoll}
         />
       ),
     });
-  }, [modals, fetch, toaster, selectedImageSrc, landOrPoll, translate]);
+  }, [modals, fetch, toaster, selectedImageSrc, currentDesignId, landOrPoll, translate]);
 
   const handleGenerateSlideshow = useCallback(() => {
     modals.openModal({
@@ -3767,13 +3977,14 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
         <SlideshowDialog
           fetch={fetch}
           toaster={toaster}
+          designId={currentDesignId}
           onResult={landOrPoll}
           outputWidth={vo?.width}
           outputHeight={vo?.height}
         />
       ),
     });
-  }, [modals, fetch, toaster, landOrPoll, translate, vo?.width, vo?.height]);
+  }, [modals, fetch, toaster, currentDesignId, landOrPoll, translate, vo?.width, vo?.height]);
 
   /**
    * Open a dialog the Tools menu asked for.

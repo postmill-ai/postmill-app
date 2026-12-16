@@ -289,4 +289,25 @@ describe('SlideService', () => {
     const concatWrite = mockWriteFileSync.mock.calls.find((call) => String(call[0]).endsWith('concat.txt'));
     expect(String(concatWrite![1])).toContain('slide-0.jpg');
   });
+
+  it('redacts signed source URLs from download failures and stored job errors', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.textToImage.mockResolvedValueOnce(
+      'https://user:pass@cdn.example.com/slide.png?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+    );
+    mockSafeFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+
+    const error = await service
+      .generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' })
+      .catch((err: Error) => err);
+
+    expect(error.message).toBe('Image download failed (403) from https://cdn.example.com');
+    expect(mocks.lifecycle.failJob).toHaveBeenCalledWith(expect.anything(), error.message);
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('secret');
+    expect(String(mocks.lifecycle.failJob.mock.calls[0][1])).not.toContain('user:pass');
+  });
 });

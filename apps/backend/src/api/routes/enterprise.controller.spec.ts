@@ -43,11 +43,10 @@ function makeController() {
       .mockResolvedValue({ organization: { id: 'org-1' } }),
   };
   const integrationService = {
-    getPostsForChannel: vi.fn().mockResolvedValue([]),
     deleteChannel: vi.fn().mockResolvedValue(undefined),
   };
   const postsService = {
-    deletePost: vi.fn().mockResolvedValue(undefined),
+    deletePostsForChannel: vi.fn().mockResolvedValue(undefined),
   };
   const integrationManager = {
     getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
@@ -296,18 +295,17 @@ describe('EnterpriseController', () => {
       );
 
       expect(await controller.deleteChannel(token)).toEqual({ success: false });
-      expect(integrationService.getPostsForChannel).not.toHaveBeenCalled();
       expect(integrationService.deleteChannel).not.toHaveBeenCalled();
-      expect(postsService.deletePost).not.toHaveBeenCalled();
+      expect(postsService.deletePostsForChannel).not.toHaveBeenCalled();
     });
 
     it('accepts a dedicated short-lived provisioning token', async () => {
-      const { controller, integrationService } = makeController();
+      const { controller, integrationService, postsService } = makeController();
 
       expect(
         await controller.deleteChannel(provisioningToken(deleteClaims))
       ).toEqual({ success: true });
-      expect(integrationService.getPostsForChannel).toHaveBeenCalledWith(
+      expect(postsService.deletePostsForChannel).toHaveBeenCalledWith(
         'org-1',
         'channel-1'
       );
@@ -319,12 +317,12 @@ describe('EnterpriseController', () => {
 
     it('fails closed when the provisioning secret is not configured', async () => {
       delete process.env.ENTERPRISE_PROVISIONING_SECRET;
-      const { controller, integrationService } = makeController();
+      const { controller, integrationService, postsService } = makeController();
 
       expect(
         await controller.deleteChannel(provisioningToken(deleteClaims))
       ).toEqual({ success: false });
-      expect(integrationService.getPostsForChannel).not.toHaveBeenCalled();
+      expect(postsService.deletePostsForChannel).not.toHaveBeenCalled();
       expect(integrationService.deleteChannel).not.toHaveBeenCalled();
     });
   });

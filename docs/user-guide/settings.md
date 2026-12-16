@@ -64,6 +64,10 @@ organisation:
   can be searched by name or email, filtered by role, and sorted by name or join date. Role
   changes and member removal are available from the per-row controls to members holding
   `members:manage`; only the owner can change or remove another owner.
+- **Leave organization** — any member can leave their own organization from the organization
+  switcher (`POST /settings/team/leave`). A member who is the last enabled Owner is refused and
+  must transfer ownership first. After leaving you switch to another active organization, or to
+  the **No active workspace** page when none remains.
 
 See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 
@@ -340,9 +344,11 @@ The **Content** page groups the content-authoring surfaces into one tabbed view:
 
 - **AI Media** — the AI media-generation providers (see [AI Media sub-tab](#ai-media-sub-tab) below).
 - **Media Defaults** — the default provider/model per media task (see below).
-- **Content Packs** — premium stock-media packs (shown to members who can manage media
-  configuration).
+- **Content Packs** — premium stock-media packs.
 - **Post Templates** (sets) and **Signatures** — reusable post templates and signatures.
+
+**Media Defaults** and **Content Packs** are shown only to members who can manage media
+configuration (`media-config:manage`).
 
 ### Content Packs sub-tab
 
@@ -579,7 +585,7 @@ These live outside the Settings page, in the avatar menu:
   currently using the first time they sign in.
 - **Security** (`/user/me/security`) — change your password, and an **Active Sessions** device list (browser,
   IP, last used). Revoke any session individually, or log out all other sessions at once. Logging
-  out revokes all of your sessions.
+  out signs out only the current device.
 - **Notifications** (`/user/me/notifications`) — per-category notification preferences across
   email, push, and in-app channels for all ten categories (post published, post failed, channel
   issues, replies, AI budget, media jobs, announcements, streak reminders, agent briefs, analytics

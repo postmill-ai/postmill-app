@@ -4,12 +4,21 @@ import React from 'react';
 import { LayersActions } from './panels/layers-actions';
 import { createDesignerStore, type DesignerElement } from './designer.store';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = {
+    designer_action_layer_adj_invert_invert: 'Invertieren',
+    designer_action_layer_style_bevel_emboss_bevel_and_emboss: 'Abgeflachte Kante',
+    designer_blend_screen: 'Bildschirm',
+  };
+  return {
+    useT:
+      () =>
+      (key: string, fallback: string, vars?: Record<string, unknown>) =>
+        vars
+          ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars[name]))
+          : translations[key] ?? fallback,
+  };
+});
 
 const shape = (id: string): DesignerElement =>
   ({
@@ -49,6 +58,8 @@ describe('LayersActions', () => {
     }
     expect(screen.getByRole('toolbar', { name: 'Layer actions' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Blend mode' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Bildschirm' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Screen' })).toBeNull();
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toBeTruthy();
   });
 
@@ -136,10 +147,26 @@ describe('LayersActions', () => {
     render(<LayersActions store={store} />);
 
     fireEvent.click(button('Adjust'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Invert' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invertieren' }));
 
     const adjustment = store.getState().doc.outputs[0].children.find((child) => child.type === 'adjustment');
     expect(adjustment?.adjustment?.type).toBe('invert');
+  });
+
+  it('translates Effects and Adjust menu items through their action-label keys', () => {
+    const store = withLayers(1);
+    const [element] = store.getState().doc.outputs[0].children;
+    store.getState().setSelectedIds([element.id]);
+    render(<LayersActions store={store} />);
+
+    fireEvent.click(button('Effects'));
+    expect(screen.getByRole('menuitem', { name: 'Abgeflachte Kante' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Bevel and Emboss' })).toBeNull();
+    fireEvent.click(button('Effects'));
+
+    fireEvent.click(button('Adjust'));
+    expect(screen.getByRole('menuitem', { name: 'Invertieren' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Invert' })).toBeNull();
   });
 
   it('toggles the cross-format link on the selection', () => {

@@ -1,5 +1,13 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import {
+  assertAnotherEnabledOwnerRemains,
+  getOwnerRoleIdsInTransaction,
+  lockOwnerMembershipChanges,
+} from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
 @Injectable()
 export class RolesRepository {
@@ -8,6 +16,7 @@ export class RolesRepository {
     private _permission: PrismaRepository<'permission'>,
     private _appRolePermission: PrismaRepository<'appRolePermission'>,
     private _userOrganization: PrismaRepository<'userOrganization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getRoles(orgId: string) {
@@ -62,26 +71,39 @@ export class RolesRepository {
     orgId: string,
     data: { key: string; name: string; description?: string; permissionIds: string[] },
   ) {
-    const role = await this._appRole.model.appRole.create({
-      data: {
-        organizationId: orgId,
-        key: data.key,
-        name: data.name,
-        description: data.description,
-        isSystem: false,
-      },
+    // De-duplicate here as well as in the service so a repeated id can never
+    // trip the (roleId, permissionId) primary key, even for direct repository
+    // callers.
+    const permissionIds = [...new Set(data.permissionIds)];
+
+    // Create the role and its grants in one transaction: if the grant insert
+    // fails, the role insert must roll back instead of leaving a
+    // permission-less role behind.
+    const roleId = await this._transaction.model.$transaction(async (tx) => {
+      const role = await tx.appRole.create({
+        data: {
+          organizationId: orgId,
+          key: data.key,
+          name: data.name,
+          description: data.description,
+          isSystem: false,
+        },
+      });
+
+      if (permissionIds.length > 0) {
+        await tx.appRolePermission.createMany({
+          data: permissionIds.map((permissionId) => ({
+            roleId: role.id,
+            permissionId,
+          })),
+          skipDuplicates: true,
+        });
+      }
+
+      return role.id;
     });
 
-    if (data.permissionIds.length > 0) {
-      await this._appRolePermission.model.appRolePermission.createMany({
-        data: data.permissionIds.map((permissionId) => ({
-          roleId: role.id,
-          permissionId,
-        })),
-      });
-    }
-
-    return this.getRole(orgId, role.id);
+    return this.getRole(orgId, roleId);
   }
 
   async updateRole(
@@ -106,17 +128,24 @@ export class RolesRepository {
     }
 
     if (data.permissionIds !== undefined) {
-      await this._appRolePermission.model.appRolePermission.deleteMany({
-        where: { roleId },
-      });
-      if (data.permissionIds.length > 0) {
-        await this._appRolePermission.model.appRolePermission.createMany({
-          data: data.permissionIds.map((permissionId) => ({
-            roleId,
-            permissionId,
-          })),
+      // Replace the join rows atomically: a failed insert must not leave the
+      // role permission-less after the delete has committed. De-duplicate here
+      // too so a repeated id can never trip the (roleId, permissionId) key.
+      const permissionIds = [...new Set(data.permissionIds)];
+      await this._transaction.model.$transaction(async (tx) => {
+        await tx.appRolePermission.deleteMany({
+          where: { roleId },
         });
-      }
+        if (permissionIds.length > 0) {
+          await tx.appRolePermission.createMany({
+            data: permissionIds.map((permissionId) => ({
+              roleId,
+              permissionId,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      });
     }
 
     return this.getRole(orgId, roleId);
@@ -186,14 +215,31 @@ export class RolesRepository {
   }
 
   async assignRoleToMember(orgId: string, userId: string, roleId: string) {
-    const membership = await this._userOrganization.model.userOrganization.findFirst({
-      where: { userId, organizationId: orgId },
-    });
-    if (!membership) return null;
+    return this._transaction.model.$transaction(async (tx) => {
+      // The last-owner check and the write must share one lock and one
+      // transaction; a standalone count can race another owner change.
+      await lockOwnerMembershipChanges(tx, orgId);
 
-    return this._userOrganization.model.userOrganization.update({
-      where: { userId_organizationId: { userId, organizationId: orgId } },
-      data: { roleId },
+      const membership = await tx.userOrganization.findFirst({
+        where: { userId, organizationId: orgId },
+        select: { roleId: true, disabled: true },
+      });
+      if (!membership) return null;
+
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
+      if (
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
+        !membership.disabled &&
+        !ownerRoleIds.includes(roleId)
+      ) {
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
+      }
+
+      return tx.userOrganization.update({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+        data: { roleId },
+      });
     });
   }
 

@@ -11,24 +11,6 @@ import { NO_CAMPAIGN_FILTER } from './calendar/model';
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   mutateBrands: vi.fn(),
-  posts: [
-    {
-      id: 'post-1',
-      group: 'group-1',
-      state: 'QUEUE',
-      campaignId: null,
-      tags: [],
-      integration: { id: 'int-1', providerIdentifier: 'x' },
-    },
-    {
-      id: 'post-2',
-      group: 'group-1',
-      state: 'PUBLISHED',
-      campaignId: null,
-      tags: [],
-      integration: { id: 'int-2', providerIdentifier: 'facebook' },
-    },
-  ],
   undatedPosts: [
     {
       id: 'undated-1',
@@ -46,6 +28,24 @@ const mocks = vi.hoisted(() => ({
       commentCount: 0,
       content: 'Draft content',
       integration: null,
+    },
+  ],
+  posts: [
+    {
+      id: 'post-1',
+      group: 'group-1',
+      state: 'QUEUE',
+      campaignId: null,
+      tags: [],
+      integration: { id: 'int-1', providerIdentifier: 'x' },
+    },
+    {
+      id: 'post-2',
+      group: 'group-1',
+      state: 'PUBLISHED',
+      campaignId: null,
+      tags: [],
+      integration: { id: 'int-2', providerIdentifier: 'facebook' },
     },
   ],
   brands: [
@@ -107,6 +107,9 @@ const Consumer = () => {
     <div>
       <span data-testid="timezone">{calendar.timezone}</span>
       <span data-testid="brand">{calendar.activeBrandId}</span>
+      <span data-testid="posts">
+        {calendar.posts.map((post) => post.id).join(',')}
+      </span>
       <span data-testid="undated-posts">
         {calendar.undatedPosts.map((post) => post.id).join(',')}
       </span>
@@ -268,7 +271,10 @@ const undatedFilterCases = [
   { label: 'Errors', matchingPost: { state: 'ERROR' } },
   { label: 'Views at least 1', matchingPost: { lastViews: 1 } },
   { label: 'API creation method', matchingPost: { creationMethod: 'API' } },
-  { label: 'Approved', matchingPost: { approvalStatus: 'approved' } },
+  {
+    label: 'Approved',
+    matchingPost: { campaignId: 'campaign-1', approvalStatus: 'approved' },
+  },
   { label: 'Video media', matchingPost: { mediaType: 'video' } },
   { label: 'Recurring only', matchingPost: { intervalInDays: 7 } },
   { label: 'Unread only', matchingPost: { unreadComments: 1 } },
@@ -304,6 +310,20 @@ describe('CalendarWeekProvider undated draft shared filters', () => {
     },
   );
 
+  it('excludes detached non-campaign drafts with a stale approved status', () => {
+    mocks.undatedPosts = [
+      makeUndatedPost({ campaignId: null, approvalStatus: 'approved' }),
+    ];
+    render(
+      <CalendarWeekProvider integrations={[]}>
+        <Consumer />
+      </CalendarWeekProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Approved'));
+    expect(screen.getByTestId('undated-posts').textContent).toBe('');
+  });
+
   it('sorts undated drafts by engagement for Top performers', () => {
     mocks.undatedPosts = [
       makeUndatedPost({ id: 'lower', lastViews: 1 }),
@@ -320,4 +340,29 @@ describe('CalendarWeekProvider undated draft shared filters', () => {
       'higher,lower',
     );
   });
+});
+
+describe('CalendarWeekProvider recurring filter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([-3, 0])(
+    'excludes a stored interval of %i days and keeps positive intervals',
+    (intervalInDays) => {
+      mocks.posts = [
+        { id: 'nonpositive', intervalInDays, campaignId: null, tags: [] },
+        { id: 'positive', intervalInDays: 7, campaignId: null, tags: [] },
+      ];
+      render(
+        <CalendarWeekProvider integrations={[]}>
+          <Consumer />
+        </CalendarWeekProvider>
+      );
+
+      fireEvent.click(screen.getByText('Recurring only'));
+
+      expect(screen.getByTestId('posts').textContent).toBe('positive');
+    }
+  );
 });

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   openModal: vi.fn(),
   push: vi.fn(),
   composerProps: undefined as any,
+  detailProps: undefined as any,
   calendar: {
     integrations: [],
     posts: [] as any[],
@@ -71,7 +72,10 @@ vi.mock('@postmill-ai/frontend/components/launches/missing-release.modal', () =>
 }));
 
 vi.mock('@postmill-ai/frontend/components/launches/post-detail/post.detail.modal', () => ({
-  PostDetailModal: () => null,
+  PostDetailModal: (props: any) => {
+    mocks.detailProps = props;
+    return null;
+  },
 }));
 
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
@@ -135,6 +139,7 @@ describe('usePostActions duplicate date', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.composerProps = undefined;
+    mocks.detailProps = undefined;
     mocks.fetch.mockImplementation((url: string) => {
       if (url === '/posts/find-slot') {
         return Promise.resolve({
@@ -208,5 +213,39 @@ describe('usePostActions edit', () => {
     expect(mocks.push).toHaveBeenCalledWith(
       '/posts/post/group-1?timezone=UTC&postId=post-1'
     );
+  });
+});
+
+describe('usePostActions post detail occurrence date', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.detailProps = undefined;
+  });
+
+  const openDetail = (post: any) => {
+    const { result } = renderHook(() => usePostActions());
+    result.current.openPostDetail(post)({
+      stopPropagation: vi.fn(),
+    } as any);
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+  };
+
+  it('forwards the selected recurring occurrence date to post details', () => {
+    openDetail({
+      ...sourcePost,
+      publishDate: '2030-01-15T09:00:00.000Z',
+      actualDate: '2030-01-01T09:00:00.000Z',
+    });
+
+    expect(mocks.detailProps.occurrenceDate).toBe('2030-01-15T09:00:00.000Z');
+  });
+
+  it('leaves the root date untouched for a non-recurring post', () => {
+    openDetail({
+      ...sourcePost,
+      publishDate: '2030-01-01T09:00:00.000Z',
+    });
+
+    expect(mocks.detailProps.occurrenceDate).toBeUndefined();
   });
 });

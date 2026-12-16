@@ -551,8 +551,8 @@ export const usePostActions = (onMutate?: () => void) => {
   );
 
   const openPostDetail = useCallback(
-    (post: any) => (e: React.MouseEvent) => {
-      e.stopPropagation();
+    (post: any) => (e?: React.MouseEvent) => {
+      e?.stopPropagation();
       const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
@@ -569,6 +569,10 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
+            // Recurring calendar occurrences reuse the root post id but carry
+            // their own date. Forward it so the modal shows the occurrence the
+            // user opened instead of the series root's stored date.
+            occurrenceDate={post.actualDate ? post.publishDate : undefined}
             onEdit={
               isImported
                 ? undefined
