@@ -297,14 +297,14 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts. It is a
-// superset of the upload allowlist above: it adds video/x-m4v, audio/mp3 and
-// application/zip. PDFs and the upload text types are included so a library file can
-// be moved between storage providers without losing its MIME. This blocks a provider
-// from landing `text/html` (or any other active type) in the org bucket, where it
-// could be served and executed. Types without
-// dependable magic bytes use the caller's declared content-type only after passing
-// this allowlist.
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts
+// and cross-provider save copies. It is a superset of the upload allowlist above:
+// it adds video/x-m4v, audio/mp3 and application/zip, and includes PDFs and the
+// upload text types so a library file can be moved between storage providers
+// without losing its MIME. This blocks a provider from landing `text/html` (or
+// any other active type) in the org bucket, where it could be served and
+// executed. Types without dependable magic bytes use the caller's declared
+// content-type only after passing this allowlist.
 export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'image/jpeg',
   'image/png',

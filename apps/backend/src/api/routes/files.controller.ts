@@ -328,6 +328,7 @@ export class FilesController {
           ? [{ storageConfigId: imported.configId }]
           : [])
       );
+      await imported.removeSource?.();
       return imported.notice ? { ...saved, notice: imported.notice } : saved;
     } catch (err) {
       // A cross-provider import copied the bytes into the folder's provider;
@@ -569,6 +570,9 @@ export class FilesController {
               : {}),
             ...(imported.notice ? { notice: imported.notice } : {}),
             ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+            ...(imported.removeSource
+              ? { removeSource: imported.removeSource }
+              : {}),
           };
         })
       );

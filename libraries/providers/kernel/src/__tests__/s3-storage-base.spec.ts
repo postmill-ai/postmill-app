@@ -156,6 +156,46 @@ describe('S3StorageBase', () => {
       expect(url).toContain('https://cdn.example.com/');
     });
 
+    it('allows a PDF upload copied into a BYO folder', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+
+      const url = await adapter.writeBuffer(body, 'application/pdf');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+      expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows text documents with no magic bytes when the declared type is allowed', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('name,value\nalpha,1\n'), 'text/csv');
+      await adapter.writeBuffer(Buffer.from('# Title\n\nBody'), 'text/markdown');
+      await adapter.writeBuffer(Buffer.from('name\tvalue\nalpha\t1\n'), 'text/tab-separated-values');
+
+      const keys = s3ClientMock.send.mock.calls.map(([cmd]) => cmd.config);
+      expect(keys.map((cmd) => cmd.ContentType)).toEqual([
+        'text/csv',
+        'text/markdown',
+        'text/tab-separated-values',
+      ]);
+      expect(keys[0].Key).toMatch(/\.csv$/);
+      expect(keys[1].Key).toMatch(/\.md$/);
+      expect(keys[2].Key).toMatch(/\.tsv$/);
+    });
+
+    it('rejects an active SVG type even when declared', async () => {
+      const adapter = make();
+      await expect(
+        adapter.writeBuffer(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'image/svg+xml'),
+      ).rejects.toThrow('Unsupported stored artifact type');
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
     it('allows an uploaded M4A detected from its magic bytes', async () => {
       s3ClientMock.send.mockResolvedValue({});
       const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');

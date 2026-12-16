@@ -17,6 +17,7 @@ import {
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
@@ -41,6 +42,9 @@ export interface ImportFromPathResult {
   notice?: string;
   /** Best-effort removal of a copied object when the File row cannot be saved. */
   cleanup?: () => Promise<void>;
+  /** Best-effort removal of an unreferenced source export after the File row
+   * is committed. Never removes a path still referenced by a File row. */
+  removeSource?: () => Promise<void>;
 }
 
 const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
@@ -348,6 +352,46 @@ async function rasterizeSvgBuffer(buffer: Buffer, contentType: string): Promise<
     throw new HttpException('Could not convert the SVG download to an image', 415);
   }
 }
+
+
+const storagePathFilename = (filePath: string): string => {
+  let pathname: string;
+  try {
+    pathname = new URL(filePath).pathname;
+  } catch {
+    pathname = filePath.split('?')[0];
+  }
+  const segment = pathname.split('/').pop() || '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/**
+ * Resolve the MIME type of an object being copied between storage providers.
+ * `file-type` supplies magic-byte detection for media and PDFs; text documents
+ * have no magic bytes, so fall back to the same extension+UTF-8 detection the
+ * upload pipe uses. Active types (HTML/SVG) never match either path.
+ */
+const resolveCopyContentType = async (
+  buffer: Buffer,
+  filePath: string,
+): Promise<string | undefined> => {
+  const detected = await fromBuffer(buffer);
+  if (detected?.mime) return detected.mime;
+  const filename = storagePathFilename(filePath);
+  const textDocument = await detectTextDocument({
+    originalname: filename,
+    buffer,
+  });
+  if (textDocument?.mime) return textDocument.mime;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return undefined;
+};
 
 @Injectable()
 export class FileService {
@@ -1329,6 +1373,8 @@ export class FileService {
       notice?: string;
       /** Remove a cross-provider copy if this item's row cannot be saved. */
       cleanup?: () => Promise<void>;
+      /** Remove the source export after this item's row is committed. */
+      removeSource?: () => Promise<void>;
     }>
   ) {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1350,6 +1396,7 @@ export class FileService {
           { storageConfigId: item.storageConfigId }
         );
         saved.push(item.notice ? { ...row, notice: item.notice } : row);
+        await item.removeSource?.();
       } catch (err) {
         await item.cleanup?.();
         errors.push(err);
@@ -1453,6 +1500,16 @@ export class FileService {
       buffer.length,
       destination.configId,
     );
+    const contentType = await resolveCopyContentType(buffer, filePath);
+    if (contentType && !STORED_ARTIFACT_ALLOWED_MIME.has(contentType)) {
+      this._logger.warn(
+        `save-media cross-provider copy rejected unsupported type ${contentType} for org=${orgId}`
+      );
+      throw new HttpException(
+        `Could not copy the file to the destination storage: unsupported type ${contentType}`,
+        502
+      );
+    }
 
     let copiedPath: string;
     try {
@@ -1462,7 +1519,9 @@ export class FileService {
         buffer.length,
         destination.configId
       );
-      copiedPath = await destination.adapter.writeBuffer(buffer);
+      copiedPath = contentType
+        ? await destination.adapter.writeBuffer(buffer, contentType)
+        : await destination.adapter.writeBuffer(buffer);
     } catch (err) {
       // The export is already paid for and lives on the owning provider. If it
       // cannot be copied (quota, permissions, provider outage), keep the row on
@@ -1508,6 +1567,41 @@ export class FileService {
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+      removeSource: async () => {
+        let referenced: boolean;
+        try {
+          if (
+            typeof this._fileRepository.findAnyByStorageReference ===
+            'function'
+          ) {
+            referenced = Boolean(
+              await this._fileRepository.findAnyByStorageReference(
+                storagePathVariants(canonicalPath)
+              )
+            );
+          } else {
+            referenced = Boolean(
+              await this._fileRepository.findAnyByPath(orgId, canonicalPath)
+            );
+          }
+        } catch (err) {
+          // Fail safe: if we cannot prove the source is unreferenced, keep it.
+          this._logger.warn(
+            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+          );
+          return;
+        }
+        // A path backing any File row (including a trashed, restorable row) is
+        // still live data — only remove one-time exports no row points at.
+        if (referenced) return;
+        try {
+          await source.adapter.removeFile(canonicalPath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${(err as Error).message}`
           );
         }
       },
@@ -1601,13 +1695,28 @@ export class FileService {
       let tracked = await this._fileRepository.findAnyByStorageReference(
         [...trackingVariants]
       );
+      let owner: { adapter: IStorageAdapter } | null | undefined;
+      if (
+        typeof this._storageService.resolveAdapterForPathWithConfigId ===
+        'function'
+      ) {
+        owner = await this._storageService.resolveAdapterForPathWithConfigId(
+          canonicalPath,
+          orgId
+        );
+        if (owner === null) {
+          return false;
+        }
+      }
       let adapter: IStorageAdapter | null = null;
       let targetKey: string | undefined;
       if (!tracked) {
-        adapter = await this._storageService.resolveAdapterForFolder(
-          folderId,
-          orgId
-        );
+        adapter =
+          owner?.adapter ??
+          (await this._storageService.resolveAdapterForFolder(
+            folderId,
+            orgId
+          ));
         targetKey = adapterStorageObjectKey(adapter, canonicalPath);
       }
       if (!tracked) {
@@ -1648,10 +1757,12 @@ export class FileService {
         return false;
       }
 
-      adapter ??= await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
-      );
+      adapter ??=
+        owner?.adapter ??
+        (await this._storageService.resolveAdapterForFolder(
+          folderId,
+          orgId
+        ));
       // Use the canonical spelling so adapters that expect WHATWG-normalized
       // paths (local storage trims C0 and collapses backslash/dot segments)
       // unlink the object importFromPath accepted, not a raw alias that fails.

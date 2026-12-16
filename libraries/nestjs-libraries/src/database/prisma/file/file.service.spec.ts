@@ -2619,3 +2619,77 @@ describe('FileService — bulkSave settling', () => {
     ).resolves.toEqual([{ id: 'id-a.png' }, { id: 'id-b.png' }]);
   });
 });
+
+describe('FileService — cross-provider source cleanup and content type', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/result.png';
+  const bytes = Buffer.from('bytes');
+
+  const makeStorage = (
+    source: any,
+    destination: any,
+    repo: any,
+  ) => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    return new FileService(repo as any, storage as any);
+  };
+
+  it('removes the source object only when no File row references it', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const repo = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+    const service = makeStorage(source, destination, repo);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repo.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('keeps a referenced source object and rejects active HTML copies', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const referencedService = makeStorage(source, destination, {
+      findAnyByPath: vi.fn().mockResolvedValue({ id: 'file-1' }),
+    });
+    const result = await referencedService.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+    expect(source.removeFile).not.toHaveBeenCalled();
+
+    const htmlSource = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('<html><script>1</script></html>')),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const htmlService = makeStorage(htmlSource, { writeBuffer: vi.fn(), removeFile: vi.fn() }, {});
+    await expect(
+      htmlService.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/page.html',
+        'folder-1',
+      ),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+});

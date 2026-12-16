@@ -2880,3 +2880,15 @@ describe('StorageService — file storage provenance (KAN-1171)', () => {
     await expect(service.normalizeStorageProviderId('org-1', null)).resolves.toBeNull();
   });
 });
+
+describe('StorageService — path owner tenant scoping', () => {
+  it("does not resolve another org's platform path to the base adapter", async () => {
+    const service = makeStorageService(makeRepo());
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://app.postmill.ai/uploads/org-2/2026/01/15/secret.png',
+        'org-1',
+      ),
+    ).resolves.toBeNull();
+  });
+});
