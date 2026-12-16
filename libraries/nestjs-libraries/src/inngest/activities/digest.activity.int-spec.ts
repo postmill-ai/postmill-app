@@ -6,6 +6,7 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
+import { CommsLinkRepository } from '@postmill-ai/nestjs-libraries/comms/comms-link.repository';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { DigestActivity } from './digest.activity';
 
@@ -21,6 +22,7 @@ describe('DigestActivity — instant leftover sweep (KAN-1598)', () => {
       new PrismaRepository<'notificationPreference'>(
         prisma as unknown as PrismaService,
       ),
+      new CommsLinkRepository(prisma as unknown as PrismaService),
       new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const digest = new NotificationDigestService(
