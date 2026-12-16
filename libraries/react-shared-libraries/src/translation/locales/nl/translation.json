@@ -695,6 +695,7 @@
   "billing_hosted_description": "Je wordt doorgestuurd naar {{provider}} om het abonnement goed te keuren en daarna teruggebracht naar deze pagina.",
   "billing_continue_with_provider": "Doorgaan met {{provider}}",
   "billing_native_only": "Abonnementen voor deze installatie worden beheerd via de app store op je mobiel.",
+  "billing_managed_by_admin": "Beheerd door je beheerder",
   "billing_managed_by_store": "Je abonnement wordt beheerd via de app store op je telefoon.",
   "billing_manage_in_store": "Abonnement beheren",
   "billing_resubscribe_after_end": "Je kunt je opnieuw abonneren zodra de huidige periode afloopt.",
@@ -4280,6 +4281,7 @@
   "design_save_conflict_version_name": "Voor conflictopslag",
   "design_saved": "Ontwerp opgeslagen",
   "saved_as_template": "Opgeslagen als sjabloon",
+  "new_template_created_original_unavailable": "Het oorspronkelijke sjabloon is niet meer beschikbaar, dus er is een nieuw sjabloon gemaakt.",
   "failed_to_save_as_template": "Opslaan als sjabloon mislukt",
   "could_not_add_media_to_timeline": "Media kon niet aan de tijdlijn worden toegevoegd",
   "discard_unsaved_changes_confirm": "Niet-opgeslagen wijzigingen verwerpen? Je huidige ontwerp wordt vervangen.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "{{count}} gepubliceerde publicatie definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
   "remote_delete_confirmation_other": "{{count}} gepubliceerde publicaties definitief verwijderen uit Postmill en van elk ondersteund platform. Dit kan niet ongedaan worden gemaakt.",
   "transcript_label": "Transcript",
-  "transcript_empty": "Er is geen spraak gedetecteerd"
+  "transcript_empty": "Er is geen spraak gedetecteerd",
+  "telegram_bot_webhook_conflict": "Deze bot ontvangt al chatberichten in een andere werkruimte of deployment. Telegram staat een bot toe om of chatupdates te ontvangen of in een kanaal te posten, niet beide. Maak een aparte bot met @BotFather voor dit kanaal.",
+  "telegram_bot_in_use_by_channel": "Deze bot is al verbonden als postkanaal in een andere werkruimte of deployment. Chat heeft zijn eigen bot nodig. Maak een aparte bot met @BotFather voor chat.",
+  "telegram_bot_in_use_by_comms": "Deze bot ontvangt al chatberichten in deze of een andere werkruimte. Dit kanaal heeft zijn eigen bot nodig. Maak een aparte bot met @BotFather voor dit kanaal."
 }

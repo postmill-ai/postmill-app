@@ -694,6 +694,7 @@
   "billing_hosted_description": "{{provider}} に移動してサブスクリプションを承認した後、ここに戻ります。",
   "billing_continue_with_provider": "{{provider}} で続ける",
   "billing_native_only": "このデプロイのサブスクリプションはモバイルアプリストアで管理されます。",
+  "billing_managed_by_admin": "管理者によって管理されています",
   "billing_managed_by_store": "サブスクリプションはスマートフォンのアプリストアで管理されています。",
   "billing_manage_in_store": "サブスクリプションを管理",
   "billing_resubscribe_after_end": "現在の期間が終了すると再度登録できます。",
@@ -4251,6 +4252,7 @@
   "design_save_conflict_version_name": "競合保存前",
   "design_saved": "デザインを保存しました",
   "saved_as_template": "テンプレートとして保存しました",
+  "new_template_created_original_unavailable": "元のテンプレートは利用できなくなったため、新しいテンプレートを作成しました。",
   "failed_to_save_as_template": "テンプレートとしての保存に失敗しました",
   "could_not_add_media_to_timeline": "メディアをタイムラインに追加できませんでした",
   "discard_unsaved_changes_confirm": "未保存の変更を破棄しますか？現在のデザインは置き換えられます。",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
   "remote_delete_confirmation_other": "{{count}} 件の公開済みリリースを Postmill と対応するすべてのプラットフォームから完全に削除します。この操作は元に戻せません。",
   "transcript_label": "文字起こし",
-  "transcript_empty": "音声が検出されませんでした"
+  "transcript_empty": "音声が検出されませんでした",
+  "telegram_bot_webhook_conflict": "このボットはすでに別のワークスペースまたはデプロイメントでチャットメッセージを受信しています。Telegram では、ボットはチャット更新の受信かチャンネルへの投稿のどちらか一方のみ可能です。このチャンネル用に @BotFather で別のボットを作成してください。",
+  "telegram_bot_in_use_by_channel": "このボットはすでに別のワークスペースまたはデプロイメントで投稿チャンネルとして接続されています。チャットには専用のボットが必要です。チャット用に @BotFather で別のボットを作成してください。",
+  "telegram_bot_in_use_by_comms": "このボットはすでにこのワークスペースまたは別のワークスペースでチャットメッセージを受信しています。このチャンネルには専用のボットが必要です。このチャンネル用に @BotFather で別のボットを作成してください。"
 }

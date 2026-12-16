@@ -2390,6 +2390,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -10102,10 +10108,10 @@ paths:
     post:
       operationId: PublicIntegrationsController_createPost
       parameters:
-        - name: Idempotency-Key
+        - name: idempotency-key
+          required: false
           in: header
           description: Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.
-          required: false
           schema:
             type: string
       requestBody:

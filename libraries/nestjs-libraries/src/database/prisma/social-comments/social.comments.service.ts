@@ -357,7 +357,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -371,7 +371,7 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration) };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
   }
 
   // Capability check shared by the agent tool (before it drafts) and the two
@@ -631,7 +631,9 @@ export class SocialCommentsService {
   // the integration's platform id; LinkedIn reports the author as an actor URN
   // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
   // bare id. When a provider can only expose the author's handle (Threads), the
-  // channel profile is the fallback.
+  // channel profile is the fallback. Providers whose own author id genuinely
+  // differs from internalId (Discord stores the guild id) assert ownership on
+  // the DTO instead — see `SocialCommentDTO.isOwn`.
   private _isOwnComment(
     comment: SocialCommentDTO,
     integration: Integration,
@@ -738,13 +740,19 @@ export class SocialCommentsService {
         );
 
         const comments = result.comments ?? [];
+        cursor = result.nextCursor;
 
         if (!comments.length) {
-          hasMore = false;
+          // An empty page is only authoritative when the provider has no next
+          // page; otherwise keep paging instead of ending the listing early
+          // (which would let reconciliation soft-delete unfetched comments).
+          if (!cursor) hasMore = false;
           continue;
         }
 
         for (const comment of comments) {
+          const isOwn =
+            comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
@@ -760,10 +768,14 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
-            isOwn: this._isOwnComment(comment, post.integration) || undefined,
+            isOwn: isOwn || undefined,
             platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
+
+          // Our own replies are not incoming work: they must not fire the
+          // comment.new webhook (classification already excludes isOwn rows).
+          if (isOwn) continue;
 
           if (!knownCommentIds.has(comment.platformCommentId)) {
             newCommentIds.push(comment.platformCommentId);
@@ -782,7 +794,6 @@ export class SocialCommentsService {
           }
         }
 
-        cursor = result.nextCursor;
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
@@ -1030,6 +1041,7 @@ Return valid JSON matching the requested schema.`,
       comments: inbox.comments.map((comment) => ({
         ...comment,
         canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -1158,6 +1170,18 @@ Return valid JSON matching the requested schema.`,
       integration.providerVersion ?? undefined,
     );
     return provider?.commentsCapabilities?.like !== false;
+  }
+
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
   }
 
   private async _assertBrandInOrg(orgId: string, brandId: string) {

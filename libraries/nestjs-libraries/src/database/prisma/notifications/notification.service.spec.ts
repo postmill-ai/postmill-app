@@ -627,15 +627,55 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublished', () => {
+    it('links the first of several destinations and lists every URL', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished(
+        'org-1',
+        'Reddit',
+        'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/',
+        'post-1'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'Your post has been published on Reddit at https://www.reddit.com/r/a/comments/1/post/, https://www.reddit.com/r/b/comments/2/post/',
+          link: 'https://www.reddit.com/r/a/comments/1/post/',
+          metadata: expect.objectContaining({
+            releaseURLs: [
+              'https://www.reddit.com/r/a/comments/1/post/',
+              'https://www.reddit.com/r/b/comments/2/post/',
+            ],
+          }),
+        })
+      );
+    });
+
+    it('omits the link and the "at …" text when no valid URL is stored', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublished('org-1', 'Reddit', '', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Your post has been published on Reddit',
+          link: undefined,
+        })
+      );
+    });
+  });
+
   describe('notifySubscriptionCancellation', () => {
     it('targets each active owner separately with localized transactional email', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
       process.env.FRONTEND_URL = 'https://app.test';
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-en', email: 'one@b.com', profile: { preferredLanguage: 'en', timezone: 'UTC' } }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-de', email: 'two@b.com', profile: { preferredLanguage: 'de', timezone: 'Europe/Berlin' } }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });
@@ -683,10 +723,10 @@ describe('NotificationService', () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
       mockGetTeam.mockResolvedValue({
         users: [
-          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner' } },
-          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner' } },
-          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner' } },
+          { user: { id: 'owner-1', email: 'one@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'owner-2', email: 'two@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { disabled: true, user: { id: 'owner-off', email: 'off@b.com' }, roleRef: { key: 'owner', isSystem: true } },
+          { user: { id: 'inactive', email: 'inactive@b.com', activated: false }, roleRef: { key: 'owner', isSystem: true } },
           { user: { id: 'admin', email: 'admin@b.com' }, roleRef: { key: 'admin' } },
         ],
       });

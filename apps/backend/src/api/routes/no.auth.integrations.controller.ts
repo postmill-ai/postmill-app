@@ -519,7 +519,9 @@ export class NoAuthIntegrationsController {
       undefined,
       AuthService.fixedEncryption(
         Buffer.from(body.cookies, 'base64').toString()
-      )
+      ),
+      undefined,
+      integration.providerVersion ?? undefined
     );
 
     return { success: true };

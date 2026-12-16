@@ -181,6 +181,12 @@ super-admin branch to the billing path.
   changes use `PUT /posts/:id/status` (`PostsController`), not `PUT /public/v1/posts/:id/status`.
   The dashboard's analytics reads and writes (alert rules, share, anomaly dismiss, refresh)
   stay on `/public/v1/analytics/*`, which carries no API policy.
+- **Lifetime codes are single-use in the database, not just the read path.** `UsedCodes.code`
+  is unique (migration `20261211120000_used_codes_unique_code`). `PaymentsService.lifetimeDeal`
+  reserves the code, upserts the subscription, and updates the org in **one transaction**; a
+  concurrent redemption loses the insert with P2002, its transaction rolls back, and it returns
+  `{ success: false }`. Keep the reservation insert inside that transaction — a pre-check alone
+  is a TOCTOU race.
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
@@ -215,6 +221,10 @@ super-admin branch to the billing path.
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
+- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats a subscription
+  row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
+  fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
+  path, and that path requires an existing customer ref (it never mints one).
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

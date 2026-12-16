@@ -725,11 +725,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
 
     // A failed latest payment means there is nothing to keep alive — cancel now.
-    const latestInvoice = baseSub.latest_invoice as Stripe.Invoice | null;
+    // A failed renewal already makes the subscription `past_due`. On an active
+    // subscription an `open` latest invoice is a payment still processing
+    // (SEPA, ACH), so only a written-off (`uncollectible`) one counts. The list
+    // returns `latest_invoice` as an id, so fetch it only when it can matter.
+    const latestInvoice =
+      baseSub.status !== 'past_due' && typeof baseSub.latest_invoice === 'string'
+        ? await this.stripe.invoices.retrieve(baseSub.latest_invoice)
+        : null;
     const hasFailedPayment =
-      baseSub.status === 'past_due' ||
-      latestInvoice?.status === 'open' ||
-      latestInvoice?.status === 'uncollectible';
+      baseSub.status === 'past_due' || latestInvoice?.status === 'uncollectible';
     if (hasFailedPayment) {
       await this.stripe.subscriptions.cancel(baseSub.id);
       await Promise.all(addonSubs.map((s) => this.stripe.subscriptions.cancel(s.id)));
@@ -881,31 +886,65 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
     const succeeded = charges.filter((f) => f.status === 'succeeded');
 
+    // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
+    // resolved from the payment intent through the Invoice Payments API.
+    const paymentIntentId = (charge: Stripe.Charge) =>
+      typeof charge.payment_intent === 'string'
+        ? charge.payment_intent
+        : charge.payment_intent?.id;
     const invoicePdfMap: Record<string, string> = {};
+    const lookedUp = new Set<string>();
     for (const charge of succeeded) {
-      const invoiceId = (charge as any).invoice;
-      if (!invoiceId || typeof invoiceId !== 'string') continue;
-      try {
-        const inv = await this.stripe.invoices.retrieve(invoiceId);
-        if (inv.invoice_pdf) {
-          invoicePdfMap[invoiceId] = inv.invoice_pdf;
-        }
-      } catch {
-        // ignore if invoice can't be fetched
+      const intentId = paymentIntentId(charge);
+      if (!intentId || lookedUp.has(intentId)) continue;
+      lookedUp.add(intentId);
+      const invoicePdf = await this._invoicePdfForPaymentIntent(intentId);
+      if (invoicePdf) {
+        invoicePdfMap[intentId] = invoicePdf;
       }
     }
 
-    return succeeded.map((charge) => ({
-      id: charge.id,
-      amountCents: charge.amount,
-      currency: charge.currency,
-      createdAt: new Date(charge.created * 1000),
-      refunded: charge.refunded,
-      amountRefundedCents: charge.amount_refunded,
-      description: charge.description,
-      receiptUrl: charge.receipt_url || null,
-      invoicePdfUrl: invoicePdfMap[(charge as any).invoice as string] || null,
-    }));
+    return succeeded.map((charge) => {
+      const intentId = paymentIntentId(charge);
+      return {
+        id: charge.id,
+        amountCents: charge.amount,
+        currency: charge.currency,
+        createdAt: new Date(charge.created * 1000),
+        refunded: charge.refunded,
+        amountRefundedCents: charge.amount_refunded,
+        description: charge.description,
+        receiptUrl: charge.receipt_url || null,
+        invoicePdfUrl: (intentId && invoicePdfMap[intentId]) || null,
+      };
+    });
+  }
+
+  /**
+   * Resolve the PDF for the invoice paid by a payment intent. `Charge.invoice`
+   * no longer exists (removed in API 2025-03-31.basil), and an invoice's
+   * payment intent can only be read from the invoice-payments side.
+   */
+  private async _invoicePdfForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = invoicePayment.invoice;
+        if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
+          const pdf = invoice.invoice_pdf;
+          if (pdf) {
+            return pdf;
+          }
+        }
+      }
+    } catch {
+      // Invoice lookup is decoration: a vendor error must not hide the charge.
+    }
+    return null;
   }
 
   async refund(customerRef: string, chargeIds: string[]) {

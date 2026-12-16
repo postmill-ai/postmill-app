@@ -35,10 +35,18 @@ export const selectionGeometryTargets = (
 export const selectionTargetGeometryPatches = (
   children: DesignerElement[],
   target: SelectionGeometryTarget,
-  updates: Partial<DesignerElement>
-) => target.type === 'group'
-  ? groupGeometryPatches(children, target.id, updates)
-  : [{ id: target.id, updates }];
+  updates: Partial<DesignerElement>,
+  canMove: (element: DesignerElement) => boolean = () => true
+) => {
+  const patches = target.type === 'group'
+    ? groupGeometryPatches(children, target.id, updates)
+    : [{ id: target.id, updates }];
+  const byId = new Map(children.map((element) => [element.id, element]));
+  return patches.filter((patch) => {
+    const element = byId.get(patch.id);
+    return !!element && canMove(element);
+  });
+};
 
 export const selectedGroupOutlines = (
   children: DesignerElement[],

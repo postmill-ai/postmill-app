@@ -694,6 +694,7 @@
   "billing_hosted_description": "Bạn sẽ được chuyển đến {{provider}} để phê duyệt đăng ký rồi quay lại đây.",
   "billing_continue_with_provider": "Tiếp tục với {{provider}}",
   "billing_native_only": "Đăng ký cho bản triển khai này được quản lý qua cửa hàng ứng dụng di động.",
+  "billing_managed_by_admin": "Do quản trị viên của bạn quản lý",
   "billing_managed_by_store": "Đăng ký của bạn được quản lý qua cửa hàng ứng dụng trên điện thoại.",
   "billing_manage_in_store": "Quản lý đăng ký",
   "billing_resubscribe_after_end": "Bạn có thể đăng ký lại khi kỳ hiện tại kết thúc.",
@@ -4251,6 +4252,7 @@
   "design_save_conflict_version_name": "Trước khi lưu xung đột",
   "design_saved": "Đã lưu thiết kế",
   "saved_as_template": "Đã lưu thành mẫu",
+  "new_template_created_original_unavailable": "Mẫu gốc không còn khả dụng nên đã tạo mẫu mới.",
   "failed_to_save_as_template": "Không thể lưu thành mẫu",
   "could_not_add_media_to_timeline": "Không thể thêm media vào dòng thời gian",
   "discard_unsaved_changes_confirm": "Bỏ các thay đổi chưa lưu? Thiết kế hiện tại của bạn sẽ bị thay thế.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
   "remote_delete_confirmation_other": "Xóa vĩnh viễn {{count}} bản đăng đã xuất bản khỏi Postmill và mọi nền tảng được hỗ trợ. Thao tác này không thể hoàn tác.",
   "transcript_label": "Bản chép lời",
-  "transcript_empty": "Không phát hiện thấy giọng nói"
+  "transcript_empty": "Không phát hiện thấy giọng nói",
+  "telegram_bot_webhook_conflict": "Bot này đã nhận tin nhắn trò chuyện trong một không gian làm việc hoặc triển khai khác. Telegram chỉ cho phép bot nhận cập nhật trò chuyện hoặc đăng lên kênh, không thể cả hai. Hãy tạo một bot riêng bằng @BotFather cho kênh này.",
+  "telegram_bot_in_use_by_channel": "Bot này đã được kết nối làm kênh đăng bài trong một không gian làm việc hoặc triển khai khác. Trò chuyện cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho trò chuyện.",
+  "telegram_bot_in_use_by_comms": "Bot này đã nhận tin nhắn trò chuyện trong không gian làm việc này hoặc không gian làm việc khác. Kênh này cần bot riêng. Hãy tạo một bot riêng bằng @BotFather cho kênh này."
 }
