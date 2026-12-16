@@ -26,3 +26,41 @@ export interface StorageCapability extends StorageUploadProvider {
   readFile(pathOrKey: string): Promise<Buffer>;
   readFileStream(pathOrKey: string): Promise<Readable>;
 }
+
+export type StorageMethodName = Exclude<keyof StorageCapability, 'type'>;
+
+/**
+ * The twelve methods every `StorageCapability` must implement.
+ *
+ * This is the single source of truth for storage conformance: package specs and
+ * `kernel/src/__tests__/all-providers.conformance.spec.ts` both pass it as
+ * `requiredMethods` instead of carrying their own copies. Keep it in sync with
+ * `StorageCapability` — the compile-time guard below fails the build otherwise.
+ */
+export const STORAGE_REQUIRED_METHODS = [
+  'uploadSimple',
+  'uploadFile',
+  'removeFile',
+  'testConnection',
+  'listFiles',
+  'getFileUrl',
+  'deleteFile',
+  'getUsageBytes',
+  'writeBuffer',
+  'writeFileStream',
+  'readFile',
+  'readFileStream',
+] as const satisfies readonly StorageMethodName[];
+
+type AssertTrue<T extends true> = T;
+
+/**
+ * Compile-time exhaustiveness guard: every non-optional method on
+ * `StorageCapability` must be listed in `STORAGE_REQUIRED_METHODS`. Adding a
+ * method to the interface without adding it here is a type error.
+ */
+export type StorageRequiredMethodsAreExhaustive = AssertTrue<
+  [Exclude<StorageMethodName, (typeof STORAGE_REQUIRED_METHODS)[number]>] extends [never]
+    ? true
+    : false
+>;

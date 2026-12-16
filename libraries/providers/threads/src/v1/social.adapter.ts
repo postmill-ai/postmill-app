@@ -27,6 +27,11 @@ import {
 } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for the published-post import: a cursor that never runs out must not
+// keep paging forever.
+const THREADS_IMPORT_MAX_PAGES = 100;
+
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
   name = 'Threads';
@@ -430,11 +435,11 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     return contentId;
   }
 
-  private async publishThread(
+  private async publishContainer(
     userId: string,
     accessToken: string,
     creationId: string
-  ): Promise<{ threadId: string; permalink: string }> {
+  ): Promise<string> {
     await this.checkLoaded(creationId, accessToken);
 
     const { id: threadId } = await (
@@ -445,6 +450,20 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    return threadId;
+  }
+
+  private async publishThread(
+    userId: string,
+    accessToken: string,
+    creationId: string
+  ): Promise<{ threadId: string; permalink: string }> {
+    const threadId = await this.publishContainer(
+      userId,
+      accessToken,
+      creationId
+    );
 
     // The thread is already public. Never let a failed permalink read escape —
     // Inngest would re-run threads_publish and duplicate it. Fall back to the
@@ -708,39 +727,73 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   ): Promise<SocialPublishedPost[]> {
     const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
     const childrenField = 'children{id,media_type,media_url,thumbnail_url}';
-    const url = (includeChildren: boolean) =>
-      `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+    const url = (includeChildren: boolean, cursor?: string) => {
+      const query = `fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+      return `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?${query}${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`;
+    };
 
-    let response: any;
-    try {
-      response = await (await this.fetch(url(true))).json();
-    } catch (error) {
-      // Keep the account import alive if the API rejects nested field
-      // expansion: retry without `children` so carousels import without
-      // media instead of the whole channel importing nothing. Only a Graph
-      // invalid-parameter error (code 100) is a field rejection; other 400s
-      // (throttling, permissions, malformed tokens) must still surface.
-      const { status, json } = error as { status?: number; json?: string };
-      let code: unknown;
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    const sinceDate = dayjs(since);
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
+    let pages = 0;
+
+    while (
+      posts.length < limit &&
+      !reachedDateBoundary &&
+      pages < THREADS_IMPORT_MAX_PAGES
+    ) {
+      pages += 1;
+      let response: any;
       try {
-        code = JSON.parse(json || '{}')?.error?.code;
-      } catch {
-        code = undefined;
+        response = await (await this.fetch(url(true, cursor))).json();
+      } catch (error) {
+        // Keep the account import alive if the API rejects nested field
+        // expansion: retry without `children` so carousels import without
+        // media instead of the whole channel importing nothing. Only a Graph
+        // invalid-parameter error (code 100) is a field rejection; other 400s
+        // (throttling, permissions, malformed tokens) must still surface.
+        const { status, json } = error as { status?: number; json?: string };
+        let code: unknown;
+        try {
+          code = JSON.parse(json || '{}')?.error?.code;
+        } catch {
+          code = undefined;
+        }
+        if (status !== 400 || code !== 100) throw error;
+        this.logger.warn(
+          `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
+        );
+        response = await (await this.fetch(url(false, cursor))).json();
       }
-      if (status !== 400 || code !== 100) throw error;
-      this.logger.warn(
-        `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
-      );
-      response = await (await this.fetch(url(false))).json();
-    }
-    const posts = (response?.data || [])
-      .filter((post: any) => {
-        const publishedAt = dayjs(post.timestamp);
-        return post.id && post.permalink && !post.reply_to && publishedAt.isValid() && !publishedAt.isBefore(dayjs(since));
-      })
-      .slice(0, limit);
 
-    return posts.map((post: any) => {
+      for (const post of response?.data || []) {
+        const publishedAt = dayjs(post.timestamp);
+        if (publishedAt.isValid() && publishedAt.isBefore(sinceDate)) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (
+          !post.id ||
+          !post.permalink ||
+          post.reply_to ||
+          !publishedAt.isValid()
+        ) {
+          continue;
+        }
+        posts.push(post);
+        if (posts.length >= limit) break;
+      }
+
+      const nextCursor: string | undefined =
+        response?.paging?.cursors?.after;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return posts.slice(0, limit).map((post: any) => {
       let mediaItems = [post];
       if (post.media_type === 'CAROUSEL_ALBUM') {
         const children = post.children?.data;
@@ -881,7 +934,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
           username: reply.username,
         },
         content: reply.text || '',
-        createdAt: reply.timestamp || new Date().toISOString(),
+        createdAt: reply.timestamp || '',
         likeCount: reply.like_count,
         replyCount: reply.replies?.data?.length,
         raw: reply,
@@ -898,35 +951,39 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async replyToComment(
     id: string,
     accessToken: string,
-    postId: string,
+    _postId: string,
     parentCommentId: string,
     message: string,
-    _integration: Integration
+    integration: Integration
   ) {
     try {
-      const { id: replyId } = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${postId}/replies?access_token=${accessToken}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              text: message,
-              reply_to_id: parentCommentId,
-            }),
-          }
-        )
-      ).json() as any;
+      // Threads replies are published like any other post: create a text media
+      // container that replies to the selected post/comment, then publish that
+      // container. `/{postId}/replies` is the read endpoint and cannot publish.
+      const containerId = await this.createTextContent(
+        id,
+        accessToken,
+        message,
+        parentCommentId
+      );
+
+      // Publish only; the reply does not need the permalink that
+      // `publishThread` fetches for regular posts. Failing there would report
+      // an already-published reply as failed and a retry would duplicate it.
+      const threadId = await this.publishContainer(
+        id,
+        accessToken,
+        containerId
+      );
 
       return {
-        platformCommentId: replyId,
+        platformCommentId: threadId,
         parentPlatformCommentId: parentCommentId,
         author: {
-          id,
-          name: '',
-          username: '',
+          id: integration?.internalId || id,
+          name: integration?.name || '',
+          username: integration?.profile || '',
+          picture: integration?.picture || undefined,
         },
         content: message,
         createdAt: new Date().toISOString(),

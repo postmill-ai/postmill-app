@@ -13,6 +13,27 @@ import { capitalize, sortBy } from 'lodash';
 
 const MAX_RETRIES = 5;
 
+/**
+ * A provider response is only a success if it carries a platform post id.
+ * Without one we cannot build a release URL, and persisting PUBLISHED would
+ * tell the user a post went live when the platform never confirmed it (see
+ * KAN-1219 — Nostr returned an empty id when every relay rejected the event).
+ */
+const assertPlatformPostId = (
+  providerIdentifier: string,
+  result: { postId?: unknown } | undefined
+) => {
+  const postId =
+    result?.postId === undefined || result?.postId === null
+      ? ''
+      : String(result.postId).trim();
+  if (!postId) {
+    throw new Error(
+      `${providerIdentifier} reported a successful publish without a platform post id`
+    );
+  }
+};
+
 // Minimal runtime context for the metadata-only bridge used to derive task
 // queues. The bridge only exposes `identifier`/`maxConcurrentJob` getters here,
 // so a stub context is sufficient.
@@ -278,6 +299,10 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults.push(...result);
           }
 
+          assertPlatformPostId(
+            post.integration.providerIdentifier,
+            postsResults[i]
+          );
           break;
         } catch (err) {
           if (
@@ -382,7 +407,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsList[i].id,
             postsResults[i].postId,
             postsResults[i].releaseURL,
-            organizationId
+            organizationId,
+            postsResults[i].settings
           )
         );
       } catch (err) {
@@ -400,7 +426,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsList[i].id,
             postsResults[i].postId,
             postsResults[i].releaseURL,
-            organizationId
+            organizationId,
+            postsResults[i].settings
           )
         );
       }
@@ -570,13 +597,18 @@ const runPostPublish = (postActivity: PostActivity) =>
       postActivity.globalPlugs(post.integration)
     );
 
-    const repeatPost = !post.intervalInDays
+    // Keep the repeat slot for any nonzero interval (including legacy negative
+    // values) so the plug list's step ids stay identical to v1.6.0/release.
+    // The send below is gated on a positive interval (KAN-635): a stored zero
+    // or negative value publishes once and stops, like null.
+    const intervalInDays = post.intervalInDays ?? 0;
+    const repeatPost = !intervalInDays
       ? []
       : [
           {
             type: 'repeat-post' as const,
             delay:
-              post.intervalInDays * 24 * 60 * 60 * 1000 -
+              intervalInDays * 24 * 60 * 60 * 1000 -
               (new Date().getTime() - startTime.getTime()),
           },
         ];
@@ -676,9 +708,9 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
       }
 
-      if (todo.type === 'repeat-post') {
+      if (todo.type === 'repeat-post' && intervalInDays > 0) {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
-          post.intervalInDays,
+          intervalInDays,
           'day'
         );
         const nextOccurrenceDate = nextOccurrence.toISOString();
