@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -26,8 +26,16 @@ class ToasterEmitter extends EventTarget {
 }
 
 const toaster = new ToasterEmitter();
+const subscribeToClient = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 export const Toaster = () => {
   const t = useT();
+  const mounted = useSyncExternalStore(
+    subscribeToClient,
+    getClientSnapshot,
+    getServerSnapshot
+  );
   const [notice, setNotice] = useState<ToasterEvent | null>(null);
   // Sticky notices are queued separately from whatever is on screen so a later
   // transient toast can temporarily take the slot without destroying them, and
@@ -75,18 +83,18 @@ export const Toaster = () => {
     stickyNotices.current.shift();
     setNotice(stickyNotices.current[0] ?? null);
   }, [clearHideTimer]);
-  if (!notice) {
+  // The toast lives in a body portal, which has no server-rendered markup.
+  // Defer mounting until after hydration so SSR output and the first client
+  // render match; the live region then exists before any toast can be shown.
+  if (!mounted) {
     return <></>;
   }
-  const toasterText = notice.text;
-  const toasterType = notice.type || 'success';
-  const toasterHref = notice.href;
-  const toasterHrefLabel = notice.hrefLabel;
-  const toasterSticky = !!notice.sticky;
-  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
-  // fixed toast loses the stacking battle against the settings nav and the
-  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
-  const toast = (
+  const toasterText = notice?.text ?? '';
+  const toasterType = notice?.type || 'success';
+  const toasterHref = notice?.href;
+  const toasterHrefLabel = notice?.hrefLabel;
+  const toasterSticky = !!notice?.sticky;
+  const toast = notice ? (
     <div
       className={clsx(
         'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
@@ -199,10 +207,24 @@ export const Toaster = () => {
         </defs>
       </svg>
     </div>
+  ) : null;
+
+  // Portal to body: mounted this deep (inside Copilot/Mantine wrappers) the
+  // fixed toast loses the stacking battle against the settings nav and the
+  // modal overlay (z 200+). Body-level + z-[1000] keeps it on top.
+  //
+  // The live region wrapper is always mounted (empty when no toast is visible)
+  // because screen readers only announce content inserted into a live region
+  // that already exists in the accessibility tree. Mounting the region together
+  // with its text leaves most assistive tech silent.
+  const liveRegion = (
+    <div role="status" aria-live="polite" aria-atomic="true">
+      {toast}
+    </div>
   );
   return typeof document !== 'undefined'
-    ? createPortal(toast, document.body)
-    : toast;
+    ? createPortal(liveRegion, document.body)
+    : liveRegion;
 };
 export const useToaster = () => {
   return {

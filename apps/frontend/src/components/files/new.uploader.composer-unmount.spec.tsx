@@ -143,6 +143,14 @@ const COMPOSER_NOTICE = {
     'The upload finished after the composer closed. Saved to Files: {{files}}',
 };
 
+const uploadLimits = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 50 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 const file = (name: string) => ({ name, size: 10, type: 'image/png' });
 
 const localComplete = (id: string, name: string, order = 0) => ({
@@ -233,7 +241,7 @@ const holdSaveMedia = (
   const pending: Array<() => void> = [];
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
-      return Promise.resolve({ ok: true, json: async () => ({}) });
+      return Promise.resolve({ ok: true, json: async () => uploadLimits });
     }
     if (url === '/files/save-media') {
       const body = JSON.parse(init?.body ?? '{}');
@@ -274,7 +282,7 @@ beforeEach(() => {
   h.toasts = [];
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
-      return Promise.resolve({ ok: true, json: async () => ({}) });
+      return Promise.resolve({ ok: true, json: async () => uploadLimits });
     }
     if (url === '/files/save-media') {
       const body = JSON.parse(init?.body ?? '{}');
