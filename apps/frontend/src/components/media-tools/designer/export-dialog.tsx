@@ -1735,7 +1735,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       // the cap, the layout still redirects; the flusher records the outputs
       // that had already uploaded before the tab unloads.
       let batch: StaticExportBatchState;
-      beginNoWorkspaceBatch(
+      const noWorkspaceBatch = beginNoWorkspaceBatch(
         NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
         reportCompletedExports,
       );
@@ -1751,12 +1751,15 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
             exportedCount = completedCount;
             settled += 1;
             setExportProgress({ done: settled, total: tasks.length });
-            extendNoWorkspaceBatchDeferral(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS);
+            extendNoWorkspaceBatchDeferral(
+              NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+              noWorkspaceBatch,
+            );
           },
           stopWhen: isNoWorkspaceExportFailure,
         });
       } finally {
-        endNoWorkspaceBatch(reportCompletedExports);
+        endNoWorkspaceBatch(reportCompletedExports, noWorkspaceBatch);
       }
       exportedCount = batch.completed.length;
       if (staticConfigurationVersionRef.current !== configurationVersion || staticExportRunRef.current !== run) return;

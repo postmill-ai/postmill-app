@@ -77,9 +77,12 @@ What the fetch wrapper does automatically:
   batch must settle and report the files that already persisted; the caller then stashes the saved
   count, routes to `/no-workspace`, and the page shows a persistent notice. Do not use it for
   ordinary reads.
-- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()` (paired with
-  `endNoWorkspaceBatch()` in a `finally`), so **every** request — including app-wide polls such as
-  the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
+- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()`, which returns a
+  batch id, and pairs it with `endNoWorkspaceBatch(flushNotice, id)` in a `finally`, so **every**
+  request — including app-wide polls such as the unread-count refresh — defers its
+  `NO_WORKSPACE` redirect until the batch settles. Always pass that id (and to
+  `extendNoWorkspaceBatchDeferral`): each batch owns its own deadline, so a late settlement from a
+  batch that already expired must not clear a newer batch's deferral. The
   deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
   request that noticed. A settling batch reads that flag without consuming it
   (`isNoWorkspaceRedirectPending`) so it still records the files it saved; the last settling batch
@@ -92,12 +95,13 @@ What the fetch wrapper does automatically:
   `extendNoWorkspaceBatchDeferral()` after every settled output, so only a task that stops making
   progress hits the cap. Without this, an unmarked poll could unload the tab before the saved files
   were reported, or a hung save could leave the composer locked on a workspace the user no longer
-  belongs to. A batch that can still hold persisted files when its bound lapses (the export, which
-  uploads outputs one at a time) passes a notice flusher to `beginNoWorkspaceBatch()`; the layout
-  flushes it before a cap-triggered redirect and `consumeNoWorkspaceRedirectPending()` flushes it
-  when the last batch out performs the redirect (which may be a different, still-healthy batch), so
-  those files are reported even though the expired batch never settled. Track that count as each
-  output lands, not only when the batch returns, and pass the same flusher to
+  belongs to. A batch that can still hold persisted files when its bound lapses — the uploader's
+  per-file saves and the export, which uploads outputs one at a time — passes a notice flusher to
+  `beginNoWorkspaceBatch()`; the layout calls `flushExpiredNoWorkspaceBatchNotices()` before a
+  cap-triggered redirect and `consumeNoWorkspaceRedirectPending()` flushes it when the last batch
+  out performs the redirect (which may be a different, still-healthy batch), so those files are
+  reported even though the expired batch never settled. Track that count as each row/output lands,
+  not only when the batch returns, and pass the same flusher to
   `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. Do not
   flush when the consume returns false or when the tab is already on `/no-workspace`.
 

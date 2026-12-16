@@ -1,9 +1,11 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
   markNoWorkspaceRedirectPending,
   readNoWorkspaceSavedMedia,
@@ -248,6 +250,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  flushExpiredNoWorkspaceBatchNotices();
   while (isNoWorkspaceBatchActive()) {
     endNoWorkspaceBatch();
   }
@@ -368,6 +372,59 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
   });
 
+  it('reports the rows already saved when the batch outlives its deferral', async () => {
+    vi.useFakeTimers();
+    let resolveStalled!: (value: ReturnType<typeof noWorkspaceResponse>) => void;
+    const stalled = new Promise<ReturnType<typeof noWorkspaceResponse>>(
+      (resolve) => {
+        resolveStalled = resolve;
+      },
+    );
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return { json: async () => limits };
+      }
+      const { name } = JSON.parse(String(init?.body));
+      if (name === 'b.png') {
+        return stalled;
+      }
+      return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+    });
+
+    h.fetch = fetch;
+    const callbacks = renderUploader();
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    let completion!: Promise<unknown>;
+    act(() => {
+      completion = uppy.emit('complete', transloaditBatch([
+        { id: 'file-1', name: 'a.png', order: 0 },
+        { id: 'file-2', name: 'b.png', order: 1 },
+      ]));
+    });
+    // Let a.png persist while b.png stays pending.
+    await act(async () => {});
+
+    // The batch overruns its bound while one save is still pending. The layout
+    // is about to redirect and flushes the batch's notice flusher.
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+
+    // The late settlement still routes, but does not report the row twice.
+    resolveStalled(noWorkspaceResponse());
+    await act(async () => {
+      await completion;
+    });
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+  });
+
   it('releases the batch when a save rejects so the redirect is not stuck', async () => {
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/files/limits') {
@@ -420,7 +477,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     // A second media-save batch (another post editor or the Files uploader) is
     // still saving. A poll/other request already answered NO_WORKSPACE and the
     // layout recorded the deferred redirect.
-    beginNoWorkspaceBatch();
+    const otherBatch = beginNoWorkspaceBatch();
     try {
       markNoWorkspaceRedirectPending();
 
@@ -442,14 +499,14 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       // own save calls reported NO_WORKSPACE.
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceBatch();
+      endNoWorkspaceBatch(undefined, otherBatch);
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
   });
 
   it('leaves the redirect to the last batch when another is in flight', async () => {
-    beginNoWorkspaceBatch();
+    const otherBatch = beginNoWorkspaceBatch();
     try {
       const fetch = saveByName((name) =>
         name === 'b.png'
@@ -467,7 +524,7 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
       expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
       expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
     } finally {
-      endNoWorkspaceBatch();
+      endNoWorkspaceBatch(undefined, otherBatch);
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);

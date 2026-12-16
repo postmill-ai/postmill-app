@@ -28,6 +28,11 @@
  * cap-triggered redirect and from the last batch out
  * (`consumeNoWorkspaceRedirectPending`) — so those files are reported even
  * though the batch never settled and therefore never stashed its own count.
+ *
+ * Every batch owns its own deadline and its own registration. Overlapping
+ * batches commonly have different bounds (a save's 60s, an export's 5min), so
+ * one batch expiring — or settling late after it expired — must never clear a
+ * newer batch's deferral.
  */
 
 /** Session key holding the count of files saved just before the redirect. */
@@ -56,27 +61,40 @@ export function shouldDeferNoWorkspaceRedirect(
 }
 
 /**
- * Number of save/export batches currently in flight.
+ * Identifier of one in-flight batch. Pass it back to
+ * {@link extendNoWorkspaceBatchDeferral} and {@link endNoWorkspaceBatch} so a
+ * late settlement only touches its own registration.
+ */
+export type NoWorkspaceBatchId = number;
+
+/**
+ * Save/export batches currently in flight, keyed by their id.
  *
  * A per-request marker alone is not enough: app-wide polls (the unread-count
  * poll revalidates every 30s and on focus) can receive `NO_WORKSPACE` while a
  * batch is still saving and would unload the tab before the batch stashes what
  * already persisted. While any batch is active, every request defers the
  * redirect, and the batch's owner owns the route out when it settles.
+ *
+ * The deadline is per batch: an export may legitimately hold the redirect for
+ * minutes while a save batch that started earlier expires after a minute.
  */
-let activeBatches = 0;
+const activeBatches = new Map<NoWorkspaceBatchId, { deadline: number }>();
+let nextBatchId = 0;
 let pendingRedirect = false;
-let deferralDeadline = 0;
 
 /** A batch's hook to report files it persisted, run just before a redirect. */
 type NoWorkspaceBatchNoticeFlusher = () => void;
 
 /**
- * Notice flushers of the batches still inside their deadline. A batch registers
- * one when it can hold already-uploaded files that a cap-triggered redirect
- * must report even though the batch never settles.
+ * Notice flusher registered by each still-open batch. It is kept after the
+ * batch's deadline lapses so a late settlement can still drop it, instead of
+ * letting it report stale files on a later redirect.
  */
-const activeBatchNoticeFlushers = new Set<NoWorkspaceBatchNoticeFlusher>();
+const batchNoticeFlushers = new Map<
+  NoWorkspaceBatchId,
+  NoWorkspaceBatchNoticeFlusher
+>();
 
 /**
  * Flushers of batches that outlived their deadline while still in flight. They
@@ -110,35 +128,33 @@ export const NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS = 60_000;
 export const NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS = 5 * 60_000;
 
 /**
- * Push this batch's deadline out, without ever pulling it in. Bounded so a hung
- * task cannot suppress the redirect for the life of the tab.
+ * Retire one batch whose own deadline has lapsed. The batch may still be in
+ * flight, so keep its notice flusher until the redirect actually happens or
+ * the batch settles.
  */
-function holdDeferral(maxDeferralMs: number): void {
-  deferralDeadline = Math.max(
-    deferralDeadline,
-    Date.now() + Math.max(0, maxDeferralMs),
-  );
+function expireBatch(id: NoWorkspaceBatchId): void {
+  activeBatches.delete(id);
+  const flushNotice = batchNoticeFlushers.get(id);
+  if (flushNotice) {
+    expiredBatchNoticeFlushers.add(flushNotice);
+  }
 }
 
 /**
- * Drop the deferral once the active batch has outlived its deadline. A late
- * settlement still stashes its files, but nothing keeps the redirect deferred.
+ * Drop each batch once it has outlived its own deadline, leaving every other
+ * in-flight batch's deferral intact. A late settlement still stashes its files,
+ * but nothing keeps the redirect deferred for that batch.
  */
 function releaseExpiredBatches(): void {
-  if (activeBatches === 0) {
+  if (activeBatches.size === 0) {
     return;
   }
-  if (Date.now() < deferralDeadline) {
-    return;
+  const now = Date.now();
+  for (const [id, batch] of activeBatches) {
+    if (now >= batch.deadline) {
+      expireBatch(id);
+    }
   }
-  activeBatches = 0;
-  deferralDeadline = 0;
-  // The batch may still be in flight, so keep its notice flusher until the
-  // redirect actually happens or the batch settles.
-  for (const flushNotice of activeBatchNoticeFlushers) {
-    expiredBatchNoticeFlushers.add(flushNotice);
-  }
-  activeBatchNoticeFlushers.clear();
 }
 
 /**
@@ -170,55 +186,110 @@ export function flushExpiredNoWorkspaceBatchNotices(): void {
  * has to redirect anyway: it must stash the count of files the batch already
  * persisted before the tab unloads. Pass the same function to
  * {@link endNoWorkspaceBatch} so a late settlement removes it again.
+ *
+ * Returns this batch's id; pass it to `extendNoWorkspaceBatchDeferral` and
+ * `endNoWorkspaceBatch` so overlapping batches cannot settle each other.
  */
 export function beginNoWorkspaceBatch(
   maxDeferralMs: number = NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   flushNotice?: NoWorkspaceBatchNoticeFlusher,
-): void {
-  activeBatches += 1;
-  holdDeferral(maxDeferralMs);
+): NoWorkspaceBatchId {
+  const id = ++nextBatchId;
+  activeBatches.set(id, {
+    deadline: Date.now() + Math.max(0, maxDeferralMs),
+  });
   if (flushNotice) {
-    activeBatchNoticeFlushers.add(flushNotice);
+    batchNoticeFlushers.set(id, flushNotice);
   }
+  return id;
 }
 
 /**
- * Re-arm the deferral deadline while a batch is still making progress. A batch
- * that runs longer than one cap (a multi-output export) stays deferred as its
+ * Re-arm one batch's deadline while it is still making progress. A batch that
+ * runs longer than one cap (a multi-output export) stays deferred as its
  * outputs settle; only a task that hangs for a whole cap loses the deferral.
- * No-op when no batch is active, so it cannot revive an expired one.
+ * No-op when that batch is unknown or already expired, so it cannot revive an
+ * expired one. Omit the id only for legacy callers; it then re-arms the most
+ * recently started live batch.
  */
 export function extendNoWorkspaceBatchDeferral(
   maxDeferralMs: number = NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  batch?: NoWorkspaceBatchId,
 ): void {
-  if (activeBatches === 0) {
+  const now = Date.now();
+  const extend = (record: { deadline: number }): void => {
+    record.deadline = Math.max(
+      record.deadline,
+      now + Math.max(0, maxDeferralMs),
+    );
+  };
+  if (batch !== undefined) {
+    const record = activeBatches.get(batch);
+    if (!record) {
+      return;
+    }
+    if (now >= record.deadline) {
+      expireBatch(batch);
+      return;
+    }
+    extend(record);
     return;
   }
-  holdDeferral(maxDeferralMs);
+  // Legacy no-handle form: the batch that is making progress is the newest one.
+  let latest: { deadline: number } | undefined;
+  for (const [id, record] of activeBatches) {
+    if (now >= record.deadline) {
+      expireBatch(id);
+      continue;
+    }
+    latest = record;
+  }
+  if (latest) {
+    extend(latest);
+  }
 }
 
 /**
- * Mark a batch as settled. Never goes below zero. Pass the batch's
- * `flushNotice` callback so a batch that settled after its deadline cannot
- * leave a stale saved-files notice for a later redirect.
+ * Mark one batch as settled. Pass its id so a late settlement from a batch
+ * that already expired cannot decrement (and thereby clear) a newer batch's
+ * deferral. Also pass the batch's `flushNotice` callback so a batch that
+ * settled after its deadline cannot leave a stale saved-files notice for a
+ * later redirect.
+ *
+ * Legacy callers that omit the id settle the oldest still-open batch; the
+ * uploader and export dialog always pass the id returned by
+ * {@link beginNoWorkspaceBatch}.
  */
 export function endNoWorkspaceBatch(
   flushNotice?: NoWorkspaceBatchNoticeFlusher,
+  batch?: NoWorkspaceBatchId,
 ): void {
-  activeBatches = Math.max(0, activeBatches - 1);
-  if (flushNotice) {
-    activeBatchNoticeFlushers.delete(flushNotice);
-    expiredBatchNoticeFlushers.delete(flushNotice);
+  let endedId = batch;
+  if (endedId === undefined) {
+    const oldest = activeBatches.keys().next();
+    if (!oldest.done) {
+      endedId = oldest.value;
+    }
   }
-  if (activeBatches === 0) {
-    deferralDeadline = 0;
+  if (endedId !== undefined) {
+    const registeredFlushNotice = batchNoticeFlushers.get(endedId);
+    activeBatches.delete(endedId);
+    batchNoticeFlushers.delete(endedId);
+    if (registeredFlushNotice) {
+      expiredBatchNoticeFlushers.delete(registeredFlushNotice);
+    }
+  }
+  // A legacy caller may settle a batch that already expired out of the active
+  // map; drop the flusher it passed so it cannot report stale files later.
+  if (flushNotice) {
+    expiredBatchNoticeFlushers.delete(flushNotice);
   }
 }
 
-/** Whether a batch is still in flight (within its deferral deadline). */
+/** Whether a batch is still in flight (within its own deferral deadline). */
 export function isNoWorkspaceBatchActive(): boolean {
   releaseExpiredBatches();
-  return activeBatches > 0;
+  return activeBatches.size > 0;
 }
 
 /**
@@ -273,7 +344,7 @@ export function consumeNoWorkspaceRedirectPending(): boolean {
   releaseExpiredBatches();
   // Overlapping batches: the first to settle must not unload the tab before
   // the others can stash the files they saved.
-  if (activeBatches > 0) {
+  if (activeBatches.size > 0) {
     return false;
   }
   const pending = pendingRedirect;

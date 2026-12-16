@@ -19,6 +19,7 @@ import {
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
@@ -530,7 +531,28 @@ export function useUppyUploader(props: {
         return result === LOOKUP_TIMED_OUT ? null : result;
       };
 
-      beginNoWorkspaceBatch();
+      // `/files/save-media` persists one row per call. A batch that loses
+      // workspace membership mid-flight can have already written rows when a
+      // later call answers 403 NO_WORKSPACE. Count rows as each call lands and
+      // register that counter as the batch's notice flusher. If another save
+      // in this batch never settles, the batch overruns its deferral bound and
+      // the layout redirects; the flusher reports the rows that already
+      // persisted even though the settle-time stash below never runs.
+      let savedCount = 0;
+      let reportedCount = 0;
+      const reportSavedMedia = () => {
+        const delta = savedCount - reportedCount;
+        if (delta <= 0) {
+          return;
+        }
+        stashNoWorkspaceSavedMedia(delta);
+        reportedCount = savedCount;
+      };
+
+      const batch = beginNoWorkspaceBatch(
+        NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+        reportSavedMedia
+      );
       try {
       const settled = await Promise.allSettled(
         toSave.map(async ({ name, path, originalName, order, folderId }) => {
@@ -591,6 +613,7 @@ export function useUppyUploader(props: {
               return { status: 'refused' as const, name, order };
             }
 
+            savedCount += 1;
             return { status: 'saved' as const, file, order };
           } catch {
             // The request may have committed before the connection failed.
@@ -642,6 +665,9 @@ export function useUppyUploader(props: {
       const savedRows = confirmed.flatMap((outcome) =>
         outcome.status === 'saved' ? [outcome.file] : []
       );
+      // Reconciliation can promote an unconfirmed row to saved; the flusher
+      // and the settle-time notice both report the final persisted count.
+      savedCount = savedRows.length;
       const refused = confirmed.filter(
         (
           outcome,
@@ -659,6 +685,14 @@ export function useUppyUploader(props: {
       const lostWorkspace =
         isNoWorkspaceRedirectPending() ||
         confirmed.some((outcome) => outcome.status === 'noWorkspace');
+      if (lostWorkspace && savedRows.length > 0) {
+        // Record the notice before any callback runs, so a host that
+        // navigates in `onUploadSuccess` cannot lose it. The delta also
+        // covers a batch whose bound lapsed: the layout may already have
+        // flushed the rows saved before this call settled, in which case
+        // only the rest is still owed.
+        reportSavedMedia();
+      }
       return {
         savedRows,
         refused,
@@ -667,7 +701,7 @@ export function useUppyUploader(props: {
         lostWorkspace,
       };
       } finally {
-        endNoWorkspaceBatch();
+        endNoWorkspaceBatch(reportSavedMedia, batch);
       }
     };
 
@@ -965,12 +999,6 @@ export function useUppyUploader(props: {
 
           if (disposedRef.current) return;
 
-          if (lostWorkspace && savedRows.length > 0) {
-            // Record the notice before any callback runs, so a host that
-            // navigates in `onUploadSuccess` cannot lose it.
-            stashNoWorkspaceSavedMedia(savedRows.length);
-          }
-
           await warnSaveOutcomes(
             savedRows.length,
             total,
@@ -1039,9 +1067,6 @@ export function useUppyUploader(props: {
         const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
           await saveTransloaditMedia(assembly.results ?? {});
         if (disposedRef.current) return;
-        if (lostWorkspace && savedRows.length > 0) {
-          stashNoWorkspaceSavedMedia(savedRows.length);
-        }
         await warnSaveOutcomes(
           savedRows.length,
           total,
