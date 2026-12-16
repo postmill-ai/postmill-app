@@ -110,6 +110,30 @@ describe('shared video text style controls', () => {
     expect(onCommit).toHaveBeenCalledOnce();
   });
 
+  it('does not commit a gradient edit whose write was rejected', () => {
+    const set = vi.fn(() => false);
+    const onCommit = vi.fn();
+    render(
+      <FillSection
+        element={{ fillGradient: {
+          type: 'linear', angle: 0,
+          stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+        } }}
+        set={set}
+        onCommit={onCommit}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop' }));
+    const stop = screen.getByRole('button', { name: 'Gradient stop 1' });
+    fireEvent.pointerDown(stop, { pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    fireEvent.pointerUp(stop, { pointerId: 1 });
+
+    expect(set).toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
   it.each(['#000000', '#FFFFFF'])('uses the caller default %s for an empty text fill', (defaultColor) => {
     const setFill = vi.fn();
     render(<FillSection element={{}} set={setFill} defaultColor={defaultColor} />);

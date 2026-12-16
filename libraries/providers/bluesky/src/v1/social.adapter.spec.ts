@@ -680,6 +680,85 @@ describe('BlueskyProvider remediation', () => {
 });
 
 
+describe('BlueskyProvider.fetchComments', () => {
+  it('marks the connected account own replies as own and leaves third-party replies unchanged', async () => {
+    const root = 'at://did:plc:abc/app.bsky.feed.post/root';
+    const customer = `${root}/customer`;
+    h.getPostThreadMock.mockResolvedValue({
+      data: {
+        thread: {
+          replies: [
+            {
+              post: {
+                uri: `${root}/own-follow-up`,
+                author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                record: {
+                  text: 'Part 2 of the thread',
+                  createdAt: '2026-12-12T10:00:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:00:01.000Z',
+              },
+            },
+            {
+              post: {
+                uri: customer,
+                author: { did: 'did:plc:customer', handle: 'customer.bsky.social' },
+                record: {
+                  text: 'A customer question',
+                  createdAt: '2026-12-12T10:01:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:01:01.000Z',
+              },
+              replies: [
+                {
+                  post: {
+                    uri: `${root}/own-answer`,
+                    author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                    record: {
+                      text: 'Our answer',
+                      createdAt: '2026-12-12T10:02:00.000Z',
+                      reply: { parent: { uri: customer } },
+                    },
+                    indexedAt: '2026-12-12T10:02:01.000Z',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.fetchComments(
+      'did:plc:abc',
+      'token',
+      root,
+      undefined,
+      { internalId: 'did:plc:abc', customInstanceDetails: 'encrypted' } as any,
+    );
+
+    expect(result.comments).toHaveLength(3);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: `${root}/own-follow-up`,
+      content: 'Part 2 of the thread',
+      isOwn: true,
+    });
+    expect(result.comments[1]).toMatchObject({
+      platformCommentId: customer,
+      content: 'A customer question',
+    });
+    expect(result.comments[1].isOwn).toBeUndefined();
+    expect(result.comments[2]).toMatchObject({
+      platformCommentId: `${root}/own-answer`,
+      content: 'Our answer',
+      isOwn: true,
+    });
+  });
+});
+
 describe('BlueskyProvider.deletePost', () => {
   it('deletes the stored AT URI through the authenticated agent', async () => {
     const deletePost = vi.fn().mockResolvedValue(undefined);
@@ -964,5 +1043,26 @@ describe('BlueskyProvider plug metadata', () => {
     expect(
       plug.fields.find((field: any) => field.name === 'likesAmount').description
     ).toBe('The amount of likes to trigger the plug');
+  });
+});
+
+describe('BlueskyProvider custom fields', () => {
+  const parseValidation = (validation: string) => {
+    const match = validation.match(/^\/(.*)\/([a-z]*)$/);
+    if (!match) throw new Error(`Unparseable validation: ${validation}`);
+    return new RegExp(match[1], match[2]);
+  };
+
+  it('accepts service URLs with top-level domains longer than six characters', async () => {
+    const fields = await new BlueskyProvider().customFields();
+    const service = fields.find((field) => field.key === 'service')!;
+    const regex = parseValidation(service.validation);
+
+    expect(regex.test('https://bsky.social')).toBe(true);
+    expect(regex.test('https://pds.technology')).toBe(true);
+    expect(regex.test('https://pds.example.software')).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(63)}`)).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(64)}`)).toBe(false);
+    expect(regex.test('not a url')).toBe(false);
   });
 });

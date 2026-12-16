@@ -6,7 +6,14 @@ import React, {
   useCallback,
   useMemo,
 } from 'react';
-import { actionLabel, actionLabelKey, menuLabel, menuLabelKey, type DesignerAction } from './actions';
+import {
+  actionLabel,
+  actionLabelKey,
+  menuLabel,
+  menuLabelKey,
+  submenuLabelKey,
+  type DesignerAction,
+} from './actions';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { formatShortcut, useShortcutPlatform } from './shortcut-platform';
 
@@ -182,7 +189,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ actions }) => {
                           ambiguous "Layer". Show its path. */}
                       {!!(action.submenuPath?.length || action.submenu) && (
                         <span className={selected ? 'text-white' : 'text-textColor/45'}>
-                          {(action.submenuPath || [action.submenu as string]).join(' ▸ ')}
+                          {(action.submenuPath || [action.submenu as string])
+                            .map((name) => t(submenuLabelKey(name), name))
+                            .join(' ▸ ')}
                           {' ▸ '}
                         </span>
                       )}
