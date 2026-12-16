@@ -22,7 +22,7 @@ const stripeMockState = vi.hoisted(() => {
     invoices: { retrieve: vi.fn(), createPreview: vi.fn() },
     refunds: { create: vi.fn() },
     paymentMethods: { list: vi.fn(), detach: vi.fn().mockResolvedValue({}) },
-    paymentIntents: { create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
+    paymentIntents: { retrieve: vi.fn(), create: vi.fn(), cancel: vi.fn().mockResolvedValue({}) },
     billingPortal: { sessions: { create: vi.fn().mockResolvedValue({ url: 'https://portal' }) } },
   });
   return { build, current: build() };
@@ -69,6 +69,20 @@ const subEvent = (type: string, status = 'active', metadata: Record<string, stri
       metadata: { service: 'postmill', billing: 'TEAM', period: 'MONTHLY', uniqueId: 'u1', ...metadata },
     },
   },
+});
+
+const stripeCharge = (extra: Record<string, unknown> = {}) => ({
+  id: 'ch_1',
+  status: 'succeeded',
+  amount: 2900,
+  currency: 'usd',
+  created: 1_700_000_000,
+  refunded: false,
+  amount_refunded: 0,
+  description: 'x',
+  receipt_url: 'r',
+  payment_intent: null,
+  ...extra,
 });
 
 let adapter: StripePaymentsAdapter;
@@ -1233,11 +1247,12 @@ describe('cancel', () => {
 describe('discounts, add-ons, charges', () => {
   it('applyDiscount awaits the check (the monolith did not) and applies the env coupon', async () => {
     process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
-    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 500 }] });
+    mockStripe.charges.list.mockResolvedValue({ data: [stripeCharge({ amount: 500, payment_intent: 'pi_own' })] });
     expect(await adapter.applyDiscount('cus_1')).toBe(false);
     expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
 
-    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ id: 'pi_own', metadata: { service: 'postmill' } });
+    mockStripe.charges.list.mockResolvedValue({ data: [stripeCharge({ payment_intent: 'pi_own' })] });
     mockStripe.subscriptions.list.mockResolvedValue({ data: [{ id: 'sub_1', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'postmill' } }] });
     expect(await adapter.applyDiscount('cus_1')).toBe(true);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_1', { discounts: [{ coupon: 'coupon_1' }] });
@@ -1245,7 +1260,8 @@ describe('discounts, add-ons, charges', () => {
 
   it('checks and applies discounts only to the base subscription', async () => {
     process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
-    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
+    mockStripe.charges.list.mockResolvedValue({ data: [stripeCharge({ payment_intent: 'pi_own' })] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         { id: 'sub_addon', status: 'active', metadata: { service: 'postmill', addon: 'channels' }, discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] } },
@@ -1261,7 +1277,8 @@ describe('discounts, add-ons, charges', () => {
 
   it('applyDiscount ignores a foreign subscription on a shared customer', async () => {
     process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
-    mockStripe.charges.list.mockResolvedValue({ data: [{ amount: 2900 }] });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
+    mockStripe.charges.list.mockResolvedValue({ data: [stripeCharge({ payment_intent: 'pi_own' })] });
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         { id: 'sub_foreign', status: 'active', discounts: [], items: { data: [{ price: { recurring: { interval: 'month' } } }] }, metadata: { service: 'other-app' } },
@@ -1445,6 +1462,7 @@ describe('discounts, add-ons, charges', () => {
         { id: 'ch_2', status: 'failed', payment_intent: 'pi_failed' },
       ],
     });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
     mockStripe.invoicePayments.list.mockResolvedValue({
       data: [
         {
@@ -1556,10 +1574,15 @@ describe('discounts, add-ons, charges', () => {
   it('listCharges keeps charges when they have no payment intent or the invoice lookup fails', async () => {
     mockStripe.charges.list.mockResolvedValue({
       data: [
-        { id: 'ch_1', status: 'succeeded', payment_intent: null, amount: 1000, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
+        { id: 'ch_1', status: 'succeeded', invoice: 'in_1', payment_intent: null, amount: 1000, currency: 'usd', created: 1_700_000_000, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
         { id: 'ch_2', status: 'succeeded', payment_intent: 'pi_err', amount: 2000, currency: 'usd', created: 1_700_000_001, refunded: false, amount_refunded: 0, description: null, receipt_url: null },
       ],
     });
+    mockStripe.invoices.retrieve.mockResolvedValue({
+      id: 'in_1',
+      parent: { subscription_details: { metadata: { service: 'postmill' } } },
+    });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
     mockStripe.invoicePayments.list.mockRejectedValueOnce(new Error('stripe down'));
 
     const charges = await adapter.listCharges('cus_1');
@@ -1579,7 +1602,7 @@ describe('discounts, add-ons, charges', () => {
       amount_refunded: 0,
       description: null,
       receipt_url: null,
-      payment_intent: null,
+      payment_intent: 'pi_own',
     }));
     mockStripe.charges.list.mockImplementation(async (params: any) =>
       params.starting_after
@@ -1605,6 +1628,7 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.invoicePayments.list.mockResolvedValue({
       data: [{ invoice: { id: 'in_old', object: 'invoice', invoice_pdf: 'pdf-old' } }],
     });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: { service: 'postmill' } });
 
     const charges = await adapter.listCharges('cus_1');
 
@@ -1618,6 +1642,94 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.charges.list).toHaveBeenLastCalledWith(
       expect.objectContaining({ starting_after: 'ch_99' }),
     );
+  });
+
+  it('listCharges includes only Postmill charges on a customer shared with another app', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_foreign_invoice', invoice: 'in_foreign' }),
+        stripeCharge({ id: 'ch_own_invoice', invoice: 'in_own' }),
+        stripeCharge({ id: 'ch_own_intent', payment_intent: 'pi_own' }),
+        stripeCharge({ id: 'ch_foreign_intent', payment_intent: 'pi_foreign' }),
+      ],
+    });
+    mockStripe.invoices.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      invoice_pdf: `pdf-${id}`,
+      parent: {
+        subscription_details: {
+          metadata: { service: id === 'in_own' ? 'postmill' : 'other-app' },
+        },
+      },
+    }));
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      metadata: { service: id === 'pi_own' ? 'postmill' : 'other-app' },
+    }));
+
+    const charges = await adapter.listCharges('cus_shared');
+
+    expect(charges.map((charge) => charge.id)).toEqual(['ch_own_invoice', 'ch_own_intent']);
+  });
+
+  it('listCharges resolves charge ownership through invoice payments when Charge.invoice is absent', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_own', payment_intent: 'pi_own' }),
+        stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
+      ],
+    });
+    mockStripe.paymentIntents.retrieve.mockResolvedValue({ metadata: {} });
+    mockStripe.invoicePayments.list.mockImplementation(async ({ payment }: any) => ({
+      data: [
+        {
+          invoice: {
+            id: payment.payment_intent === 'pi_own' ? 'in_own' : 'in_foreign',
+            parent: {
+              subscription_details: {
+                metadata: { service: payment.payment_intent === 'pi_own' ? 'postmill' : 'other-app' },
+              },
+            },
+          },
+        },
+      ],
+    }));
+
+    expect((await adapter.listCharges('cus_shared')).map((charge) => charge.id)).toEqual(['ch_own']);
+  });
+
+  it('checkDiscount ignores foreign charges and counts Postmill ones on a shared customer', async () => {
+    process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      metadata: { service: id === 'pi_own' ? 'postmill' : 'other-app' },
+    }));
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_1',
+          status: 'active',
+          discounts: [],
+          items: { data: [{ price: { recurring: { interval: 'month' } } }] },
+          metadata: { service: 'postmill' },
+        },
+      ],
+    });
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
+        stripeCharge({ id: 'ch_own_small', amount: 500, payment_intent: 'pi_own' }),
+      ],
+    });
+    expect(await adapter.checkDiscount('cus_shared')).toBe(false);
+
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_foreign', payment_intent: 'pi_foreign' }),
+        stripeCharge({ id: 'ch_own', payment_intent: 'pi_own' }),
+      ],
+    });
+    expect(await adapter.checkDiscount('cus_shared')).toBe(true);
   });
 });
 

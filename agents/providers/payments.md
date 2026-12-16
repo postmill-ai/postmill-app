@@ -122,6 +122,12 @@ cancel/finish-trial/discount lookups) only consider `service=postmill` subscript
 application's subscription on a shared Stripe customer is never selected as the org's base or
 add-on subscription, cancelled, re-priced, prorated, or used as its live state.
 
+The same ownership rule applies to customer-scoped charge reads: `listCharges` and
+`checkDiscount` only include a charge when its invoice subscription (or, for a one-off charge,
+its payment intent) carries `metadata.service === 'postmill'`. Another application's charge on a
+shared Stripe customer must never appear in the org's billing history or satisfy the discount
+threshold.
+
 ## Env keys
 
 Every provider's keys live in **two lockstep places**: the adapter's `requiredEnvKeys` (first =
