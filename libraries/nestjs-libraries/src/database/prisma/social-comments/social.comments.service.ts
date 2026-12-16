@@ -1277,6 +1277,30 @@ export class SocialCommentsService {
     );
   }
 
+  // The chat a comment's message lives in, read from its stored raw payload
+  // (`raw.chat.id`). This can differ from the chat an update was dispatched
+  // under: a linked discussion-group comment is stored from the group's copy
+  // but dispatched as the channel post it replies to. Fall back to the
+  // dispatched chat for payloads that carry no chat.
+  private _queuedCommentChatId(
+    comment: SocialCommentDTO,
+    fallbackChatId: string
+  ): string {
+    let raw = comment.raw;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = undefined;
+      }
+    }
+    const chatId =
+      raw && typeof raw === 'object' ? raw.chat?.id : undefined;
+    return chatId === undefined || chatId === null
+      ? fallbackChatId
+      : String(chatId);
+  }
+
   /**
    * Shared write path for a bot-wide queue drain. Callers own the cursor: this
    * only resolves each (chat, replied-to message) pair to a post and writes the
@@ -1344,19 +1368,70 @@ export class SocialCommentsService {
       }
     }
 
+    // A nested reply targets another comment, not the post. Resolve the stored
+    // parent by (chat, platform comment id) so the reply can be stored as its
+    // child instead of being dropped; `commentTargets` also carries comments
+    // stored earlier in this same drain, because the parent may not be in the
+    // database yet (Telegram delivers the queue oldest first).
+    const unmatched = updates.filter(
+      (u) => !targets.has(targetKey(u.chatPlatformId, u.postPlatformId))
+    );
+    const parentCommentIds = [
+      ...new Set(unmatched.map((u) => u.postPlatformId).filter(Boolean)),
+    ];
+    const storedParents = parentCommentIds.length
+      ? await this._socialCommentsRepository.getCommentsByCommentQueueReplyTargets(
+          providerIdentifier,
+          chatIds,
+          parentCommentIds
+        )
+      : [];
+    const commentTargets = new Map<
+      string,
+      {
+        postId: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
+    >();
+    for (const parent of storedParents) {
+      commentTargets.set(
+        targetKey(parent.chatPlatformId, parent.platformCommentId),
+        {
+          postId: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId ?? null,
+        }
+      );
+    }
+
     const affectedPosts = new Map<
       string,
       { postId: string; organizationId: string }
     >();
     const knownByPost = new Map<string, Set<string>>();
     for (const update of updates) {
-      const target = targets.get(
+      const comment = update.comment;
+      let target = targets.get(
         targetKey(update.chatPlatformId, update.postPlatformId)
       );
+      let parentPlatformCommentId = comment.parentPlatformCommentId;
       if (!target) {
-        // Not a Postmill post in that chat (or a reply to a non-post message) —
-        // don't fabricate a comment row. The update carries no Postmill data.
-        continue;
+        const parent = commentTargets.get(
+          targetKey(update.chatPlatformId, update.postPlatformId)
+        );
+        if (!parent) {
+          // Not a Postmill post or stored comment in that chat — deliberately
+          // dropped, since the update carries no Postmill data. Every update we
+          // can place is persisted before the cursor below acknowledges it.
+          continue;
+        }
+        target = {
+          id: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId,
+        };
+        parentPlatformCommentId = update.postPlatformId;
       }
       const integrationId =
         target.integrationId ?? options.fallbackIntegrationId;
@@ -1380,13 +1455,12 @@ export class SocialCommentsService {
         knownByPost.set(target.id, knownCommentIds);
       }
 
-      const comment = update.comment;
       await this._socialCommentsRepository.upsertComment({
         organizationId: target.organizationId,
         postId: target.id,
         integrationId,
         platformCommentId: comment.platformCommentId,
-        parentPlatformCommentId: comment.parentPlatformCommentId,
+        parentPlatformCommentId,
         authorId: comment.author.id,
         authorName: comment.author.name,
         authorUsername: comment.author.username,
@@ -1404,6 +1478,22 @@ export class SocialCommentsService {
         postId: target.id,
         organizationId: target.organizationId,
       });
+      // Key the same-drain parent by the chat its message actually lives in.
+      // A linked discussion-group comment is dispatched under the channel post
+      // it replies to, but the comment's own message (and every reply to it)
+      // belongs to the group chat; keying by the dispatched chat would file the
+      // group message id under the channel and lose the nested reply.
+      commentTargets.set(
+        targetKey(
+          this._queuedCommentChatId(comment, update.chatPlatformId),
+          comment.platformCommentId
+        ),
+        {
+          postId: target.id,
+          organizationId: target.organizationId,
+          integrationId,
+        }
+      );
 
       if (knownCommentIds.has(comment.platformCommentId)) {
         continue;
