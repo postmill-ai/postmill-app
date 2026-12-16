@@ -356,6 +356,37 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
     expect(h.locked).toBe(false);
   });
 
+  it('combines a refused save and a rejected save in one warning', async () => {
+    useSaveMedia(async ({ name }) => {
+      if (name === 'a.png') return networkError();
+      if (name === 'b.png') {
+        return {
+          ok: false,
+          status: 402,
+          json: vi.fn(async () => ({ message: 'Payment required' })),
+        };
+      }
+      return response(savedMedia(name));
+    });
+
+    const { uppy, onUploadSuccess, onEnd } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png', 'c.png']);
+    await runBatch(uppy, ['a.png', 'b.png', 'c.png']);
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-c.png', path: '/uploads/c.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 3 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+  });
+
   it('confirms a fully successful batch without a warning', async () => {
     const { uppy, onUploadSuccess } = renderUploader();
     await act(async () => {});
