@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // Media bytes come through readOrFetch (safeFetch for URLs, readFileSync for
 // local-storage paths) — stub it at the module boundary.
 const readOrFetchMock = vi.fn(async () => Buffer.from('media-bytes'));
@@ -23,8 +23,29 @@ vi.mock('sharp', () => ({
 
 import sharp from 'sharp';
 import { LINKEDIN_API_VERSION, LinkedinProvider } from './linkedin-base';
+import { setSocialFetchPorts } from '../social-base';
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: unknown,
+    message = ''
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 describe('LinkedinProvider.fetchComments', () => {
+  beforeEach(() => {
+    setSocialFetchPorts({ BadBodyError: TestBadBodyError } as any);
+  });
+
+  afterEach(() => {
+    setSocialFetchPorts({} as any);
+  });
+
   it('propagates fetch failures instead of returning an authoritative empty result', async () => {
     const provider = new LinkedinProvider();
     const failure = new Error('refresh required');
@@ -172,6 +193,61 @@ describe('LinkedinProvider.fetchComments', () => {
     );
 
     expect(comments[0].createdAt).toBe('');
+  });
+
+  it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: 401,
+          serviceErrorCode: 65601,
+          code: 'REVOKED_ACCESS_TOKEN',
+          message: 'The token used in the request has been revoked by the user',
+        }),
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
+    ).rejects.toThrow('The token used in the request has been revoked by the user');
+  });
+
+  it('throws a BadBody on a 2xx error envelope', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { message: 'Invalid access token' } }),
+        { status: 200 },
+      ),
+    );
+
+    await expect(
+      provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
+    ).rejects.toBeInstanceOf(TestBadBodyError);
+  });
+
+  it('throws on a 2xx body without an elements array instead of reporting an empty set', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ paging: { start: 0, count: 50 } }), { status: 200 }),
+    );
+
+    await expect(
+      provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
+    ).rejects.toThrow(/malformed response/i);
+  });
+
+  it('throws when elements is present but is not an array', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ elements: null }), { status: 200 }),
+    );
+
+    await expect(
+      provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
+    ).rejects.toThrow(/malformed response/i);
   });
 });
 
