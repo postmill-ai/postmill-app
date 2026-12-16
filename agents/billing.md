@@ -413,7 +413,9 @@ super-admin branch to the billing path.
   actual started count.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
-  overrides, not to the bare plan: add-ons survive a downgrade.
+  overrides, not to the bare plan: add-ons survive a downgrade. Seat pruning never disables
+  owners and re-checks `roleId`/`disabled` in the disable write, so a membership promoted to
+  owner after the candidate read stays enabled.
 - **Operator plan grants cancel the vendor first** — `POST /billing/add-subscription` goes
   through `PaymentsService.grantSubscription`, not a bare DB rewrite. When the org is bound to
   a vendor with a live (or still-dunning) subscription, the orchestrator reads the vendor state

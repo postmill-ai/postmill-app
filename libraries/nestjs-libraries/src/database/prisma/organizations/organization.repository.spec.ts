@@ -1294,7 +1294,12 @@ describe('OrganizationRepository', () => {
         select: { id: true },
       });
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['active-c'] } },
+        where: {
+          id: { in: ['active-c'] },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
     });
@@ -1318,7 +1323,12 @@ describe('OrganizationRepository', () => {
       await repository.disableExcessNonOwnerUsers('org-1', 1);
 
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['active-a'] } },
+        where: {
+          id: { in: ['active-a'] },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
     });
@@ -1347,7 +1357,12 @@ describe('OrganizationRepository', () => {
         select: { id: true },
       });
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: sevenMembers.map((member) => member.id) } },
+        where: {
+          id: { in: sevenMembers.map((member) => member.id) },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
     });
@@ -1360,7 +1375,12 @@ describe('OrganizationRepository', () => {
       await repository.disableExcessNonOwnerUsers('org-1', 3);
 
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: sevenMembers.slice(2).map((member) => member.id) } },
+        where: {
+          id: { in: sevenMembers.slice(2).map((member) => member.id) },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
     });
@@ -1373,7 +1393,12 @@ describe('OrganizationRepository', () => {
       await repository.disableExcessNonOwnerUsers('org-1', 3);
 
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['member-1', 'member-2'] } },
+        where: {
+          id: { in: ['member-1', 'member-2'] },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
       expect(warn).toHaveBeenCalledWith(
@@ -1398,9 +1423,62 @@ describe('OrganizationRepository', () => {
       await repository.disableExcessNonOwnerUsers('org-1', 1);
 
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['member-1', 'member-2'] } },
+        where: {
+          id: { in: ['member-1', 'member-2'] },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
         data: { disabled: true },
       });
+    });
+
+    it('does not disable a member promoted to owner between the read and the write', async () => {
+      const rows = [
+        { id: 'member-1', roleId: 'role-member', disabled: false },
+        { id: 'member-2', roleId: 'role-member', disabled: false },
+        { id: 'member-3', roleId: 'role-member', disabled: false },
+      ];
+      userOrgModel.count.mockResolvedValue(1);
+      userOrgModel.findMany.mockImplementation(async () => {
+        const selected = rows
+          .filter((row) => row.roleId !== 'role-owner' && !row.disabled)
+          .map((row) => ({ id: row.id }));
+        // The promotion commits after the read selected every non-owner, but
+        // before the disable write runs.
+        rows[1].roleId = 'role-owner';
+        return selected;
+      });
+      userOrgModel.updateMany.mockImplementation(async ({ where }: any) => {
+        const matches = rows.filter(
+          (row) =>
+            where.id.in.includes(row.id) &&
+            !where.roleId.notIn.includes(row.roleId) &&
+            row.disabled === where.disabled &&
+            where.organizationId === 'org-1'
+        );
+        for (const row of matches) {
+          row.disabled = true;
+        }
+        return { count: matches.length };
+      });
+
+      await repository.disableExcessNonOwnerUsers('org-1', 2);
+
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['member-2', 'member-3'] },
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
+        data: { disabled: true },
+      });
+      expect(rows).toEqual([
+        { id: 'member-1', roleId: 'role-member', disabled: false },
+        { id: 'member-2', roleId: 'role-owner', disabled: false },
+        { id: 'member-3', roleId: 'role-member', disabled: true },
+      ]);
     });
   });
 
