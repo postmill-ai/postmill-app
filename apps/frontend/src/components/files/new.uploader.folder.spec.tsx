@@ -258,9 +258,13 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     const uppy = h.instances[0];
 
     // The empty metadata folder is the add-time answer (library root). A
-    // folder opened while the assembly runs must not re-file it.
+    // folder opened while the assembly runs must not re-file it. Flush the
+    // rerender first so the completion handler sees the new open folder.
     await act(async () => {
       rerender({ folderId: 'folder-1' });
+    });
+
+    await act(async () => {
       await uppy.emit(
         'complete',
         transloaditComplete('file-1', 'a.png', { folderId: '' })
