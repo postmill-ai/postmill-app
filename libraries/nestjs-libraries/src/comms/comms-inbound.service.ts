@@ -46,6 +46,51 @@ const YES_PATTERN = /^(yes|y|yep|yeah|confirm|approve|ok|okay|go|do it)\b/i;
 const NO_PATTERN = /^(no|n|nope|cancel|stop|abort)\b/i;
 const CONFIRM_PROMPT = 'Reply YES to confirm or NO to cancel.';
 
+// Sent when an approval could not be delivered in full. Short on purpose: it
+// must fit in a single provider message even when a long chunk was the thing
+// that was rejected.
+const APPROVAL_UNDELIVERED_REPLY =
+  "I couldn't deliver that approval here, so I dropped it — nothing was executed and nothing is pending. Ask me again, or make the change in the Postmill web app instead.";
+
+/**
+ * Conservative per-message ceiling for chat apps. Discord's 2,000-character
+ * limit is the smallest supported one; leave room for the approval prefix and
+ * prompt. Longer replies (notably an approval that must show the full post)
+ * are delivered as sequential messages instead of being truncated.
+ */
+export const COMMS_MESSAGE_MAX_CHARS = 1800;
+
+export function splitCommsMessage(
+  text: string,
+  maxChars = COMMS_MESSAGE_MAX_CHARS,
+): string[] {
+  if (!text) return [text];
+  if (text.length <= maxChars) return [text];
+
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return [text];
+
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = Math.min(start + maxChars, chars.length);
+    if (end < chars.length) {
+      // Prefer a line break so a post or a list stays readable, but never
+      // shrink a chunk below half the limit chasing one.
+      const minEnd = start + Math.floor(maxChars / 2);
+      for (let i = end; i > minEnd; i--) {
+        if (chars[i - 1] === '\n') {
+          end = i;
+          break;
+        }
+      }
+    }
+    chunks.push(chars.slice(start, end).join(''));
+    start = end;
+  }
+  return chunks;
+}
+
 const LINK_HINT_REPLY =
   "That doesn't look like a valid connect code. Send exactly `link ABCD2345` (the 8-character code from Settings → Comms → your provider → Add link) as a plain message — no @mention or extra words. Codes expire 15 minutes after they are issued.";
 
@@ -223,7 +268,30 @@ export class CommsInboundService {
       replyText = replyText.replace(/\s*(please\s+)?reply\s+yes\s+to\s+confirm[^.!\n]*[.!]?/gi, '').trim();
       replyText = `${replyText}\n\nAction: ${reply.pendingConfirmation.summary}\n${CONFIRM_PROMPT}`;
     }
-    await this._reply(event, replyText);
+    const delivered = await this._reply(event, replyText);
+    if (reply.pendingConfirmation && !delivered) {
+      // A partly delivered approval must not stay parked: the user may never
+      // have seen the chunk carrying the YES prompt, so a later "ok" would
+      // publish text they were never shown. Drop it and tell the user — a
+      // silent drop would leave them waiting to confirm an action that is
+      // gone. The notice is a single short message, so it can still land when
+      // the chunk that failed was the long one.
+      await this._gate.clearPending(threadId);
+      const noticeDelivered = await this._reply(event, APPROVAL_UNDELIVERED_REPLY);
+      // The model's own reply is already in the thread memory; add what the
+      // user actually received so the next turn does not still believe a
+      // confirmation is pending. If even the short notice failed, say so —
+      // otherwise the next turn would assume the user already knows.
+      const noticeOutcome = noticeDelivered
+        ? 'The user was told to ask again or make the change in the Postmill web app.'
+        : 'The user was not notified: the notice could not be sent either. Tell them in your next reply that the approval was dropped and nothing is pending, and that they can ask again or make the change in the Postmill web app.';
+      await this._agentActivity.recordExchange({
+        orgId: organizationId,
+        threadId,
+        assistantText: `[Approval not delivered: ${reply.pendingConfirmation.toolId}] Nothing was executed and nothing is pending. ${noticeOutcome}`,
+      });
+      return { handled: 'agent_reply_undelivered' };
+    }
     return { handled: 'agent_reply' };
   }
 
@@ -316,22 +384,32 @@ export class CommsInboundService {
     return { handled: 'claimed' };
   }
 
-  private async _reply(event: CommsInboundEvent, text: string): Promise<void> {
+  private async _reply(
+    event: CommsInboundEvent,
+    text: string,
+  ): Promise<boolean> {
     try {
       const adapter = await this._configService.resolveAdapter(
         event.organizationId,
         event.identifier,
       );
-      await adapter.sendDirectMessage({
-        externalUserId: event.externalUserId,
-        externalChannelId: event.externalChannelId,
-        replyToMessageId: event.replyToMessageId,
-        text,
-      });
+      // Approving a long post must show all of it. Send the full text in
+      // provider-safe chunks instead of letting the adapter reject the
+      // message (or truncating what the user is asked to approve).
+      for (const chunk of splitCommsMessage(text)) {
+        await adapter.sendDirectMessage({
+          externalUserId: event.externalUserId,
+          externalChannelId: event.externalChannelId,
+          replyToMessageId: event.replyToMessageId,
+          text: chunk,
+        });
+      }
+      return true;
     } catch (err) {
       this._logger.warn(
         `Comms reply failed (org=${event.organizationId}, provider=${event.identifier}): ${(err as Error).message}`,
       );
+      return false;
     }
   }
 }

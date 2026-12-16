@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CommsInboundService, CommsInboundEvent } from './comms-inbound.service';
+import {
+  COMMS_MESSAGE_MAX_CHARS,
+  CommsInboundService,
+  CommsInboundEvent,
+  splitCommsMessage,
+} from './comms-inbound.service';
 
 const EVENT: CommsInboundEvent = {
   configId: 'cfg-1',
@@ -382,6 +387,82 @@ describe('CommsInboundService', () => {
       );
     });
 
+    it('splits a long approval across messages so the full post is delivered', async () => {
+      const summary = 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2 + 10);
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'schedulePostTool', summary },
+      });
+      await service.process({ ...EVENT, text: 'schedule a post' });
+
+      const chunks = adapter.sendDirectMessage.mock.calls.map(
+        (call: any[]) => call[0].text as string,
+      );
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.every((chunk) => chunk.length <= COMMS_MESSAGE_MAX_CHARS)).toBe(true);
+      expect(chunks.join('')).toBe(
+        `Here is the plan.\n\nAction: ${summary}\nReply YES to confirm or NO to cancel.`,
+      );
+      expect(chunks[chunks.length - 1]).toContain('Reply YES to confirm or NO to cancel.');
+    });
+
+    it('clears a parked approval and tells the user when it cannot be fully delivered', async () => {
+      const summary = 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2 + 10);
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'schedulePostTool', summary },
+      });
+      adapter.sendDirectMessage
+        .mockResolvedValueOnce({})
+        .mockRejectedValueOnce(new Error('429 rate limited'));
+
+      const result = await service.process({ ...EVENT, text: 'schedule a post' });
+
+      expect(gate.clearPending).toHaveBeenCalledWith('comms:link-1:777');
+      expect(result.handled).toBe('agent_reply_undelivered');
+      // Two approval chunks (the second rejected) plus one short notice.
+      expect(adapter.sendDirectMessage).toHaveBeenCalledTimes(3);
+      const notice = adapter.sendDirectMessage.mock.calls[2][0].text as string;
+      expect(notice).toContain('Postmill web app');
+      expect(notice).not.toContain(summary);
+      expect(notice.length).toBeLessThanOrEqual(COMMS_MESSAGE_MAX_CHARS);
+      // The model's memory records what the user actually received; the user
+      // turn is already there from the agent call.
+      expect(agentActivity.recordExchange).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        threadId: 'comms:link-1:777',
+        assistantText: expect.stringContaining('[Approval not delivered: schedulePostTool]'),
+      });
+      expect(agentActivity.recordExchange.mock.calls[0][0]).not.toHaveProperty('userText');
+    });
+
+    it('still records the dropped approval when even the failure notice cannot be sent', async () => {
+      agentActivity.generateReply.mockResolvedValue({
+        text: 'Here is the plan.',
+        threadId: 'comms:link-1:777',
+        pendingConfirmation: { toolId: 'deletePost', summary: 'x'.repeat(COMMS_MESSAGE_MAX_CHARS * 2) },
+      });
+      adapter.sendDirectMessage.mockRejectedValue(new Error('provider outage'));
+
+      const result = await service.process({ ...EVENT, text: 'delete it' });
+
+      expect(result.handled).toBe('agent_reply_undelivered');
+      expect(gate.clearPending).toHaveBeenCalledWith('comms:link-1:777');
+      expect(agentActivity.recordExchange).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        threadId: 'comms:link-1:777',
+        assistantText: expect.stringContaining('[Approval not delivered: deletePost]'),
+      });
+      // The note must not claim the user was told when the notice failed too;
+      // it has to prompt the next turn to surface the drop instead.
+      const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
+      expect(note).not.toContain('The user was told');
+      expect(note).toContain('The user was not notified');
+      expect(note).toContain('Tell them');
+    });
+
     it('always appends the exact parked action + YES/NO prompt when the turn parked something', async () => {
       agentActivity.generateReply.mockResolvedValue({
         text: 'I will schedule that post tomorrow at 10:00.',
@@ -414,6 +495,30 @@ describe('CommsInboundService', () => {
       const result = await service.process({ ...EVENT, text: 'yes' });
       expect(result.handled).toBe('ignored_unknown_sender');
       expect(gate.getPending).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('splitCommsMessage', () => {
+    it('returns a short message unchanged', () => {
+      expect(splitCommsMessage('short')).toEqual(['short']);
+      expect(splitCommsMessage('')).toEqual(['']);
+    });
+
+    it('preserves every character when splitting and prefers line breaks', () => {
+      const line = `${'a'.repeat(100)}\n`;
+      const text = line.repeat(30);
+      const chunks = splitCommsMessage(text);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join('')).toBe(text);
+      expect(chunks.every((chunk) => chunk.length <= COMMS_MESSAGE_MAX_CHARS)).toBe(true);
+    });
+
+    it('splits an unbroken string at the limit', () => {
+      const text = 'b'.repeat(COMMS_MESSAGE_MAX_CHARS + 25);
+      const chunks = splitCommsMessage(text);
+      expect(chunks).toHaveLength(2);
+      expect(chunks[0]).toHaveLength(COMMS_MESSAGE_MAX_CHARS);
+      expect(chunks.join('')).toBe(text);
     });
   });
 
