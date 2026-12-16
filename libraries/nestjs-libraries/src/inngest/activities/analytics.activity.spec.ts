@@ -1857,8 +1857,9 @@ describe('AnalyticsActivity', () => {
   });
 
   describe('detectAnomalies (4.6)', () => {
+    // Snapshot rows and the detector's today/yesterday gates are UTC days.
     const dayAgo = (days: number) =>
-      dayjs().subtract(days, 'day').startOf('day').toDate();
+      dayjs.utc().subtract(days, 'day').startOf('day').toDate();
 
     // 28 flat baseline days for i1/impressions, then a large spike yesterday —
     // the newest complete day the sweep may detect.
@@ -2344,13 +2345,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'likes',
         value: 100,
-        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(15 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'likes',
         value: 10000,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(),
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
       analyticsRepository.getEnabledAlertRules.mockResolvedValue([
