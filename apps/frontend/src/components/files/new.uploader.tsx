@@ -405,12 +405,26 @@ export function useUppyUploader(props: {
     disposedRef.current = false;
     return () => {
       disposedRef.current = true;
-      uppyRef.current?.cancelAll();
+      const uppy = uppyRef.current;
+      uppy?.cancelAll();
       // Unmounting must release this uploader's own lock slice even if its
       // queued batches are still in flight; otherwise a closed composer would
       // pin the shared lock forever. Settling later is harmless: releaseLock
       // ignores an owner that no longer holds the lock.
       releaseLockRef.current(lockOwner);
+      if (!uppy) {
+        return;
+      }
+      // Cancelling clears the queued files, so the instance is idle now: tear
+      // it down instead of leaking Uppy and its listeners after unmount.
+      try {
+        uppy.destroy();
+      } catch {
+        // A plugin may already have torn the instance down; nothing to do.
+      }
+      if (uppyRef.current === uppy) {
+        uppyRef.current = null;
+      }
     };
   }, [lockOwner]);
 
