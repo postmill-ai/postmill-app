@@ -192,7 +192,9 @@ describe('Editor saved-media notice', () => {
     expect(appendImages).toHaveBeenCalledWith([{ id: 'file-3' }]);
     expect(mocks.show).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
-    expect(mocks.clear).toHaveBeenCalledTimes(1);
+    // Uppy prunes the completed batch itself; clearing here would discard a
+    // second batch that is still queued or uploading.
+    expect(mocks.clear).not.toHaveBeenCalled();
   });
 
   it('keeps the toast and inline notice when the notice request fails', async () => {
