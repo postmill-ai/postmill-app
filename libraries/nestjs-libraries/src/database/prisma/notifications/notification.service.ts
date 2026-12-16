@@ -1065,6 +1065,43 @@ export class NotificationService {
   }
 
   /**
+   * Durable receipt for a paid export that could not be copied into the folder
+   * the user selected and was filed at its owning storage root instead. The
+   * uploader also shows an immediate warning, but this in-app row survives a
+   * reload, a later toast, or leaving the Files page.
+   */
+  async notifyMediaSaveFallback(params: {
+    orgId: string;
+    userId: string;
+    names: string[];
+    folderId?: string | null;
+  }): Promise<void> {
+    const names = params.names.filter((name) => name && name.trim());
+    if (names.length === 0) return;
+    const shown = names.slice(0, 3).map((name) => `"${name}"`).join(', ');
+    const remaining = names.length - 3;
+    const subject =
+      names.length === 1
+        ? 'File saved outside the selected folder'
+        : 'Files saved outside the selected folder';
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title: subject,
+      message: `${shown}${remaining > 0 ? ` and ${remaining} more` : ''} could not be copied into the selected folder, so ${names.length === 1 ? 'it was' : 'they were'} saved at the storage root instead. Find ${names.length === 1 ? 'it' : 'them'} in Files.`,
+      link: '/files',
+      metadata: {
+        reason: 'cross-provider-copy-failed',
+        folderId: params.folderId ?? null,
+        count: names.length,
+      },
+      targetUserIds: [params.userId],
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
    * The agent chat/MCP generator saves paid generated pictures to Files. Leave
    * the requesting member one durable in-app notice linking to the first saved
    * file so the pictures are not discoverable only by browsing Files manually.

@@ -376,7 +376,16 @@ export class FilesController {
           : [])
       );
       await imported.removeSource?.();
-      return imported.notice ? { ...saved, notice: imported.notice } : saved;
+      if (imported.notice) {
+        await this._notifyMediaSaveFallback(
+          user?.id,
+          org.id,
+          [body.name],
+          folderId
+        );
+        return { ...saved, notice: imported.notice };
+      }
+      return saved;
     } catch (err) {
       // A cross-provider import copied the bytes into the folder's provider;
       // if the row cannot be written, do not leave the copy behind.
@@ -384,6 +393,31 @@ export class FilesController {
       const removed = await this._discardUntrackedObjects(org.id, [body]);
       await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
       throw err;
+    }
+  }
+
+  /**
+   * A fallback save already succeeded, so a notification failure must not turn
+   * the upload into an error. The immediate warning still reaches the client.
+   */
+  private async _notifyMediaSaveFallback(
+    userId: string | undefined,
+    orgId: string,
+    names: string[],
+    folderId?: string | null
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyMediaSaveFallback({
+        orgId,
+        userId,
+        names,
+        folderId,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `save-media fallback notification failed for org=${orgId}: ${(err as Error).message}`
+      );
     }
   }
 
@@ -682,12 +716,34 @@ export class FilesController {
         );
         throw failure.reason;
       }
-      return await this._fileService.bulkSave(
-        org.id,
-        settled.flatMap((result) =>
-          result.status === 'fulfilled' ? [result.value] : []
-        )
+      const items = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
       );
+      let saved: any[];
+      let saveError: unknown;
+      if (typeof this._fileService.bulkSaveWithOutcomes === 'function') {
+        const outcome = await this._fileService.bulkSaveWithOutcomes(
+          org.id,
+          items
+        );
+        saved = outcome.saved;
+        saveError = outcome.error;
+      } else {
+        saved = await this._fileService.bulkSave(org.id, items);
+      }
+      const fallbacks = saved.filter((file: any) => file.notice);
+      if (fallbacks.length > 0) {
+        await this._notifyMediaSaveFallback(
+          user?.id,
+          org.id,
+          fallbacks.map((file: any) => file.name),
+          fallbacks[0].folderId
+        );
+      }
+      if (saveError) {
+        throw saveError;
+      }
+      return saved;
     } catch (err) {
       // The exports are already in storage: on a refused batch remove the
       // objects that got no row. bulkSave settles every save before it

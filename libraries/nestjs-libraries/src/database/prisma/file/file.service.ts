@@ -1474,7 +1474,13 @@ export class FileService {
     return this._fileRepository.renameFile(org, fileId, name);
   }
 
-  async bulkSave(
+  /**
+   * Save a batch of File rows. Row writes are independent (no transaction), so
+   * a failure in one item does not undo its siblings; the caller gets the rows
+   * that did commit alongside the first error. `bulkSave` keeps the all-or-
+   * nothing contract for callers that cannot use partial results.
+   */
+  async bulkSaveWithOutcomes(
     org: string,
     items: Array<{
       name: string;
@@ -1490,13 +1496,16 @@ export class FileService {
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
-  ) {
+  ): Promise<{
+    saved: Array<any>;
+    error?: unknown;
+  }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
-    // holding N pool connections. Attempt every item before rejecting so the
-    // caller can safely remove the objects that never got a row: no save is
-    // still in flight when the refusal surfaces.
-    const saved = [];
+    // holding N pool connections. Attempt every item so the caller can safely
+    // remove the objects that never got a row: no save is still in flight when
+    // the outcome surfaces.
+    const saved: Array<any> = [];
     const errors: unknown[] = [];
     for (const item of items) {
       try {
@@ -1516,8 +1525,16 @@ export class FileService {
         errors.push(err);
       }
     }
-    if (errors.length > 0) {
-      throw errors[0];
+    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+  }
+
+  async bulkSave(
+    org: string,
+    items: Parameters<FileService['bulkSaveWithOutcomes']>[1]
+  ) {
+    const { saved, error } = await this.bulkSaveWithOutcomes(org, items);
+    if (error) {
+      throw error;
     }
     return saved;
   }
