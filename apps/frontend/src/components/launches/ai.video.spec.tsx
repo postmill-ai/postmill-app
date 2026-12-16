@@ -1,21 +1,12 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import {
-  act,
-  render,
-  screen,
-  fireEvent,
-  cleanup,
-  waitFor,
-} from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
     (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars
-        ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k]))
-        : fallback,
+      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback,
 }));
 
 const toastShow = vi.fn();
@@ -28,8 +19,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const acquireLock = vi.fn();
-const releaseLock = vi.fn();
+const heldLocks = new Set<string>();
+const acquireLock = vi.fn((owner: string) => {
+  heldLocks.add(owner);
+});
+const releaseLock = vi.fn((owner: string) => {
+  heldLocks.delete(owner);
+});
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (
     selector: (state: {
@@ -46,10 +42,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 
 import { AiVideo } from './ai.video';
 
-type ModalConfig = {
-  title: string;
-  children: (close: () => void) => React.ReactNode;
-};
+type ModalConfig = { title: string; children: (close: () => void) => React.ReactNode };
 
 const openVideoModal = async () => {
   render(<AiVideo value="" onChange={vi.fn()} />);
@@ -85,6 +78,7 @@ beforeEach(() => {
   openModal.mockClear();
   acquireLock.mockClear();
   releaseLock.mockClear();
+  heldLocks.clear();
 });
 
 afterEach(cleanup);
@@ -100,27 +94,33 @@ describe('AiVideo lock ownership across modal replacements', () => {
     const { config, modal } = await openVideoModal();
     await submitPrompt();
 
-    const firstId = acquireLock.mock.calls[0][0];
+    const firstOwner = acquireLock.mock.calls[0][0];
+    expect(heldLocks.has(firstOwner)).toBe(true);
 
-    // Close the old modal, then mount a replacement at the same tree position.
+    // close() unmounts the old modal while its request is still in flight.
     modal.rerender(<>{null}</>);
     modal.rerender(<>{config.children(vi.fn())}</>);
     await submitPrompt();
 
-    const secondId = acquireLock.mock.calls[1][0];
-    expect(secondId).not.toBe(firstId);
+    const secondOwner = acquireLock.mock.calls[1][0];
+    expect(secondOwner).not.toBe(firstOwner);
+    expect(heldLocks.has(secondOwner)).toBe(true);
 
     await act(async () => {
       first.resolve(errorResponse(500));
       await first.promise;
     });
-    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstId));
-    expect(releaseLock).not.toHaveBeenCalledWith(secondId);
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstOwner));
+    await waitFor(() => expect(toastShow).toHaveBeenCalledWith('failed', 'warning'));
+
+    // The old request settled, but the replacement request is still in flight.
+    expect(heldLocks.has(secondOwner)).toBe(true);
 
     await act(async () => {
       second.resolve(errorResponse(500));
       await second.promise;
     });
-    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondId));
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondOwner));
+    expect(heldLocks.size).toBe(0);
   });
 });

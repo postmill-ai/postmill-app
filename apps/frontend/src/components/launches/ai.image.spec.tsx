@@ -19,8 +19,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const acquireLock = vi.fn();
-const releaseLock = vi.fn();
+const heldLocks = new Set<string>();
+const acquireLock = vi.fn((owner: string) => {
+  heldLocks.add(owner);
+});
+const releaseLock = vi.fn((owner: string) => {
+  heldLocks.delete(owner);
+});
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (
     selector: (state: {
@@ -80,6 +85,7 @@ beforeEach(() => {
   openModal.mockClear();
   acquireLock.mockClear();
   releaseLock.mockClear();
+  heldLocks.clear();
 });
 
 afterEach(cleanup);
@@ -123,28 +129,33 @@ describe('AiImage lock ownership across modal replacements', () => {
     const { config, modal } = await openImageModal();
     await submitPrompt();
 
-    const firstId = acquireLock.mock.calls[0][0];
+    const firstOwner = acquireLock.mock.calls[0][0];
+    expect(heldLocks.has(firstOwner)).toBe(true);
 
     // Close the old modal, then mount a replacement at the same tree position.
     modal.rerender(<>{null}</>);
     modal.rerender(<>{config.children(vi.fn())}</>);
     await submitPrompt();
 
-    const secondId = acquireLock.mock.calls[1][0];
-    expect(secondId).not.toBe(firstId);
+    const secondOwner = acquireLock.mock.calls[1][0];
+    expect(secondOwner).not.toBe(firstOwner);
+    expect(heldLocks.has(secondOwner)).toBe(true);
 
     await act(async () => {
       first.resolve(imageResponse('first'));
       await first.promise;
     });
-    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstId));
-    expect(releaseLock).not.toHaveBeenCalledWith(secondId);
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstOwner));
+
+    // The old request settled, but the replacement request is still in flight.
+    expect(heldLocks.has(secondOwner)).toBe(true);
 
     await act(async () => {
       second.resolve(imageResponse('second'));
       await second.promise;
     });
-    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondId));
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondOwner));
+    expect(heldLocks.size).toBe(0);
   });
 });
 

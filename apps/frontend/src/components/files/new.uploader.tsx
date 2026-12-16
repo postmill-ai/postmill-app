@@ -11,6 +11,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { createLockOwner } from '@postmill-ai/frontend/components/composer/lock-owner';
 import { collectTransloaditSaves } from './transloadit-results';
 import {
   reportSaveMediaFailures,
@@ -42,7 +43,6 @@ import {
 import type { DeferredNoWorkspaceRedirectInit, NoWorkspaceSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
-import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -369,15 +369,12 @@ export function useUppyUploader(props: {
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
   const releaseLock = useLaunchStore((state) => state.releaseLock);
-  // Every uploader instance owns its slice of the composer lock. A stale
-  // unmounted uploader can therefore only release its own slice, never the
-  // lock held by a newer composer.
-  // A fresh key per uploader mount: useId is derived from the tree position and
-  // can be reused by a remounted editor, letting a stale upload's release clear
-  // the newer uploader's lock.
-  const lockOwnerRef = useRef('');
-  if (!lockOwnerRef.current) lockOwnerRef.current = `uploader:${makeId(12)}`;
-  const lockOwner = lockOwnerRef.current;
+  // Every mounted uploader owns its own slice of the composer lock. A
+  // completion, failure, or unmount in one host therefore releases only that
+  // host's slice, never the lock another live uploader still holds while its
+  // media lands. The owner is generated per mount (not from useId, which is
+  // tied to the tree position a replacement mount could reuse).
+  const lockOwner = useRef(createLockOwner('uploader')).current;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
