@@ -5,7 +5,7 @@ import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpe
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
-import { renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
+import { alignSliceEndToMentions, renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { FC } from 'react';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
 import { FeedMediaPreview } from '@postmill-ai/frontend/components/composer/providers/feed.media.preview';
@@ -56,14 +56,15 @@ export const LinkedinPreview: FC<{
       props.maximumCharacters || 10000,
       newContent
     );
+    const sliceEnd = alignSliceEndToMentions(newContent, end);
 
     const finalValue =
-      renderMentionPlaceholders(newContent.slice(start, end)) +
+      renderMentionPlaceholders(newContent.slice(start, sliceEnd)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      renderMentionPlaceholders(newContent.slice(end)) +
+      renderMentionPlaceholders(newContent.slice(sliceEnd)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image, id: p.id };

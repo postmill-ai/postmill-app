@@ -5,7 +5,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
-import { renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
+import { alignSliceEndToMentions, renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { FC, ReactNode } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
@@ -36,14 +36,15 @@ export const TiktokPreview: FC<{
       props.maximumCharacters || 10000,
       newContent
     );
+    const sliceEnd = alignSliceEndToMentions(newContent, end);
 
     const finalValue =
-      renderMentionPlaceholders(newContent.slice(start, end)) +
+      renderMentionPlaceholders(newContent.slice(start, sliceEnd)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      renderMentionPlaceholders(newContent.slice(end)) +
+      renderMentionPlaceholders(newContent.slice(sliceEnd)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image };

@@ -471,4 +471,12 @@ describe('GeneralPreviewComponent mentions', () => {
     expect(container.textContent).not.toContain('[[[');
     expect(container.textContent).not.toContain(']]]');
   });
+
+  it('keeps a mention intact when the crop boundary falls inside it', () => {
+    const { container } = renderContent(`<p>Hi ${mention('1', '@One')}</p>`, 6);
+
+    expect(screen.getByText('@One')).toBeTruthy();
+    expect(container.textContent).not.toContain('[[[');
+    expect(container.textContent).not.toContain(']]]');
+  });
 });

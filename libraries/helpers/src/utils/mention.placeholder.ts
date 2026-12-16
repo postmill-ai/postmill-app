@@ -16,3 +16,32 @@ export const renderMentionPlaceholders = (text: string): string =>
     (_match, label: string) =>
       `<span class="font-bold font-[arial]" style="color: #2b5cd3">${label}</span>`
   );
+
+/**
+ * Move a crop offset back to the start of a mention placeholder it would split.
+ *
+ * Previews slice the text at a channel character limit and render the remainder
+ * inside the "will be cropped" mark. If that offset lands inside
+ * `[[[@Name]]]`, neither half of the placeholder can be rendered and the user
+ * sees the literal brackets. Starting the crop before the whole placeholder
+ * keeps the mention intact.
+ */
+export const alignSliceEndToMentions = (text: string, end: number): number => {
+  if (end <= 0 || end >= text.length) {
+    return end;
+  }
+
+  const placeholderStart = text.lastIndexOf('[[[', end);
+  if (placeholderStart === -1) {
+    return end;
+  }
+
+  const placeholderClose = text.indexOf(']]]', placeholderStart);
+  if (placeholderClose === -1) {
+    return end;
+  }
+
+  return end > placeholderStart && end < placeholderClose + 3
+    ? placeholderStart
+    : end;
+};
