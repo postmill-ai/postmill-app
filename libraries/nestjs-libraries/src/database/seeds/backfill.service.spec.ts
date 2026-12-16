@@ -1,8 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import crypto from 'crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Logger } from '@nestjs/common';
+import sharp from 'sharp';
+import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(),
+}));
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
@@ -10,17 +21,34 @@ type Tx = {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
   };
   aIBrandProfile: { updateMany: ReturnType<typeof vi.fn> };
-  storageProviderConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
-  orgShortLinkConfig: { findMany: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+  storageProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  fileFolder: { updateMany: ReturnType<typeof vi.fn> };
+  orgShortLinkConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   aISystemSettings: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
-  aIOrgProviderConfig: { findMany: ReturnType<typeof vi.fn> };
-  mediaProviderConfig: { upsert: ReturnType<typeof vi.fn>; findMany: ReturnType<typeof vi.fn> };
+  aIOrgProviderConfig: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  mediaProviderConfig: {
+    upsert: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   orgDefaultModel: { updateMany: ReturnType<typeof vi.fn> };
   organization: { updateMany: ReturnType<typeof vi.fn> };
   analyticsSnapshot: {
@@ -41,13 +69,23 @@ type Tx = {
   };
   migrationLedger: { create: ReturnType<typeof vi.fn> };
   $queryRaw: ReturnType<typeof vi.fn>;
+  file: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
+  post: { findFirst: ReturnType<typeof vi.fn> };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
-  integration: { findMany: ReturnType<typeof vi.fn> };
-  orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn> };
-  contentPackConfig: { findMany: ReturnType<typeof vi.fn> };
-  orgVpnConfig: { findMany: ReturnType<typeof vi.fn> };
-  authProviderConfig: { findMany: ReturnType<typeof vi.fn> };
+  integration: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  orgProviderConfiguration: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  contentPackConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  orgVpnConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  authProviderConfig: { findMany: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn> };
+  usedCodes: { findMany: ReturnType<typeof vi.fn> };
+  templateStoreSubmission: {
+    findMany: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
 };
 
 const makeTx = (): Tx => ({
@@ -56,17 +94,23 @@ const makeTx = (): Tx => ({
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
     update: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   aIBrandProfile: { updateMany: vi.fn() },
-  storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
-  orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
+  storageProviderConfig: {
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn(),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
+  fileFolder: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+  orgShortLinkConfig: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn(), updateMany: vi.fn() },
   aISystemSettings: {
     findFirst: vi.fn().mockResolvedValue(null),
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn(),
   },
-  aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+  aIOrgProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  mediaProviderConfig: { upsert: vi.fn(), findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   orgDefaultModel: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   organization: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
   analyticsSnapshot: {
@@ -87,19 +131,47 @@ const makeTx = (): Tx => ({
   },
   migrationLedger: { create: vi.fn().mockResolvedValue({}) },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
-  integration: { findMany: vi.fn().mockResolvedValue([]) },
-  orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
-  contentPackConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]) },
-  authProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+  integration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  contentPackConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  orgVpnConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  authProviderConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+  file: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+  },
+  post: { findFirst: vi.fn().mockResolvedValue(null) },
+  usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
+  templateStoreSubmission: {
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  },
 });
 
 const makeService = (tx: Tx) => {
+  // One-time steps that do slow per-row work run on the client directly (no
+  // interactive transaction); the others still receive `tx` as their callback
+  // argument. Give the client its own empty delegates so per-test fixtures on
+  // `tx` (e.g. RAG orgs) cannot leak into the re-encryption/file-size scans.
+  const emptyDelegate = () => ({
+    findMany: vi.fn().mockResolvedValue([]),
+    updateMany: vi.fn(),
+  });
   const prisma = {
+    ...tx,
+    integration: emptyDelegate(),
+    orgProviderConfiguration: emptyDelegate(),
+    aIOrgProviderConfig: emptyDelegate(),
+    aISystemSettings: emptyDelegate(),
+    storageProviderConfig: emptyDelegate(),
+    orgShortLinkConfig: emptyDelegate(),
+    mediaProviderConfig: emptyDelegate(),
+    contentPackConfig: emptyDelegate(),
+    orgVpnConfig: emptyDelegate(),
+    authProviderConfig: emptyDelegate(),
+    file: emptyDelegate(),
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
-  // The service only touches prisma.$transaction; the tx shape above covers
-  // every model the backfill reads/writes.
   return new BackfillService(prisma as never);
 };
 
@@ -249,6 +321,7 @@ describe('BackfillService — Pinterest pin click rate percent migration', () =>
 
   const runBackfill = (tx: Tx, ledger = makeLedger()) => {
     const prisma = {
+      ...makeTx(),
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
     };
     return new BackfillService(prisma as never, ledger as never).backfill();
@@ -350,6 +423,71 @@ describe('BackfillService — Pinterest pin click rate percent migration', () =>
   });
 });
 
+describe('BackfillService — template store cleanup errors', () => {
+  let tx: Tx;
+
+  beforeEach(() => {
+    tx = makeTx();
+  });
+
+  it('selects only failed submissions whose preserved message proves handler_unavailable', async () => {
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.findMany).toHaveBeenCalledWith({
+      where: {
+        status: 'failed',
+        errorMessage: { startsWith: 'The submission never started processing.' },
+        OR: [{ errorCode: 'cleanup_pending' }, { errorCode: null }],
+      },
+      select: { id: true, errorCode: true, cleanupErrorCode: true },
+    });
+  });
+
+  it('seeds cleanupErrorCode on a submission still waiting for cleanup', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-1', errorCode: 'cleanup_pending', cleanupErrorCode: null },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sub-1', errorCode: 'cleanup_pending', cleanupErrorCode: null },
+      data: { cleanupErrorCode: 'handler_unavailable' },
+    });
+  });
+
+  it('restores handler_unavailable on a row already settled with no error code', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-2', errorCode: null, cleanupErrorCode: null },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.templateStoreSubmission.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sub-2', errorCode: null },
+      data: { errorCode: 'handler_unavailable' },
+    });
+  });
+
+  it('leaves a cleanup-pending row alone once it already carries a preserved code', async () => {
+    tx.templateStoreSubmission.findMany.mockResolvedValue([
+      { id: 'sub-3', errorCode: 'cleanup_pending', cleanupErrorCode: 'handler_unavailable' },
+    ]);
+
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when no row matches the preserved handler failure', async () => {
+    await makeService(tx).backfill();
+
+    expect(tx.templateStoreSubmission.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () => {
   // Real crypto on both sides: the fixture encrypts with the legacy CBC scheme
   // (EVP_BytesToKey md5/no-salt derivation, mirroring legacy-cbc.crypto.ts),
@@ -382,12 +520,17 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
   }
 
   const makeDelegate = (rows: Array<{ id: string; [k: string]: unknown }>) => ({
-    findMany: vi.fn().mockResolvedValue(rows),
-    update: vi.fn().mockResolvedValue({}),
+    // Respect the id cursor so the loop's next page is empty; each model is
+    // queried once per target column, so do not consume the rows with once().
+    findMany: vi.fn(async (args: { where?: { AND?: any[] } }) => {
+      const cursor = args.where?.AND?.find((clause) => clause.id?.gt)?.id.gt;
+      return cursor ? rows.filter((row) => row.id > cursor) : rows;
+    }),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   });
 
-  // A tx carrying every delegate the step touches (all empty), overridable per test.
-  const makeReencryptTx = (
+  // A db carrying every delegate the step touches (all empty), overridable per test.
+  const makeReencryptDb = (
     overrides: Record<string, ReturnType<typeof makeDelegate>> = {},
   ) => ({
     integration: makeDelegate([]),
@@ -408,59 +551,75 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     delete process.env.ENCRYPTION_KEY;
   });
 
-  const runStep = (tx: Record<string, unknown>) => {
-    const prisma = {
-      $transaction: vi.fn(async (fn: (t: unknown) => Promise<void>) => fn(tx)),
-    };
-    const service = new BackfillService(prisma as never);
-    return (service as any).reencryptLegacySecrets(tx);
+  const runStep = (db: Record<string, unknown>) => {
+    const service = new BackfillService({} as never);
+    return (service as any).reencryptLegacySecrets(db);
   };
 
   it('scans only non-v2:, non-empty values (v2: rows are filtered out in the query)', async () => {
     const delegate = makeDelegate([]);
-    const tx = { integration: delegate };
-    // Only the models present on the tx are exercised here; call the column
+    const db = { integration: delegate };
+    // Only the models present on the db are exercised here; call the column
     // helper directly to assert the filter shape for one column.
     const service = new BackfillService({} as never);
-    await (service as any)._reencryptColumn(tx, 'integration', 'token', true);
+    await (service as any)._reencryptColumn(db, 'integration', 'token', true);
 
     const where = delegate.findMany.mock.calls[0][0].where;
     expect(where.AND).toEqual([
       { token: { not: '' } },
       { NOT: { token: { startsWith: 'v2:' } } },
     ]);
-    expect(delegate.update).not.toHaveBeenCalled();
+    expect(delegate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('pages rows and never opens an interactive transaction', async () => {
+    const delegate = makeDelegate([
+      { id: 'int-paged', token: encryptLegacyCbc('paged') },
+    ]);
+    const transactions = vi.fn();
+    const db = { integration: delegate, $transaction: transactions };
+
+    await (new BackfillService({} as never) as any)._reencryptColumn(
+      db,
+      'integration',
+      'token',
+      true,
+    );
+
+    expect(transactions).not.toHaveBeenCalled();
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    // First page has the row, second page is empty.
+    expect(delegate.findMany).toHaveBeenCalledTimes(2);
   });
 
   it('rewrites a legacy CBC ciphertext to v2: GCM', async () => {
-    const delegate = makeDelegate([
-      { id: 'int-1', token: encryptLegacyCbc('secret-token') },
-    ]);
-    await runStep(makeReencryptTx({ integration: delegate }));
+    const ciphertext = encryptLegacyCbc('secret-token');
+    const delegate = makeDelegate([{ id: 'int-1', token: ciphertext }]);
+    await runStep(makeReencryptDb({ integration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
-    expect(update.where).toEqual({ id: 'int-1' });
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
+    expect(update.where).toEqual({ id: 'int-1', token: ciphertext });
     expect(update.data.token.startsWith('v2:')).toBe(true);
     expect(AuthService.fixedDecryption(update.data.token)).toBe('secret-token');
   });
 
   it('treats an undecryptable Integration.token as legacy plaintext and encrypts it as-is', async () => {
     const delegate = makeDelegate([{ id: 'int-2', token: 'plain-raw-token' }]);
-    await runStep(makeReencryptTx({ integration: delegate }));
+    await runStep(makeReencryptDb({ integration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
     expect(AuthService.fixedDecryption(update.data.token)).toBe('plain-raw-token');
   });
 
   it('treats an undecryptable additionalConfig blob as legacy plaintext JSON', async () => {
     const blob = JSON.stringify({ botToken: 'discord-bot-token' });
     const delegate = makeDelegate([{ id: 'cfg-1', additionalConfig: blob }]);
-    await runStep(makeReencryptTx({ orgProviderConfiguration: delegate }));
+    await runStep(makeReencryptDb({ orgProviderConfiguration: delegate }));
 
-    expect(delegate.update).toHaveBeenCalledTimes(1);
-    const update = delegate.update.mock.calls[0][0];
+    expect(delegate.updateMany).toHaveBeenCalledTimes(1);
+    const update = delegate.updateMany.mock.calls[0][0];
     expect(AuthService.fixedDecryption(update.data.additionalConfig)).toBe(blob);
   });
 
@@ -468,9 +627,9 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     const delegate = makeDelegate([
       { id: 'spc-1', credentials: 'not-cbc-not-plaintext!!' },
     ]);
-    await runStep(makeReencryptTx({ storageProviderConfig: delegate }));
+    await runStep(makeReencryptDb({ storageProviderConfig: delegate }));
 
-    expect(delegate.update).not.toHaveBeenCalled();
+    expect(delegate.updateMany).not.toHaveBeenCalled();
   });
 
   it('does not treat plaintext UsedCodes.code as an encrypted secret', async () => {
@@ -478,15 +637,78 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     // "the plaintext is recorded in UsedCodes"). Scanning it here warned on every
     // redeemed code and could rewrite a CBC-looking code to an unrecognisable v2:.
     const delegate = makeDelegate([{ id: 'code-1', code: 'seed:0' }]);
-    await runStep(makeReencryptTx({ usedCodes: delegate }));
+    await runStep(makeReencryptDb({ usedCodes: delegate }));
 
     expect(delegate.findMany).not.toHaveBeenCalled();
-    expect(delegate.update).not.toHaveBeenCalled();
+    expect(delegate.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('re-encrypts a pre-v1 CBC Skool cookie row instead of flagging it (step order)', async () => {
+    const cookiesJson = JSON.stringify({
+      client_id: 'client-1',
+      auth_token: 'cookie-secret',
+    });
+    const row: Record<string, unknown> = {
+      id: 'int-cbc',
+      token: 'v2:already-encrypted-token',
+      refreshToken: '',
+      providerIdentifier: 'skool',
+      customInstanceDetails: encryptLegacyCbc(cookiesJson),
+      refreshNeeded: false,
+    };
+    // Stateful delegate: the legacy step scans one column at a time
+    // (where.AND[1].NOT names it), and both steps write through update/updateMany.
+    const integration = {
+      findMany: vi.fn(async (args: any) => {
+        const column = Object.keys(args.where.AND[1].NOT)[0];
+        const value = row[column];
+        // Return the shape the Skool step selects, including providerIdentifier:
+        // without it the step treats every row as non-Skool and silently skips
+        // it, so this spec would pass even with the wrong step order.
+        return typeof value === 'string' && value && !value.startsWith('v2:')
+          ? [
+              {
+                id: row.id,
+                providerIdentifier: row.providerIdentifier,
+                [column]: value,
+              },
+            ]
+          : [];
+      }),
+      update: vi.fn(async (args: any) => {
+        Object.assign(row, args.data);
+        return {};
+      }),
+      updateMany: vi.fn(async (args: any) => {
+        const matches = Object.entries(args.where).every(
+          ([key, value]) => row[key] === value,
+        );
+        if (matches) Object.assign(row, args.data);
+        return { count: matches ? 1 : 0 };
+      }),
+    };
+    const tx = { ...makeTx(), integration };
+    const prisma = {
+      ...tx,
+      integration,
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+
+    await new BackfillService(prisma as never).backfill();
+
+    // The CBC row is not a signed JWT: if the Skool reconciliation ran first it
+    // would flag it. It must be re-encrypted by the legacy step and left clean.
+    expect(row.refreshNeeded).toBe(false);
+    expect(String(row.customInstanceDetails).startsWith('v2:')).toBe(true);
+    expect(AuthService.fixedDecryption(row.customInstanceDetails as string)).toBe(
+      cookiesJson,
+    );
   });
 
   it('is ledger-gated under the "backfill:legacy secret re-encryption" key', async () => {
     const tx = makeTx();
     const prisma = {
+      ...tx,
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
     };
     const ledger = {
@@ -497,6 +719,90 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     expect(ledger.markApplied).toHaveBeenCalledWith(
       'backfill:legacy secret re-encryption',
     );
+  });
+});
+
+describe('BackfillService — skool legacy cookie rows', () => {
+  const JWT_SECRET = 'test-jwt-secret-for-skool-cookie-repair';
+  const previousSecret = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    process.env.JWT_SECRET = JWT_SECRET;
+  });
+
+  afterEach(() => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  });
+
+  const runStep = (rows: Array<Record<string, unknown>>) => {
+    const integration = {
+      findMany: vi.fn().mockResolvedValue(rows),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const tx = { integration };
+    const service = new BackfillService({} as never);
+    return (service as any).repairLegacySkoolCookieRows(tx).then(() => integration);
+  };
+
+  it('re-encrypts a signed cookie JWT written by the old refresh', async () => {
+    const legacy = AuthService.signJWT({
+      client_id: 'client-1',
+      auth_token: 'cookie-secret',
+    });
+    const integration = await runStep([
+      {
+        id: 'int-1',
+        providerIdentifier: 'skool',
+        customInstanceDetails: legacy,
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledTimes(1);
+    const update = integration.updateMany.mock.calls[0][0];
+    // Compare-and-set on the value that was scanned, so a concurrent extension
+    // refresh (fresh `v2:` cookie) is never clobbered.
+    expect(update.where).toEqual({ id: 'int-1', customInstanceDetails: legacy });
+    expect(update.data.customInstanceDetails.startsWith('v2:')).toBe(true);
+    expect(
+      JSON.parse(AuthService.fixedDecryption(update.data.customInstanceDetails))
+    ).toEqual({ client_id: 'client-1', auth_token: 'cookie-secret' });
+    expect(update.data.refreshNeeded).toBeUndefined();
+  });
+
+  it('flags a Skool row that cannot be recovered and keeps its value', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-2',
+        providerIdentifier: 'skool',
+        customInstanceDetails: 'not-a-signed-cookie-jwt',
+      },
+    ]);
+
+    expect(integration.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'int-2',
+        customInstanceDetails: 'not-a-signed-cookie-jwt',
+      },
+      data: { refreshNeeded: true },
+    });
+  });
+
+  it('leaves an unrecoverable non-Skool value untouched', async () => {
+    const integration = await runStep([
+      {
+        id: 'int-3',
+        providerIdentifier: 'mastodon',
+        customInstanceDetails: 'legacy-value-for-another-provider',
+      },
+    ]);
+
+    expect(integration.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op when every row is already v2: (query filters them out)', async () => {
+    const integration = await runStep([]);
+    expect(integration.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -515,13 +821,15 @@ describe('BackfillService — AI/media default models', () => {
 
   function makeServiceWithSeed() {
     const prisma = {
-      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
+      ...tx,
       organization: {
+        ...tx.organization,
         findMany: vi.fn().mockResolvedValue([
           { id: 'org-1' },
           { id: 'org-2' },
         ]),
       },
+      $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
     };
     const ledger = {
       wasApplied: mockWasApplied,
@@ -592,6 +900,210 @@ describe('BackfillService — AI/media default models', () => {
     expect(mockMarkApplied).toHaveBeenCalledWith(
       'backfill:AI/media default models',
     );
+  });
+});
+
+describe('BackfillService — zero-size file backfill outside transactions', () => {
+  const makeFileDelegate = (
+    rows: Array<{ id: string; path: string; metadata?: unknown }>,
+    fresh: { metadata: unknown } | null = {
+      metadata: { mimeType: 'application/octet-stream' },
+    },
+  ) => ({
+    // One page only: the loop stops when the delegate returns an empty page.
+    findMany: vi.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+    // Re-read immediately before the write so metadata saved during the slow
+    // per-row work is merged instead of overwritten.
+    findFirst: vi.fn().mockResolvedValue(fresh),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+  });
+
+  beforeEach(() => {
+    vi.mocked(safeFetch).mockReset();
+  });
+
+  it('resolves a local file size before writing and never opens an interactive transaction', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([{ id: 'file-1', path }]);
+      const transactions = vi.fn();
+      const db = { file, $transaction: transactions };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(transactions).not.toHaveBeenCalled();
+      expect(file.findFirst).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        select: { metadata: true },
+      });
+      expect(file.updateMany).toHaveBeenCalledTimes(1);
+      expect(file.updateMany).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        data: {
+          fileSize: 7,
+          metadata: { mimeType: 'application/octet-stream', fileSize: 7 },
+        },
+      });
+      // One page of rows, then the empty page that ends the loop.
+      expect(file.findMany).toHaveBeenCalledTimes(2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('merges the size into metadata re-read just before the write', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate(
+        [
+          {
+            id: 'file-1',
+            path,
+            // Stale page metadata: the write must not reuse it.
+            metadata: { mimeType: 'stale/type' },
+          },
+        ],
+        { metadata: { mimeType: 'fresh/type', width: 12 } },
+      );
+      const db = { file, $transaction: vi.fn() };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(file.updateMany).toHaveBeenCalledWith({
+        where: { id: 'file-1', fileSize: 0, deletedAt: null },
+        data: {
+          fileSize: 7,
+          metadata: { mimeType: 'fresh/type', width: 12, fileSize: 7 },
+        },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not write when the row is no longer a zero-size live file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan827-'));
+    try {
+      const path = join(dir, 'f.bin');
+      await writeFile(path, Buffer.alloc(7));
+      const file = makeFileDelegate([{ id: 'file-1', path }], null);
+      const db = { file, $transaction: vi.fn() };
+
+      await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+      expect(file.findFirst).toHaveBeenCalledTimes(1);
+      expect(file.updateMany).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores the content-length of a non-2xx HEAD response', async () => {
+    vi.mocked(safeFetch).mockResolvedValueOnce(
+      new Response(null, {
+        status: 404,
+        headers: { 'content-length': '243' },
+      }),
+    );
+    const file = makeFileDelegate([
+      { id: 'file-1', path: 'https://example.com/missing.bin' },
+    ]);
+    const db = { file, $transaction: vi.fn() };
+
+    await (new BackfillService({} as never) as any).backfillFileSize(db);
+
+    expect(safeFetch).toHaveBeenCalledWith('https://example.com/missing.bin', {
+      method: 'HEAD',
+    });
+    expect(file.findFirst).not.toHaveBeenCalled();
+    expect(file.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('wires the slow one-time steps to the client, outside $transaction', async () => {
+    const tx = makeTx();
+    const clientFile = {
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn(),
+      updateMany: vi.fn(),
+    };
+    const clientIntegration = {
+      findMany: vi.fn().mockResolvedValue([]),
+      updateMany: vi.fn(),
+    };
+    const prisma = {
+      ...tx,
+      file: clientFile,
+      integration: clientIntegration,
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    expect(clientFile.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ fileSize: 0, deletedAt: null }),
+      }),
+    );
+    // Other one-time steps still read `tx.file` (e.g. agent design previews);
+    // the zero-size file-size scan must read the client delegate instead.
+    expect(tx.file.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ fileSize: 0 }),
+      }),
+    );
+    expect(clientIntegration.findMany).toHaveBeenCalled();
+    // Only the Skool reconciliation uses the transaction delegate; all legacy
+    // secret scans still use the client outside the transaction.
+    expect(tx.integration.findMany).toHaveBeenCalledTimes(1);
+    expect(tx.integration.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ providerIdentifier: true }),
+      }),
+    );
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:file size zero rows',
+    );
+  });
+
+  it('completes and marks a slow step applied without a transaction', async () => {
+    vi.useFakeTimers();
+    try {
+      // Stand-in for per-row FS/network work longer than Prisma's default 5 s
+      // interactive-transaction timeout; the step still finishes and is marked.
+      const transactions = vi.fn(() => {
+        throw new Error('per-row work must not run in a transaction');
+      });
+      const ledger = {
+        wasApplied: vi.fn().mockResolvedValue(false),
+        markApplied: vi.fn().mockResolvedValue(undefined),
+      };
+      const service = new BackfillService(
+        { $transaction: transactions } as never,
+        ledger as never,
+      );
+
+      const run = (service as any)._runOneTimeStepOutsideTransaction(
+        'slow per-row step',
+        () => new Promise<void>((resolve) => setTimeout(resolve, 6_000)),
+      );
+      await vi.advanceTimersByTimeAsync(6_000);
+      await run;
+
+      expect(transactions).not.toHaveBeenCalled();
+      expect(ledger.markApplied).toHaveBeenCalledWith(
+        'backfill:slow per-row step',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -719,6 +1231,1021 @@ describe('BackfillService — agent design preview visibility', () => {
   });
 });
 
+describe('BackfillService — TIFF media rows', () => {
+  type Row = {
+    id: string;
+    path: string;
+    name: string;
+    originalName: string | null;
+    type: string;
+    metadata: Record<string, unknown> | null;
+    organizationId: string;
+    folderId: string | null;
+    fileSize: number;
+  };
+
+  type PostRow = { id: string; image: string; deletedAt: Date | null };
+
+  const row = (overrides: Partial<Row> & Pick<Row, 'id' | 'path' | 'type'>): Row => ({
+    name: 'scan.tif',
+    originalName: null,
+    metadata: null,
+    organizationId: 'org-1',
+    folderId: null,
+    fileSize: 0,
+    ...overrides,
+  });
+
+  const makeTiff = (width = 37, height = 21) =>
+    sharp({
+      create: { width, height, channels: 3, background: { r: 255, g: 0, b: 0 } },
+    })
+      .tiff()
+      .toBuffer();
+
+  const makeStorage = (objects: Map<string, Buffer>) => {
+    let writes = 0;
+    const written: Array<{ path: string; buffer: Buffer; contentType?: string }> =
+      [];
+    const removed: string[] = [];
+    const adapter = {
+      readFile: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return bytes;
+      }),
+      writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
+        const path = `https://cdn.example.com/converted-${++writes}.png`;
+        const copy = Buffer.from(buffer);
+        objects.set(path, copy);
+        written.push({ path, buffer: copy, contentType });
+        return path;
+      }),
+      removeFile: vi.fn(async (path: string) => {
+        if (!objects.delete(path)) throw new Error(`missing object ${path}`);
+        removed.push(path);
+      }),
+      deleteFile: vi.fn(async (path: string) => {
+        objects.delete(path);
+        removed.push(path);
+      }),
+    };
+    return {
+      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      adapter,
+      written,
+      removed,
+    };
+  };
+
+  const makeFileDelegate = (data: Row[]) => {
+    const findMany = vi.fn(async (args: any) => {
+      let matching = data
+        .filter((row) => row.type === args.where.type)
+        .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.where.id?.gt) {
+        matching = matching.filter((row) => row.id > args.where.id.gt);
+      }
+      if (args.cursor) {
+        // Prisma ANDs the cursor into the WHERE (after the type filter already
+        // dropped the just-converted cursor row), then applies OFFSET skip.
+        matching = matching.filter((row) => row.id >= args.cursor.id);
+        matching = matching.slice(args.skip ?? 0);
+      }
+      return matching.slice(0, args.take).map((row) => ({
+        id: row.id,
+        path: row.path,
+        name: row.name,
+        originalName: row.originalName,
+        metadata: row.metadata,
+        organizationId: row.organizationId,
+        folderId: row.folderId,
+        fileSize: row.fileSize,
+      }));
+    });
+    const updateMany = vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id || row.type !== args.where.type) continue;
+        if (args.where.path !== undefined && row.path !== args.where.path) {
+          continue;
+        }
+        if (args.where.name !== undefined && row.name !== args.where.name) {
+          continue;
+        }
+        if (
+          args.where.originalName !== undefined &&
+          row.originalName !== args.where.originalName
+        ) {
+          continue;
+        }
+        if (args.where.metadata) {
+          const expected = args.where.metadata.equals;
+          const matches =
+            expected === Prisma.DbNull
+              ? row.metadata === null
+              : JSON.stringify(row.metadata) === JSON.stringify(expected);
+          if (!matches) continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    });
+    return { findMany, updateMany };
+  };
+
+  const makePostDelegate = (posts: PostRow[]) => ({
+    findFirst: vi.fn(async (args: any) => {
+      for (const post of posts) {
+        if (args.where.deletedAt === null && post.deletedAt !== null) continue;
+        const image = args.where.image;
+        if (typeof image === 'string') {
+          if (post.image !== image) continue;
+        } else if (image && typeof image.contains === 'string') {
+          if (!post.image.includes(image.contains)) continue;
+        }
+        return { id: post.id };
+      }
+      return null;
+    }),
+  });
+
+  const makeFileTx = (rows: Row[], posts: PostRow[] = []) => {
+    const data = rows.map((row) => ({ ...row }));
+    return {
+      tx: {
+        file: makeFileDelegate(data),
+        post: makePostDelegate(posts),
+      },
+      data,
+    };
+  };
+
+  const runStep = (tx: { file: unknown; post: unknown }, storage: unknown) =>
+    (
+      new BackfillService(
+        {} as never,
+        undefined,
+        undefined,
+        storage as never,
+      ) as any
+    ).backfillTiffMediaTypes(tx);
+
+  it('converts a legacy TIFF row to a PNG object and updates the row', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        name: 'scan.tif',
+        originalName: 'Scan.TIFF',
+        type: 'document',
+        metadata: {
+          originalName: 'scan.tif',
+          mimeType: 'application/octet-stream',
+        },
+        fileSize: tiff.length,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(1);
+    expect(written[0].contentType).toBe('image/png');
+    // PNG signature — the stored bytes are a real PNG, not a relabelled TIFF.
+    expect(written[0].buffer.subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(data[0]).toEqual({
+      id: 'file-1',
+      path: written[0].path,
+      name: 'scan.png',
+      originalName: 'Scan.png',
+      type: 'image',
+      metadata: {
+        originalName: 'scan.tif',
+        mimeType: 'image/png',
+        width: 37,
+        height: 21,
+      },
+      organizationId: 'org-1',
+      folderId: null,
+      fileSize: written[0].buffer.length,
+    });
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('matches .tiff, upper-case extensions and query strings on remote paths', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([
+      ['https://cdn.example.com/SCAN.TIFF?sig=abc', tiff],
+      ['/uploads/scan.Tif', tiff],
+    ]);
+    const { storage, written } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: 'https://cdn.example.com/SCAN.TIFF?sig=abc',
+        type: 'document',
+      }),
+      row({ id: 'file-2', path: '/uploads/scan.Tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(2);
+    expect(data.map((row) => row.type)).toEqual(['image', 'image']);
+    expect(data.map((row) => row.metadata?.mimeType)).toEqual([
+      'image/png',
+      'image/png',
+    ]);
+  });
+
+  it('leaves non-TIFF documents and already-classified rows alone', async () => {
+    const { storage, written, removed } = makeStorage(new Map());
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/docs/report.pdf', type: 'document' }),
+      row({ id: 'file-2', path: '/uploads/already.tif', type: 'image' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+  });
+
+  it('continues past an undecodable object and leaves it a document', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([
+      ['/uploads/broken.tif', Buffer.from('not a tiff')],
+      ['/uploads/good.tif', tiff],
+    ]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/broken.tif', type: 'document' }),
+      row({ id: 'file-2', path: '/uploads/good.tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(data.map((row) => row.type)).toEqual(['document', 'image']);
+    expect(data[1].metadata?.mimeType).toBe('image/png');
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual(['/uploads/good.tif']);
+  });
+
+  it('keeps the TIFF object when a live post still references it', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx(
+      [row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' })],
+      [
+        {
+          id: 'post-1',
+          // Post.image is the JSON text of the media array, not the bare path.
+          image: JSON.stringify([
+            { id: 'file-1', path: '/uploads/scan.tif', alt: 'scan' },
+          ]),
+          deletedAt: null,
+        },
+      ],
+    );
+
+    await runStep(tx, storage);
+
+    expect(written).toHaveLength(1);
+    expect(data[0].type).toBe('image');
+    expect(data[0].path).toBe(written[0].path);
+    expect(removed).toHaveLength(0);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+
+  it('removes the TIFF when only deleted posts or other media reference it', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx(
+      [row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' })],
+      [
+        {
+          id: 'post-deleted',
+          image: JSON.stringify([{ path: '/uploads/scan.tif' }]),
+          deletedAt: new Date(),
+        },
+        {
+          id: 'post-other',
+          image: JSON.stringify([{ path: '/uploads/other.png' }]),
+          deletedAt: null,
+        },
+      ],
+    );
+
+    await runStep(tx, storage);
+
+    expect(data[0].type).toBe('image');
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(objects.has('/uploads/scan.tif')).toBe(false);
+  });
+
+  it('is a no-op on a second run', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' }),
+    ]);
+
+    await runStep(tx, storage);
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(data[0].type).toBe('image');
+  });
+
+  it('converts a backlog in id-ordered pages', async () => {
+    const tiff = await makeTiff();
+    const rows = Array.from({ length: 501 }, (_, index) =>
+      row({
+        id: `file-${String(index).padStart(4, '0')}`,
+        path: `/uploads/scan-${index}.tif`,
+        type: 'document',
+      }),
+    );
+    const objects = new Map(rows.map((row) => [row.path, tiff]));
+    const { storage } = makeStorage(objects);
+    const { tx, data } = makeFileTx(rows);
+
+    await runStep(tx, storage);
+
+    expect(tx.file.findMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+    expect(data.every((row) => row.path.endsWith('.png'))).toBe(true);
+  });
+
+  it('runs outside the boot transaction so a large backlog cannot time out', async () => {
+    const tiff = await makeTiff();
+    const rows = Array.from({ length: 501 }, (_, index) =>
+      row({
+        id: `file-${String(index).padStart(4, '0')}`,
+        path: `/uploads/scan-${index}.tif`,
+        type: 'document',
+      }),
+    );
+    const objects = new Map(rows.map((row) => [row.path, tiff]));
+    const { storage } = makeStorage(objects);
+    const data = rows.map((row) => ({ ...row }));
+    const tx = makeTx();
+    tx.file = makeFileDelegate(data);
+    tx.post.findFirst.mockResolvedValue(null);
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      file: makeFileDelegate(data),
+      post: { findFirst: vi.fn().mockResolvedValue(null) },
+    };
+
+    await new BackfillService(
+      prisma as never,
+      undefined,
+      undefined,
+      storage as never,
+    ).backfill();
+
+    expect(prisma.file.updateMany).toHaveBeenCalledTimes(501);
+    expect(data.every((row) => row.type === 'image')).toBe(true);
+    const txTiffQueries = tx.file.findMany.mock.calls.filter(
+      ([args]: any[]) => args?.where?.type === 'document',
+    );
+    expect(txTiffQueries).toHaveLength(0);
+  });
+
+  it('leaves a row alone when its metadata changed after the read', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        metadata: { originalName: 'scan.tif' },
+      }),
+    ]);
+    const read = tx.file.findMany.getMockImplementation()!;
+    tx.file.findMany.mockImplementationOnce(async (args: any) => {
+      const rows = await (read as any)(args);
+      // A concurrent request edits the row between our SELECT and UPDATE.
+      data[0].metadata = { originalName: 'scan.tif', editedByUser: true };
+      return rows;
+    });
+
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].metadata).toEqual({
+      originalName: 'scan.tif',
+      editedByUser: true,
+    });
+    // The PNG written for the failed compare-and-set is cleaned up, and the
+    // TIFF is left in place for the next boot.
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+
+  it('leaves a row alone when it was renamed after the read', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['/uploads/scan.tif', tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({ id: 'file-1', path: '/uploads/scan.tif', type: 'document' }),
+    ]);
+    const read = tx.file.findMany.getMockImplementation()!;
+    tx.file.findMany.mockImplementationOnce(async (args: any) => {
+      const rows = await (read as any)(args);
+      // A concurrent rename lands between our SELECT and UPDATE.
+      data[0].name = 'renamed.tif';
+      return rows;
+    });
+
+    await runStep(tx, storage);
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
+    expect(data[0].type).toBe('document');
+    expect(data[0].name).toBe('renamed.tif');
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+  });
+});
+
+describe('BackfillService — LOCAL storage mount repair (KAN-1442)', () => {
+  it('detaches folders bound to LOCAL configs and clears the bogus mounted flag', async () => {
+    const tx = makeTx();
+
+    await makeService(tx).backfill();
+
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.fileFolder.updateMany).toHaveBeenCalledWith({
+      where: { storageProvider: { is: { type: 'LOCAL' } } },
+      data: { storageProviderId: null },
+    });
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { type: 'LOCAL', mounted: true },
+      data: { mounted: false },
+    });
+  });
+});
+
+describe('BackfillService — inline TIFF design assets', () => {
+  type Row = {
+    id: string;
+    path: string;
+    name: string;
+    originalName: string | null;
+    type: string;
+    metadata: Record<string, unknown> | null;
+    organizationId: string;
+    folderId: string | null;
+    fileSize: number;
+  };
+  type DocRow = { id: string; doc: Record<string, unknown> };
+  type DocKind = 'design' | 'designVersion' | 'designTemplate';
+
+  const row = (overrides: Partial<Row> & Pick<Row, 'id' | 'path'>): Row => ({
+    name: 'designer-inline-asset.tiff',
+    originalName: null,
+    type: 'image',
+    metadata: {
+      internal: 'design-asset',
+      source: 'designer-inline',
+      designerInlineSha256: 'old-tiff-hash',
+      mime: 'image/tiff',
+    },
+    organizationId: 'org-1',
+    folderId: null,
+    fileSize: 0,
+    ...overrides,
+  });
+
+  const makeTiff = (width = 37, height = 21) =>
+    sharp({
+      create: { width, height, channels: 3, background: { r: 0, g: 128, b: 255 } },
+    })
+      .tiff()
+      .toBuffer();
+
+  const makeStorage = (objects: Map<string, Buffer>) => {
+    let writes = 0;
+    const written: Array<{ path: string; buffer: Buffer; contentType?: string }> =
+      [];
+    const removed: string[] = [];
+    const adapter = {
+      readFile: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return bytes;
+      }),
+      writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
+        const path = `https://cdn.example.com/inline-${++writes}.png`;
+        const copy = Buffer.from(buffer);
+        objects.set(path, copy);
+        written.push({ path, buffer: copy, contentType });
+        return path;
+      }),
+      removeFile: vi.fn(async (path: string) => {
+        if (!objects.delete(path)) throw new Error(`missing object ${path}`);
+        removed.push(path);
+      }),
+      deleteFile: vi.fn(async (path: string) => {
+        objects.delete(path);
+        removed.push(path);
+      }),
+    };
+    return {
+      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      adapter,
+      written,
+      removed,
+    };
+  };
+
+  const makeFileDelegate = (data: Row[]) => ({
+    findMany: vi.fn(async (args: any) => {
+      let matching = data
+        .filter((row) => row.type === args.where.type)
+        .filter((row) => row.path.toLowerCase().includes('.tif'))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (args.where.id?.gt) {
+        matching = matching.filter((row) => row.id > args.where.id.gt);
+      }
+      // Prisma returns fresh objects; do not hand the delegate's internal row
+      // to the service (the update mutates the stored row in this fake).
+      return matching
+        .slice(0, args.take)
+        .map((row) => ({ ...row, metadata: row.metadata && { ...row.metadata } }));
+    }),
+    updateMany: vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id || row.type !== args.where.type) continue;
+        if (args.where.path !== undefined && row.path !== args.where.path) {
+          continue;
+        }
+        if (args.where.name !== undefined && row.name !== args.where.name) {
+          continue;
+        }
+        if (
+          args.where.originalName !== undefined &&
+          row.originalName !== args.where.originalName
+        ) {
+          continue;
+        }
+        if (args.where.metadata) {
+          const expected = args.where.metadata.equals;
+          const matches =
+            expected === Prisma.DbNull
+              ? row.metadata === null
+              : JSON.stringify(row.metadata) === JSON.stringify(expected);
+          if (!matches) continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    }),
+  });
+
+  const makeDocDelegate = (data: DocRow[]) => ({
+    findUnique: vi.fn(async (args: any) =>
+      data.find((row) => row.id === args.where.id) ?? null,
+    ),
+    updateMany: vi.fn(async (args: any) => {
+      let count = 0;
+      for (const row of data) {
+        if (row.id !== args.where.id) continue;
+        if (
+          args.where.doc &&
+          JSON.stringify(row.doc) !== JSON.stringify(args.where.doc.equals)
+        ) {
+          continue;
+        }
+        Object.assign(row, args.data);
+        count += 1;
+      }
+      return { count };
+    }),
+  });
+
+  const makeDb = (
+    rows: Row[],
+    docs: Record<DocKind, DocRow[]>,
+  ) => {
+    const data = rows.map((row) => ({ ...row, metadata: { ...row.metadata } }));
+    const docData = {
+      design: docs.design.map((row) => ({ ...row, doc: structuredClone(row.doc) })),
+      designVersion: docs.designVersion.map((row) => ({
+        ...row,
+        doc: structuredClone(row.doc),
+      })),
+      designTemplate: docs.designTemplate.map((row) => ({
+        ...row,
+        doc: structuredClone(row.doc),
+      })),
+    };
+    const db = {
+      file: makeFileDelegate(data),
+      design: makeDocDelegate(docData.design),
+      designVersion: makeDocDelegate(docData.designVersion),
+      designTemplate: makeDocDelegate(docData.designTemplate),
+      $queryRaw: vi.fn(async (query: any) => {
+        // The service passes the searched path as a SQL parameter; mirror the
+        // `strpos(doc, $1) > 0` predicate so candidate scans (and the
+        // reference check) only see documents that actually contain it.
+        const needles = (Array.isArray(query?.values) ? query.values : [])
+          .filter((value: unknown): value is string => typeof value === 'string');
+        const matches = (doc: Record<string, unknown>) => {
+          const text = JSON.stringify(doc);
+          return needles.some((needle) => text.includes(needle));
+        };
+        return [
+          ...docData.design
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'design', id: row.id, doc: row.doc })),
+          ...docData.designVersion
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'designVersion', id: row.id, doc: row.doc })),
+          ...docData.designTemplate
+            .filter((row) => matches(row.doc))
+            .map((row) => ({ kind: 'designTemplate', id: row.id, doc: row.doc })),
+        ];
+      }),
+    };
+    return { db, data, docData };
+  };
+
+  const runStep = (db: unknown, storage: unknown) =>
+    (
+      new BackfillService(
+        {} as never,
+        undefined,
+        undefined,
+        storage as never,
+      ) as any
+    ).backfillInlineTiffAssets(db);
+
+  const designDoc = (src: string, fileId = 'file-1') => ({
+    outputs: [{
+      children: [{ id: 'element-1', src, fileId }],
+      pages: [{ children: [{ id: 'element-2', src, fileId }] }],
+    }],
+  });
+
+  it('converts a stored inline TIFF to PNG and repoints design references', async () => {
+    const tiff = await makeTiff();
+    const oldPath = '/uploads/2026/01/01/design-asset.tif';
+    const objects = new Map([[oldPath, tiff]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const otherPath = '/uploads/2026/01/01/other.png';
+    const { db, data, docData } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          fileSize: tiff.length,
+        }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath) }],
+        designVersion: [{ id: 'version-1', doc: designDoc(oldPath) }],
+        designTemplate: [{ id: 'template-1', doc: designDoc(oldPath) }],
+      },
+    );
+    db.design = makeDocDelegate([
+      ...docData.design,
+      { id: 'design-2', doc: designDoc(otherPath) },
+    ]);
+
+    await runStep(db, storage);
+
+    expect(written[0].contentType).toBe('image/png');
+    const newPath = written[0].path;
+    expect(Buffer.from(written[0].buffer).subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(data[0]).toMatchObject({
+      id: 'file-1',
+      path: newPath,
+      name: 'designer-inline-asset.png',
+      type: 'image',
+      fileSize: written[0].buffer.length,
+      metadata: {
+        source: 'designer-inline',
+        mime: 'image/png',
+        designerInlineSha256: crypto
+          .createHash('sha256')
+          .update(written[0].buffer)
+          .digest('hex'),
+      },
+    });
+    for (const doc of [
+      ...docData.design,
+      ...docData.designVersion,
+      ...docData.designTemplate,
+    ]) {
+      expect(doc.doc).toMatchObject({
+        outputs: [{
+          children: [{ id: 'element-1', src: newPath, fileId: 'file-1' }],
+          pages: [{ children: [{ id: 'element-2', src: newPath, fileId: 'file-1' }] }],
+        }],
+      });
+    }
+    // The unrelated design is untouched.
+    expect(
+      (db.design as any).updateMany.mock.calls.some(
+        ([args]: any[]) => args.where.id === 'design-2',
+      ),
+    ).toBe(false);
+    // The old TIFF object is deliberately kept: a Designer tab open across the
+    // deploy can autosave the old `.tif` path back after the repoint, and that
+    // path must still resolve in the editor/proxy.
+    expect(removed).toEqual([]);
+    expect(objects.has(oldPath)).toBe(true);
+    expect(objects.has(newPath)).toBe(true);
+  });
+
+  it('retries a compare-and-set miss when another worker repoints the same design', async () => {
+    const pathA = '/uploads/2026/01/01/a.tif';
+    const pathB = '/uploads/2026/01/01/b.tif';
+    const objects = new Map([
+      [pathA, await makeTiff(5, 5)],
+      [pathB, await makeTiff(6, 4)],
+    ]);
+    const { storage, written } = makeStorage(objects);
+    const baseDoc = designDoc(pathA, 'file-a');
+    baseDoc.outputs[0].children.push({
+      id: 'element-3',
+      src: pathB,
+      fileId: 'file-b',
+    });
+    const { db, data, docData } = makeDb(
+      [
+        row({ id: 'file-a', path: pathA }),
+        row({ id: 'file-b', path: pathB }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: baseDoc }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    // Both workers read the same pre-repoint snapshot: the first write wins the
+    // compare-and-set and the second must re-read and retry instead of leaving
+    // its `.tif` path in the document forever.
+    const snapshot = structuredClone(baseDoc);
+    const realFindUnique = db.design.findUnique;
+    let reads = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    db.design.findUnique = vi.fn(async (args: any) => {
+      reads += 1;
+      if (reads <= 2) {
+        const captured = structuredClone(snapshot);
+        if (reads === 2) release();
+        await bothRead;
+        return { id: 'design-1', doc: captured };
+      }
+      return realFindUnique(args);
+    });
+
+    await runStep(db, storage);
+
+    const docText = JSON.stringify(docData.design[0].doc);
+    expect(docText).not.toContain('.tif');
+    for (const entry of written) {
+      expect(docText).toContain(entry.path);
+    }
+    expect(data.map((row) => row.path).sort()).toEqual(
+      written.map((entry) => entry.path).sort(),
+    );
+  });
+
+  it('leaves the row retryable when its design reference cannot be repointed', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const oldPath = '/uploads/2026/01/01/retry.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [row({ id: 'file-retry', path: oldPath })],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath, 'file-retry') }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    const realUpdateMany = db.design.updateMany;
+    db.design.updateMany = vi.fn(async () => ({ count: 0 }));
+
+    await runStep(db, storage);
+
+    // The repoint never lands, so the File row stays on `.tif` for the next
+    // boot to retry and the unreferenced PNG is dropped.
+    expect(data[0].path).toBe(oldPath);
+    expect(data[0].metadata).toMatchObject({ mime: 'image/tiff' });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-retry'));
+    expect(written).toHaveLength(1);
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has(written[0].path)).toBe(false);
+
+    // Once the compare-and-set works again, the same boot state converts.
+    db.design.updateMany = realUpdateMany;
+    const firstRunWrites = written.length;
+    await runStep(db, storage);
+
+    const newPath = written[firstRunWrites].path;
+    expect(data[0]).toMatchObject({
+      path: newPath,
+      name: 'designer-inline-asset.png',
+      metadata: { mime: 'image/png' },
+    });
+    const docText = JSON.stringify(docData.design[0].doc);
+    expect(docText).toContain(newPath);
+    expect(docText).not.toContain('.tif');
+    // The old TIFF object is kept for a Designer tab that autosaves it back.
+    expect(removed).toEqual([written[0].path]);
+    expect(objects.has(oldPath)).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('skips a bad TIFF, logs it and leaves the row and references alone', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const oldPath = '/uploads/2026/01/01/broken.tif';
+    const objects = new Map([[oldPath, Buffer.from('not a tiff')]]);
+    const { storage, written, removed } = makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [row({ id: 'file-bad', path: oldPath })],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath, 'file-bad') }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    await runStep(db, storage);
+
+    expect(written).toEqual([]);
+    expect(removed).toEqual([]);
+    expect(data[0]).toMatchObject({
+      type: 'image',
+      path: oldPath,
+      metadata: { source: 'designer-inline', mime: 'image/tiff' },
+    });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath, 'file-bad'));
+    expect(objects.has(oldPath)).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('Inline TIFF design asset file-bad left unchanged'),
+    );
+    warn.mockRestore();
+  });
+
+  it('leaves TIFF image rows that are not inline design assets alone', async () => {
+    const oldPath = '/uploads/2026/01/01/photo.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written } = makeStorage(objects);
+    const { db, data } = makeDb(
+      [
+        row({
+          id: 'file-photo',
+          path: oldPath,
+          metadata: { source: 'pixabay', mime: 'image/tiff' },
+        }),
+      ],
+      { design: [], designVersion: [], designTemplate: [] },
+    );
+
+    await runStep(db, storage);
+
+    expect(written).toEqual([]);
+    expect(data[0].path).toBe(oldPath);
+    expect(data[0].metadata).toEqual({ source: 'pixabay', mime: 'image/tiff' });
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('BackfillService — reconciliation writes use compare-and-set', () => {
+  let tx: Tx;
+
+  beforeEach(() => {
+    tx = makeTx();
+  });
+
+  it('only assigns a role while the membership still has roleId null', async () => {
+    tx.appRole.findMany.mockResolvedValue([
+      { key: 'owner', id: 'role-owner' },
+      { key: 'member', id: 'role-member' },
+    ]);
+    tx.userOrganization.groupBy.mockResolvedValue([{ organizationId: 'org-1' }]);
+    tx.userOrganization.findMany.mockResolvedValue([
+      { id: 'm-1', roleId: null, createdAt: new Date('2026-01-01') },
+      { id: 'm-2', roleId: null, createdAt: new Date('2026-01-02') },
+    ]);
+    // A concurrent role assignment changed the row after the scan.
+    tx.userOrganization.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillUserOrganizationRoles(tx);
+
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-1', roleId: null },
+      data: { roleId: 'role-owner' },
+    });
+    expect(tx.userOrganization.updateMany).toHaveBeenCalledWith({
+      where: { id: 'm-2', roleId: null },
+      data: { roleId: 'role-member' },
+    });
+  });
+
+  it('only writes a storage fingerprint while it is still null', async () => {
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'spc-1',
+        type: 'S3',
+        region: 'us-east-1',
+        bucket: 'bucket',
+        endpoint: null,
+        credentials: 'credentials',
+      },
+    ]);
+    tx.storageProviderConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillStorageProviderFingerprints(tx);
+
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'spc-1', accountFingerprint: null },
+      data: { accountFingerprint: expect.any(String) },
+    });
+  });
+
+  it('only fills short-link fields while they are still null', async () => {
+    tx.orgShortLinkConfig.findMany.mockResolvedValue([
+      {
+        id: 'sl-1',
+        identifier: 'slug',
+        name: null,
+        accountFingerprint: null,
+        credentials: 'credentials',
+      },
+    ]);
+    tx.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillShortLinkConfigs(tx);
+
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sl-1', name: null, accountFingerprint: null },
+      data: { name: 'slug', accountFingerprint: expect.any(String) },
+    });
+  });
+
+  it('leaves a field that was already set out of the predicate and the data', async () => {
+    tx.orgShortLinkConfig.findMany.mockResolvedValue([
+      {
+        id: 'sl-2',
+        identifier: 'slug',
+        name: null,
+        accountFingerprint: 'abc123',
+        credentials: 'credentials',
+      },
+    ]);
+    tx.orgShortLinkConfig.updateMany.mockResolvedValue({ count: 0 });
+
+    const service = makeService(tx);
+    await (service as any).backfillShortLinkConfigs(tx);
+
+    // Only the still-null name is a write target; the existing fingerprint is
+    // left out of both the predicate and the data.
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
+      where: { id: 'sl-2', name: null },
+      data: { name: 'slug' },
+    });
+  });
+});
+
 describe('BackfillService — channel analytics attribution backfill', () => {
   const originalUseInngest = process.env.USE_INNGEST;
 
@@ -737,7 +2264,11 @@ describe('BackfillService — channel analytics attribution backfill', () => {
 
   function makeAttributionService(integrations: Array<{ id: string; organizationId: string }>) {
     const tx = makeTx();
-    const findMany = vi.fn().mockResolvedValue(integrations);
+    // The client-level legacy re-encryption step scans `integration` too; only
+    // the enqueue query (type: 'social') returns the attribution fixtures.
+    const findMany = vi.fn(async (args: { where?: { type?: string } }) =>
+      args?.where?.type === 'social' ? integrations : [],
+    );
     const prisma = {
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
       integration: { findMany },
@@ -808,7 +2339,11 @@ describe('BackfillService — channel analytics attribution backfill', () => {
 
     await service.backfill();
 
-    expect(findMany).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ type: 'social' }),
+      })
+    );
     expect(send).not.toHaveBeenCalled();
   });
 });

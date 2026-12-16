@@ -16,6 +16,7 @@ vi.mock('@postmill-ai/frontend/components/composer/editor', () => ({
     <div
       data-testid="finisher-editor"
       data-value={props.value}
+      data-disable-media={String(props.disableMedia)}
       aria-label={props.ariaLabel}
     />
   ),
@@ -82,6 +83,7 @@ describe('ThreadFinisher', () => {
     ).toBeTruthy();
     const editor = screen.getByTestId('finisher-editor');
     expect(editor.getAttribute('aria-label')).toBe('Thread finisher content');
+    expect(editor.getAttribute('data-disable-media')).toBe('true');
     await waitFor(() =>
       expect(editor.getAttribute('data-value')).toContain('Follow me @tester')
     );

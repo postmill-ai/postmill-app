@@ -462,6 +462,188 @@ describe('InstagramProvider', () => {
     });
   });
 
+  describe('KAN-1215 — Facebook-login composite access tokens', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    it('fetchComments sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=page-token');
+      expect(url).not.toContain('user-token');
+      expect(url).not.toContain('___');
+    });
+
+    it('fetchComments leaves a standalone (uncomposited) token unchanged', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'standalone-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=standalone-token');
+    });
+
+    it('replyToComment sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ id: 'reply-1' }));
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.replyToComment(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        'parent-1',
+        'Thanks!',
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toBe(
+        'https://graph.facebook.com/v20.0/parent-1/replies?access_token=page-token'
+      );
+      expect(url).not.toContain('___');
+      expect(url).not.toContain('user-token');
+    });
+  });
+
+  describe('KAN-1012 — Graph media container query encoding', () => {
+    function postFetchMock() {
+      return vi.fn(async (url: string) => {
+        if (url.includes('/media?') && !url.includes('/media_publish')) {
+          return jsonResponse({ id: 'MEDIA_1' });
+        }
+        if (url.includes('fields=status_code')) {
+          return jsonResponse({ status_code: 'FINISHED' });
+        }
+        if (url.includes('/media_publish')) {
+          return jsonResponse({ id: 'PUBLISHED_1' });
+        }
+        return jsonResponse({ permalink: 'https://instagram.com/p/abc' });
+      });
+    }
+
+    function mediaCreateUrl(
+      undiciFetch: ReturnType<typeof postFetchMock>
+    ): URL {
+      const call = undiciFetch.mock.calls.find(
+        ([url]) =>
+          (url as string).includes('/media?') &&
+          !(url as string).includes('/media_publish')
+      );
+      expect(call).toBeDefined();
+      return new URL(call![0] as string);
+    }
+
+    it('keeps every parameter of a multi-parameter media URL inside image_url', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const mediaPath = 'https://host/a.png?w=1&h=2';
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: {},
+            media: [{ path: mediaPath }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('image_url')).toBe(mediaPath);
+      expect(mediaUrl.searchParams.get('h')).toBeNull();
+      expect(mediaUrl.searchParams.get('access_token')).toBe('access');
+      expect(mediaUrl.toString()).toContain(
+        `image_url=${encodeURIComponent(mediaPath)}`
+      );
+    });
+
+    it('keeps access_token and caption when the media path contains a fragment', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const mediaPath = 'https://host/a.png?w=1#fragment';
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello #fragment & more',
+            settings: {},
+            media: [{ path: mediaPath }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('image_url')).toBe(mediaPath);
+      expect(mediaUrl.searchParams.get('access_token')).toBe('access');
+      expect(mediaUrl.searchParams.get('caption')).toBe(
+        'hello #fragment & more'
+      );
+      expect(mediaUrl.toString()).toContain(
+        `image_url=${encodeURIComponent(mediaPath)}`
+      );
+    });
+
+    it('encodes collaborator labels as one JSON query value', async () => {
+      const undiciFetch = postFetchMock();
+      setSocialFetchPorts(setupPorts(undiciFetch));
+      const collaborators = [{ label: 'a&b' }, { label: 'c#d' }];
+      const serialized = JSON.stringify(['a&b', 'c#d']);
+
+      await provider.post(
+        'igId',
+        'access___user',
+        [
+          {
+            id: 'post1',
+            message: 'hello',
+            settings: { collaborators },
+            media: [{ path: 'https://host/a.png' }],
+          },
+        ] as any,
+        {} as Integration
+      );
+
+      const mediaUrl = mediaCreateUrl(undiciFetch);
+      expect(mediaUrl.searchParams.get('collaborators')).toBe(serialized);
+      expect(mediaUrl.toString()).toContain(
+        `collaborators=${encodeURIComponent(serialized)}`
+      );
+    });
+  });
+
   describe('generateAuthUrl — FBfB config_id', () => {
     const FRONTEND = 'https://app.example.com';
 

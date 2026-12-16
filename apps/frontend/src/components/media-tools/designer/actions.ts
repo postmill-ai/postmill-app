@@ -13,7 +13,7 @@ import {
 import { layerActions } from './layer-actions';
 import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import { buildShapeElement } from './tool-draw';
-import { selectionGeometryTargets, selectionTargetGeometryPatches, type SelectionGeometryTarget } from './group-selection';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from './group-selection';
 import { addShapeClipToTimeline } from './add-media-to-timeline';
 import {
   alignmentFrame,
@@ -363,10 +363,12 @@ export const useDesignerActions = (
       const frame = alignmentFrame(targets, out);
       let updated = false;
       for (const target of targets) {
-        const patches = selectionTargetGeometryPatches(pageEls, target, fn(target, frame));
-        for (const patch of patches) {
-          updated = st.updateElement(patch.id, patch.updates) || updated;
-        }
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          fn(target, frame),
+          (id, updates) => st.updateElement(id, updates),
+        ) || updated;
       }
       if (updated) st.pushHistory('align_layers');
     };
@@ -381,13 +383,18 @@ export const useDesignerActions = (
       const pageEls = pageChildren(out, st.currentPage);
       const targets = selectionGeometryTargets(pageEls, st.selectedIds);
       const moves = distribute(targets, mode);
+      let updated = false;
       for (const target of targets) {
         const update = moves[target.id];
         if (!update) continue;
-        const patches = selectionTargetGeometryPatches(pageEls, target, update);
-        for (const patch of patches) st.updateElement(patch.id, patch.updates);
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          update,
+          (id, patch) => st.updateElement(id, patch),
+        ) || updated;
       }
-      st.pushHistory('distribute');
+      if (updated) st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [

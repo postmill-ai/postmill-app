@@ -9,6 +9,7 @@ import { cookies } from 'next/headers';
 import { VariableContextComponent } from '@postmill-ai/react/helpers/variable.context';
 import { paymentsVariables } from '@postmill-ai/frontend/app/payments.vars';
 import { FetchWrapperComponent } from '@postmill-ai/helpers/utils/custom.fetch';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 
 export default async function ShareLayout({
   children,
@@ -18,6 +19,10 @@ export default async function ShareLayout({
   const paymentsVars = paymentsVariables();
   const cookieStore = await cookies();
   const mode = cookieStore.get('mode')?.value || 'dark';
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   return (
     <html lang="en">
       <head>
@@ -50,7 +55,7 @@ export default async function ShareLayout({
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
-          isSecured={!process.env.NOT_SECURED}
+          isSecured={!notSecuredDev}
           disableImageCompression={!!process.env.DISABLE_IMAGE_COMPRESSION}
           disableXAnalytics={!!process.env.DISABLE_X_ANALYTICS}
           sentryDsn={process.env.NEXT_PUBLIC_SENTRY_DSN!}
