@@ -10,6 +10,7 @@ import {
   getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import {
   effectiveTeamSeatLimit,
   TEAM_SEAT_LIMIT_MESSAGE,
@@ -416,9 +417,10 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
-        if (billingEnabled()) {
-          await this._lockSeatAdmission(tx, orgId);
-        }
+        // Serialise admission with account deletion, which erases a sole-member
+        // organization only while this lock is held. This is also the seat
+        // admission lock used when billing is enabled.
+        await lockOrganizationForMembership(tx, orgId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
         const inviteConsumed = await tx.user.findFirst({
           where: { inviteId: id },
@@ -450,14 +452,22 @@ export class OrganizationRepository {
             id: orgId,
           },
           select: {
+            id: true,
             subscription: true,
           },
         });
+        if (!organization) {
+          Logger.warn(
+            `addUserToOrg: org=${orgId} no longer exists (user=${userId})`,
+            OrganizationRepository.name
+          );
+          return false;
+        }
         if (
           !(await this._seatAvailable(
             tx,
             orgId,
-            organization?.subscription
+            organization.subscription
           ))
         ) {
           return false;
@@ -496,15 +506,6 @@ export class OrganizationRepository {
       }
       return membership;
     }
-  }
-
-  private async _lockSeatAdmission(
-    tx: Prisma.TransactionClient,
-    orgId: string
-  ) {
-    // A transaction-scoped advisory lock keeps admission serialised per
-    // organization without a schema change. It is released on commit/rollback.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${orgId}))::text`;
   }
 
   private async _seatAvailable(
@@ -638,9 +639,10 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
-      if (billingEnabled()) {
-        await this._lockSeatAdmission(tx, invite.orgId);
-      }
+      // Same admission lock as addUserToOrg: a new invited account must not
+      // commit a membership into an organization that account deletion is
+      // erasing as its sole-member organization.
+      await lockOrganizationForMembership(tx, invite.orgId);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
       await this._assertInviteOpen(tx, invite);
 
@@ -838,12 +840,17 @@ export class OrganizationRepository {
       });
       createdUserId = user.id;
 
-      await this._userOrg.model.userOrganization.create({
-        data: {
-          userId: user.id,
-          organizationId: orgId,
-          roleId: appRole?.id,
-        },
+      // Hold the same per-organization lock as invite acceptance so an admin
+      // cannot add a member while account deletion is erasing the organization.
+      await this._transaction.model.$transaction(async (tx) => {
+        await lockOrganizationForMembership(tx, orgId);
+        await tx.userOrganization.create({
+          data: {
+            userId: user.id,
+            organizationId: orgId,
+            roleId: appRole?.id,
+          },
+        });
       });
 
       return { id: user.id, email: user.email, role: appRole?.key ?? roleKey };

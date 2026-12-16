@@ -129,6 +129,30 @@ describe('OrganizationRepository', () => {
       });
     });
 
+    it('takes the organization membership lock before inserting the membership', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userOrgModel.create.mockResolvedValue({ organizationId: 'org-1' });
+
+      await repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER');
+
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockTxQueryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        userOrgModel.create.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('skips the join when the organization was erased while waiting for the lock', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userModel.findFirst.mockResolvedValue(null);
+      userOrgModel.findUnique.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue(null);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
     it('400s on a foreign-org roleId', async () => {
       appRoleModel.findFirst.mockResolvedValue(null);
 
@@ -486,6 +510,7 @@ describe('OrganizationRepository', () => {
       const result = await repository.createInvitedUser(body, false, 'ip', 'ua', invite);
 
       expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userModel.create).toHaveBeenCalledWith({
         data: expect.objectContaining({

@@ -4,6 +4,7 @@ import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 
 type DeletionMembership = {
@@ -152,6 +153,87 @@ export class DeletionService {
   }
 
   /**
+   * Erase one organization only if `userId` is still its sole member at the
+   * destructive commit.
+   *
+   * `deleteUser` scans for sole-member organizations before any teardown, but a
+   * different member can accept an invitation in the meantime. Membership
+   * admission takes the same per-organization lock, so re-counting under that
+   * lock makes the stale scan safe: either the new membership commits before
+   * this transaction, is seen here, and the organization survives; or it waits
+   * until this transaction has erased the organization and then fails cleanly.
+   */
+  private async _deleteOrganizationIfSoleMember(
+    orgId: string,
+    userId: string
+  ): Promise<boolean> {
+    const spoolPaths: Array<string | null> = [];
+    const queued = await this._prisma.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      const otherMembers = await tx.userOrganization.count({
+        where: { organizationId: orgId, userId: { not: userId } },
+      });
+      if (otherMembers > 0) {
+        return null;
+      }
+
+      const jobs = await tx.orgPortabilityJob.findMany({
+        where: { organizationId: orgId },
+        select: { spoolPath: true },
+      });
+      spoolPaths.push(...jobs.map((job) => job.spoolPath));
+      const result = await this._teardownOrg(tx, orgId);
+      await tx.organization.delete({ where: { id: orgId } });
+      await this._audit.createInTransaction(tx, {
+        organizationId: null,
+        userId,
+        action: 'organization.delete',
+        entity: 'organization',
+        entityId: orgId,
+        details: JSON.stringify({
+          actorUserId: userId,
+          deletedOrganizationId: orgId,
+        }),
+      });
+      return result;
+    }, DeletionService.TX_OPTIONS);
+
+    if (!queued) {
+      this._logger.log(
+        `Kept organization ${orgId}: another member joined after the sole-member scan`
+      );
+      return false;
+    }
+
+    this._removeSpoolArchives(spoolPaths);
+
+    let storage: { removed: number; pending: number } = {
+      removed: 0,
+      pending: queued.queued,
+    };
+    try {
+      storage = await this._storageCleanup.processOrganizationTasks(orgId);
+    } catch (err) {
+      this._logger.warn(
+        `Organization ${orgId} was deleted but its queued storage cleanup could not run yet: ${(err as Error)?.message}`
+      );
+    }
+
+    this._logger.log(
+      `Deleted organization ${orgId} and all owned children ` +
+        `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
+        `still pending: ${storage.pending})`
+    );
+    if (queued.unreachable.length) {
+      this._logger.warn(
+        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
+      );
+    }
+    return true;
+  }
+
+  /**
    * Delete a user account: erase the organizations they solely own, drop their
    * memberships of shared orgs, remove their personal rows, then delete the user.
    */
@@ -181,7 +263,9 @@ export class DeletionService {
     );
 
     for (const orgId of soleMemberOrgIds) {
-      await this.deleteOrganization(orgId, { userId });
+      if (!(await this._deleteOrganizationIfSoleMember(orgId, userId))) {
+        soleMemberOrgIdSet.delete(orgId);
+      }
     }
 
     // 3. Remove the user and their remaining personal rows in one transaction.
