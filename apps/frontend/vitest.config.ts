@@ -204,6 +204,7 @@ export default defineConfig({
       'src/components/auth/**/*.spec.{ts,tsx}',
       'src/components/launches/launch-filter-select-rtl.spec.{ts,tsx}',
       'src/components/launches/channel-filter-select.dropdown.spec.{ts,tsx}',
+      'src/components/launches/ai.video.unmount.spec.{ts,tsx}',
     ],
     coverage: {
       provider: 'v8',
