@@ -318,6 +318,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     folderName: myFilesFolderName,
     folderHref: myFilesFolderHref,
     active: open,
+    cancelOnUnmount: false,
     preserveFilesOnError: true,
     validateBeforeAdd: true,
     onUploadSuccess: (files) => {

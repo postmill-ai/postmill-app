@@ -68,7 +68,9 @@ describe('initializeSentry callbacks', () => {
       );
 
       expect(scrubbed.transaction).toBe('GET /sse/[REDACTED]');
-      expect(scrubbed.request.url).toBe('https://app.example.test');
+      expect(scrubbed.request.url).toBe(
+        'https://app.example.test/message/[REDACTED]?keep=visible'
+      );
       expect(JSON.stringify(scrubbed)).not.toContain('SECRETKEY123');
     }
   );
@@ -159,7 +161,9 @@ describe('initializeSentry callbacks', () => {
       {}
     );
 
-    expect(scrubbed!.request!.headers!.referer).toBe('https://app.example.test');
+    expect(scrubbed!.request!.headers!.referer).toBe(
+      'https://app.example.test/auth/activate/[REDACTED]'
+    );
     expect(JSON.stringify(scrubbed)).not.toContain('activation-jwt');
     expect(JSON.stringify(scrubbed)).not.toContain('activation-token');
   });
@@ -254,7 +258,9 @@ describe('initializeSentry callbacks', () => {
     expect(scrubbed!.message).not.toContain('oauth-state');
     expect(scrubbed!.message).toContain('[REDACTED]');
     expect(scrubbed!.attributes!['x-api-key']).toBe('[REDACTED]');
-    expect(scrubbed!.attributes!['http.url']).toBe('https://app.example.test');
+    expect(scrubbed!.attributes!['http.url']).toBe(
+      'https://app.example.test/callback?code=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts query secrets from breadcrumb URLs before delivery', () => {
@@ -269,7 +275,9 @@ describe('initializeSentry callbacks', () => {
       {}
     );
 
-    expect(scrubbed!.data!.url).toBe('https://app.example.test');
+    expect(scrubbed!.data!.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]'
+    );
   });
 
   it('redacts OAuth query secrets from transaction trace and span data', () => {

@@ -628,6 +628,115 @@ describe('FileService — retention hard-purge', () => {
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
   });
 
+  it('removes a separately stored thumbnail and generated poster during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(3);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves objects referenced as path or thumbnail by another File row during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) {
+        const pageCalls = model.file.findMany.mock.calls.filter(
+          (call: any[]) => call[0]?.where?.deletedAt
+        );
+        if (pageCalls.length > 1) return [];
+        return [
+          {
+            id: 'f1',
+            organizationId: 'org-1',
+            folderId: null,
+            path: '/uploads/org/image.png',
+            thumbnail: '/uploads/org/thumb.jpg',
+            metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+          },
+        ];
+      }
+      return [
+        { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/image.png' },
+        { path: '/uploads/org/thumb.jpg', thumbnail: null },
+      ];
+    });
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(1);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row when thumbnail removal fails during retention purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw new Error('storage down');
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('treats an already-absent thumbnail as a successful purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
   it('advances the id cursor past a full page that failed to purge', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const removeFile = vi.fn().mockRejectedValue(new Error('storage down'));
@@ -638,15 +747,22 @@ describe('FileService — retention hard-purge', () => {
       folderId: null,
       path: `p-${i}.png`,
     }));
-    model.file.findMany
-      .mockResolvedValueOnce(fullPage)
-      .mockResolvedValueOnce([]);
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (!args?.where?.deletedAt) return [];
+      const pageCalls = model.file.findMany.mock.calls.filter(
+        (call: any[]) => call[0]?.where?.deletedAt
+      );
+      return pageCalls.length === 1 ? fullPage : [];
+    });
     model.file.deleteMany.mockResolvedValue({ count: 0 });
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
 
-    expect(model.file.findMany).toHaveBeenCalledTimes(2);
-    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+    const pageCalls = model.file.findMany.mock.calls.filter(
+      (call: any[]) => call[0]?.where?.deletedAt
+    );
+    expect(pageCalls).toHaveLength(2);
+    expect(pageCalls[1][0]).toEqual(
       expect.objectContaining({
         where: {
           deletedAt: { not: null, lt: cutoff },
@@ -2068,6 +2184,27 @@ describe('FileService — saved-media notice', () => {
     expect(notifications.notify.mock.calls[0][0].message).toContain('asset.png');
   });
 
+  it('covers a late-saved batch larger than 50 files in one notice', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = Array.from({ length: 51 }, (_, i) => ({
+      id: `file-${i + 1}`,
+      name: `asset-${i + 1}.png`,
+      originalName: `asset-${i + 1}.png`,
+    }));
+    model.file.findMany.mockResolvedValue(rows);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', rows.map((row) => row.id))
+    ).resolves.toEqual({ notified: true });
+
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    const options = notifications.notify.mock.calls[0][0];
+    expect(options.metadata.fileIds).toEqual(rows.map((row) => row.id));
+    expect(options.message).toContain('and 48 more');
+  });
+
   it('does not notify for ids the org does not own', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findMany.mockResolvedValue([]);
@@ -3466,5 +3603,66 @@ describe('FileService — save-media path probe error mapping', () => {
       message: 'Invalid storage path',
     });
     expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — generated media and delivery preview lookups', () => {
+  it('forwards a generated-media job lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const row = {
+      id: 'file-1',
+      path: 'uploads/org-1/clip.mp4',
+      type: 'video',
+      metadata: { mediaJobId: 'job-1', source: 'ai-media' },
+    };
+    model.file.findFirst.mockResolvedValue(row);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findGeneratedMediaByJobId('org-1', 'job-1', 'ai-media'),
+    ).resolves.toEqual(row);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          { metadata: { path: ['source'], equals: 'ai-media' } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  });
+
+  it('forwards a delivery-preview lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = [
+      { id: 'file-1', path: 'uploads/org-1/page-1.png' },
+      { id: 'file-2', path: 'uploads/org-1/page-2.png' },
+    ];
+    model.file.findMany.mockResolvedValue(rows);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findAiDesignerDeliveryPreviews('org-1', 'design-1'),
+    ).resolves.toEqual(rows);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
   });
 });

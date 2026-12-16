@@ -153,7 +153,11 @@ function setup(
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
   fileService?: { saveFile: ReturnType<typeof vi.fn> },
   notification?: { notify: ReturnType<typeof vi.fn> },
-): TestSetup & { service: AiMediaService; budget: BudgetService } {
+): TestSetup & {
+  service: AiMediaService;
+  budget: BudgetService;
+  notification?: { notify: ReturnType<typeof vi.fn> };
+} {
   const map = new Map(adapters.map((a) => [a.identifier, a]));
   const enabled = (enabledIdentifiers ?? adapters.map((a) => a.identifier)).map((identifier) => ({
     identifier,
@@ -200,7 +204,7 @@ function setup(
     notification as never,
   );
 
-  return { service, resolution, orgSettings, lifecycle, budget };
+  return { service, resolution, orgSettings, lifecycle, budget, notification };
 }
 
 function bareService() {
@@ -560,6 +564,155 @@ describe('AiMediaService', () => {
       const result = await service.generateImage('a cat', { orgId: 'org-1' });
       expect(adapter.generateImage).not.toHaveBeenCalled();
       expect(result).toBe('https://cdn.example.com/image.png');
+    });
+  });
+
+  describe('cancelled/timed-out image generation (KAN-2056)', () => {
+    it('notifies the requesting user with the completed media job when the signal aborted', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The paid artifact is still returned (the adapter cannot be interrupted),
+      // but the user is told where it landed instead of discovering it later.
+      expect(result).toBe('https://provider.example.com/late.png');
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: 'https://provider.example.com/late.png' }),
+      );
+      expect(notification.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'AI image ready',
+          link: '/media/queue?job=job-1',
+          targetUserIds: ['user-1'],
+          metadata: expect.objectContaining({
+            mediaJobId: 'job-1',
+            operation: 'image',
+            reason: 'abandoned',
+          }),
+          channels: { email: false, push: false, inApp: true, comms: false },
+        }),
+      );
+      // The URL stays on the job row; the org-shared notification must not
+      // carry it.
+      expect(notification.notify.mock.calls[0][0].metadata).not.toHaveProperty('artifactUrl');
+    });
+
+    it('does not copy an inline data: artifact into the organization-shared notice', async () => {
+      const controller = new AbortController();
+      const inlineArtifact = `data:image/png;base64,${'A'.repeat(4000)}`;
+      const adapter = makeAdapter('openrouter', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return { multi: false, image: inlineArtifact, images: [inlineArtifact] };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The generation still completes: its artifact reaches the caller and
+      // the job row (the queue's disclosure path).
+      expect(result).toBe(inlineArtifact);
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: inlineArtifact }),
+      );
+
+      const notice = notification.notify.mock.calls[0][0];
+      expect(notice.link).toBe('/media/queue?job=job-1');
+      expect(notice.metadata).toEqual({
+        mediaJobId: 'job-1',
+        operation: 'image',
+        reason: 'abandoned',
+      });
+      expect(JSON.stringify(notice)).not.toContain('base64');
+    });
+
+    it('does not notify when the caller still holds the result', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await service.generateImage('a cat', { orgId: 'org-1', userId: 'user-1' });
+
+      expect(notification.notify).not.toHaveBeenCalled();
+    });
+
+    it('returns the artifact when the notification store fails', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = {
+        notify: vi.fn().mockRejectedValue(new Error('notification store down')),
+      };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await expect(
+        service.generateImage('a cat', {
+          orgId: 'org-1',
+          userId: 'user-1',
+          signal: controller.signal,
+        }),
+      ).resolves.toBe('https://provider.example.com/late.png');
     });
   });
 
@@ -1109,7 +1262,7 @@ describe('AiMediaService', () => {
       }),
     });
 
-    it('records a persistent in-app notification pointing at Files after saving the audio', async () => {
+    it('records a persistent in-app notification addressed to the requester after saving the audio', async () => {
       const adapter = makeAdapter('elevenlabs', { tts: true }, {
         textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
       });
@@ -1124,7 +1277,7 @@ describe('AiMediaService', () => {
         notification,
       );
 
-      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' });
 
       expect(result).toEqual({
         id: 'file-1',
@@ -1143,9 +1296,36 @@ describe('AiMediaService', () => {
             path: '/uploads/voiceover.mp3',
             operation: 'tts',
           },
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         }),
       );
+    });
+
+    it('skips the notice rather than creating an org-wide row when no requester is known', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+      expect(notification.notify).not.toHaveBeenCalled();
     });
 
     it('still returns the saved file when the notification fails', async () => {
@@ -1166,7 +1346,7 @@ describe('AiMediaService', () => {
       );
 
       await expect(
-        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+        service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' }),
       ).resolves.toEqual({
         id: 'file-1',
         path: '/uploads/voiceover.mp3',
@@ -1413,7 +1593,10 @@ describe('AiMediaService', () => {
       });
       const { service, lifecycle } = setup([adapter]);
 
-      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
 
       expect(result).toBe('the transcript');
       expect(lifecycle.storeTranscript).not.toHaveBeenCalled();
@@ -1432,6 +1615,7 @@ describe('AiMediaService', () => {
       const result = await service.speechToText(Buffer.from('audio'), {
         orgId: 'org-1',
         persistTranscript: true,
+        userId: 'user-1',
       });
 
       expect(result).toBe('the transcript');
@@ -1439,6 +1623,7 @@ describe('AiMediaService', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'the transcript',
+        userId: 'user-1',
       });
       // The completed queue row must reference the stored document, or its Copy /
       // To composer actions fetch nothing and warn "Could not load transcript".
@@ -1649,6 +1834,30 @@ describe('AiMediaService', () => {
       await expect(service.removeBackground('https://x/img.png', { orgId: 'org-1' })).rejects.toThrow('boom');
       await expect(service.removeBackground('https://x/img.png', { orgId: 'org-1' })).rejects.not.toThrow(
         CapabilityNotAvailable,
+      );
+    });
+  });
+
+  describe('video edit job attribution', () => {
+    it('forwards the requesting user into pending upscale and background-removal jobs', async () => {
+      const adapter = makeAdapter(
+        'replicate',
+        { video: true, videoBg: true, videoUpscale: true },
+        {
+          upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'up-job-1' }),
+          removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'bg-job-1' }),
+        },
+      );
+      const { service, lifecycle } = setup([adapter]);
+
+      await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-upscale' }),
+      );
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-bg' }),
       );
     });
   });
@@ -1907,6 +2116,59 @@ describe('AiMediaService', () => {
       );
 
       expect(saveFile.mock.calls[0][6]).toEqual({ internal: 'design-asset' });
+    });
+
+    it('passes Bulk Create source and job id provenance to the saved file', async () => {
+      const service = bareService();
+      const { saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1' },
+      );
+
+      expect(saveFile.mock.calls[0][6]).toEqual({
+        internal: undefined,
+        source: 'design-bulk-create',
+        jobId: 'job-1',
+      });
+    });
+
+    it('serializes the paid write and row insert through the caller write guard', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      const guard = vi.fn(async (write: () => Promise<any>) => write());
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { source: 'design-bulk-create', jobId: 'job-1', writeGuard: guard },
+      )).resolves.toEqual({ id: 'image-file', path: '/uploads/org/image.png', name: 'image.png' });
+
+      expect(guard).toHaveBeenCalledOnce();
+      expect(writeBuffer).toHaveBeenCalledOnce();
+      expect(saveFile).toHaveBeenCalledOnce();
+    });
+
+    it('does not write or save when the write guard rejects', async () => {
+      const service = bareService();
+      const { writeBuffer, saveFile } = configureStorage(service);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+      await expect(service.saveUrlToFile(
+        'org-1',
+        `data:image/png;base64,${png.toString('base64')}`,
+        'bulk-create',
+        { jobId: 'job-1', writeGuard: async () => { throw new Error('cancelled'); } },
+      )).rejects.toThrow('cancelled');
+
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(saveFile).not.toHaveBeenCalled();
     });
   });
 

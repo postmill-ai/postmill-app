@@ -224,6 +224,26 @@ describe('VideoRenderService', () => {
     });
   });
 
+  it('attributes the render job to the requesting user (explicit arg or body field)', async () => {
+    const composition = videoOutput(5000);
+    await service.enqueueRender(orgId, { composition }, 'user-1');
+    expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationId: orgId, userId: 'user-1' }),
+    );
+
+    await service.enqueueRender(orgId, { composition, userId: 'user-2' });
+    expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationId: orgId, userId: 'user-2' }),
+    );
+  });
+
+  it('keeps template-preview render jobs without a requester (system job)', async () => {
+    await service.enqueueTemplatePreview(orgId, 'tpl-1', videoOutput(10000));
+    expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+      expect.not.objectContaining({ userId: expect.anything() }),
+    );
+  });
+
   it('returns the same metered job when two requests use the same idempotency key', async () => {
     const jobsByKey = new Map<string, any>();
     let nextJob = 0;

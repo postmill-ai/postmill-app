@@ -240,6 +240,7 @@ export class TemplateStoreSubmissionService {
         // A submission is one member's action, not an org-wide event. The media
         // category still obeys that member's email/push/in-app preferences.
         targetUserIds: [submission.submittedByUserId],
+        inAppTargetUserId: submission.submittedByUserId,
       });
     } catch (error) {
       this._logger.warn(
@@ -732,14 +733,18 @@ export class TemplateStoreSubmissionService {
       try {
         const output = doc.outputs.find((candidate: any) => candidate.id === render.outputId);
         if (!output) throw new Error('A video output is missing');
-        const job = await this._video.enqueueRender(submission.organizationId, {
-          composition: output,
-          outputIndex: doc.outputs.indexOf(output),
-          format: 'mp4',
-          scale: 1,
-          templateStoreSubmissionId: submission.id,
-          uncharged,
-        });
+        const job = await this._video.enqueueRender(
+          submission.organizationId,
+          {
+            composition: output,
+            outputIndex: doc.outputs.indexOf(output),
+            format: 'mp4',
+            scale: 1,
+            templateStoreSubmissionId: submission.id,
+            uncharged,
+          },
+          submission.submittedByUserId,
+        );
         const reserved = renders.map((item, itemIndex) => itemIndex === index ? { outputId: item.outputId, jobId: job.id, status: 'rendering' as const } : item);
         const written = await this._repository.transitionSubmission(
           submission.organizationId,

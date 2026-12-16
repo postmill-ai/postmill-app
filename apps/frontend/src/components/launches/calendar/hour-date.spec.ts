@@ -103,6 +103,40 @@ describe('hourDate', () => {
     expect(next.start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
   });
 
+  it('leaves every skipped row of a two-hour spring-forward empty', () => {
+    // Antarctica/Troll jumps +00:00 -> +02:00 at 01:00 UTC on 29 March 2026, so
+    // both 01:00 and 02:00 are skipped. Every skipped row must be empty and
+    // start where the 03:00 row starts; otherwise the later skipped row begins
+    // after its successor and the 03:xx row covers the same instants twice.
+    const day = newDayjs('2026-03-29', 'Antarctica/Troll');
+    const [zero, one, two, three] = [0, 1, 2, 3].map((hour) =>
+      hourRange(day, hour, 'Antarctica/Troll')
+    );
+
+    expect(zero.end.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(one.start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(one.start.toISOString()).toBe(one.end.toISOString());
+    expect(two.start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(two.start.toISOString()).toBe(two.end.toISOString());
+    expect(three.start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(three.end.toISOString()).toBe('2026-03-29T02:00:00.000Z');
+  });
+
+  it('starts a skipped row of a half-hour spring-forward at the transition', () => {
+    // Australia/Lord_Howe jumps +10:30 -> +11:00 at 02:00 local on 4 October
+    // 2026. Only the first half of 02:00 is skipped, so the 02:00 row keeps the
+    // 02:30-02:59 instants instead of being empty.
+    const day = newDayjs('2026-10-04', 'Australia/Lord_Howe');
+    const one = hourRange(day, 1, 'Australia/Lord_Howe');
+    const two = hourRange(day, 2, 'Australia/Lord_Howe');
+    const three = hourRange(day, 3, 'Australia/Lord_Howe');
+
+    expect(one.start.toISOString()).toBe('2026-10-03T14:30:00.000Z');
+    expect(two.start.toISOString()).toBe('2026-10-03T15:30:00.000Z');
+    expect(two.end.toISOString()).toBe('2026-10-03T16:00:00.000Z');
+    expect(three.start.toISOString()).toBe('2026-10-03T16:00:00.000Z');
+  });
+
   it('keys cached row boundaries by day and zone', () => {
     // Cached boundaries must not leak between columns or zones.
     expect(startOfRow('2026-10-25', 1, 'Antarctica/Troll')).toBe(

@@ -987,3 +987,48 @@ describe('useUppyUploader save-media request failures', () => {
     expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 });
+
+
+describe('useUppyUploader async host callback delivery', () => {
+  it('notifies with a Files link when the local per-file host callback rejects asynchronously', async () => {
+    const { uppy, onFileUploadSuccess } = setup({ validateBeforeAdd: true });
+    onFileUploadSuccess.mockRejectedValueOnce(new Error('host rejected the file'));
+    uppy.addFile(makeFile('mounted.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-mounted', 'mounted.png'));
+    });
+
+    await waitFor(() => expect(onFileUploadSuccess).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Saved to Files: mounted.png',
+        'warning',
+        '/files',
+        'Open in Files'
+      )
+    );
+  });
+
+  it('notifies with a Files link when the mounted host rejects asynchronously', async () => {
+    const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    onUploadSuccess.mockRejectedValueOnce(new Error('host rejected the batch'));
+    uppy.addFile(makeFile('mounted.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-mounted', 'mounted.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Saved to Files: mounted.png',
+        'warning',
+        '/files',
+        'Open in Files'
+      )
+    );
+  });
+});

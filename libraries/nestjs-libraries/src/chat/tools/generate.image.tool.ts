@@ -57,11 +57,14 @@ export class GenerateImageTool implements AgentToolInterface {
         checkAuth(inputData, context);
         requireToolPermission(context as any, 'generateImageTool', inputData);
         const org = parseOrg(context as any);
+        const user = parseUser(context as any);
         // The provider bills at this point. Everything below can still fail
         // (download, storage admission, filing), so the catch below turns any
         // such failure into a durable notice for the requester instead of a
         // silent paid loss.
-        const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt);
+        const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt, {
+          userId: user.id,
+        });
 
         let written:
           | { adapter: { removeFile(path: string): Promise<void> }; path: string }

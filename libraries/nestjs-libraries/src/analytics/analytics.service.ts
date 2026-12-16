@@ -203,14 +203,16 @@ export class AnalyticsService {
     orgId: string,
     integrationMap: Record<string, string>,
     from: Date,
-    to: Date
+    to: Date,
+    utcDayWindow = false
   ) {
     return this.liveFallbackService.convertLiveToSnapshots(
       providerData,
       orgId,
       integrationMap,
       from,
-      to
+      to,
+      utcDayWindow
     );
   }
 

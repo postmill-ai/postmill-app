@@ -18,7 +18,7 @@ import { Organization, User } from '@prisma/client';
 import { ApiTags } from '@nestjs/swagger';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { RagService, RagSettings } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
+import { RagService, RagSettings, resolveStoredRagSecrets } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { RagSearchDto } from '@postmill-ai/backend/dtos/rag/rag-search.dto';
@@ -368,23 +368,27 @@ export class RagController {
       );
     }
 
-    // Fall back to stored (encrypted) secrets only when the form omits a secret.
-    // An explicit empty string or null means "test with no secret", so pass it through.
+    // Fall back to stored secrets only when the form omits a secret. An explicit
+    // empty string or null means "test with no secret", so pass it through.
+    // Stored resolution matches runtime indexing: encrypted secretSettings
+    // first, then any legacy plaintext value still living in ragSettings.
     const settings = await this._aiSettingsManager.getSettings();
-    const secret = (settings as any)?.secretSettings || {};
+    const storedSecrets = resolveStoredRagSecrets(settings);
 
     const result = await this._ragService.testConnection({
       enabled: true,
       vectorStore: body.vectorStore as RagSettings['vectorStore'],
       qdrantUrl: body.qdrantUrl,
       qdrantApiKey:
-        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : secret.qdrantApiKey,
+        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : storedSecrets.qdrantApiKey,
       qdrantCollection: body.qdrantCollection,
       distance: body.distance as RagSettings['distance'],
-      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : secret.pgUrl,
+      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : storedSecrets.pgUrl,
       pgTable: body.pgTable,
       pineconeApiKey:
-        body.pineconeApiKey !== undefined ? body.pineconeApiKey ?? '' : secret.pineconeApiKey,
+        body.pineconeApiKey !== undefined
+          ? body.pineconeApiKey ?? ''
+          : storedSecrets.pineconeApiKey,
       pineconeIndex: body.pineconeIndex,
       pineconeHost: body.pineconeHost,
       embeddingDimension: body.embeddingDimension,

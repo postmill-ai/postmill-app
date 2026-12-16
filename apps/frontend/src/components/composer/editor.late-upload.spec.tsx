@@ -296,6 +296,28 @@ describe('composer upload completion after leaving the composer', () => {
     });
   });
 
+  it('records every id for a late-saved batch larger than 50 files in one notice', async () => {
+    const { unmount } = renderEditor();
+    unmount();
+    const uploaded = Array.from({ length: 51 }, (_, i) => ({
+      id: `media-${i + 1}`,
+      name: `file-${i + 1}.png`,
+    }));
+
+    act(() => {
+      h.uploaderOptions!.onUploadSuccess(uploaded);
+    });
+
+    expect(h.toaster.show).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(h.fetch).toHaveBeenCalledTimes(1));
+    const [url, init] = h.fetch.mock.calls[0];
+    expect(url).toBe('/files/saved-notice');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      fileIds: uploaded.map((file) => file.id),
+    });
+  });
+
   it('does not announce a completion that carried no saved file row', async () => {
     const { unmount, appendImages } = renderEditor();
 

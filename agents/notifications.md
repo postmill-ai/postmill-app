@@ -20,8 +20,11 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 
 ## `notify()` API
 
-`notify(options: NotifyOptions): Promise<void>` — `notification.service.ts:105`.
-`NotifyOptions` (:19-31):
+`notify(options: NotifyOptions): Promise<NotifyResult>` — `notification.service.ts:105`.
+`NotifyResult` is `{ inApp: boolean }`: it is `true` only when at least one targeted
+recipient passed the in-app gate and the shared row was actually stored. `notify` still
+resolves without a row (and `inApp: false`) when every recipient has the channel off, so
+a caller that promises a persistent receipt must check it. `NotifyOptions` (:19-31):
 
 | Field | Type | Required | Effect |
 |---|---|---|---|
@@ -33,7 +36,7 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `metadata` | `Record<string, any>` | no | Stored on the in-app row; stringified into push `data`. |
 | `channels` | `Partial<ChannelToggles> & { comms?: boolean }` | no | Caller cap per channel; merged over `{ email: true, push: true, inApp: true, comms: true }`. |
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
-| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
+| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`, the transactional cancellation email, and the confirmed-action comms receipt). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
 | `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
@@ -64,6 +67,9 @@ Fan-out mechanics (`notify`, :105-194):
    `NotificationPreference` masters/categories deliberately play NO part; `override` bypasses
    the checkboxes (broadcasts). Delivery failures are logged redacted and swallowed — a dead
    bot never fails `notify()`. See `agents/providers/comms.md`.
+6. `notify` returns `{ inApp }` — whether step 4 actually stored the in-app row. Callers that
+   must guarantee a persistent notice (the confirmed-action comms receipt) check it instead of
+   assuming success because the call resolved.
 
 ### Recipient-scoped in-app state
 
@@ -122,7 +128,7 @@ the quota alert never appears for non-owners and owners have independent read st
 `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. `notifyUploadComplete(orgId, userId, folderName,
+backs the Designer's late-completion notice. The composer's late saved-media notice (`POST /files/saved-notice` → `FileService.notifySavedMedia`) uses the same uploader-addressed, in-app-only `inAppTargetUserId` pattern for File rows that finish saving after the editor is gone. `notifyUploadComplete(orgId, userId, folderName,
 link, fileCount)` addresses its in-app row to the uploader (`inAppTargetUserId`), uses the
 `media` category, links to the destination folder (or `/files` for All Files), and caps delivery
 to in-app only; its self-scoped `POST /notifications/upload-complete` route folds duplicate
@@ -233,6 +239,22 @@ file, the refusal reason, and where the object remains (or that cleanup removed 
 block after the best-effort cleanup, and a notification failure is logged rather than allowed to
 mask the original save error. The uploader additionally refuses to hand a non-2xx/error-envelope
 response to its host.
+
+Media-job lifecycle notices (ready/failure and the `AI <operation> batch ready` aggregate) are
+in-app only (`email: false`, `push: false`) and addressed to the initiating member via both
+`targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
+skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
+(`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
+for the requesting user and likewise skip when no requester is known. A multi-artifact generation
+keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
+`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
+`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
+media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
+Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
+the defaults/media/job services into `createPendingJob`; template-store video renders attribute
+their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
+previews) intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 
@@ -490,7 +512,7 @@ rows merge over the new default automatically (`toData`).
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category used is one of the 10 declared in `NOTIFICATION_CATEGORIES`.
 - [ ] `channels` cap set deliberately (e.g. push off for high-frequency categories).
-- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts and the dedicated transactional cancellation sender.
+- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts, the dedicated transactional cancellation sender, and the confirmed-action comms receipt.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] New category added in all three lockstep places (DTO, `DEFAULT_CATEGORY_TOGGLES`, frontend panel).
 - [ ] No quiet-hours/per-user-timezone behavior assumed — digests run on the fixed server cron.

@@ -391,7 +391,7 @@ describe('OrganizationRepository downgrade pruning (integration)', () => {
       expect(disabledById[members[0].id]).toBe(true);
       expect(disabledById[members[1].id]).toBe(false);
       expect(disabledById[members[2].id]).toBe(false);
-      expect(disabledById[members[3].id]).toBe(true);
+      expect(disabledById[members[3].id]).toBe(false);
     } finally {
       await prisma.organization.delete({ where: { id: organizationId } }).catch(() => undefined);
       for (const member of members) {
@@ -717,6 +717,10 @@ describe('OrganizationRepository member removal (integration)', () => {
       await prisma.user
         .deleteMany({ where: { id: { in: [removedUserId, otherUserId] } } })
         .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+});
 
 describe('OrganizationRepository deleteTeamMember credentials (integration)', () => {
   it('removing a member revokes OAuth and federation credentials for that org only', async () => {

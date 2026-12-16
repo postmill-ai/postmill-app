@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Organization, StorageProviderType } from '@prisma/client';
+import { Organization, StorageProviderType, User } from '@prisma/client';
 import { FilesController } from './files.controller';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
@@ -9,6 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 const org: Organization = { id: 'org-1' } as any;
+const user: User = { id: 'user-1' } as any;
 
 function makePrismaModel(overrides: Record<string, any> = {}) {
   return {
@@ -305,7 +306,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'own.png', path: own.url },
           { name: 'victim.png', path: foreign.url },
@@ -356,7 +357,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     );
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'own.png', path: own.url },
           { name: 'victim.png', path: aliasedForeign },
@@ -413,7 +414,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'victim.png', path: mutate(tracked.url) },
           { name: 'foreign.png', path: foreign.url },
@@ -472,7 +473,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'thumb.jpg', path: thumbnail.url },
           { name: 'foreign.png', path: foreign.url },
@@ -531,7 +532,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'poster.jpg', path: poster.url },
           { name: 'foreign.png', path: foreign.url },
@@ -582,7 +583,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'own.png', path: mutate(own.url) },
           { name: 'foreign.png', path: foreign.url },
@@ -629,7 +630,7 @@ describe('FilesController — bulk save refusal cleanup tenant boundary', () => 
     const ctrl = makeController(fileRepo, storageService);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'own.png', path: `${own.url}?cache=1` },
           { name: 'foreign.png', path: foreign.url },
@@ -729,7 +730,7 @@ describe('FilesController — canonical persisted paths and legacy alias rows', 
     );
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'export.png', path: own.url },
           { name: 'foreign.png', path: foreign.url },
@@ -759,7 +760,7 @@ describe('FilesController — canonical persisted paths and legacy alias rows', 
     const { ctrl } = await setup(tmpDir, rows);
 
     await expect(
-      ctrl.bulkSaveFiles(org, {
+      ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'export.png', path: own.url },
           { name: 'foreign.png', path: foreign.url },

@@ -734,11 +734,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
   half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut: it clones
   the original clip's crop/fit/focal/filter/mask/blend state, bakes any keyframed or motion-path
-  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The
-  resumed half keeps the whole remaining source window, continuing from the cut source through the
-  original end (honouring speed, ramps and reverse), and keeps the original outer fade-out and
-  outgoing transition. The first and resumed segments split keyframes and motion paths at the cut
-  with interpolated boundary values; only the original outer fades/transitions survive on them.
+  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The hold
+  freezes the source frame the clip shows at the cut through its speed, reverse and speed-curve
+  mapping. The resumed half keeps the whole remaining source window, continuing from that same cut
+  source through the original end with its speed curve split at the cut, and keeps the original
+  outer fade-out and outgoing transition. The first and resumed segments split keyframes and motion
+  paths at the cut with interpolated boundary values; only the original outer fades/transitions
+  survive on them.
   Boundary frames carry only the props their own keyframe group animates (manual, entrance,
   emphasis, exit), so they never override another group. The split goes through the shared
   `splitKeyframes` (`designer-doc/keyframes`). An entrance that straddles the cut continues on the
@@ -1244,7 +1246,10 @@ budget plus a 60 s grace, only after an atomic `processing → failed` claim —
 never late-completed (its late artifact File row + blob is removed instead). A payload missing at
 dispatch (TTL expired) is failed through a `pending → failed` claim carrying the error, and the Bulk
 Create runner starts only after winning a `pending → processing` claim — so a late dispatch cannot
-overwrite a job another runner already claimed or completed. Import
+overwrite a job another runner already claimed or completed. The exporter likewise claims its own
+`pending → processing` transition before work and records `processing → completed` with the
+`artifactUrl` in one conditional write, so a late runner cannot overwrite a sweep outcome and only
+one outcome is recorded. Import
 (`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites

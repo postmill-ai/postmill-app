@@ -52,12 +52,6 @@ interface Clip {
   trimEnd?: number;
 }
 
-interface ResolvedClipFile {
-  path: string;
-  storageProviderId?: string | null;
-  folderId?: string | null;
-}
-
 interface Transition {
   type: string;
   duration?: number;
@@ -75,6 +69,7 @@ const MAX_TOTAL_SIZE = 1024 * 1024 * 1024;
 export interface ResolvedClipFile {
   path: string;
   folderId: string | null;
+  storageProviderId?: string | null;
 }
 
 const TRANSITION_MAP: Record<string, string> = {

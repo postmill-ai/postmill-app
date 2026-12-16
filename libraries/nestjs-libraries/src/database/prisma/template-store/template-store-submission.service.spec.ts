@@ -336,7 +336,7 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(2, 'org-1', expect.objectContaining({
       outputIndex: 1,
       templateStoreSubmissionId: f.submission.id,
-    }));
+    }), 'user-1');
   });
 
   it('passes through an unknown additive store status without coercing it', async () => {
@@ -1381,7 +1381,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       templateStoreSubmissionId: 'sub-1',
       composition: sourceDoc.outputs[0],
       uncharged: true,
-    }));
+    }), 'user-1');
     expect(f.submission.status).toBe('rendering');
     expect(f.submission.renders).toEqual([{
       outputId: 'output-1',
@@ -1445,7 +1445,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(3, 'org-1', expect.objectContaining({
       composition: sourceDoc.outputs[2],
       uncharged: true,
-    }));
+    }), 'user-1');
     expect(f.submission.status).toBe('rendering');
     expect(f.submission.renders).toEqual([
       { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
@@ -1661,6 +1661,7 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
     category: 'media',
     title,
     targetUserIds: ['user-1'],
+    inAppTargetUserId: 'user-1',
     link: '/media/designer?designId=design-1',
   });
 

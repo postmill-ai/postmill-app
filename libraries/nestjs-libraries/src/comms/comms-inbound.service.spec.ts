@@ -60,7 +60,7 @@ describe('CommsInboundService', () => {
       runConfirmedAction: vi.fn().mockResolvedValue({ ok: true, result: { output: ['post-1'] } }),
       recordExchange: vi.fn().mockResolvedValue(undefined),
     };
-    notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+    notificationService = { notify: vi.fn().mockResolvedValue({ inApp: true }) };
     service = new CommsInboundService(
       configs,
       configService,
@@ -88,6 +88,7 @@ describe('CommsInboundService', () => {
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { comms: false },
         }),
       );
@@ -326,6 +327,122 @@ describe('CommsInboundService', () => {
       expect(gate.clearPending).not.toHaveBeenCalled();
       expect(agentActivity.runConfirmedAction).not.toHaveBeenCalled();
       expect(agentActivity.generateReply).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a persistent in-app notice when the outcome reply cannot be sent', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: true,
+        result: { output: ['post-1'] },
+      });
+      adapter.sendDirectMessage.mockRejectedValueOnce(new Error('429 rate limited'));
+
+      const result = await service.process({ ...EVENT, text: 'yes' });
+
+      expect(result.handled).toBe('confirmed_action');
+      expect(notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'agent',
+        title: 'Chat action completed',
+        message: expect.stringContaining('Done — 1 post(s) created.'),
+        link: '/agents/comms:link-1:777',
+        metadata: { threadId: 'comms:link-1:777', toolId: 'schedulePostTool' },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        override: true,
+        channels: { inApp: true, email: false, push: false, comms: false },
+      });
+      // The model's memory records that chat delivery failed but the user was
+      // still notified, so the next turn does not re-announce the action.
+      expect(agentActivity.recordExchange).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        threadId: 'comms:link-1:777',
+        userText: 'yes',
+        assistantText: expect.stringContaining('an in-app notification was sent instead'),
+      });
+    });
+
+    it('sends a failure notice when a failed confirmed action cannot reply in chat', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: false,
+        error: 'the action failed — please try again from the app',
+      });
+      adapter.sendDirectMessage.mockRejectedValueOnce(new Error('provider outage'));
+
+      const result = await service.process({ ...EVENT, text: 'yes' });
+
+      expect(result.handled).toBe('confirmed_action_failed');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          category: 'agent',
+          title: 'Chat action failed',
+          message: expect.stringContaining("didn't go through"),
+        }),
+      );
+    });
+
+    it('treats a tool error payload as a failure in the fallback notice', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: true,
+        result: { errors: 'x: too long' },
+      });
+      adapter.sendDirectMessage.mockRejectedValueOnce(new Error('provider outage'));
+
+      await service.process({ ...EVENT, text: 'yes' });
+
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Chat action failed',
+          message: expect.stringContaining('Not done — x: too long'),
+        }),
+      );
+    });
+
+    it('still resolves and flags the silence when the fallback notice fails too', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: true,
+        result: { output: ['post-1'] },
+      });
+      adapter.sendDirectMessage.mockRejectedValue(new Error('provider outage'));
+      notificationService.notify.mockRejectedValue(new Error('db down'));
+
+      const result = await service.process({ ...EVENT, text: 'yes' });
+
+      expect(result.handled).toBe('confirmed_action');
+      const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
+      expect(note).toContain('The user was not notified');
+      expect(note).toContain('should not retry it');
+    });
+
+    it('flags the silence when notify stored no in-app row', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      agentActivity.runConfirmedAction.mockResolvedValue({
+        ok: true,
+        result: { output: ['post-1'] },
+      });
+      adapter.sendDirectMessage.mockRejectedValueOnce(new Error('provider outage'));
+      // The linked user is not an active org member, so notify resolves
+      // without storing the forced in-app row.
+      notificationService.notify.mockResolvedValue({ inApp: false });
+
+      const result = await service.process({ ...EVENT, text: 'yes' });
+
+      expect(result.handled).toBe('confirmed_action');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ override: true, targetUserIds: ['user-1'] }),
+      );
+      const note = agentActivity.recordExchange.mock.calls[0][0].assistantText as string;
+      expect(note).toContain('The user was not notified');
+      expect(note).not.toContain('an in-app notification was sent instead');
+    });
+
+    it('does not send a fallback notice when the outcome reply lands', async () => {
+      gate.getPending.mockResolvedValue(pending);
+      await service.process({ ...EVENT, text: 'yes' });
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('reports a failed confirmed action without leaking internals', async () => {

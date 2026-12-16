@@ -632,6 +632,9 @@ describe('MediaSelectorModal uploads', () => {
   it('keeps the selected folder in the shared uploader', () => {
     render(<MediaSelectorModal open onClose={noop} />);
     expect(mockUploaderProps.current.folderId).toBeNull();
+    expect(mockUploaderProps.current.folderName).toBeNull();
+    expect(mockUploaderProps.current.folderHref).toBe('/files');
+    expect(mockUploaderProps.current.cancelOnUnmount).toBe(false);
     fireEvent.click(screen.getByTestId('choose-folder'));
     expect(mockUploaderProps.current.folderId).toBe('folder-1');
   });

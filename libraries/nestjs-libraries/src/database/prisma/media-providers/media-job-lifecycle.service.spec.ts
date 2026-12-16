@@ -491,6 +491,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           title: expect.stringContaining('failed'),
           message: expect.stringContaining('failed'),
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         })
       );
@@ -585,6 +586,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           title: expect.stringContaining('ready'),
           message: expect.stringContaining('ready'),
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         })
       );
@@ -1620,6 +1622,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         link: '/files',
         metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'audio' },
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -1695,6 +1698,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         link: '/files',
         metadata: { extraCount: 1, batchPrimaryJobId: 'job-1', mediaJobId: 'job-1', operation: 'image' },
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -2753,6 +2757,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'hello world',
+        userId: 'user-1',
       });
 
       expect(notificationService.notify).toHaveBeenCalledWith({
@@ -2767,6 +2772,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           provider: 'deepgram',
           operation: 'stt',
         },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -2785,6 +2792,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'hello world',
+        userId: 'user-1',
       });
 
       expect(result.mediaId).toBe('media-1');
@@ -3920,6 +3928,7 @@ describe('MediaJobLifecycleService.notifyMediaJob', () => {
       link: '/files',
       metadata: { mediaJobId: 'job-1', operation: 'design-export' },
       targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
       channels: { email: false, push: false, inApp: true },
     });
   });

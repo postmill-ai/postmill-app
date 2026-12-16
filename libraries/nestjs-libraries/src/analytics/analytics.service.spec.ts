@@ -824,7 +824,7 @@ describe('AnalyticsService', () => {
   // getter spies in the AI budget spec): the native constructor and
   // get/setHours then produce zoned midnights regardless of the CI host zone.
   describe('UTC snapshot windows', () => {
-    const stubHostZone = (timeZone: string) => {
+    const stubHostZone = (timeZone: string, fixedNow?: number) => {
       const RealDate = Date;
       const formatter = new Intl.DateTimeFormat('en-US', {
         timeZone,
@@ -881,9 +881,13 @@ describe('AnalyticsService', () => {
       };
 
       class HostDate extends RealDate {
+        static now() {
+          return fixedNow ?? RealDate.now();
+        }
+
         constructor(...args: any[]) {
           if (args.length === 0) {
-            super();
+            super(fixedNow ?? RealDate.now());
           } else if (args.length === 1) {
             super(args[0]);
           } else {
@@ -1663,6 +1667,71 @@ describe('AnalyticsService', () => {
       }
     );
 
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', '2026-12-16', []],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', '2026-12-15', [{ date: '2026-12-16', total: 999 }]],
+    ] as const)(
+      'post-detail live fallback keeps the requested UTC days on a %s host',
+      async (timeZone, nowIso, expectedDay, extraRows) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.findPost as any).mockResolvedValue({
+          id: 'post1',
+          content: 'Hello world',
+          publishDate: d(2024, 1, 2),
+          integrationId: 'i1',
+          organizationId: 'org1',
+          deletedAt: null,
+          integration: {
+            id: 'i1',
+            name: 'Test Channel',
+            providerIdentifier: 'instagram',
+            picture: null,
+          },
+        });
+        (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue([]);
+        (postsService.checkPostAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [{ date: expectedDay, total: 100 }, ...extraRows],
+          },
+        ]);
+
+        const r = await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+        expect(r.metrics.impressions).toEqual([
+          { date: expectedDay, value: 100 },
+        ]);
+      }
+    );
+
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', [{ date: '2026-12-16', total: 42 }], '2026-12-16'],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', [{ date: '2026-12-15', total: 42 }, { date: '2026-12-16', total: 99 }], '2026-12-15'],
+    ] as const)(
+      'refreshChannel persists only requested UTC days on a %s host',
+      async (timeZone, nowIso, data, expectedDay) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (integrationService.checkAnalytics as any).mockResolvedValue([
+          { label: 'Likes', data },
+        ]);
+
+        const result = await service.refreshChannel(mockOrg as any, 'i1');
+
+        expect(result.persisted).toBe(1);
+        expect(analyticsRepository.upsertChannelSnapshot).toHaveBeenCalledTimes(1);
+        expect(
+          (analyticsRepository.upsertChannelSnapshot as any).mock.calls[0][0]
+        ).toMatchObject({
+          integrationId: 'i1',
+          metric: 'likes',
+          value: 42,
+          date: new Date(`${expectedDay}T00:00:00.000Z`),
+        });
+      }
+    );
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {
@@ -1774,9 +1843,9 @@ describe('AnalyticsService', () => {
       // net window delta 10, and the daily deltas 10, −20, 20 sum to the same
       // 10 — a dip must not be silently dropped from the chart.
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -3118,8 +3187,8 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
       (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
-        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
-        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
       ]);
       const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1', 'i2'], 'json');
       const parsed = JSON.parse(r.data);

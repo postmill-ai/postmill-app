@@ -721,6 +721,20 @@ describe('FileManager upload destination labels', () => {
       '/files/Brand%20assets/Logos'
     );
   });
+
+  it('updates the uploader destination when the user opens another folder', async () => {
+    renderManager();
+    await waitFor(() => expect(uploaderProps.current).toBeTruthy());
+    expect(uploaderProps.current.folderId).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
+
+    await waitFor(() =>
+      expect(uploaderProps.current.folderId).toBe('d1')
+    );
+    expect(uploaderProps.current.folderName).toBe('Brand assets');
+    expect(uploaderProps.current.folderHref).toBe('/files/Brand%20assets');
+  });
 });
 
 describe('FileManager file deep links', () => {

@@ -360,6 +360,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -3737,10 +3741,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Media
   /media/remove-background:
@@ -4263,25 +4263,6 @@ paths:
                 type: object
       tags:
         - Files
-  /files/saved-notice:
-    post:
-      operationId: FilesController_savedMediaNotice
-      parameters: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/SavedMediaNoticeDto"
-      responses:
-        "201":
-          description: ""
-      summary: |-
-        A composer upload that completed after its editor was left is already a
-        File row (and quota). Record a persistent in-app notice for the uploader so
-        the media is discoverable later instead of only in the passive Files list.
-      tags:
-        - Files
   /files/{id}:
     delete:
       operationId: FilesController_deleteFile
@@ -4514,10 +4495,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Files
   /files/search:
@@ -4728,6 +4705,10 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Billing
   /billing/embedded:
@@ -4998,21 +4979,6 @@ paths:
           description: ""
       tags:
         - Notifications
-  /notifications/media-save-failed:
-    post:
-      operationId: NotificationsController_mediaSaveFailed
-      parameters: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ReportSaveMediaFailureDto"
-      responses:
-        "201":
-          description: ""
-      tags:
-        - Notifications
   /notifications/media-saved:
     post:
       operationId: NotificationsController_mediaSaved
@@ -5030,6 +4996,21 @@ paths:
         Record rows that a partially failed save-media batch did persist. The notice
         is private to the uploader (`Notifications.targetUserId`), not an org event, so
         it never lands in another member's list.
+      tags:
+        - Notifications
+  /notifications/media-save-failed:
+    post:
+      operationId: NotificationsController_mediaSaveFailed
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSaveMediaFailureDto"
+      responses:
+        "201":
+          description: ""
       tags:
         - Notifications
   /notifications/{id}/read:
@@ -13543,7 +13524,6 @@ components:
       properties:
         fileIds:
           minItems: 1
-          maxItems: 50
           type: array
           items:
             type: string
@@ -13863,6 +13843,24 @@ components:
       required:
         - provider
         - payload
+    ReportMediaSavedDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were saved to Files.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total saved files when the client only sent the first 50.
+      required:
+        - files
     ReportSaveMediaFailureDto:
       type: object
       properties:
@@ -13919,24 +13917,6 @@ components:
             $ref: "#/components/schemas/UploadCompleteDestinationDto"
       required:
         - destinations
-    ReportMediaSavedDto:
-      type: object
-      properties:
-        files:
-          minItems: 1
-          maxItems: 50
-          description: Names of the uploaded files that were saved to Files.
-          type: array
-          items:
-            type: string
-            maxLength: 255
-        total:
-          type: number
-          minimum: 1
-          maximum: 10000
-          description: Total saved files when the client only sent the first 50.
-      required:
-        - files
     PartialChannelTogglesDto:
       type: object
       properties:

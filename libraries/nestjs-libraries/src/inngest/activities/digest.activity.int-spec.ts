@@ -21,6 +21,7 @@ describe('DigestActivity — instant leftover sweep (KAN-1598)', () => {
       new PrismaRepository<'notificationPreference'>(
         prisma as unknown as PrismaService,
       ),
+      {} as any,
       new PrismaTransaction(prisma as unknown as PrismaService),
     );
     const digest = new NotificationDigestService(

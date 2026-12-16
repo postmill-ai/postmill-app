@@ -707,7 +707,12 @@ export class AiSettingsService {
     id: string,
     from: string[],
     to: string,
-    patch?: { artifactUrl?: string | null; error?: string | null; inputJson?: string | null },
+    patch?: {
+      artifactUrl?: string | null;
+      error?: string | null;
+      inputJson?: string | null;
+      folderId?: string | null;
+    },
   ) {
     return this._repository.claimMediaJobStatus(organizationId, id, from, to, patch);
   }

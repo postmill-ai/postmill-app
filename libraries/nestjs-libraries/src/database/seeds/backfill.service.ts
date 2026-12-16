@@ -12,6 +12,7 @@ import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
@@ -56,6 +57,7 @@ const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 type TiffBackfillRow = {
   id: string;
   path: string;
+  thumbnail: string | null;
   name: string;
   originalName: string | null;
   metadata: Prisma.JsonValue | null;
@@ -335,6 +337,16 @@ export class BackfillService {
       false,
       undefined,
       { transaction: false },
+    );
+    // Reconciliation step (oneTime = false): legacy rows get an empty array
+    // from the additive column migration, and rows written by older replicas
+    // during a rolling deploy can also leave it empty. Re-scan every boot so
+    // those rows are healed; the cleanup reference guard fails closed until
+    // then. Runs outside the boot transaction: each row write is its own short
+    // updateMany so a large table cannot hit Prisma's 5 s interactive timeout.
+    await this._runReconciliationStepOutsideTransaction(
+      'file storage identity keys',
+      () => this.backfillFileStorageIdentityKeys(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -709,6 +721,22 @@ export class BackfillService {
     try {
       await fn();
       await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  /**
+   * Reconciliation steps that run on every boot and write per-row short
+   * statements outside an interactive transaction, so partial progress commits
+   * and a crash/timeout resumes from the rows that still need healing.
+   */
+  private async _runReconciliationStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
     } catch (e) {
       this._logSkipped(label, e);
     }
@@ -1274,6 +1302,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1377,6 +1406,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
@@ -1543,6 +1577,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1690,6 +1725,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
@@ -2056,6 +2096,52 @@ export class BackfillService {
         }
       }
 
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Persist canonical storage-object identity keys for every existing File row
+   * (path + thumbnail) so refused save-media cleanup can use the bounded,
+   * indexed reference lookup. New rows are populated by FileRepository.
+   * Processes empty arrays only; a canonicalization failure writes a global
+   * unresolved marker so cleanup fails closed across shared storage.
+   *
+   * Runs outside an interactive transaction: each page read and per-row
+   * compare-and-set updateMany is its own short statement, so partial progress
+   * commits and the next boot resumes from the rows still empty.
+   */
+  private async backfillFileStorageIdentityKeys(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
+    const BATCH_SIZE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageIdentityKeys: { isEmpty: true },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: { id: true, organizationId: true, path: true, thumbnail: true },
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and roll the whole step back on every boot.
+        await db.file.updateMany({
+          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          data: {
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+            ),
+          },
+        });
+      }
+      if (rows.length < BATCH_SIZE) break;
       cursor = rows[rows.length - 1].id;
     }
   }

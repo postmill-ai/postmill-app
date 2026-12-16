@@ -566,7 +566,7 @@ describe('AiSettingsRepository', () => {
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
         where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending', 'processing'] } },
-        data: { status: 'landing' },
+        data: { status: 'landing', updatedAt: expect.any(Date) },
       });
       expect(count).toBe(1);
     });
@@ -588,6 +588,7 @@ describe('AiSettingsRepository', () => {
         data: {
           status: 'failed',
           error: 'Bulk Create payload expired — please start the batch again',
+          updatedAt: expect.any(Date),
         },
       });
     });
@@ -602,7 +603,7 @@ describe('AiSettingsRepository', () => {
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
         where: { id: 'mj1', organizationId: 'org-1', status: { in: ['processing'] } },
-        data: { status: 'completed', artifactUrl: 'https://cdn.example.com/x.zip', error: null },
+        data: { status: 'completed', artifactUrl: 'https://cdn.example.com/x.zip', error: null, updatedAt: expect.any(Date) },
       });
     });
   });
