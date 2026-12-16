@@ -84,7 +84,8 @@ describe('calendar card model', () => {
       'group-a',
       '2030-01-01T10:00:00Z',
       'DRAFT',
-      'pending'
+      'pending',
+      'campaign-1'
     );
     const failed = post('four', 'group-a', '2030-01-01T10:00:00Z', 'ERROR');
 
@@ -110,11 +111,39 @@ describe('calendar card model', () => {
 
   it('covers every public display status', () => {
     expect(calendarPostStatus(post('draft', 'g', '2030-01-01T10:00:00Z', 'DRAFT'))).toBe('DRAFT');
-    expect(calendarPostStatus(post('review', 'g', '2030-01-01T10:00:00Z', 'DRAFT', 'pending'))).toBe('IN_REVIEW');
+    expect(
+      calendarPostStatus(
+        post('review', 'g', '2030-01-01T10:00:00Z', 'DRAFT', 'pending', 'campaign-1')
+      )
+    ).toBe('IN_REVIEW');
     expect(calendarPostStatus(post('queue', 'g', '2030-01-01T10:00:00Z', 'QUEUE'))).toBe('SCHEDULED');
     expect(calendarPostStatus(post('publishing', 'g', '2030-01-01T10:00:00Z', 'PUBLISHING'))).toBe('PUBLISHING');
     expect(calendarPostStatus(post('published', 'g', '2030-01-01T10:00:00Z', 'PUBLISHED'))).toBe('PUBLISHED');
     expect(calendarPostStatus(post('failed', 'g', '2030-01-01T10:00:00Z', 'ERROR'))).toBe('FAILED');
+  });
+
+  it('treats a detached draft with a stale approval status as a plain draft', () => {
+    const detached = post(
+      'detached',
+      'g',
+      '2030-01-01T10:00:00Z',
+      'DRAFT',
+      'pending',
+      null
+    );
+    const campaignDraft = post(
+      'campaign',
+      'g',
+      '2030-01-01T10:00:00Z',
+      'DRAFT',
+      'pending',
+      'campaign-1'
+    );
+
+    expect(calendarApprovalStatus(detached)).toBeNull();
+    expect(calendarApprovalStatus(campaignDraft)).toBe('pending');
+    expect(calendarPostStatus(detached)).toBe('DRAFT');
+    expect(calendarPostStatus(campaignDraft)).toBe('IN_REVIEW');
   });
 
   it('schedules future repeats without changing the published original', () => {
