@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ArgumentsHost } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  HttpException,
+  HttpStatus,
+} from '@nestjs/common';
 import { SubscriptionExceptionFilter } from './subscription.exception';
 import {
   AuthorizationActions,
@@ -73,6 +77,24 @@ describe('SubscriptionExceptionFilter — unified envelope (402 + url context)',
     const body = json.mock.calls[0][0];
     expect(body.message).toBe(
       'Only an organization administrator can perform this action.'
+    );
+  });
+
+  it('falls back to the section reason for a bare { section, action } response', () => {
+    const filter = new SubscriptionExceptionFilter();
+    const { host, json } = makeHost();
+
+    filter.catch(
+      new HttpException(
+        { section: Sections.MEDIA, action: AuthorizationActions.Read },
+        HttpStatus.PAYMENT_REQUIRED
+      ),
+      host
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.message).toBe(
+      'Media tools are not included in your plan. Please upgrade your subscription to use media tools.'
     );
   });
 });

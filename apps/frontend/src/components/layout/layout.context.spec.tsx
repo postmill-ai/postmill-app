@@ -232,6 +232,25 @@ describe('LayoutContext afterRequest — payment required (402)', () => {
     ).resolves.toBe('generic warning');
   });
 
+  it('falls back to the translated upgrade notice when the 402 body is not JSON', async () => {
+    const response = new Response('Not JSON', {
+      status: 402,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+
+    await capturedAfterRequest(
+      '/integrations/social-connect',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      'You need to upgrade to use this feature',
+      'Move to billing',
+      'Payment Required'
+    );
+  });
+
   it('opens billing and withholds the response when the user confirms', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     mockDeleteDialog.mockResolvedValue(true);
