@@ -370,6 +370,47 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('getProviderVersion', () => {
+    it("returns the row's pinned version", async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: null,
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'internal-1')
+      ).resolves.toBe('v2');
+      expect(mockIntegration.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_internalId: {
+            organizationId: 'org-1',
+            internalId: 'internal-1',
+          },
+        },
+        select: { providerVersion: true, deletedAt: true },
+      });
+    });
+
+    it('returns undefined when the channel does not exist', async () => {
+      mockIntegration.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.getProviderVersion('org-1', 'missing')
+      ).resolves.toBeUndefined();
+    });
+
+    it('returns undefined for a soft-deleted channel (a reconnect is a new connect)', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        providerVersion: 'v2',
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        repository.getProviderVersion('org-1', 'deleted')
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe('createOrUpdateIntegration — rootInternalId', () => {
     const connect = (rootInternalId?: string) =>
       repository.createOrUpdateIntegration(
@@ -394,6 +435,19 @@ describe('IntegrationRepository', () => {
       expect(create.internalId).toBe('internal-1');
       expect(create.rootInternalId).toBe('app-scoped-9');
       expect(update.rootInternalId).toBe('app-scoped-9');
+    });
+
+    it('clears the comment-sync pause on a user-initiated reconnect but not on a token refresh', async () => {
+      await connect();
+      expect(mockIntegration.upsert.mock.calls[0][0].update.commentsRefreshNeeded).toBe(false);
+
+      await repository.createOrUpdateIntegration(
+        undefined, false, 'org-1', 'Name', undefined, 'social', 'internal-1', 'slack',
+        'tok', '', 3600,
+      );
+      expect(mockIntegration.upsert.mock.calls[1][0].update).not.toHaveProperty(
+        'commentsRefreshNeeded'
+      );
     });
   });
 
@@ -424,6 +478,60 @@ describe('IntegrationRepository', () => {
       await connect('pinterest', '   ');
       const { update } = mockIntegration.upsert.mock.calls[0][0];
       expect(update).not.toHaveProperty('name');
+    });
+  });
+
+  describe('createOrUpdateIntegration — provider version pin', () => {
+    const connect = (providerVersion?: string) =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'Name',
+        undefined,
+        'social',
+        'internal-1',
+        'skool',
+        'tok',
+        '',
+        3600,
+        'user',
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        providerVersion
+      );
+
+    beforeEach(() => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+    });
+
+    it('creates a new row on the requested version and defaults to v1', async () => {
+      await connect();
+      let { create } = mockIntegration.upsert.mock.calls[0][0];
+      expect(create.providerVersion).toBe('v1');
+
+      mockIntegration.upsert.mockClear();
+      await connect('v2');
+      ({ create } = mockIntegration.upsert.mock.calls[0][0]);
+      expect(create.providerVersion).toBe('v2');
+    });
+
+    it('does not reset the stored version when a refresh omits it', async () => {
+      await connect();
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      // A refresh/re-auth caller passes no version: the update must leave the
+      // row's pin untouched (AGENTS.md: rows keep their version until an
+      // explicit upgrade) instead of writing the v1 default.
+      expect(update).not.toHaveProperty('providerVersion');
+    });
+
+    it('writes an explicitly supplied version so a connect can pin v2', async () => {
+      await connect('v2');
+      const { update } = mockIntegration.upsert.mock.calls[0][0];
+      expect(update.providerVersion).toBe('v2');
     });
   });
 

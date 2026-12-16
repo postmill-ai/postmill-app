@@ -16,6 +16,10 @@ export interface ProviderCapability {
   // Providers whose comment IDs can still be polled (e.g. Facebook replies)
   // leave this unset so their children keep syncing.
   threadChildrenAreComments?: boolean;
+  // Scheduled children are comment objects for post analytics, but comment sync
+  // must keep polling them because their stored comment id exposes replies
+  // (Facebook's `GET /{comment-id}/comments`).
+  threadChildrenAreAnalyticsComments?: boolean;
   // Whether the provider's markdown/html editor supports rich-text block/link
   // constructs (links, bullets, headings). Optional: absent means supported —
   // only set `false` for a provider whose editor lacks them (e.g. telegram's
@@ -152,6 +156,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: true,
   },
   'facebook': {
+    threadChildrenAreAnalyticsComments: true,
     deletePost: true,
     analytics: true,
     comments: true,
@@ -209,7 +214,7 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
   },
   'tiktok': {
     analytics: true,
-    comments: true,
+    comments: false,
     firstComment: false,
     poll: false,
     video: true,
@@ -262,6 +267,11 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
     watchlist: false,
   },
   'slack': {
+    // A Slack thread is one level deep: every reply carries the root's `ts` as
+    // its `thread_ts`, and a reply can't have replies of its own. Polling a
+    // scheduled thread post's `ts` can never find comments that belong to it,
+    // so every reply in the thread is synced from the root.
+    threadChildrenAreComments: true,
     deletePost: true,
     analytics: false,
     comments: true,
@@ -695,4 +705,17 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapability> = {
 
 export const PARENT_COMMENT_PROVIDER_IDS = Object.entries(PROVIDER_CAPABILITIES)
   .filter(([, capabilities]) => capabilities.threadChildrenAreComments)
+  .map(([providerId]) => providerId);
+
+// Post analytics must skip every comment-object thread child. This is the
+// comment-sync exclusion list plus providers (Facebook) whose comment ids still
+// have to be polled by comment sync so replies reach the inbox.
+export const PARENT_COMMENT_ANALYTICS_PROVIDER_IDS = Object.entries(
+  PROVIDER_CAPABILITIES
+)
+  .filter(
+    ([, capabilities]) =>
+      capabilities.threadChildrenAreComments ||
+      capabilities.threadChildrenAreAnalyticsComments
+  )
   .map(([providerId]) => providerId);

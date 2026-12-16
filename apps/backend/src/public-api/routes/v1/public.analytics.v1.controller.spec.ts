@@ -197,6 +197,55 @@ describe('PublicAnalyticsV1Controller', () => {
     expect(service.getDayDetail).toHaveBeenCalledWith(mockOrg, '2024-01-01', 'impressions', ['i1'], { campaignIds: [] });
   });
 
+  it('getDay forwards the chart window for percent drill-downs', async () => {
+    (service.getDayDetail as any).mockResolvedValue({ metric: 'upvote_ratio' });
+    const CID = '11111111-1111-4111-8111-111111111111';
+
+    await controller.getDay(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      'i1',
+      CID,
+      '2024-01-01',
+      '2024-01-31'
+    );
+
+    expect(service.getDayDetail).toHaveBeenCalledWith(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      ['i1'],
+      {
+        campaignIds: [CID],
+        from: '2024-01-01',
+        to: '2024-01-31',
+      }
+    );
+  });
+
+  it('getDay rejects a one-sided chart window', async () => {
+    await expect(
+      controller.getDay(mockOrg, '2024-01-02', 'upvote_ratio', 'i1', undefined, '2024-01-01')
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
+  });
+
+  it('getDay rejects an inverted chart window', async () => {
+    await expect(
+      controller.getDay(
+        mockOrg,
+        '2024-01-02',
+        'upvote_ratio',
+        'i1',
+        undefined,
+        '2024-02-01',
+        '2024-01-01'
+      )
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
+  });
+
   it('getDay throws 400 on invalid date', async () => {
     await expect(
       controller.getDay(mockOrg, 'not-a-date', 'impressions', 'i1')
@@ -604,19 +653,37 @@ describe('PublicAnalyticsV1Controller', () => {
     const CID = '11111111-1111-4111-8111-111111111111';
 
     it('returns watched series plus own followers when a range is given', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [{ date: '2024-01-01', value: 10 }] });
+      const watched = {
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: 'Rival Co',
+        metric: 'followers',
+        series: [{ date: '2024-01-01', value: 10 }],
+      };
+      watchlistService.getSeries.mockResolvedValue(watched);
       (service.getFollowerSeries as any).mockResolvedValue([{ date: '2024-01-01', value: 500 }]);
 
       const result = await controller.getWatchlistSeries(mockOrg, CID, undefined, '2024-01-01', '2024-01-07');
 
       expect(watchlistService.getSeries).toHaveBeenCalledWith(CID, 'test-org-id', 'followers');
       expect(service.getFollowerSeries).toHaveBeenCalledWith('test-org-id', '2024-01-01', '2024-01-07');
+      // The controller returns the watched account object (points under .series),
+      // not a bare points array — the frontend contract must match this exactly.
+      expect(result.watched).toEqual(watched);
       expect(result.watched.series).toHaveLength(1);
       expect(result.own).toHaveLength(1);
     });
 
     it('omits own followers (empty) when no range provided', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [] });
+      watchlistService.getSeries.mockResolvedValue({
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: null,
+        metric: 'followers',
+        series: [],
+      });
 
       const result = await controller.getWatchlistSeries(mockOrg, CID);
 
@@ -850,8 +917,9 @@ describe('analytics cookie RBAC', () => {
     await expect(makeGuard(['analytics:update']).canActivate(makeContext('refreshChannel'))).resolves.toBe(true);
   });
 
-  it('preserves public credential authorization', async () => {
-    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
+  it('enforces current RBAC for public credential authorization', async () => {
+    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).rejects.toThrow(ForbiddenException);
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
   });
 });
 

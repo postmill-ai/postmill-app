@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 
 const mockExecuteRaw = vi.fn();
+const mockTxQueryRaw = vi.fn();
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -9,11 +10,13 @@ const mockOrganization = {
     findFirst: vi.fn(),
     findUnique: vi.fn(),
     create: vi.fn(),
+    count: vi.fn(),
     $transaction: vi.fn((callback) => callback({
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
       $executeRaw: mockExecuteRaw,
+      $queryRaw: mockTxQueryRaw,
     })),
   },
 };
@@ -54,6 +57,8 @@ describe('OrganizationRepository', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     userModel.findFirst.mockReset();
+    orgModel.count.mockReset();
+    mockTxQueryRaw.mockReset();
     repository = new OrganizationRepository(
       mockPrismaRepository(mockOrganization) as any,
       mockPrismaRepository(mockUserOrg) as any,
@@ -221,6 +226,93 @@ describe('OrganizationRepository', () => {
     });
   });
 
+  describe('createOrgAndUser bootstrap guard', () => {
+    const body = {
+      company: 'Acme',
+      email: 'new@example.com',
+      password: 'secret123',
+      provider: 'LOCAL' as const,
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner', key: 'owner' });
+      orgModel.create.mockResolvedValue({ id: 'org-1', users: [] });
+    });
+
+    it('creates directly without opening the guarded transaction when not enforcing', async () => {
+      await repository.createOrgAndUser(body, false, 'ip', 'ua');
+
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(mockTxQueryRaw).not.toHaveBeenCalled();
+      expect(orgModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ name: 'Acme' }),
+        })
+      );
+    });
+
+    it('locks and creates when no organization exists yet', async () => {
+      orgModel.count.mockResolvedValue(0);
+
+      await repository.createOrgAndUser(body, false, 'ip', 'ua', {
+        enforceBootstrapLimit: true,
+      });
+
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.count).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses when a concurrent bootstrap already created a tenant', async () => {
+      orgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createOrgAndUser(body, false, 'ip', 'ua', {
+          enforceBootstrapLimit: true,
+        })
+      ).rejects.toThrow('Registration is disabled');
+      expect(mockTxQueryRaw).toHaveBeenCalledTimes(1);
+      expect(orgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getInviteJoinFailureReason', () => {
+    it('reports a consumed invite', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBe('invitation_already_used');
+    });
+
+    it('reports the STARTER seat limit when billing is enabled', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      try {
+        userModel.findFirst.mockResolvedValue(null);
+        orgModel.findFirst.mockResolvedValue({
+          subscription: { subscriptionTier: 'STARTER' },
+        });
+
+        await expect(
+          repository.getInviteJoinFailureReason('invite-1', 'org-1')
+        ).resolves.toBe('workspace_plan_requires_upgrade');
+      } finally {
+        delete process.env.STRIPE_PUBLISHABLE_KEY;
+      }
+    });
+
+    it('returns null when the invite is still usable on a paid plan', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBeNull();
+    });
+  });
+
   describe('createInvitedUser', () => {
     const body = {
       company: 'Unused personal org',
@@ -291,6 +383,70 @@ describe('OrganizationRepository', () => {
       ).rejects.toThrow('database failure');
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assertInviteUsable', () => {
+    const invite = {
+      orgId: 'org-1',
+      role: 'USER' as const,
+      id: 'invite-1',
+      roleId: 'role-editor',
+    };
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+      });
+    });
+
+    it('resolves an open invite without opening a transaction or writing', async () => {
+      await expect(repository.assertInviteUsable(invite)).resolves.toBeUndefined();
+
+      expect(appRoleModel.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'role-editor',
+          OR: [
+            { organizationId: null, isSystem: true },
+            { organizationId: 'org-1' },
+          ],
+        },
+      });
+      expect(orgModel.$transaction).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a consumed invite with the same error createInvitedUser gives', async () => {
+      userModel.findFirst.mockResolvedValue({ id: 'someone-else' });
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Invitation has already been used'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a missing organization with the same error createInvitedUser gives', async () => {
+      orgModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Organization not found'
+      );
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a foreign role before reading the invite', async () => {
+      appRoleModel.findFirst.mockResolvedValue(null);
+
+      await expect(repository.assertInviteUsable(invite)).rejects.toThrow(
+        'Role not found in organization'
+      );
+      expect(userModel.findFirst).not.toHaveBeenCalled();
+      expect(userModel.create).not.toHaveBeenCalled();
     });
   });
 

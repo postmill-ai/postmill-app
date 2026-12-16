@@ -82,7 +82,9 @@ describe('AdobeStockContentPack', () => {
       })
     );
 
-    await expect(pack.resolveDownload('43', 'videos')).resolves.toBe('https://a/video-comp.mp4');
+    await expect(pack.resolveDownload('43', 'videos')).resolves.toEqual({
+      url: 'https://a/video-comp.mp4',
+    });
   });
 
   it('rejects video downloads without a comp instead of returning a thumbnail', async () => {
