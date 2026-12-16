@@ -316,7 +316,7 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       expect(repository.updateTokens).not.toHaveBeenCalled();
     });
 
-    it('rejects a refresh token with no expiry without rotating it', async () => {
+    it('rejects a refresh token with no expiry without rotating or revoking it', async () => {
       repository.findByRefreshToken.mockResolvedValue({
         ...storedAuth,
         refreshTokenExpiresAt: null,
@@ -326,9 +326,14 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         service.refreshAccessToken('old-refresh', 'client-1', 'pcs_secret')
       ).rejects.toMatchObject({
         status: 400,
-        response: { error: 'invalid_grant' },
+        response: {
+          error: 'invalid_grant',
+          error_description: 'Refresh token expired or revoked',
+        },
       });
       expect(repository.updateTokens).not.toHaveBeenCalled();
+      expect(repository.findByPreviousRefreshToken).not.toHaveBeenCalled();
+      expect(repository.revokeAuthorization).not.toHaveBeenCalled();
     });
   });
 });
