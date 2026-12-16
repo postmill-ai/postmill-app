@@ -431,4 +431,23 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     expect(chip.className).not.toMatch(/\bpl-\[/);
     expect(chip.className).not.toMatch(/\bpr-\[/);
   });
+
+  it('uses logical start/end utilities for the drawer content search in RTL', () => {
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const input = screen.getByPlaceholderText('Search post content...');
+    expect(input.className).toContain('ps-[38px]');
+    expect(input.className).toContain('pe-[10px]');
+    expect(input.className).not.toMatch(/\bpl-\[/);
+    expect(input.className).not.toMatch(/\bpr-\[/);
+
+    const icon = input.parentElement?.querySelector('svg');
+    expect(icon).toBeTruthy();
+    expect(icon!.getAttribute('class')).toContain('start-[12px]');
+    expect(icon!.getAttribute('class')).not.toMatch(/\bleft-\[/);
+  });
 });
