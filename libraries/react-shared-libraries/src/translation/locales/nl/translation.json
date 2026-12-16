@@ -5076,6 +5076,8 @@
   "campaign_copy_failed_drafts": "{{count}} concepten konden niet worden gekopieerd",
   "campaign_copy_failed_drafts_one": "{{count}} concept kon niet worden gekopieerd",
   "campaign_copy_failed_drafts_other": "{{count}} concepten konden niet worden gekopieerd",
+  "copy_campaign_unconfirmed": "We konden de kopie niet bevestigen. Als deze is voltooid, vind je hem in je campagnelijst.",
+  "view_campaigns": "Campagnes bekijken",
   "ai_org_budget_title": "Organisatiebudget",
   "ai_org_budget_help": "Een harde bovengrens voor de totale AI-uitgaven over alle providers. Zodra die is bereikt worden aanroepen geweigerd, ongeacht limieten per provider.",
   "ai_org_budget_enabled": "Budgetlimiet organisatie",

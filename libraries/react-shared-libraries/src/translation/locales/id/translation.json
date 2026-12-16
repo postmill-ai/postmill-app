@@ -5076,6 +5076,8 @@
   "campaign_copy_failed_drafts": "{{count}} draf tidak dapat disalin",
   "campaign_copy_failed_drafts_one": "{{count}} draf tidak dapat disalin",
   "campaign_copy_failed_drafts_other": "{{count}} draf tidak dapat disalin",
+  "copy_campaign_unconfirmed": "Kami tidak dapat mengonfirmasi salinan. Jika berhasil, Anda dapat menemukannya di daftar kampanye.",
+  "view_campaigns": "Lihat kampanye",
   "ai_org_budget_title": "Anggaran organisasi",
   "ai_org_budget_help": "Batas mutlak total pengeluaran AI di semua provider. Panggilan ditolak setelah batas tercapai, terlepas dari batas per provider.",
   "ai_org_budget_enabled": "Batas anggaran organisasi",

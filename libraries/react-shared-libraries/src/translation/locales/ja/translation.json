@@ -5076,6 +5076,8 @@
   "campaign_copy_failed_drafts": "{{count}} 件の下書きをコピーできませんでした",
   "campaign_copy_failed_drafts_one": "{{count}} 件の下書きをコピーできませんでした",
   "campaign_copy_failed_drafts_other": "{{count}} 件の下書きをコピーできませんでした",
+  "copy_campaign_unconfirmed": "コピーを確認できませんでした。完了している場合は、キャンペーン一覧で確認できます。",
+  "view_campaigns": "キャンペーンを表示",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

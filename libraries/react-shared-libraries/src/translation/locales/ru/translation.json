@@ -5124,6 +5124,8 @@
   "campaign_copy_failed_drafts_few": "Не удалось скопировать {{count}} черновика",
   "campaign_copy_failed_drafts_many": "Не удалось скопировать {{count}} черновиков",
   "campaign_copy_failed_drafts_other": "Не удалось скопировать {{count}} черновика",
+  "copy_campaign_unconfirmed": "Не удалось подтвердить копирование. Если оно завершилось, копию можно найти в списке кампаний.",
+  "view_campaigns": "Просмотреть кампании",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

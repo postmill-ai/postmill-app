@@ -5172,6 +5172,8 @@
   "campaign_copy_failed_drafts_few": "تعذر نسخ {{count}} مسودات",
   "campaign_copy_failed_drafts_many": "تعذر نسخ {{count}} مسودة",
   "campaign_copy_failed_drafts_other": "تعذر نسخ {{count}} مسودة",
+  "copy_campaign_unconfirmed": "تعذّر تأكيد النسخ. إذا اكتمل، يمكنك العثور عليه في قائمة حملاتك.",
+  "view_campaigns": "عرض الحملات",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

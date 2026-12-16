@@ -5076,6 +5076,8 @@
   "campaign_copy_failed_drafts": "{{count}} 个草稿无法复制",
   "campaign_copy_failed_drafts_one": "{{count}} 个草稿无法复制",
   "campaign_copy_failed_drafts_other": "{{count}} 个草稿无法复制",
+  "copy_campaign_unconfirmed": "我们无法确认复制是否完成。如果已完成，您可以在活动列表中找到它。",
+  "view_campaigns": "查看活动",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",

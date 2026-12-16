@@ -5083,6 +5083,8 @@
   "campaign_copy_failed_drafts_one": "{{count}} borrador no se pudo copiar",
   "campaign_copy_failed_drafts_many": "{{count}} borradores no se pudieron copiar",
   "campaign_copy_failed_drafts_other": "{{count}} borradores no se pudieron copiar",
+  "copy_campaign_unconfirmed": "No pudimos confirmar la copia. Si se completó, puedes encontrarla en tu lista de campañas.",
+  "view_campaigns": "Ver campañas",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
   "ai_org_budget_enabled": "Organization budget limit",
