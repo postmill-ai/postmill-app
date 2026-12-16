@@ -56,7 +56,7 @@ describe('ChannelFilterSelect icon-row mode', () => {
     cleanup();
   });
 
-  it('renders every channel as a native button with its name as the accessible name', () => {
+  it('renders every channel as a native button with its platform-first label as the accessible name and tooltip', () => {
     renderSelect(4);
 
     const buttons = screen.getAllByRole('button');
@@ -65,10 +65,11 @@ describe('ChannelFilterSelect icon-row mode', () => {
       expect(button.tagName).toBe('BUTTON');
       expect(button.getAttribute('type')).toBe('button');
     }
-    expect(screen.getByRole('button', { name: 'X · Channel 1' })).toBeTruthy();
-    expect(
-      screen.getByRole('button', { name: 'LinkedIn · Channel 4' })
-    ).toBeTruthy();
+    const first = screen.getByRole('button', { name: 'X · Channel 1' });
+    expect(first.getAttribute('data-tooltip-content')).toBe('X · Channel 1');
+    const last = screen.getByRole('button', { name: 'LinkedIn · Channel 4' });
+    expect(last).toBeTruthy();
+    expect(last.getAttribute('data-tooltip-content')).toBe('LinkedIn · Channel 4');
   });
 
   it('exposes the selected state through aria-pressed', () => {
