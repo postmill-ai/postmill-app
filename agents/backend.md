@@ -244,10 +244,11 @@ Invariants:
   rejected as stale whose own rows are still the stored generation completes its
   external write and prune, and a failed upsert retry converges. Prune
   failures throw so the worker retries, and retries reuse stable point ids, so concurrent or failed
-  workers converge on the newest generation. Deleting a Knowledge item allocates a version and
-  enqueues a source-removal job that only removes points at or below that version; removal failures
-  are requeued, never dropped. Brand backfills include only
-  posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
+  workers converge on the newest generation. Deleting a Knowledge item allocates a version — a
+  tombstone — before deleting the local rows, so a queued or in-flight index job captured an older
+  version and is rejected instead of recreating the item. It also enqueues a source-removal job
+  that only removes points at or below that version; removal failures are requeued, never dropped.
+  Brand backfills include only posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
   a slower older batch. Manual Knowledge mutations require

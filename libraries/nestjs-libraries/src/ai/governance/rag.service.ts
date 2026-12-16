@@ -1248,9 +1248,11 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
     const storedSourceId = this._storedSourceId(sourceId, brandProfileId);
 
-    // Allocate a version before deleting the local rows. This invalidates any
-    // in-flight index job for the source, and the removal job carries the version
-    // so a retried delete cannot wipe a generation indexed after the delete.
+    // Allocate a version before deleting the local rows — a tombstone. A queued
+    // or in-flight index job captured an older version, so replaceSourceChunks
+    // rejects it instead of recreating the deleted rows. The removal job carries
+    // the version so a retried delete cannot wipe a generation indexed after the
+    // delete.
     const indexVersion = await this._aiRagRepository.allocateSourceVersion(
       organizationId,
       sourceType,
