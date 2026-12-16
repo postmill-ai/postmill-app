@@ -6,6 +6,7 @@ import {
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialCommentReplyContext,
   SocialCommentUpdatesResult,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
@@ -568,14 +569,67 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       clientInformation
     );
 
+    const postIds = new Set(splitReleaseIds(postId));
+
     return {
       // Message ids repeat across chats, so a presence probe for this post must
       // also match the chat the channel posts to (`accessToken` is `chat.id`).
+      // Album posts store a compound release id ('42,43'); a reply can target
+      // any message id in that album.
       comments: updates
         .filter(
-          (u) => u.chatPlatformId === accessToken && u.postPlatformId === postId
+          (u) => u.chatPlatformId === accessToken && postIds.has(u.postPlatformId)
         )
         .map((u) => u.comment),
+    };
+  }
+
+  /**
+   * Work out which (chat, message id) a reply belongs to. Usually the replied-to
+   * message is in the same chat, but a Telegram channel post with a linked
+   * discussion group is automatically copied into that group and comments there
+   * reply to the group copy. The copy has its own chat/message id and carries
+   * the original channel post in `forward_origin` (Bot API 7.0+) or the legacy
+   * `forward_from_chat` / `forward_from_message_id`.
+   *
+   * Only Telegram's own automatic copy (`is_automatic_forward`) is trusted: a
+   * user-made forward carries the same origin fields, so treating it as the
+   * channel would let anyone redirect a reply into another org's inbox. A
+   * manual forward keeps its own chat and message id.
+   */
+  private resolveCommentTarget(
+    msg: TelegramBot.Message | undefined
+  ): { chatPlatformId: string; postPlatformId: string } | undefined {
+    const replyTo = msg?.reply_to_message;
+    if (!msg || !replyTo) {
+      return undefined;
+    }
+
+    if (replyTo.is_automatic_forward === true) {
+      const origin = (replyTo as any).forward_origin;
+      const channelId =
+        origin?.type === 'channel' ? origin.chat?.id : replyTo.forward_from_chat?.id;
+      const channelMessageId =
+        origin?.type === 'channel'
+          ? origin.message_id
+          : replyTo.forward_from_message_id;
+      if (channelId == null || channelMessageId == null) {
+        return undefined;
+      }
+      return {
+        chatPlatformId: String(channelId),
+        postPlatformId: String(channelMessageId),
+      };
+    }
+
+    const chatId = replyTo.chat?.id ?? msg.chat?.id;
+    if (chatId === undefined || chatId === null) {
+      return undefined;
+    }
+
+    return {
+      chatPlatformId: String(chatId),
+      postPlatformId: String(replyTo.message_id),
     };
   }
 
@@ -614,15 +668,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
 
     const result = updates.flatMap((u) => {
       const msg = u.message || u.channel_post;
-      const replyTo = msg?.reply_to_message?.message_id;
-      const chatId = msg?.chat?.id;
-      if (
-        !msg ||
-        chatId === undefined ||
-        chatId === null ||
-        replyTo === undefined ||
-        replyTo === null
-      ) {
+      const target = this.resolveCommentTarget(msg);
+      if (!msg || !target) {
         return [];
       }
 
@@ -630,8 +677,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         {
           // Message ids are per chat: dispatch must match (chat, message id),
           // otherwise a reply to message 42 in another chat lands here too.
-          chatPlatformId: String(chatId),
-          postPlatformId: String(replyTo),
+          ...target,
           comment: {
             platformCommentId: String(msg.message_id),
             // Replies straight to a post are top-level; Telegram does not tell
@@ -658,6 +704,30 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { updates: result, nextCursor };
   }
 
+  /**
+   * Telegram stores a channel's discussion-group comments in the group chat, so
+   * a reply must go to the chat the comment came from (the group), not to the
+   * channel where that message id does not exist. The stored comment's raw
+   * payload carries its `chat.id`; fall back to the connected chat for legacy
+   * rows that have no raw payload.
+   */
+  private resolveReplyChatId(
+    accessToken: string,
+    replyContext?: SocialCommentReplyContext
+  ): string | number {
+    if (replyContext?.parentCommentRaw) {
+      try {
+        const chatId = JSON.parse(replyContext.parentCommentRaw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return chatId;
+        }
+      } catch {
+        // Legacy/non-JSON raw payload: keep the connected chat.
+      }
+    }
+    return accessToken;
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,
@@ -665,11 +735,13 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));
     try {
-      const chatId = accessToken;
+      const chatId = this.resolveReplyChatId(accessToken, replyContext);
       const response = await bot.sendMessage(chatId, message, {
         reply_to_message_id: parseInt(parentCommentId, 10),
         parse_mode: 'HTML',
@@ -686,6 +758,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         },
         content: message,
         createdAt: new Date().toISOString(),
+        // Keep the sent message (with its `chat.id`): the bot never receives
+        // its own messages through getUpdates, so this is the only record of
+        // the chat a reply to this reply belongs in.
+        raw: response,
       };
     } catch (err) {
       return {

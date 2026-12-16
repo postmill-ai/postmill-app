@@ -34,6 +34,7 @@ import {
   SocialProvider,
   SocialCommentDTO,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { createHash } from 'crypto';
 import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
@@ -563,6 +564,10 @@ export class SocialCommentsService {
             post.integration,
             clientInformation,
             JSON.parse(post.settings || '{}'),
+            // The comment may live in a different chat from the post (Telegram
+            // discussion groups), so let the provider route the reply from the
+            // stored raw payload.
+            { parentCommentRaw: comment.raw ?? undefined },
           )
       );
 
@@ -980,17 +985,13 @@ export class SocialCommentsService {
     // syncs. Drain once, persist every reply against its own post, then advance
     // the platform cursor. Reconciliation never runs for these sources.
     if (provider.fetchCommentUpdates) {
-      await this._syncQueuedComments(
+      return this._syncQueuedComments(
         orgId,
         post,
         provider,
         token,
         clientInformation
       );
-      // Queue dispatch persists comments and fires their own comment.new
-      // webhooks inside _syncQueuedComments; return an empty new-id list so the
-      // release batch-webhook caller never receives undefined or duplicates.
-      return newCommentIds;
     }
 
     while (hasMore && attempts < MAX_PAGES) {
@@ -1177,7 +1178,7 @@ export class SocialCommentsService {
     provider: SocialProvider,
     token: string,
     clientInformation?: ClientInformation
-  ): Promise<void> {
+  ): Promise<string[]> {
     const cursorKey = this._commentUpdateCursorKey(post, clientInformation);
 
     let cursor: string | undefined;
@@ -1211,7 +1212,7 @@ export class SocialCommentsService {
         errorName: err instanceof Error ? err.name : 'UnknownError',
         ...(detail ? { detail } : {}),
       });
-      return;
+      return [];
     }
 
     const updates = result.updates ?? [];
@@ -1239,11 +1240,16 @@ export class SocialCommentsService {
     >();
     for (const target of targetPosts) {
       if (target.releaseId && target.integration?.token) {
-        targets.set(targetKey(target.integration.token, target.releaseId), {
+        const entry = {
           id: target.id,
           organizationId: target.organizationId,
           integrationId: target.integrationId ?? null,
-        });
+        };
+        // An album post stores a compound release id ('42,43'), while a reply
+        // targets one of its message ids.
+        for (const releaseId of splitReleaseIds(target.releaseId)) {
+          targets.set(targetKey(target.integration.token, releaseId), entry);
+        }
       }
     }
 
@@ -1251,6 +1257,8 @@ export class SocialCommentsService {
       string,
       { postId: string; organizationId: string }
     >();
+    const knownByPost = new Map<string, Set<string>>();
+    const newCommentIds: string[] = [];
     for (const update of updates) {
       const target = targets.get(
         targetKey(update.chatPlatformId, update.postPlatformId)
@@ -1259,6 +1267,19 @@ export class SocialCommentsService {
         // Not a Postmill post in that chat (or a reply to a non-post message) —
         // don't fabricate a comment row. The update carries no Postmill data.
         continue;
+      }
+
+      let knownCommentIds = knownByPost.get(target.id);
+      if (!knownCommentIds) {
+        knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              target.id,
+              target.organizationId
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
+        knownByPost.set(target.id, knownCommentIds);
       }
 
       const comment = update.comment;
@@ -1287,6 +1308,14 @@ export class SocialCommentsService {
         postId: target.id,
         organizationId: target.organizationId,
       });
+
+      if (knownCommentIds.has(comment.platformCommentId)) {
+        continue;
+      }
+      knownCommentIds.add(comment.platformCommentId);
+      if (target.organizationId === orgId) {
+        newCommentIds.push(comment.platformCommentId);
+      }
 
       try {
         await this._webhooksService.dispatchEvent(
@@ -1326,6 +1355,7 @@ export class SocialCommentsService {
         affected.organizationId
       );
     }
+    return newCommentIds;
   }
 
   private readonly _classificationSchema = z.object({

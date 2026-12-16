@@ -1,10 +1,9 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
-import {
-  decryptIntegrationTokens,
-  decryptPostIntegrationTokens,
-} from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import dayjs from 'dayjs';
 import {
   CreateSavedReplyDto,
@@ -367,9 +366,22 @@ export class SocialCommentsRepository {
       return [];
     }
     const chats = new Set(chatIds);
+    const wantedReleaseIds = new Set(releaseIds);
+    // Telegram albums store a comma-separated compound release id ('42,43').
+    // Match each incoming message id at a token boundary, then verify with the
+    // same split used elsewhere (the SQL LIKE patterns are a superset filter).
+    const releaseIdMatches = releaseIds.flatMap((id) => [
+      { releaseId: { startsWith: `${id},` } },
+      { releaseId: { startsWith: `${id}, ` } },
+      { releaseId: { endsWith: `,${id}` } },
+      { releaseId: { endsWith: `, ${id}` } },
+      { releaseId: { contains: `,${id},` } },
+      { releaseId: { contains: `,${id}, ` } },
+      { releaseId: { contains: `, ${id},` } },
+      { releaseId: { contains: `, ${id}, ` } },
+    ]);
     const candidates = await this._post.model.post.findMany({
       where: {
-        releaseId: { in: releaseIds },
         deletedAt: null,
         integration: {
           is: {
@@ -377,6 +389,10 @@ export class SocialCommentsRepository {
             deletedAt: null,
           },
         },
+        OR: [
+          { releaseId: { in: releaseIds } },
+          ...releaseIdMatches,
+        ],
       },
       select: {
         id: true,
@@ -389,6 +405,12 @@ export class SocialCommentsRepository {
 
     const targets: typeof candidates = [];
     for (const candidate of candidates) {
+      if (
+        !candidate.releaseId ||
+        !splitReleaseIds(candidate.releaseId).some((id) => wantedReleaseIds.has(id))
+      ) {
+        continue;
+      }
       if (!candidate.integration?.token) continue;
       try {
         const { token } = decryptIntegrationTokens({

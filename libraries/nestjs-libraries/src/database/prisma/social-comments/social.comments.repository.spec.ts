@@ -926,7 +926,6 @@ describe('SocialCommentsRepository', () => {
       // must not filter on it; matching happens after decryption.
       expect(mockPost.findMany).toHaveBeenCalledWith({
         where: {
-          releaseId: { in: ['42'] },
           deletedAt: null,
           integration: {
             is: {
@@ -934,6 +933,12 @@ describe('SocialCommentsRepository', () => {
               deletedAt: null,
             },
           },
+          OR: expect.arrayContaining([
+            { releaseId: { in: ['42'] } },
+            { releaseId: { startsWith: '42,' } },
+            { releaseId: { endsWith: ',42' } },
+            { releaseId: { contains: ',42,' } },
+          ]),
         },
         select: {
           id: true,
@@ -952,6 +957,49 @@ describe('SocialCommentsRepository', () => {
           integration: { token: '-1001' },
         },
       ]);
+    });
+
+    it('returns album posts whose compound release id includes an incoming message id', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'album-1',
+          releaseId: '42,43',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'other-album',
+          releaseId: '142,44',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['43'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'album-1',
+          releaseId: '42,43',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+      const where = mockPost.findMany.mock.calls[0][0].where;
+      expect(where.OR).toEqual(
+        expect.arrayContaining([
+          { releaseId: { startsWith: '43,' } },
+          { releaseId: { endsWith: ',43' } },
+          { releaseId: { contains: ',43,' } },
+        ]),
+      );
     });
 
     it('skips rows whose token cannot be decrypted', async () => {

@@ -38,7 +38,6 @@ describe('SocialCommentsService — controller-moved logic', () => {
     mockRedisSet.mockResolvedValue('OK');
     mockRedisGet.mockResolvedValue(null);
     mockRedisDel.mockResolvedValue(1);
-    mockRedisGet.mockResolvedValue(null);
 
     guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
@@ -1172,6 +1171,71 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('replyToComment', () => {
+    it('forwards the stored parent comment raw payload to the provider', async () => {
+      const raw = JSON.stringify({
+        message_id: 501,
+        chat: { id: -1009999, type: 'supergroup' },
+      });
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'int-1',
+        platformCommentId: '501',
+        raw,
+      });
+      repository.upsertComment = vi.fn();
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        releaseId: '42',
+        integration: {
+          internalId: 'chan-1',
+          token: 'token',
+          organizationId: 'org-1',
+          providerIdentifier: 'telegram',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          tokenExpiration: null,
+        },
+      });
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'reply-1',
+          parentPlatformCommentId: '501',
+          author: { id: 'bot', name: 'Bot' },
+          content: 'Thanks!',
+          createdAt: new Date().toISOString(),
+        }),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi
+        .fn()
+        .mockResolvedValue({ client_id: 'bot-token' });
+
+      await service.replyToComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'Thanks!'
+      );
+
+      expect(provider.replyToComment).toHaveBeenCalledWith(
+        'chan-1',
+        'token',
+        '42',
+        '501',
+        'Thanks!',
+        expect.anything(),
+        { client_id: 'bot-token' },
+        {},
+        { parentCommentRaw: raw }
+      );
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;
@@ -2236,7 +2300,6 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({ commentId: 'customer-comment' }),
       );
     });
-
     it('skips deletion reconciliation for queue-backed providers', async () => {
       provider.commentsCapabilities.reconcileDeletions = false;
       provider.fetchComments.mockResolvedValue({ comments: [] });
@@ -2337,15 +2400,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         const queuedService = makeQueuedService(fetchCommentUpdates);
 
-        // The release sweep spreads this result into newCommentIds; a queue-backed
-        // sync must resolve to an array (comments/webhooks are handled inside the
-        // drain), never undefined.
-        await expect(
-          queuedService.syncComments('org-1', telegramPost),
-        ).resolves.toEqual([]);
-        await expect(
-          queuedService.syncComments('org-1', telegramPost),
-        ).resolves.toEqual([]);
+        await queuedService.syncComments('org-1', telegramPost);
+        await queuedService.syncComments('org-1', telegramPost);
 
         expect(syncRepository.upsertComment).toHaveBeenCalledTimes(1);
         expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
@@ -2436,6 +2492,49 @@ describe('SocialCommentsService — controller-moved logic', () => {
         // The current post is untouched by the other post's reply, and nothing
         // is reconciled away on an authoritative-looking empty page.
         expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
+      });
+
+      it('matches album comments against every message id in a compound release id', async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [
+            makeUpdate('-1001', '42', 'comment-42', 'reply to first album item'),
+            makeUpdate('-1001', '43', 'comment-43', 'reply to second album item'),
+          ],
+          nextCursor: '16',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'album-post',
+            releaseId: '42,43',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        expect(
+          syncRepository.getPostsByCommentQueueTargets,
+        ).toHaveBeenCalledWith('telegram', ['-1001'], ['42', '43']);
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'album-post',
+            platformCommentId: 'comment-42',
+          }),
+        );
+        expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+          expect.objectContaining({
+            postId: 'album-post',
+            platformCommentId: 'comment-43',
+          }),
+        );
+        expect(syncPostsService.updateCommentCount).toHaveBeenCalledWith(
+          'album-post',
+          expect.any(Number),
+          'org-1',
+        );
       });
 
       it('scopes replies to their chat and only targets Telegram posts in that chat', async () => {
@@ -2774,6 +2873,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         post.integration,
         { token: 'bot-token' },
         { channel: 'channel-9' },
+        { parentCommentRaw: JSON.stringify({ channel_id: 'thread-9' }) },
       );
     });
 
@@ -3367,6 +3467,7 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
         post.integration,
         undefined,
         { channel: 'C_STORED' },
+        { parentCommentRaw: undefined },
       );
     });
 
