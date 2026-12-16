@@ -635,6 +635,9 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
+    if (provider?.commentsCapabilities?.like !== true) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
+    }
     if (!provider?.likeComment) {
       if (legacyLinkedinComment) {
         throw new BadRequestException({
@@ -643,9 +646,6 @@ export class SocialCommentsService {
         });
       }
       throw new BadRequestException('Comments not supported for this channel');
-    }
-    if (provider.commentsCapabilities?.like === false) {
-      throw new BadRequestException('Liking comments is not supported for this channel');
     }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
@@ -1460,6 +1460,11 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
   }
 
+  /**
+   * Likes are only offered when the channel's provider can act on them on the
+   * platform. A provider that declares `like: false` must never surface a
+   * control whose click can only fabricate local state or fail at the API.
+   */
   private canLikeComments(integration?: {
     providerIdentifier?: string;
     providerVersion?: string | null;
@@ -1469,7 +1474,7 @@ Return valid JSON matching the requested schema.`,
       integration.providerIdentifier,
       integration.providerVersion ?? undefined,
     );
-    return provider?.commentsCapabilities?.like !== false;
+    return provider?.commentsCapabilities?.like === true;
   }
 
   private canReplyToComments(integration?: {

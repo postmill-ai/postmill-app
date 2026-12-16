@@ -535,6 +535,19 @@ describe('YoutubeProvider.deletePost', () => {
   });
 });
 
+describe('YoutubeProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new YoutubeProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
 describe('YoutubeProvider credential isolation (KAN-1082)', () => {
   // Bind a fake youtube/v3 client to the auth object it was constructed with and
   // record the bearer token seen at request time, exactly like googleapis does.

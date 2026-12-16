@@ -63,6 +63,7 @@ describe('CommentCard', () => {
     isOwn: false,
     likeCount: 0,
     likedByMe: false,
+    canLike: true,
     assigneeId: null,
     post: {
       id: 'p1',
@@ -246,6 +247,18 @@ describe('CommentCard', () => {
     render(
       <CommentCard
         comment={{ ...baseComment, canLike: false }}
+        onChanged={vi.fn()}
+        enableLike
+      />
+    );
+
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
+  it('hides the like button when the provider capability is absent', () => {
+    render(
+      <CommentCard
+        comment={{ ...baseComment, canLike: undefined }}
         onChanged={vi.fn()}
         enableLike
       />

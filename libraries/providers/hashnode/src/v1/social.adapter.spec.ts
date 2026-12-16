@@ -225,3 +225,16 @@ describe('HashnodeProvider.fetchComments', () => {
     expect(result.comments[0].content).toBe('Markdown **body**');
   });
 });
+
+describe('HashnodeProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new HashnodeProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
