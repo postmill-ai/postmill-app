@@ -353,6 +353,11 @@ super-admin branch to the billing path.
   same daily and monthly cap windows instead of freeing headroom on a later day. A
   storage failure *after* the provider completed keeps the charge — the provider did
   the work.
+- **Video edit jobs follow the same submit-then-charge order.**
+  `AiMediaService.upscaleVideo` / `removeVideoBackground` create the pending `AIMediaJob`
+  before calling the provider and charge only after the provider accepts. A failure writing
+  the job row or attaching the provider reference is terminal for that request — it never
+  falls through and submits (and charges) a second provider.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.

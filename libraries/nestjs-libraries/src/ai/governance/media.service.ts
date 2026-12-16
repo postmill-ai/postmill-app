@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/commo
 import { ModuleRef } from '@nestjs/core';
 import { randomBytes } from 'crypto';
 import sharp from 'sharp';
+import type { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
@@ -2429,20 +2430,19 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.upscaleVideo) continue;
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
       const reservationId = await this._assertMediaBudget(
-        options?.orgId,
+        orgId,
         candidate.adapter.identifier,
       );
       try {
-        const submission = await candidate.adapter.upscaleVideo(videoUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          scale: options?.scale,
-        });
-        if (options?.orgId && this._lifecycle) {
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
             provider: candidate.adapter.identifier,
             operation: 'video-upscale',
             creditType: OPERATION_CREDIT_TYPE['video-upscale'],
@@ -2450,31 +2450,51 @@ export class AiMediaService {
             designId: options?.designId,
             designTarget: options?.designTarget,
           });
-          // Create the row first so the charge carries a job-derived ledger id
-          // that a later failure can reverse (KAN-1549).
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.upscaleVideo(videoUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+            scale: options?.scale,
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
           const costUsd = await this._chargeCost(
             'video-upscale',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
-            options.orgId,
+            orgId,
             reservationId,
             `media-charge-${job.id}`,
           );
-          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
-        );
       } finally {
         await this._budget?.releaseReservation(reservationId);
       }
@@ -2508,19 +2528,19 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.removeVideoBackground) continue;
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
       const reservationId = await this._assertMediaBudget(
-        options?.orgId,
+        orgId,
         candidate.adapter.identifier,
       );
       try {
-        const submission = await candidate.adapter.removeVideoBackground(videoUrl, {
-          credentials: candidate.credentials,
-          model: options?.model || candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (options?.orgId && this._lifecycle) {
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
             provider: candidate.adapter.identifier,
             operation: 'video-bg',
             creditType: OPERATION_CREDIT_TYPE['video-bg'],
@@ -2528,29 +2548,50 @@ export class AiMediaService {
             designId: options?.designId,
             designTarget: options?.designTarget,
           });
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.removeVideoBackground(videoUrl, {
+            credentials: candidate.credentials,
+            model: options?.model || candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
           const costUsd = await this._chargeCost(
             'video-bg',
             candidate.adapter.identifier,
             candidate.adapter.identifier,
-            options.orgId,
+            orgId,
             reservationId,
             `media-charge-${job.id}`,
           );
-          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
-        );
       } finally {
         await this._budget?.releaseReservation(reservationId);
       }
