@@ -21,6 +21,7 @@ import {
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
