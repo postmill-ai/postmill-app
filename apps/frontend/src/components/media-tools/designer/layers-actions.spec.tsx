@@ -4,12 +4,17 @@ import React from 'react';
 import { LayersActions } from './panels/layers-actions';
 import { createDesignerStore, type DesignerElement } from './designer.store';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = { designer_blend_screen: 'Bildschirm' };
+  return {
+    useT:
+      () =>
+      (key: string, fallback: string, vars?: Record<string, unknown>) =>
+        vars
+          ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, name) => String(vars[name]))
+          : translations[key] ?? fallback,
+  };
+});
 
 const shape = (id: string): DesignerElement =>
   ({
@@ -49,6 +54,8 @@ describe('LayersActions', () => {
     }
     expect(screen.getByRole('toolbar', { name: 'Layer actions' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Blend mode' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Bildschirm' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Screen' })).toBeNull();
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toBeTruthy();
   });
 

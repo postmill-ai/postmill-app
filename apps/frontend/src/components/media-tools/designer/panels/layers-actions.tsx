@@ -10,7 +10,7 @@ import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/desi
 import { ContextMenu } from '@postmill-ai/frontend/components/ui/context-menu';
 import { layerActions } from '../layer-actions';
 import type { DesignerAction } from '../actions';
-import { BLEND_LABELS } from './layers-panel';
+import { BLEND_LABELS, blendLabelKey } from './layers-panel';
 import {
   LinkLayersIcon,
   LayerStyleIcon,
@@ -207,7 +207,9 @@ export const LayersActions: FC<LayersActionsProps> = ({ store }) => {
           className="h-[30px] min-w-0 flex-1 rounded-md border border-studioBorder bg-newBgColor px-2 text-[11px] text-textColor outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent disabled:opacity-40"
         >
           {SELECTABLE_BLEND_MODES.map((mode) => (
-            <option key={mode} value={mode}>{BLEND_LABELS[mode] || mode}</option>
+            <option key={mode} value={mode}>
+              {t(blendLabelKey(mode), BLEND_LABELS[mode] || mode)}
+            </option>
           ))}
         </select>
         <label className="flex shrink-0 items-center gap-1.5">

@@ -5,7 +5,7 @@ import { Slider, SegmentedControl, Stepper } from '../controls';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerBlendMode, DesignerElement } from '../designer.store';
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
-import { BLEND_LABELS } from './layers-panel';
+import { BLEND_LABELS, blendLabelKey } from './layers-panel';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   groupBounds,
@@ -268,7 +268,9 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           className="w-[160px] h-[26px] px-1.5 rounded-md bg-newBgColor border border-studioBorder text-[11px] text-textColor outline-hidden"
         >
           {SELECTABLE_BLEND_MODES.map((m) => (
-            <option key={m} value={m}>{BLEND_LABELS[m] || m}</option>
+            <option key={m} value={m}>
+              {t(blendLabelKey(m), BLEND_LABELS[m] || m)}
+            </option>
           ))}
         </select>
       </div>

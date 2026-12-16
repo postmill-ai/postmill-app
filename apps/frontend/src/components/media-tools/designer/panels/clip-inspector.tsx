@@ -30,6 +30,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-blur';
 import type { EaseType } from '../video-preview';
 import { NATIVE_BLEND_ORDER } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
+import { blendLabelKey } from './layers-panel';
 import {
   clipTimeForSourceTime,
   hasSpeedCurve,
@@ -1238,7 +1239,7 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
         >
           {NATIVE_BLEND_ORDER.map((m) => (
             <option key={m} value={m}>
-              {translate(`designer_blend_${m.replace(/-/g, '_')}`, CLIP_BLEND_LABELS[m] || m)}
+              {translate(blendLabelKey(m), CLIP_BLEND_LABELS[m] || m)}
             </option>
           ))}
         </select>
