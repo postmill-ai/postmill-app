@@ -27,20 +27,7 @@ export class ApiKeysService {
   }
 
   async createKey(userId: string, orgId: string, name: string, expiresAt?: string) {
-    return this.createKeyWithExpiresAt(
-      userId,
-      orgId,
-      name,
-      this.parseFutureExpiresAt(expiresAt),
-    );
-  }
-
-  private async createKeyWithExpiresAt(
-    userId: string,
-    orgId: string,
-    name: string,
-    expiresAtDate: Date | null,
-  ) {
+    const expiresAtDate = this.parseFutureExpiresAt(expiresAt);
     const { plaintext, hashedKey, prefix } = this.generateKey();
     await this.repo.create({ organizationId: orgId, userId, name, hashedKey, prefix, expiresAt: expiresAtDate });
     return { plaintext, prefix, name };
@@ -60,8 +47,9 @@ export class ApiKeysService {
 
   async rotateKey(id: string, userId: string, orgId: string, name: string, expiresAt?: string) {
     const expiresAtDate = this.parseFutureExpiresAt(expiresAt);
-    await this.repo.revoke(id, userId, orgId);
-    return this.createKeyWithExpiresAt(userId, orgId, name, expiresAtDate);
+    const { plaintext, hashedKey, prefix } = this.generateKey();
+    await this.repo.rotate(id, userId, orgId, { name, hashedKey, prefix, expiresAt: expiresAtDate });
+    return { plaintext, prefix, name };
   }
 
   async touchLastUsed(id: string, orgId: string) {

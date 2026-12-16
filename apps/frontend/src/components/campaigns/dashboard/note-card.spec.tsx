@@ -128,3 +128,33 @@ describe('NoteCard relative time localization', () => {
     expect(dayjs.locale()).toBe('en');
   });
 });
+
+describe('NoteCard author fallback', () => {
+  it('uses the translated teammate fallback for a null author name', () => {
+    render(
+      <NoteCard
+        note={{
+          id: 'n1',
+          content: '<p>Hello</p>',
+          createdById: 'u2',
+          parentId: null,
+          pinned: false,
+          resolvedAt: null,
+          editedAt: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          isOwn: false,
+          author: { id: 'u2', name: null, avatarUrl: null },
+          reactions: [],
+          replies: [],
+        }}
+        campaignId="c1"
+        loadList={vi.fn()}
+        onMutate={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Team member')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Team member' })).toBeTruthy();
+    expect(screen.queryByText('Unknown')).toBeNull();
+  });
+});
