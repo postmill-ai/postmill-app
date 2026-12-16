@@ -667,7 +667,9 @@ export class MediaJobLifecycleService {
   // video-to-video provider must fetch by URL) in tenant storage. No AIMediaJob
   // row and no notification — the transform itself creates its own job. Lands
   // under the org's local/default storage (no provider binding exists yet) as a
-  // media-library File so the URL is fetchable exactly like a clip src.
+  // File row so the URL is fetchable exactly like a clip src, but stamped
+  // internal so the library visibility clauses never surface this transient
+  // input as user content. Callers remove it if the follow-up transform fails.
   async storeInputArtifact(params: {
     organizationId: string;
     buffer: Buffer;
@@ -686,6 +688,7 @@ export class MediaJobLifecycleService {
         provider: 'segment-input',
         mime: params.mime,
         source: 'ai-media-input',
+        internal: 'segment-input',
       },
     });
   }

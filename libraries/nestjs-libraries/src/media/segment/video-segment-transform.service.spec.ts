@@ -69,6 +69,7 @@ function makeService() {
   };
   const fileService = {
     getFileByPath: vi.fn().mockResolvedValue(null),
+    deleteFile: vi.fn().mockResolvedValue(undefined),
   };
 
   return {
@@ -198,6 +199,40 @@ describe('VideoSegmentTransformService', () => {
     });
     expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
     expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'p', 'https://example.com/v.mp4');
+  });
+
+  it('deletes the stored intermediate segment when video-to-video throws', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.videoToVideo.mockRejectedValue(new Error('No media provider configured'));
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://example.com/v.mp4',
+        prompt: 'p',
+        trimStartMs: 2000,
+        trimEndMs: 5000,
+      }),
+    ).rejects.toThrow('No media provider configured');
+
+    expect(mocks.lifecycle.storeInputArtifact).toHaveBeenCalled();
+    expect(mocks.fileService.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
+  });
+
+  it('still surfaces the transform error when cleanup of the segment fails', async () => {
+    const { service, mocks } = makeService();
+    mocks.aiDefaults.videoToVideo.mockRejectedValue(new Error('No media provider configured'));
+    mocks.fileService.deleteFile.mockRejectedValue(new Error('storage unavailable'));
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://example.com/v.mp4',
+        prompt: 'p',
+        trimStartMs: 2000,
+        trimEndMs: 5000,
+      }),
+    ).rejects.toThrow('No media provider configured');
+
+    expect(mocks.fileService.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
   });
 
   it('reads org-storage files through the storage adapter instead of safeFetch', async () => {
