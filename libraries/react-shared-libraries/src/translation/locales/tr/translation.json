@@ -4957,6 +4957,7 @@
   "media_saved_to_files_inline": "Bu alan medya ekleyemediği için {{count}} yükleme Dosyalar'a kaydedildi.",
   "thread_finisher_text_only": "Konu bitiricileri yalnızca metin yayınlar. Daha önce buraya kaydedilen medya Dosyalar bölümündedir.",
   "open_files": "Dosyalar'ı aç",
+  "media_saved_after_leaving_composer": "{{count}} dosya, siz oluşturucudan ayrıldıktan sonra Dosyalar'a yüklendi. Bulmak için Dosyalar'ı açın.",
   "invalid_value": "Geçersiz değer",
   "failed_to_update_plug": "Eklenti güncellenemedi",
   "plug_updated": "Eklenti güncellendi",

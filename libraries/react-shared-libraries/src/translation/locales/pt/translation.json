@@ -4961,6 +4961,7 @@
   "media_saved_to_files_notice": "A mídia foi salva em Arquivos porque este campo não pode anexá-la.",
   "media_saved_to_files_inline": "{{count}} envio(s) foram salvos em Arquivos porque este campo não pode anexar mídia.",
   "thread_finisher_text_only": "Encerramentos de thread publicam apenas texto. As mídias salvas aqui anteriormente estão em Arquivos.",
+  "media_saved_after_leaving_composer": "{{count}} arquivo(s) terminaram de ser enviados para Arquivos depois que você saiu do compositor. Abra Arquivos para encontrá-los.",
   "open_files": "Abrir Arquivos",
   "invalid_value": "Valor inválido",
   "failed_to_update_plug": "Falha ao atualizar plug",

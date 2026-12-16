@@ -4956,6 +4956,7 @@
   "media_saved_to_files_notice": "이 필드에서는 첨부할 수 없어 미디어가 파일에 저장되었습니다.",
   "media_saved_to_files_inline": "이 필드에서는 미디어를 첨부할 수 없어 업로드 {{count}}개가 파일에 저장되었습니다.",
   "thread_finisher_text_only": "스레드 마무리 글은 텍스트만 게시합니다. 이전에 여기에 저장된 미디어는 파일에 있습니다.",
+  "media_saved_after_leaving_composer": "작성기를 떠난 후 {{count}}개의 파일 업로드가 완료되어 파일에 저장되었습니다. 파일을 열어 확인하세요.",
   "open_files": "파일 열기",
   "invalid_value": "잘못된 값",
   "failed_to_update_plug": "플러그 업데이트 실패",

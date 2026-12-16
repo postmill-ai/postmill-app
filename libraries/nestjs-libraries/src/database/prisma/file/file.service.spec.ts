@@ -1490,6 +1490,86 @@ describe('FileService — save-media path import', () => {
   });
 });
 
+describe('FileService — saved-media notice', () => {
+  const makeNotification = () => ({ notify: vi.fn().mockResolvedValue(undefined) });
+
+  it('notifies only the uploader, in-app only, for org-owned rows', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', name: 'asset.png', originalName: 'asset.png' },
+      { id: 'file-2', name: 'clip.mp4', originalName: 'clip.mp4' },
+    ]);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1', 'file-2', 'file-1'])
+    ).resolves.toEqual({ notified: true });
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: { in: ['file-1', 'file-2'] },
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+      })
+    );
+    expect(notifications.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        link: '/files',
+        metadata: expect.objectContaining({
+          reason: 'composer-left',
+          fileIds: ['file-1', 'file-2'],
+        }),
+      })
+    );
+    expect(notifications.notify.mock.calls[0][0].message).toContain('asset.png');
+  });
+
+  it('does not notify for ids the org does not own', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-other-org'])
+    ).resolves.toEqual({ notified: false });
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('swallows a notification failure so the upload response is unaffected', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', name: 'asset.png', originalName: null },
+    ]);
+    const notifications = {
+      notify: vi.fn().mockRejectedValue(new Error('smtp down')),
+    };
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+  });
+
+  it('is a no-op when no notification service is wired', async () => {
+    const { fileRepo, model } = makeRepo();
+    const service = new FileService(fileRepo, {} as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('FileService — media reclassification', () => {
   it('merges both MIME aliases without discarding existing metadata', async () => {
     const repository = { reclassifyFile: vi.fn().mockResolvedValue({ count: 1 }) };

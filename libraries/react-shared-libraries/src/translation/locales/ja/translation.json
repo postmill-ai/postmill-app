@@ -4956,6 +4956,7 @@
   "media_saved_to_files_notice": "このフィールドでは添付できないため、メディアはファイルに保存されました。",
   "media_saved_to_files_inline": "このフィールドではメディアを添付できないため、{{count}} 件のアップロードがファイルに保存されました。",
   "thread_finisher_text_only": "スレッドフィニッシャーはテキストのみを投稿します。以前ここに保存されたメディアはファイルにあります。",
+  "media_saved_after_leaving_composer": "コンポーザーを離れた後に {{count}} 件のファイルがファイルにアップロードされました。ファイルを開いて確認してください。",
   "open_files": "ファイルを開く",
   "invalid_value": "無効な値",
   "failed_to_update_plug": "プラグの更新に失敗しました",

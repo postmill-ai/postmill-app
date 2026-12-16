@@ -4956,6 +4956,7 @@
   "media_saved_to_files_notice": "Medien wurden in Dateien gespeichert, da dieses Feld sie nicht anhängen kann.",
   "media_saved_to_files_inline": "{{count}} Upload(s) wurden in Dateien gespeichert, da dieses Feld keine Medien anhängen kann.",
   "thread_finisher_text_only": "Thread-Finisher veröffentlichen nur Text. Zuvor hier gespeicherte Medien befinden sich in Dateien.",
+  "media_saved_after_leaving_composer": "{{count}} Datei(en) wurden in Dateien hochgeladen, nachdem du den Composer verlassen hast. Öffne Dateien, um sie zu finden.",
   "open_files": "Dateien öffnen",
   "invalid_value": "Ungültiger Wert",
   "failed_to_update_plug": "Plug konnte nicht aktualisiert werden",

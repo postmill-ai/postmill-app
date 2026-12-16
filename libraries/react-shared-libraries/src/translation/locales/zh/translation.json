@@ -4957,6 +4957,7 @@
   "media_saved_to_files_inline": "由于此字段无法附加媒体，{{count}} 个上传已保存到文件。",
   "thread_finisher_text_only": "主题串结尾内容仅发布文本。之前在此保存的媒体位于文件中。",
   "open_files": "打开文件",
+  "media_saved_after_leaving_composer": "离开编辑器后，{{count}} 个文件已上传到文件库。打开文件库查看。",
   "invalid_value": "无效值",
   "failed_to_update_plug": "更新插件失败",
   "plug_updated": "插件已更新",

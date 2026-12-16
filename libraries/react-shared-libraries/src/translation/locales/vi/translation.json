@@ -4956,6 +4956,7 @@
   "media_saved_to_files_notice": "Phương tiện đã được lưu vào Tệp vì trường này không thể đính kèm.",
   "media_saved_to_files_inline": "{{count}} lượt tải lên đã được lưu vào Tệp vì trường này không thể đính kèm phương tiện.",
   "thread_finisher_text_only": "Phần kết thúc chuỗi chỉ đăng văn bản. Phương tiện đã lưu ở đây trước đây nằm trong Tệp.",
+  "media_saved_after_leaving_composer": "{{count}} tệp đã tải lên Tệp sau khi bạn rời trình soạn thảo. Mở Tệp để tìm chúng.",
   "open_files": "Mở Tệp",
   "invalid_value": "Giá trị không hợp lệ",
   "failed_to_update_plug": "Không thể cập nhật plug",

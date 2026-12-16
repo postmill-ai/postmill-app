@@ -4961,6 +4961,7 @@
   "media_saved_to_files_notice": "Los medios se guardaron en Archivos porque este campo no puede adjuntarlos.",
   "media_saved_to_files_inline": "Se guardaron {{count}} subida(s) en Archivos porque este campo no puede adjuntar medios.",
   "thread_finisher_text_only": "Los finishers de hilo publican solo texto. Los medios guardados aquí anteriormente están en Archivos.",
+  "media_saved_after_leaving_composer": "{{count}} archivo(s) terminaron de subirse a Archivos después de que salieras del compositor. Abre Archivos para encontrarlos.",
   "open_files": "Abrir Archivos",
   "invalid_value": "Valor no válido",
   "failed_to_update_plug": "Error al actualizar el plug",

@@ -427,6 +427,69 @@ export class FileService {
   }
 
   /**
+   * A completed composer upload can arrive after the editor that owned it is
+   * gone. The File rows already exist (and consumed quota), so record a
+   * persistent in-app notice for the uploader pointing at Files instead of
+   * leaving the media discoverable only by browsing the library.
+   *
+   * Only ids owned by the organization are announced — an unknown or
+   * cross-tenant id is ignored rather than leaking another org's file name.
+   */
+  async notifySavedMedia(
+    orgId: string,
+    userId: string,
+    fileIds: string[]
+  ): Promise<{ notified: boolean }> {
+    const uniqueIds = [...new Set(fileIds)].slice(0, 50);
+    if (!uniqueIds.length || !this._notificationService) {
+      return { notified: false };
+    }
+
+    const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
+    if (!rows.length) {
+      return { notified: false };
+    }
+
+    const names = rows
+      .slice(0, 3)
+      .map((row) => row.originalName || row.name);
+    const label = names.join(', ');
+    const remaining = rows.length - names.length;
+    const subject =
+      rows.length === 1
+        ? `${label} finished uploading to Files but could not be attached to your post`
+        : `${label}${remaining > 0 ? ` and ${remaining} more` : ''} finished uploading to Files but could not be attached to your post`;
+
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Upload saved to Files',
+        message: `${subject}. Open Files to find ${rows.length === 1 ? 'it' : 'them'}.`,
+        link: '/files',
+        metadata: {
+          reason: 'composer-left',
+          fileIds: rows.map((row) => row.id),
+        },
+        // Only the member who performed the upload, in-app only: this is a
+        // recovery notice for a just-completed action, not an email, push or
+        // linked-chat alert. Both targeting and the per-recipient delivery row
+        // keep it out of every other organization member's bell/list/count.
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Saved-media notice for org=${orgId} failed: ${(err as Error)?.message}`
+      );
+      return { notified: false };
+    }
+
+    return { notified: true };
+  }
+
+  /**
    * Permanently delete a file: remove the underlying storage object, then
    * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
    *

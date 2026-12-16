@@ -4956,6 +4956,7 @@
   "media_saved_to_files_notice": "Media disimpan ke Files karena kolom ini tidak dapat melampirkannya.",
   "media_saved_to_files_inline": "{{count}} unggahan disimpan ke Files karena kolom ini tidak dapat melampirkan media.",
   "thread_finisher_text_only": "Finisher utas hanya memublikasikan teks. Media yang sebelumnya disimpan di sini ada di Files.",
+  "media_saved_after_leaving_composer": "{{count}} file selesai diunggah ke Files setelah Anda meninggalkan komposer. Buka Files untuk menemukannya.",
   "open_files": "Buka Files",
   "invalid_value": "Nilai tidak valid",
   "failed_to_update_plug": "Gagal memperbarui plug",

@@ -4961,6 +4961,7 @@
   "media_saved_to_files_notice": "Il contenuto multimediale è stato salvato in File perché questo campo non può allegarlo.",
   "media_saved_to_files_inline": "{{count}} caricamento/i sono stati salvati in File perché questo campo non può allegare contenuti multimediali.",
   "thread_finisher_text_only": "I finisher di thread pubblicano solo testo. I media salvati qui in precedenza sono in File.",
+  "media_saved_after_leaving_composer": "{{count}} file hanno terminato il caricamento in File dopo che hai lasciato il compositore. Apri File per trovarli.",
   "open_files": "Apri File",
   "invalid_value": "Valore non valido",
   "failed_to_update_plug": "Impossibile aggiornare il plug",

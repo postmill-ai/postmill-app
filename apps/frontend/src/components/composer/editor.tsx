@@ -533,6 +533,8 @@ export const EditorWrapper: FC<{
                 chars={chars}
                 firstCommentTargets={firstCommentTargets}
                 moveDisabledReason={moveDisabledReason}
+                postId={g.key}
+                draftIntegrationId={internal ? current : undefined}
                 childButton={
                   <>
                     {(canEdit && items.length - 1 === index) || !comments ? (
@@ -682,6 +684,10 @@ export const Editor: FC<{
   moveDisabledReason?: string;
   childButton?: React.ReactNode;
   ariaLabel?: string;
+  /** Owning post slot id in the composer store, when this editor is store-backed. */
+  postId?: string;
+  /** `current` integration id when the post belongs to a per-network draft. */
+  draftIntegrationId?: string;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -696,6 +702,8 @@ export const Editor: FC<{
     chars,
     childButton,
     comments,
+    postId,
+    draftIntegrationId,
   } = props;
   const [id] = useState(makeId(10));
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -798,6 +806,68 @@ export const Editor: FC<{
     [fetch, toaster, t]
   );
 
+  // The Uppy instance outlives this editor: a batch can finish after a rekey
+  // (reorder/delete remount) or after the composer was closed. Resolve the
+  // owning draft from the live store rather than from this component's mount
+  // state, so a surviving draft still receives the media and only a genuinely
+  // gone draft produces the late-upload notice.
+  const attachToLiveDraft = useCallback(
+    (files: any[]) => {
+      if (!postId) {
+        if (!appendImages) return false;
+        return appendImages(files) !== false;
+      }
+
+      const state = useLaunchStore.getState();
+      if (draftIntegrationId) {
+        const integration = state.internal.find(
+          (item) => item.integration.id === draftIntegrationId
+        );
+        if (
+          !integration?.integrationValue.some((value) => value.key === postId)
+        ) {
+          return false;
+        }
+        return state.appendInternalValueMedia(draftIntegrationId, postId, files);
+      }
+
+      if (!state.global.some((value) => value.key === postId)) return false;
+      return state.appendGlobalValueMedia(postId, files);
+    },
+    [appendImages, draftIntegrationId, postId]
+  );
+
+  const notifyLateUpload = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+
+      toaster.show(
+        t(
+          'media_saved_after_leaving_composer',
+          '{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.',
+          { count: files.length }
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      // The toast is immediate; the notification row keeps the completed upload
+      // discoverable after it fades (or after a reload) in the header bell.
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
+        });
+      } catch {
+        // Best-effort: the upload already succeeded and the toast still points
+        // at Files, so a failed notice must not surface an upload error.
+      }
+    },
+    [t, toaster, fetch]
+  );
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
@@ -807,17 +877,26 @@ export const Editor: FC<{
       }
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
-      // a slow upload finishes.
+      // a slow upload finishes. For store-backed editors resolve against the
+      // live draft so a remounted editor still receives the media and only a
+      // genuinely gone draft produces the late-upload notice.
+      const files = Array.isArray(result) ? result : [];
       try {
-        const attached = appendImages?.(result) !== false;
+        const attached = postId
+          ? attachToLiveDraft(files)
+          : appendImages?.(files) !== false;
         if (!attached) {
-          toaster.show(
-            t(
-              'upload_target_removed',
-              'The post this upload belonged to was removed, so the attachment was not added to another post.'
-            ),
-            'warning'
-          );
+          if (postId && files.some((file) => file?.id)) {
+            void notifyLateUpload(files);
+          } else {
+            toaster.show(
+              t(
+                'upload_target_removed',
+                'The post this upload belonged to was removed, so the attachment was not added to another post.'
+              ),
+              'warning'
+            );
+          }
         }
       } catch (error) {
         // A host append handler can fail after the row was saved (see
