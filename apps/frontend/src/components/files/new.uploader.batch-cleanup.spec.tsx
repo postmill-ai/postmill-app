@@ -109,8 +109,11 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      acquireLock: () => {
+        h.locked = true;
+      },
+      releaseLock: () => {
+        h.locked = false;
       },
     }),
 }));
@@ -132,7 +135,7 @@ const localComplete = (files: { id: string; name: string }[]) => ({
   failed: [],
 });
 
-const renderUploader = () => {
+const renderUploader = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onEnd = vi.fn();
   renderHook(() =>
@@ -141,6 +144,7 @@ const renderUploader = () => {
       onStart: vi.fn(),
       onEnd,
       allowedFileTypes: 'image/*',
+      ...props,
     })
   );
   return { uppy: h.instances[0], onUploadSuccess, onEnd };
@@ -206,6 +210,9 @@ describe('useUppyUploader batch cleanup', () => {
     await act(async () => {
       await uppy.emit('complete', localComplete([{ id: firstId, name: 'a.png' }]));
     });
+    // The second batch is still queued, so the composer stays locked and onEnd
+    // waits until no queued or uploading file remains.
+    expect(onEnd).not.toHaveBeenCalled();
     await act(async () => {
       await uppy.emit('complete', localComplete([{ id: secondId, name: 'b.png' }]));
     });
@@ -217,11 +224,11 @@ describe('useUppyUploader batch cleanup', () => {
     expect(onUploadSuccess).toHaveBeenNthCalledWith(2, [
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
-    expect(onEnd).toHaveBeenCalledTimes(2);
+    expect(onEnd).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps this batch’s failed files so a consumer can still show or retry them', async () => {
-    const { uppy } = renderUploader();
+  it('keeps this batch’s failed files when the host opts into retry', async () => {
+    const { uppy } = renderUploader({ preserveFilesOnError: true });
     await act(async () => {});
 
     let firstId = '';

@@ -40,23 +40,27 @@ vi.mock(
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics',
-  () => ({
-    normalizeMetric: vi.fn(),
-    METRIC_REGISTRY: {
-      impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
-      followers: { label: 'Followers', format: 'count', kind: 'stock' },
-      avg_view_percentage: {
-        label: 'Average View Percentage',
-        format: 'percent',
-        kind: 'flow',
+  async (importOriginal) => {
+    const actual = await importOriginal<any>();
+    return {
+      ...actual,
+      normalizeMetric: vi.fn(),
+      METRIC_REGISTRY: {
+        impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
+        followers: { label: 'Followers', format: 'count', kind: 'stock' },
+        avg_view_percentage: {
+          label: 'Average View Percentage',
+          format: 'percent',
+          kind: 'flow',
+        },
+        pin_click_rate: {
+          label: 'Pin click rate',
+          format: 'percent',
+          kind: 'flow',
+        },
       },
-      pin_click_rate: {
-        label: 'Pin click rate',
-        format: 'percent',
-        kind: 'flow',
-      },
-    },
-  })
+    };
+  }
 );
 
 vi.mock(
@@ -1118,6 +1122,64 @@ describe('AnalyticsActivity', () => {
       ]);
     });
 
+    it('updates Post.lastLikes from a favorites snapshot', async () => {
+      const posts = [
+        buildPost({
+          integration: {
+            ...buildPost().integration,
+            providerIdentifier: 'mastodon',
+          },
+        }),
+      ];
+      const provider = stubProvider({ identifier: 'mastodon' });
+      provider.postAnalytics.mockResolvedValue([
+        buildAnalyticsEntry('Favourites', [
+          { date: dayjs().subtract(1, 'day').toISOString(), total: 10 },
+        ]),
+      ]);
+
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue(posts);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('favorites');
+      analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+        { metric: 'favorites', value: 10 },
+        { metric: 'replies', value: 2 },
+      ]);
+
+      await activity.collectPostSnapshots(orgId, daysBack);
+
+      expect(analyticsRepository.getLatestPostSnapshots).toHaveBeenCalledWith(
+        orgId,
+        ['post-1'],
+        expect.arrayContaining(['favorites', 'reactions', 'replies'])
+      );
+      expect(analyticsRepository.updatePostCounters).toHaveBeenCalledWith(
+        orgId,
+        'post-1',
+        { lastLikes: 10, lastComments: 2 }
+      );
+    });
+
+    it('keeps a reported zero favorite count', async () => {
+      const posts = [buildPost({ id: 'post-zero' })];
+      const provider = stubProvider();
+      provider.postAnalytics.mockResolvedValue([]);
+
+      (analyticsRepository.findPostsForSnapshots as any).mockResolvedValue(posts);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      analyticsRepository.getLatestPostSnapshots.mockResolvedValue([
+        { metric: 'favorites', value: 0 },
+      ]);
+
+      await activity.collectPostSnapshots(orgId, daysBack);
+
+      expect(analyticsRepository.updatePostCounters).toHaveBeenCalledWith(
+        orgId,
+        'post-zero',
+        { lastLikes: 0 }
+      );
+    });
+
     it('skips entries where normalizeMetric returns undefined for posts', async () => {
       const posts = [buildPost()];
       const provider = stubProvider();
@@ -1857,8 +1919,9 @@ describe('AnalyticsActivity', () => {
   });
 
   describe('detectAnomalies (4.6)', () => {
+    // Snapshot rows and the detector's today/yesterday gates are UTC days.
     const dayAgo = (days: number) =>
-      dayjs().subtract(days, 'day').startOf('day').toDate();
+      dayjs.utc().subtract(days, 'day').startOf('day').toDate();
 
     // 28 flat baseline days for i1/impressions, then a large spike yesterday —
     // the newest complete day the sweep may detect.
@@ -2024,6 +2087,22 @@ describe('AnalyticsActivity', () => {
       const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
       expect(rows[0].topPostId).toBe('p-hi');
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle).toContain('Launch day!');
+    });
+
+    it('decodes HTML entities in the top-post hint', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-hi',
+          value: 800,
+          post: { content: '<p>Fish &amp; chips&nbsp;day &lt;3</p>' },
+        },
+      ]);
+      await activity.detectAnomalies('org-1');
+
+      expect(
+        notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle
+      ).toBe('Fish & chips\u00a0day <3');
     });
 
     it('is a no-op (no throw) when there are no snapshots', async () => {
@@ -2344,13 +2423,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'likes',
         value: 100,
-        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(15 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'likes',
         value: 10000,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(),
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
       analyticsRepository.getEnabledAlertRules.mockResolvedValue([
@@ -2382,6 +2461,141 @@ describe('AnalyticsActivity', () => {
       expect(likeRows[0].baseline).toBe(700);
       expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
       expect(likeRows[0].direction).toBe('spike');
+    });
+
+    it('keeps both rule firings when two rules match the same key (KAN-1956)', async () => {
+      // Two enabled rules on the same channel/metric/day both fire. The shared
+      // @@unique row can only carry one ruleId, but each fired rule must keep its
+      // own notification context instead of the last rule overwriting the first.
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(
+        flatFollowers(12000),
+      );
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-first',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-second',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(rows).toHaveLength(1);
+      // First processed rule keeps the row attribution and stored evaluation;
+      // a later rule must not overwrite either.
+      expect(rows[0].ruleId).toBe('rule-first');
+      expect(rows[0].value).toBe(12000);
+      expect(rows[0].baseline).toBe(10000);
+      expect(rows[0].deviation).toBeCloseTo(0.2, 6);
+      expect(rows[0].direction).toBe('spike');
+      // Both rules still stamp lastFiredAt in the same transaction.
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-first', 'rule-second']);
+      // One notification per fired rule, each with its own evaluation context.
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        {
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          value: 12000,
+          baseline: 10000,
+          deviation: 0.2,
+        },
+        {
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          value: 12000,
+          baseline: 11000,
+          deviation: expect.closeTo(12000 / 11000 - 1, 10),
+        },
+      ]);
+      // The notification's top-level context matches its own rule firing.
+      expect(sent[1]).toMatchObject({
+        direction: 'spike',
+        value: 12000,
+        baseline: 11000,
+      });
+    });
+
+    it('keeps every matching rule when two rules merge onto a detector row (KAN-1956)', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-spike-a',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'gte',
+          threshold: 500,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-spike-b',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'lte',
+          threshold: 1000,
+          direction: 'down',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const impressionRows = rows.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'impressions'
+      );
+      expect(impressionRows).toHaveLength(1);
+      // The first matching rule still owns the merged row's attribution and
+      // evaluation (KAN-1957), and the second rule must not overwrite them.
+      expect(impressionRows[0].ruleId).toBe('rule-spike-a');
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-spike-a', 'rule-spike-b']);
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        expect.objectContaining({ comparator: 'gte', threshold: 500, value: 900 }),
+        expect.objectContaining({ comparator: 'lte', threshold: 1000, value: 900 }),
+      ]);
+      expect(sent[1]).toMatchObject({
+        direction: 'drop',
+        value: 900,
+        baseline: 1000,
+        deviation: -0.1,
+      });
     });
   });
 
@@ -2609,6 +2823,30 @@ describe('AnalyticsActivity', () => {
         lastWeek: 50,
         changePct: 10,
       });
+    });
+
+    it('decodes HTML entities in the weekly top-post title', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+      const weekDate = new Date();
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-top',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 120,
+          date: weekDate,
+          post: { content: '<p>Fish &amp; chips&nbsp;day</p>' },
+        },
+      ]);
+      analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations.mockResolvedValue([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      expect(summary!.topPost!.title).toBe('Fish & chips\u00a0day');
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.topPostTitle).toBe('Fish & chips\u00a0day');
     });
 
     it('yields null changePct when last week has no data', async () => {

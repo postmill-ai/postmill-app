@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { strToU8 } from 'fflate';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -39,9 +40,19 @@ export const DESIGN_BULK_CREATE_OPERATION = 'design-bulk-create';
 const MAX_BULK_CREATE_PNG_BYTES = 128 * 1024 * 1024;
 const MAX_BULK_CREATE_OUTPUT_BYTES = 1024 * 1024 * 1024;
 const PAYLOAD_TTL_SECONDS = 24 * 60 * 60;
+const LEASE_TTL_SECONDS = 30;
+const SWEEP_LEASE_WAIT_MS = (LEASE_TTL_SECONDS + 5) * 1000;
 const payloadKey = (jobId: string) => `design-bulk:payload:${jobId}`;
 const claimKey = (jobId: string) => `design-bulk:claim:${jobId}`;
 const progressKey = (jobId: string) => `design-bulk:progress:${jobId}`;
+const leaseKey = (jobId: string) => `design-bulk:lease:${jobId}`;
+
+class BulkCreateCancelledError extends Error {
+  constructor(message = 'Bulk Create was cancelled before completion') {
+    super(message);
+    this.name = 'BulkCreateCancelledError';
+  }
+}
 
 export interface DesignBulkCreatePayload {
   organizationId: string;
@@ -54,6 +65,29 @@ export interface DesignBulkCreatePayload {
   rows: Record<string, string>[];
   enqueuedAt: string;
 }
+
+// The 24 h Redis payload is the only other record of folder ownership. A copy
+// rides on the job row's `inputJson` until the runner replaces it with results,
+// so the expiry path can still roll back what enqueue pre-created (KAN-2091).
+interface DesignBulkCreateCleanup {
+  folderId?: string;
+  folderOwned?: boolean;
+}
+
+const parseCleanupManifest = (inputJson?: string | null): DesignBulkCreateCleanup | null => {
+  if (!inputJson) return null;
+  try {
+    const parsed = JSON.parse(inputJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { folderId, folderOwned } = parsed as Record<string, unknown>;
+    return {
+      folderId: typeof folderId === 'string' ? folderId : undefined,
+      folderOwned: folderOwned === true,
+    };
+  } catch {
+    return null;
+  }
+};
 
 export interface DesignBulkCreateRowResult {
   row: number;
@@ -288,11 +322,19 @@ export class DesignBulkCreateService extends DesignBulkService {
       creditType: NO_CREDIT,
     });
     let folderId = input.folderId;
+    let folderOwned = false;
     let batchId: string | undefined;
     try {
-      folderId ||= (await this._fileService.createFolder(orgId, {
-        name: `${nameBase} (${job.id})`,
-      })).id;
+      if (!folderId) {
+        folderId = (await this._fileService.createFolder(orgId, {
+          name: `${nameBase} (${job.id})`,
+        })).id;
+        folderOwned = true;
+        // Persist only an enqueue-created folder on the job row as the durable
+        // ownership record: a caller-selected folder must never be adopted or
+        // deleted by recovery when the Redis payload expires.
+        await this._aiSettings.updateMediaJob(orgId, job.id, { folderId });
+      }
       const batch = await this._designService.createBatch(orgId, userId, {
         name: nameBase,
         jobId: job.id,
@@ -301,13 +343,23 @@ export class DesignBulkCreateService extends DesignBulkService {
         sourceName: input.sourceName?.trim() || sourceDesign?.name || sourceTemplate?.name || nameBase,
       });
       batchId = batch.id;
+      // Keep the rollback metadata on the job row: the payload's 24 h TTL can
+      // elapse before a runner reads it, and the expiry path must still remove
+      // the empty batch and its auto-created folder (KAN-2091).
+      const cleanup: DesignBulkCreateCleanup = {
+        folderId,
+        folderOwned,
+      };
+      await this._aiSettings.updateMediaJob(orgId, job.id, {
+        inputJson: JSON.stringify(cleanup),
+      });
       const payload: DesignBulkCreatePayload = {
         organizationId: orgId,
         userId,
         nameBase,
         batchId: batch.id,
         folderId,
-        folderOwned: !input.folderId,
+        folderOwned,
         doc,
         rows,
         enqueuedAt: new Date().toISOString(),
@@ -323,8 +375,19 @@ export class DesignBulkCreateService extends DesignBulkService {
       return { id: job.id, status: job.status, batchId: batch.id };
     } catch (error) {
       if (batchId) await this._designService.deleteBatch(orgId, batchId).catch(() => undefined);
-      if (!input.folderId && folderId) await this._fileService.deleteFolder(orgId, folderId).catch(() => undefined);
-      await ioRedis.del(payloadKey(job.id));
+      if (folderOwned && folderId) await this._fileService.deleteFolder(orgId, folderId).catch(() => undefined);
+      await ioRedis.del(payloadKey(job.id)).catch(() => undefined);
+      // The request never started a runner, so nothing owns this row: leaving it
+      // `pending` lets the media-jobs sweep re-dispatch it into a misleading
+      // "payload expired" failure. Record the real enqueue reason instead, and
+      // never mask the error the caller is about to receive.
+      const enqueueError =
+        (error instanceof Error ? error.message : String(error)) || 'Bulk Create could not be started';
+      await this._aiSettings
+        .claimMediaJobStatus(orgId, job.id, ['pending'], 'failed', {
+          error: enqueueError.slice(0, 1000),
+        })
+        .catch(() => undefined);
       throw error;
     }
   }
@@ -445,11 +508,93 @@ export class DesignBulkCreateService extends DesignBulkService {
     return sources;
   }
 
-  private async _writeProgress(jobId: string, done: number, total: number): Promise<boolean> {
+  private async _acquireLease(
+    jobId: string,
+    waitMs = 0,
+  ): Promise<{ key: string; token: string } | null> {
+    const key = leaseKey(jobId);
+    const token = randomUUID();
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const acquired = await ioRedis.set(key, token, 'EX', LEASE_TTL_SECONDS, 'NX');
+      if (acquired) return { key, token };
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  private async _releaseLease(lease: { key: string; token: string }): Promise<void> {
     try {
-      const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-      if (job?.status !== 'processing') return false;
-      await this._aiSettings.updateMediaJob(job.organizationId, jobId, { status: 'processing' });
+      const maybeEval = (
+        ioRedis as unknown as { eval?: (...args: unknown[]) => Promise<unknown> }
+      ).eval;
+      if (typeof maybeEval === 'function') {
+        await maybeEval.call(
+          ioRedis,
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          lease.key,
+          lease.token,
+        );
+        return;
+      }
+      if ((await ioRedis.get(lease.key)) === lease.token) {
+        await ioRedis.del(lease.key);
+      }
+    } catch {
+      // The TTL clears an orphaned lease; release failure must not mask the outcome.
+    }
+  }
+
+  private async _touchProcessing(orgId: string, jobId: string): Promise<boolean> {
+    const transitioned = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      jobId,
+      ['processing'],
+      'processing',
+    );
+    return transitioned === 1;
+  }
+
+  /**
+   * Serialize one artifact mutation with the sweep's rollback. The lease is
+   * acquired before re-checking `processing`, so once the sweep claims
+   * processing -> failed no runner write can land after the rollback snapshot.
+   */
+  private async _withJobLease<T>(
+    orgId: string,
+    jobId: string,
+    write: () => Promise<T>,
+  ): Promise<T> {
+    const lease = await this._acquireLease(jobId);
+    if (!lease) throw new BulkCreateCancelledError();
+    try {
+      if (!(await this._touchProcessing(orgId, jobId))) {
+        throw new BulkCreateCancelledError();
+      }
+      return await write();
+    } finally {
+      await this._releaseLease(lease);
+    }
+  }
+
+  private async _writeProgress(
+    orgId: string,
+    jobId: string,
+    done: number,
+    total: number
+  ): Promise<boolean> {
+    try {
+      // Heartbeat and liveness check in ONE conditional write (§3.1): the claim
+      // bumps `updatedAt` only while the row is still `processing`. A separate read
+      // followed by an unconditional write let the stuck-export sweep fail the job
+      // in between, and the write then put it back in `processing`.
+      if (!(await this._touchProcessing(orgId, jobId))) return false;
+    } catch {
+      // A transient progress failure must not stop the batch itself.
+      return true;
+    }
+    try {
       await ioRedis.set(
         progressKey(jobId),
         JSON.stringify({ done, total, updatedAt: Date.now() }),
@@ -457,20 +602,25 @@ export class DesignBulkCreateService extends DesignBulkService {
         PAYLOAD_TTL_SECONDS
       );
     } catch {
-      // A transient progress failure must not stop the batch itself.
+      // Progress display is best-effort.
     }
     return true;
   }
 
   private async _persistRemoteImages(
     orgId: string,
+    jobId: string,
     doc: DesignerDoc,
     cache: Map<string, PersistedBulkImage>,
     templateSources: Set<string>
   ): Promise<void> {
     const importUrl = async (url: string) => {
       if (!cache.has(url)) {
-        const file = await this._aiMediaService.saveUrlToFile(orgId, url, 'bulk-create');
+        const file = await this._aiMediaService.saveUrlToFile(orgId, url, 'bulk-create', {
+          source: DESIGN_BULK_CREATE_OPERATION,
+          jobId,
+          writeGuard: (write) => this._withJobLease(orgId, jobId, write),
+        });
         cache.set(url, { ...file });
         const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
         const metadata = await sharp(await adapter.readFile(file.path)).metadata();
@@ -508,24 +658,29 @@ export class DesignBulkCreateService extends DesignBulkService {
             owned: false,
           };
         } else {
-          // KAN-1701: gate the hosted meter before the paid write.
-          await this._storageService.assertWithinQuota(orgId, bytes.length);
-          const path = await adapter.writeBuffer(
-            bytes,
-            metadata.format === 'jpeg' ? 'image/jpeg' : `image/${metadata.format || 'png'}`,
-          );
-          const created = await this._saveOrDiscard(adapter, path, () =>
-            this._fileService.saveGeneratedMedia(orgId, {
-              name: source.split('/').pop() || 'bulk-create-image',
-              path,
-              type: 'image',
-              fileSize: bytes.length,
-              metadata: { source: DESIGN_BULK_CREATE_OPERATION },
-            })
-          );
+          let created:
+            | { id: string; path: string; name?: string }
+            | undefined;
+          await this._withJobLease(orgId, jobId, async () => {
+            // KAN-1701: gate the hosted meter before the paid write.
+            await this._storageService.assertWithinQuota(orgId, bytes.length);
+            const path = await adapter.writeBuffer(
+              bytes,
+              metadata.format === 'jpeg' ? 'image/jpeg' : `image/${metadata.format || 'png'}`,
+            );
+            created = await this._saveOrDiscard(adapter, path, () =>
+              this._fileService.saveGeneratedMedia(orgId, {
+                name: source.split('/').pop() || 'bulk-create-image',
+                path,
+                type: 'image',
+                fileSize: bytes.length,
+                metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId },
+              })
+            );
+          });
           persisted = {
-            id: created.id,
-            path: created.path,
+            id: created!.id,
+            path: created!.path,
             width: metadata.width,
             height: metadata.height,
             owned: true,
@@ -639,6 +794,48 @@ export class DesignBulkCreateService extends DesignBulkService {
     return created;
   }
 
+  private async _deleteBulkCreateArtifacts(
+    orgId: string,
+    artifacts: {
+      designIds: string[];
+      previewFileIds: string[];
+      fileIds: Iterable<string>;
+      folderId?: string;
+      folderOwned?: boolean;
+      batchId?: string;
+    }
+  ): Promise<void> {
+    for (const id of artifacts.designIds) {
+      try {
+        await this._designService.deleteDesign(orgId, id);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
+      }
+    }
+    const fileIds = new Set([...artifacts.fileIds, ...artifacts.previewFileIds]);
+    for (const id of fileIds) {
+      try {
+        await this._fileService.deleteFile(orgId, id);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
+      }
+    }
+    if (artifacts.folderOwned && artifacts.folderId) {
+      try {
+        await this._fileService.deleteFolder(orgId, artifacts.folderId);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
+      }
+    }
+    if (artifacts.batchId) {
+      try {
+        await this._designService.deleteBatch(orgId, artifacts.batchId);
+      } catch (error) {
+        this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
+      }
+    }
+  }
+
   private async _rollbackBulkCreate(
     orgId: string,
     payload: DesignBulkCreatePayload | undefined,
@@ -648,38 +845,47 @@ export class DesignBulkCreateService extends DesignBulkService {
     remoteImageCache: Map<string, PersistedBulkImage>,
   ): Promise<void> {
     if (!payload) return;
-    for (const id of designIds) {
+    await this._deleteBulkCreateArtifacts(orgId, {
+      designIds,
+      previewFileIds,
+      fileIds: [
+        ...generatedFileIds,
+        ...[...remoteImageCache.values()]
+          .filter((file) => file.owned !== false)
+          .map((file) => file.id),
+      ],
+      folderId: payload.folderId,
+      folderOwned: payload.folderOwned,
+      batchId: payload.batchId,
+    });
+  }
+
+  // The payload expired before any runner read it, so no designs/files were
+  // generated: only the batch metadata and the folder enqueue auto-created are
+  // left to remove. Each step is best-effort and must not mask the terminal
+  // failure.
+  private async _cleanupExpiredBulkCreate(
+    orgId: string,
+    jobId: string,
+    inputJson?: string | null,
+  ): Promise<void> {
+    const cleanup = parseCleanupManifest(inputJson);
+    if (cleanup?.folderOwned && cleanup.folderId) {
       try {
-        await this._designService.deleteDesign(orgId, id);
+        await this._fileService.deleteFolder(orgId, cleanup.folderId);
       } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
+        this._logger.warn(
+          `Bulk Create ${jobId}: expired batch folder cleanup failed: ${(error as Error)?.message}`
+        );
       }
     }
-    const fileIds = new Set([
-      ...generatedFileIds,
-      ...previewFileIds,
-      ...[...remoteImageCache.values()].filter((file) => file.owned !== false).map((file) => file.id),
-    ]);
-    for (const id of fileIds) {
-      try {
-        await this._fileService.deleteFile(orgId, id);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
-      }
-    }
-    if (payload.folderOwned) {
-      try {
-        await this._fileService.deleteFolder(orgId, payload.folderId);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
-      }
-    }
-    if (payload.batchId) {
-      try {
-        await this._designService.deleteBatch(orgId, payload.batchId);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
-      }
+    try {
+      const batch = await this._designService.getBatchByJobId(orgId, jobId);
+      if (batch) await this._designService.deleteBatch(orgId, batch.id);
+    } catch (error) {
+      this._logger.warn(
+        `Bulk Create ${jobId}: expired batch metadata cleanup failed: ${(error as Error)?.message}`
+      );
     }
   }
 
@@ -689,9 +895,30 @@ export class DesignBulkCreateService extends DesignBulkService {
     const orgId = job.organizationId;
     const raw = await ioRedis.get(payloadKey(jobId));
     if (!raw) {
+      // The row may have moved off `pending` after the read above: a slow runner
+      // that read the payload before the TTL expired can be mid-batch, and the job
+      // may already have completed. Claim the genuine expiry failure conditionally
+      // so a late dispatch cannot overwrite that outcome. Only the dispatch that
+      // wins the pending→failed claim may fail the job and roll back what enqueue
+      // pre-created.
+      const expired = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['pending'],
+        'failed',
+        { error: 'Bulk Create payload expired — please start the batch again' }
+      );
+      if (expired !== 1) {
+        this._logger.log(
+          `Bulk Create ${jobId} was already claimed by another path; keeping its recorded outcome`
+        );
+        return;
+      }
+      await this._cleanupExpiredBulkCreate(orgId, jobId, job.inputJson);
       await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: 'Bulk Create payload expired — please start the batch again',
+        // The manifest was only for this rollback; do not leave it looking like
+        // row results on the failed job.
+        inputJson: null,
       });
       // The dialog's poll may already be gone (closed, network drop); the
       // initiator must still learn the batch did not run.
@@ -700,7 +927,19 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
     const claimed = (await ioRedis.set(claimKey(jobId), '1', 'EX', PAYLOAD_TTL_SECONDS, 'NX')) !== null;
     if (!claimed) return;
-    await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+    // §3.1: claim `pending → processing` atomically. A re-dispatch, sweep or export
+    // path that already moved the row out of `pending` owns the outcome; this runner
+    // must not overwrite it with a fresh `processing` write.
+    const started = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      jobId,
+      ['pending'],
+      'processing'
+    );
+    if (started !== 1) {
+      await ioRedis.del(claimKey(jobId)).catch(() => undefined);
+      return;
+    }
 
     const results: DesignBulkCreateRowResult[] = [];
     const remoteImageCache = new Map<string, PersistedBulkImage>();
@@ -708,6 +947,7 @@ export class DesignBulkCreateService extends DesignBulkService {
     const previewFileIds: string[] = [];
     const generatedFileIds = new Set<string>();
     let payload: DesignBulkCreatePayload | undefined;
+    let ownsOutcome = false;
     try {
       payload = JSON.parse(raw) as DesignBulkCreatePayload;
       const designExport = this._designExport;
@@ -730,16 +970,23 @@ export class DesignBulkCreateService extends DesignBulkService {
       let succeeded = 0;
       const rowCount = Math.min(rows.length, MAX_BULK_ROWS);
       for (let index = 0; index < rowCount; index++) {
+        // Re-check before starting each row: a sweep claim between rows must
+        // stop the runner before it creates more designs or artifacts.
+        if (!(await this._touchProcessing(orgId, jobId))) {
+          throw new BulkCreateCancelledError();
+        }
         const result: DesignBulkCreateRowResult = { row: index + 1, fileIds: [] };
         try {
           const doc = applyBulkRow(payload.doc, rows[index]);
-          await this._persistRemoteImages(orgId, doc, remoteImageCache, templateSources);
+          await this._persistRemoteImages(orgId, jobId, doc, remoteImageCache, templateSources);
           const name = `${payload.nameBase} ${index + 1}`;
-          const design = await this._designService.createDesign(orgId, payload.userId, {
-            name,
-            doc,
-            batchId: payload.batchId,
-          });
+          const design = await this._withJobLease(orgId, jobId, () =>
+            this._designService.createDesign(orgId, payload!.userId, {
+              name,
+              doc,
+              batchId: payload!.batchId,
+            }),
+          );
           designIds.push(design.id);
           if (design.previewFileId) previewFileIds.push(design.previewFileId);
           result.designId = design.id;
@@ -755,12 +1002,14 @@ export class DesignBulkCreateService extends DesignBulkService {
               previews.push(await designExportPreviewFromPng(outputIndex, page, bytes));
               const filename = `row-${String(index + 1).padStart(3, '0')}-output-${outputIndex + 1}-page-${page + 1}.png`;
               addZipBytes(bytes.length, true);
-              const file = await this._saveBuffer(orgId, {
-                name: `${payload.nameBase} ${filename}`,
-                bytes,
-                folderId: payload.folderId,
-                jobId,
-              });
+              const file = await this._withJobLease(orgId, jobId, () =>
+                this._saveBuffer(orgId, {
+                  name: `${payload!.nameBase} ${filename}`,
+                  bytes,
+                  folderId: payload!.folderId,
+                  jobId,
+                }),
+              );
               generatedFileIds.add(file.id);
               result.fileIds.push(file.id);
               firstPreviewPath ||= file.path;
@@ -783,13 +1032,15 @@ export class DesignBulkCreateService extends DesignBulkService {
             previews,
           );
           addZipBytes(bundle.bytes.length);
-          const editableFile = await this._saveDocument(orgId, {
-            name: `${name}.pdesign`,
-            bytes: bundle.bytes,
-            folderId: payload.folderId,
-            jobId,
-            thumbnail: firstPreviewPath,
-          });
+          const editableFile = await this._withJobLease(orgId, jobId, () =>
+            this._saveDocument(orgId, {
+              name: `${name}.pdesign`,
+              bytes: bundle.bytes,
+              folderId: payload!.folderId,
+              jobId,
+              thumbnail: firstPreviewPath,
+            }),
+          );
           generatedFileIds.add(editableFile.id);
           result.editableFileId = editableFile.id;
           zipEntries.push({
@@ -801,14 +1052,15 @@ export class DesignBulkCreateService extends DesignBulkService {
           });
           succeeded++;
         } catch (error) {
+          if (error instanceof BulkCreateCancelledError) throw error;
           result.error = errorDetail(error, 'Row failed').slice(0, 500);
           this._logger.warn(`Bulk Create ${jobId}: row ${index + 1} failed: ${result.error}`);
           results.push(result);
           throw new Error(`Row ${index + 1}: ${result.error}`);
         }
         results.push(result);
-        if (!(await this._writeProgress(jobId, index + 1, rows.length))) {
-          throw new Error('Bulk Create was cancelled before completion');
+        if (!(await this._writeProgress(orgId, jobId, index + 1, rows.length))) {
+          throw new BulkCreateCancelledError();
         }
       }
 
@@ -822,12 +1074,14 @@ export class DesignBulkCreateService extends DesignBulkService {
         bundleCache,
       );
       addZipBytes(templateBundle.bytes.length);
-      const templateFile = await this._saveDocument(orgId, {
-        name: `${payload.nameBase} source template.pdesign`,
-        bytes: templateBundle.bytes,
-        folderId: payload.folderId,
-        jobId,
-      });
+      const templateFile = await this._withJobLease(orgId, jobId, () =>
+        this._saveDocument(orgId, {
+          name: `${payload!.nameBase} source template.pdesign`,
+          bytes: templateBundle.bytes,
+          folderId: payload!.folderId,
+          jobId,
+        }),
+      );
       generatedFileIds.add(templateFile.id);
       zipEntries.push({
         name: 'source/template.pdesign',
@@ -845,12 +1099,14 @@ export class DesignBulkCreateService extends DesignBulkService {
       ].join('\r\n');
       const sourceBytes = Buffer.from(sourceCsv, 'utf8');
       addZipBytes(sourceBytes.length);
-      const sourceFile = await this._saveDocument(orgId, {
-        name: `${payload.nameBase} source data.csv`,
-        bytes: sourceBytes,
-        folderId: payload.folderId,
-        jobId,
-      });
+      const sourceFile = await this._withJobLease(orgId, jobId, () =>
+        this._saveDocument(orgId, {
+          name: `${payload!.nameBase} source data.csv`,
+          bytes: sourceBytes,
+          folderId: payload!.folderId,
+          jobId,
+        }),
+      );
       generatedFileIds.add(sourceFile.id);
       zipEntries.push({
         name: 'source/data.csv',
@@ -873,6 +1129,7 @@ export class DesignBulkCreateService extends DesignBulkService {
       const temporaryDirectory = await mkdtemp(join(tmpdir(), 'postmill-bulk-create-'));
       let artifactPath = '';
       let zipSize = 0;
+      let artifactFile: { id: string; path: string } | undefined;
       try {
         const zipPath = join(temporaryDirectory, 'batch.zip');
         zipSize = await zipBulkEntriesToFile([
@@ -885,36 +1142,83 @@ export class DesignBulkCreateService extends DesignBulkService {
           },
           ...zipEntries,
         ], zipPath, (path) => adapter.readFileStream(path));
-        // KAN-1701: gate the hosted meter before the paid batch write.
-        await this._storageService.assertWithinQuota(orgId, zipSize);
-        artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
+        await this._withJobLease(orgId, jobId, async () => {
+          // KAN-1701: gate the hosted meter before the paid batch write.
+          await this._storageService.assertWithinQuota(orgId, zipSize);
+          artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
+          artifactFile = await this._saveOrDiscard(adapter, artifactPath, () =>
+            this._fileService.saveGeneratedMedia(orgId, {
+              name: `${payload!.nameBase}.zip`,
+              path: artifactPath,
+              type: 'document',
+              folderId: payload!.folderId,
+              storageProviderId: configId,
+              fileSize: zipSize,
+              metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
+            })
+          );
+        });
       } finally {
         await rm(temporaryDirectory, { recursive: true, force: true });
       }
-      const artifactFile = await this._saveOrDiscard(adapter, artifactPath, () =>
-        this._fileService.saveGeneratedMedia(orgId, {
-          name: `${payload.nameBase}.zip`,
-          path: artifactPath,
-          type: 'document',
-          folderId: payload.folderId,
-          storageProviderId: configId,
-          fileSize: zipSize,
-          metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
-        })
+      generatedFileIds.add(artifactFile!.id);
+      // §3.1: claim the terminal transition in the SAME write that records the
+      // outcome. The row may have been failed by the stuck-export sweep (Bulk Create
+      // shares its provider) after our last heartbeat; a sweep-declared-dead job must
+      // stay dead, not be flipped back to `completed` with a live artifact. The
+      // conditional claim also means no poller ever sees `completed` without its ZIP.
+      // Losing the claim throws, so the catch below rolls the artifact back.
+      const finishing = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'completed',
+        {
+          artifactUrl: artifactPath,
+          inputJson: JSON.stringify(results),
+          error: null,
+        }
       );
-      generatedFileIds.add(artifactFile.id);
-      const current = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-      if (current?.status !== 'processing') {
-        throw new Error('Bulk Create was cancelled before completion');
+      if (finishing !== 1) {
+        // A sweep already owns the failed outcome and its rollback/notice.
+        return;
       }
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'completed',
-        artifactUrl: artifactPath,
-        inputJson: JSON.stringify(results),
-        error: null,
-      });
-      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
+      ownsOutcome = true;
+      // The dialog only polls while it is open. Persist a notice for the
+      // initiator so a batch that finishes after the dialog (or tab) is closed
+      // still points at the finished artifacts.
+      await this.notifyBulkCreateCompleted(job, payload, designIds.length);
     } catch (error) {
+      for (const result of results) {
+        delete result.designId;
+        delete result.editableFileId;
+        result.fileIds = [];
+      }
+      const message = ((error as Error)?.message || 'Bulk Create failed').slice(0, 1000);
+      if (!(error instanceof BulkCreateCancelledError)) {
+        this._logger.warn(`Bulk Create ${jobId} failed: ${message}`);
+      }
+      let owned = false;
+      try {
+        owned = (await this._aiSettings.claimMediaJobStatus(
+          orgId,
+          jobId,
+          ['processing'],
+          'failed',
+          {
+            error: message,
+            ...(results.length ? { inputJson: JSON.stringify(results) } : {}),
+          }
+        )) === 1;
+      } catch (claimErr) {
+        this._logger.warn(
+          `Bulk Create ${jobId}: could not record failure: ${(claimErr as Error)?.message}`
+        );
+      }
+      // A lost transition means the sweep already owns failed and its rollback
+      // + failure notice; never overwrite its error or send a duplicate notice.
+      if (!owned) return;
+      ownsOutcome = true;
       await this._rollbackBulkCreate(
         orgId,
         payload,
@@ -923,40 +1227,52 @@ export class DesignBulkCreateService extends DesignBulkService {
         generatedFileIds,
         remoteImageCache,
       );
-      for (const result of results) {
-        delete result.designId;
-        delete result.editableFileId;
-        result.fileIds = [];
-      }
-      const message = ((error as Error)?.message || 'Bulk Create failed').slice(0, 1000);
-      this._logger.warn(`Bulk Create ${jobId} failed: ${message}`);
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: message,
-        inputJson: results.length ? JSON.stringify(results) : undefined,
-      });
       await this.notifyBulkCreateFailed(job, message, payload?.userId);
     } finally {
-      await Promise.all([
-        ioRedis.del(payloadKey(jobId)),
-        ioRedis.del(claimKey(jobId)),
-      ]);
+      if (ownsOutcome) {
+        await Promise.all([
+          ioRedis.del(payloadKey(jobId)),
+          ioRedis.del(claimKey(jobId)),
+        ]);
+      }
     }
   }
 
   private async notifyBulkCreateCompleted(
     job: { id: string; organizationId: string; userId?: string | null },
-    userId: string | undefined,
-    created: number
+    payload: DesignBulkCreatePayload,
+    created: number,
   ): Promise<void> {
+    const userId = payload.userId ?? job.userId ?? undefined;
+    if (!userId) return;
+    // Files addresses a folder by its name path; the view does not consume a
+    // `?folderId=` query. Resolve the canonical link here so the notice opens
+    // the finished batch instead of the All Files root.
+    const folderLink = payload.folderId
+      ? await this._filesFolderLink(job.organizationId, payload.folderId)
+      : null;
+    const link = folderLink
+      ?? (payload.batchId
+        ? `/media/designer?batchId=${encodeURIComponent(payload.batchId)}`
+        : '/files');
+    const destination = folderLink
+      ? 'the batch folder in Files'
+      : payload.batchId
+        ? 'the Designer batch'
+        : 'Files';
     await this._notifyBulkCreate({
       orgId: job.organizationId,
-      userId: userId ?? job.userId ?? undefined,
+      userId,
       jobId: job.id,
       title: 'Bulk Create finished',
-      message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
-      link: '/files',
-      metadata: { exportOutcome: 'completed', created },
+      message: `Bulk Create "${payload.nameBase}" finished: ${created} design${created === 1 ? '' : 's'} and the batch ZIP are ready in ${destination}.`,
+      link,
+      metadata: {
+        exportOutcome: 'completed',
+        designCount: created,
+        batchId: payload.batchId,
+        folderId: payload.folderId,
+      },
     });
   }
 
@@ -996,12 +1312,157 @@ export class DesignBulkCreateService extends DesignBulkService {
         metadata: { mediaJobId: params.jobId, ...params.metadata },
         // Only the member who started the batch, not the whole org.
         targetUserIds: [params.userId],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(
         `Bulk Create ${params.jobId}: notification failed: ${(err as Error)?.message}`
       );
+    }
+  }
+
+  /**
+   * Recovery for a Bulk Create runner that died before its own catch ran. The
+   * media-jobs sweep calls this once the export budget is spent: claim the job
+   * processing -> failed atomically, wait for any in-flight artifact lease,
+   * roll back every persisted batch artifact (designs, previews, generated or
+   * imported job files, owned folder, batch row), clear batch Redis state, and
+   * notify the initiator. A lost claim leaves the completed/failed outcome and
+   * its notice untouched.
+   */
+  async failStuckBulkCreate(
+    job: {
+      id: string;
+      organizationId: string;
+      userId?: string | null;
+      folderId?: string | null;
+      inputJson?: string | null;
+    },
+    error: string,
+  ): Promise<boolean> {
+    const orgId = job.organizationId;
+    let payload: DesignBulkCreatePayload | undefined;
+    try {
+      const raw = await ioRedis.get(payloadKey(job.id));
+      if (raw) payload = JSON.parse(raw) as DesignBulkCreatePayload;
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not read the batch payload: ${(err as Error)?.message}`
+      );
+    }
+
+    const claimed = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      job.id,
+      ['processing'],
+      'failed',
+      { error: error.slice(0, 1000) },
+    );
+    if (!claimed) return false;
+
+    const lease = await this._acquireLease(job.id, SWEEP_LEASE_WAIT_MS);
+    if (!lease) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not acquire the rollback lease; leaving artifacts for inspection`
+      );
+      return true;
+    }
+    try {
+      const designIds: string[] = [];
+      const previewFileIds: string[] = [];
+      const jobFileIds = new Set<string>();
+      let batchId = payload?.batchId;
+      try {
+        const batch = await this._designService.getBatchByJobId(orgId, job.id);
+        batchId ||= batch?.id;
+        if (batchId) {
+          const full = await this._designService.getBatch(orgId, batchId);
+          for (const summary of full?.designs ?? []) {
+            designIds.push(summary.id);
+            try {
+              const design = await this._designService.getDesign(orgId, summary.id);
+              if (design?.previewFileId) previewFileIds.push(design.previewFileId);
+            } catch (err) {
+              this._logger.warn(
+                `Bulk Create ${job.id}: could not read design ${summary.id} for rollback: ${(err as Error)?.message}`
+              );
+            }
+          }
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Bulk Create ${job.id}: could not load the batch for rollback: ${(err as Error)?.message}`
+        );
+      }
+
+      try {
+        if (typeof this._fileService.getFilesByJobId === 'function') {
+          const files = await this._fileService.getFilesByJobId(orgId, job.id);
+          for (const file of files) jobFileIds.add(file.id);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Bulk Create ${job.id}: could not load generated files for rollback: ${(err as Error)?.message}`
+        );
+      }
+
+      const cleanup = parseCleanupManifest(job.inputJson);
+      const folderId = payload?.folderId ?? cleanup?.folderId ?? job.folderId ?? undefined;
+      const folderOwned = payload
+        ? payload.folderOwned === true
+        : cleanup
+          ? cleanup.folderOwned === true
+          : Boolean(job.folderId);
+      await this._deleteBulkCreateArtifacts(orgId, {
+        designIds,
+        previewFileIds,
+        fileIds: jobFileIds,
+        folderId,
+        folderOwned,
+        batchId,
+      });
+      await this.notifyBulkCreateFailed(job, error, payload?.userId);
+      try {
+        await Promise.all([
+          ioRedis.del(payloadKey(job.id)),
+          ioRedis.del(claimKey(job.id)),
+          ioRedis.del(progressKey(job.id)),
+        ]);
+      } catch (err) {
+        this._logger.warn(
+          `Bulk Create ${job.id}: could not clear batch Redis state: ${(err as Error)?.message}`
+        );
+      }
+    } finally {
+      await this._releaseLease(lease);
+    }
+    return true;
+  }
+
+  /**
+   * Canonical `/files/<folder>/<subfolder>` link for a folder id. The Files view
+   * resolves a folder only from the name path in the URL, so a `?folderId=`
+   * query would silently open the root. Returns null (caller falls back) when
+   * the folder is gone, unreadable or part of an implausibly deep chain, so a
+   * stale deep link can never make notification delivery fail.
+   */
+  private async _filesFolderLink(orgId: string, folderId: string): Promise<string | null> {
+    try {
+      const segments: string[] = [];
+      let current: string | null = folderId;
+      for (let depth = 0; current; depth++) {
+        if (depth >= 32) return null;
+        const folder = await this._fileService.getFolder(orgId, current);
+        if (!folder?.name) return null;
+        segments.unshift(folder.name);
+        current = folder.parentId ?? null;
+      }
+      return segments.length
+        ? `/files/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`
+        : null;
+    } catch {
+      return null;
     }
   }
 }

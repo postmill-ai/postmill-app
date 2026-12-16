@@ -10,6 +10,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 
+export type EmailEnqueueResult =
+  | { status: 'queued' }
+  | { status: 'skipped'; reason: string };
+
 @Injectable()
 export class EmailService {
   private readonly _logger = new Logger(EmailService.name);
@@ -19,9 +23,32 @@ export class EmailService {
     private _emailLogService: EmailLogService,
   ) {}
 
+  /**
+   * True only when the complete delivery path is available: a configured
+   * adapter, a sender identity, and the Inngest queue. Callers use this to
+   * decide whether email-dependent flows (notably LOCAL account activation)
+   * can rely on mail actually being sent. Unset/unknown EMAIL_PROVIDER,
+   * missing EMAIL_FROM_* or a disabled Inngest queue all mean "email is off".
+   */
   hasProvider() {
+    return this._deliveryUnavailableReason() === null;
+  }
+
+  private _deliveryUnavailableReason(): string | null {
     const adapter = this._registry.getActiveAdapter();
-    return adapter.name !== 'empty' && adapter.isConfigured();
+    if (adapter.name === 'empty' || !adapter.isConfigured()) {
+      return 'email provider is not configured';
+    }
+
+    if (!process.env.EMAIL_FROM_ADDRESS || !process.env.EMAIL_FROM_NAME) {
+      return 'EMAIL_FROM_ADDRESS / EMAIL_FROM_NAME are not set';
+    }
+
+    if (!isInngestEnabled()) {
+      return 'Inngest is disabled';
+    }
+
+    return null;
   }
 
   async sendEmail(
@@ -30,10 +57,14 @@ export class EmailService {
     html: string,
     addTo: 'top' | 'bottom',
     replyTo?: string,
-  ) {
-    if (!isInngestEnabled()) {
-      this._logger.debug('Skipping email/send event — Inngest is disabled');
-      return undefined;
+    // Callers that own a durable batch can pass a stable id so retries are
+    // deduplicated even after the default minute bucket changes.
+    eventId?: string,
+  ): Promise<EmailEnqueueResult> {
+    const unavailableReason = this._deliveryUnavailableReason();
+    if (unavailableReason) {
+      this._logger.debug(`Skipping email/send event — ${unavailableReason}`);
+      return { status: 'skipped', reason: unavailableReason };
     }
 
     // D3: deterministic id so a retried enqueue is deduplicated at the event
@@ -48,11 +79,13 @@ export class EmailService {
       .digest('hex')
       .slice(0, 32);
 
-    return inngest.send({
-      id: `email_${digest}_${bucket}`,
+    await inngest.send({
+      id: eventId ?? `email_${digest}_${bucket}`,
       name: 'email/send',
       data: { to, subject, html, replyTo, addTo },
     });
+
+    return { status: 'queued' };
   }
 
   async sendEmailSync(

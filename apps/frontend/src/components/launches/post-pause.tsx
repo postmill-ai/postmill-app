@@ -1,9 +1,10 @@
 'use client';
 
-import { FC, useCallback, useEffect, useState } from 'react';
+import { FC, useCallback, useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   dayjsForLanguage,
   formatDateForLanguage,
@@ -101,9 +102,10 @@ const MissedPostRow: FC<{
 
 const MissedPostList: FC<{
   posts: MissedPausedPost[];
+  mode: 'paused' | 'held';
   onSaved: () => void;
   onClose: () => void;
-}> = ({ posts, onSaved, onClose }) => {
+}> = ({ posts, mode, onSaved, onClose }) => {
   const t = useT();
   const [remainingPosts, setRemainingPosts] = useState(posts);
 
@@ -122,10 +124,15 @@ const MissedPostList: FC<{
   return (
     <div className="flex flex-col gap-[12px]">
       <div className="text-[14px] text-newTableText">
-        {t(
-          'missed_while_paused_description',
-          'These posts were not published. Choose a new date to schedule them again.'
-        )}
+        {mode === 'paused'
+          ? t(
+              'missed_while_paused_description',
+              'These posts were not published. Choose a new date to schedule them again.'
+            )
+          : t(
+              'held_posts_description',
+              'These posts are on hold and will not publish. Choose a new date to schedule them again.'
+            )}
       </div>
       {remainingPosts.map((post) => (
         <MissedPostRow key={post.id} post={post} onSaved={handleSaved} />
@@ -134,33 +141,57 @@ const MissedPostList: FC<{
   );
 };
 
-const usePauseActions = () => {
-  const fetch = useFetch();
-  const toaster = useToaster();
+/**
+ * Opens the held/missed reschedule list. Shared by the resume flow (which lists
+ * posts the pause caught) and the calendar's Held posts action (which lists every
+ * held root, including a recurring series re-held after a failed redispatch).
+ */
+const useOpenMissedPosts = () => {
   const t = useT();
-  const decision = useDecisionModal();
   const modals = useModals();
-  const { pauseStatus, reloadCalendarView, reloadPauseStatus } = useCalendar();
-  const [loading, setLoading] = useState(false);
+  const { reloadCalendarView, reloadPauseStatus } = useCalendar();
 
   const refresh = useCallback(() => {
     reloadCalendarView();
     reloadPauseStatus();
   }, [reloadCalendarView, reloadPauseStatus]);
 
-  const openMissed = useCallback(
-    (posts: MissedPausedPost[]) => {
+  return useCallback(
+    (posts: MissedPausedPost[], mode: 'paused' | 'held' = 'paused') => {
       if (!posts.length) return;
       modals.openModal({
-        title: t('missed_while_paused', 'Missed while paused'),
+        title:
+          mode === 'paused'
+            ? t('missed_while_paused', 'Missed while paused')
+            : t('held_posts', 'Held posts'),
         size: 720,
         children: (close) => (
-          <MissedPostList posts={posts} onSaved={refresh} onClose={close} />
+          <MissedPostList
+            posts={posts}
+            mode={mode}
+            onSaved={refresh}
+            onClose={close}
+          />
         ),
       });
     },
     [modals, refresh, t]
   );
+};
+
+const usePauseActions = () => {
+  const fetch = useFetch();
+  const toaster = useToaster();
+  const t = useT();
+  const decision = useDecisionModal();
+  const { pauseStatus, reloadCalendarView, reloadPauseStatus } = useCalendar();
+  const openMissed = useOpenMissedPosts();
+  const [loading, setLoading] = useState(false);
+
+  const refresh = useCallback(() => {
+    reloadCalendarView();
+    reloadPauseStatus();
+  }, [reloadCalendarView, reloadPauseStatus]);
 
   const pause = useCallback(async () => {
     if (!pauseStatus) return;
@@ -240,6 +271,64 @@ const usePauseActions = () => {
   }, [fetch, openMissed, refresh, t, toaster]);
 
   return { loading, pause, resume };
+};
+
+/**
+ * The calendar's only route into the held list. A held root (including a
+ * recurring series re-held after a failed redispatch) keeps `state = PUBLISHED`,
+ * so its calendar card cannot be dragged and its menu offers no edit action; the
+ * reschedule control lives in this list. Shown whenever the held list is
+ * non-empty, independent of the organization pause state — `?held=1` (the
+ * reschedule-failure notice's link) opens the same list on arrival.
+ */
+export const HeldPostsHeaderAction: FC = () => {
+  const { pauseStatus } = useCalendar();
+  const permissions = usePermissions();
+  const t = useT();
+  const openMissed = useOpenMissedPosts();
+  const search = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const openedForDeepLink = useRef(false);
+
+  const heldPosts = pauseStatus?.missedPosts;
+  const canManage =
+    !permissions.isResolved || permissions.hasPermission('posts', 'manage');
+  const deepLink = search.get('held') === '1';
+
+  useEffect(() => {
+    if (
+      !deepLink ||
+      openedForDeepLink.current ||
+      !canManage ||
+      !heldPosts?.length
+    ) {
+      return;
+    }
+    openedForDeepLink.current = true;
+    openMissed(heldPosts, 'held');
+    router.replace(pathname, { scroll: false });
+  }, [canManage, deepLink, heldPosts, openMissed, pathname, router]);
+
+  if (!canManage || !heldPosts?.length) return null;
+
+  return (
+    <Button
+      secondary
+      onClick={() => openMissed(heldPosts, 'held')}
+      className="h-[42px] px-[12px] shrink-0"
+    >
+      <span className="inline-flex items-center gap-[7px] whitespace-nowrap">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="5.4" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M7 4.2V7l2 1.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        {t('held_posts_count', 'Held posts ({{count}})', {
+          count: heldPosts.length,
+        })}
+      </span>
+    </Button>
+  );
 };
 
 export const PauseHeaderAction: FC = () => {

@@ -8,20 +8,42 @@ import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/d
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
-import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
 } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.constants';
+import {
+  inngest,
+  isInngestEnabled,
+} from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import {
   ConvertedPng,
   convertTiffToPng,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import {
+  pickPostCounters,
+  POST_COUNTER_METRICS,
+  MASTODON_FAMILY_PROVIDERS,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
+
+// Providers whose pre-KAN-1136 channel analytics stored a lifetime or
+// multi-day range total on a single day. Their stored rows are rebuilt by the
+// one-off 90-day backfill below rather than deleted.
+const CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS = [
+  'x',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'tiktok',
+];
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
@@ -35,6 +57,7 @@ const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 type TiffBackfillRow = {
   id: string;
   path: string;
+  thumbnail: string | null;
   name: string;
   originalName: string | null;
   metadata: Prisma.JsonValue | null;
@@ -116,12 +139,70 @@ function repointDesignerAssetSources(
   return changed;
 }
 
-function deriveFingerprint(data: (string | null | undefined)[]): string {
-  const hash = createHash('sha1');
-  for (const part of data) {
-    if (part) hash.update(part);
+/**
+ * Decrypt a stored credentials blob (`v2:` GCM, or legacy CBC before the
+ * re-encryption step has run) and parse it. Returns null when the value is
+ * absent, not decryptable, or not a JSON object — the fingerprint is left
+ * unset rather than written from a value the live paths would never produce.
+ */
+function decryptCredentials(
+  value: string | null | undefined,
+): Record<string, string> | null {
+  if (!value) return null;
+  let plaintext: string;
+  try {
+    plaintext = AuthService.fixedDecryption(value);
+  } catch {
+    try {
+      plaintext = decryptLegacyCbc(value);
+    } catch {
+      return null;
+    }
   }
-  return hash.digest('hex').substring(0, 16);
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirror `StorageService.#computeFingerprint`: Backblaze B2 keys on `keyId`,
+ * every other S3-compatible provider on `accessKeyId`. Uses the shared
+ * `accountFingerprint` util so a backfilled value matches the one the live
+ * save paths compute (and therefore the unique/dedupe checks).
+ */
+function storageAccountFingerprint(
+  type: string,
+  credentials: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed) return undefined;
+  const key =
+    type === 'BACKBLAZE_B2' ? parsed.keyId : parsed.accessKeyId;
+  return key ? accountFingerprint(type, key) : undefined;
+}
+
+/**
+ * Mirror `OrgShortLinkSettingsService.computeAccountFingerprint`: identifier,
+ * custom domain, then the canonical sorted credentials.
+ */
+function shortLinkAccountFingerprint(
+  identifier: string,
+  credentials: string | null | undefined,
+  customDomain: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed || Object.keys(parsed).length === 0) return undefined;
+  const canonical = Object.keys(parsed)
+    .sort()
+    .map((k) => `${k}=${parsed[k]}`)
+    .join('&');
+  return accountFingerprint(identifier, customDomain ?? '', canonical);
 }
 
 @Injectable()
@@ -159,6 +240,13 @@ export class BackfillService {
     );
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
+    );
+    // One-time repair for fingerprints written by the old backfill, whose
+    // SHA-1 hash of the encrypted blob never matched the live SHA-256 value.
+    await this._runStep(
+      'account fingerprint repair',
+      (tx) => this.repairAccountFingerprints(tx),
+      true,
     );
     // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
     // `.tif` were stored as documents. New legacy rows can keep appearing until
@@ -204,10 +292,13 @@ export class BackfillService {
       (tx) => this.migrateRagSettingsMediaProviders(tx),
       true,
     );
-    await this._runStep(
+    // Per-org seeding runs 21 category resolutions/upserts per org — far more
+    // than Prisma's 5 s interactive-transaction budget on a multi-org instance,
+    // even though it uses the base client. Run it outside the transaction so a
+    // large deployment can finish and be ledger-marked applied.
+    await this._runOneTimeStepOutsideTransaction(
       'AI/media default models',
       () => this.backfillDefaultModels(),
-      true,
     );
     await this._runStep(
       'fal Kling default models',
@@ -244,7 +335,18 @@ export class BackfillService {
       (tx) => this.backfillFileStorageProvenance(tx),
       true,
       false,
+      undefined,
       { transaction: false },
+    );
+    // Reconciliation step (oneTime = false): legacy rows get an empty array
+    // from the additive column migration, and rows written by older replicas
+    // during a rolling deploy can also leave it empty. Re-scan every boot so
+    // those rows are healed; the cleanup reference guard fails closed until
+    // then. Runs outside the boot transaction: each row write is its own short
+    // updateMany so a large table cannot hit Prisma's 5 s interactive timeout.
+    await this._runReconciliationStepOutsideTransaction(
+      'file storage identity keys',
+      () => this.backfillFileStorageIdentityKeys(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -270,6 +372,32 @@ export class BackfillService {
       'Pinterest pin click rate percent',
       (tx) => this.backfillPinClickRatePercent(tx),
       true,
+      true,
+    );
+    // KAN-1136 upgrades: rebuild the daily channel flow points written by the
+    // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
+    // existing 90-day per-integration backfill (idempotent upserts) once. X and
+    // TikTok emit explicit zeroes for empty window days, so the re-run
+    // overwrites the inflated rows; rows older than 90 days keep their values.
+    if (isInngestEnabled()) {
+      await this._runOneTimeSideEffect(
+        'channel analytics attribution backfill',
+        () => this.enqueueChannelAnalyticsAttributionBackfill(),
+      );
+    }
+    await this._runStep(
+      'Mastodon favourites into post lastLikes',
+      (tx) => this.backfillMastodonFavouriteLikes(tx),
+      true,
+      false,
+      15 * 60_000,
+    );
+    // Heals rules left behind by channels deleted before the delete route
+    // removed them. The sweep already ignores them, but the rule list must not
+    // keep showing a rule for a channel that no longer exists.
+    await this._runStep(
+      'alert rules for deleted channels',
+      (tx) => this.deleteAlertRulesForDeletedChannels(tx),
       true,
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
@@ -348,6 +476,81 @@ export class BackfillService {
           `${flagged} flagged for reconnect (${rows.length} non-v2: rows scanned)`,
       );
     }
+  }
+
+  // One-time side effect (event emission) that must not run inside the
+  // backfill transaction. The ledger marker is written only after the action
+  // completes, so an enqueue failure is retried on the next boot.
+  private async _runOneTimeSideEffect(
+    label: string,
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    try {
+      if (await this._ledger.wasApplied(key)) return;
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+    }
+    try {
+      await fn();
+      try {
+        await this._ledger.markApplied(key);
+      } catch {
+        // Ledger write failure must not fail the boot; the step simply re-runs next time.
+      }
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "${label}" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`
+      );
+    }
+  }
+
+  // KAN-1905: the normal channel-delete route used to soft-delete the channel
+  // without deleting its scoped alert rules. Ledger-gated one-time cleanup of
+  // the rows that survived before the route fix. Org-wide rules
+  // (integrationId null) and live channels' rules are untouched.
+  private async deleteAlertRulesForDeletedChannels(tx: Prisma.TransactionClient) {
+    const removed = await tx.analyticsAlertRule.deleteMany({
+      where: {
+        integration: { is: { deletedAt: { not: null } } },
+      },
+    });
+    if (removed.count) {
+      this._logger.log(
+        `alert rules for deleted channels: removed ${removed.count} rule(s)`,
+      );
+    }
+  }
+
+  private async enqueueChannelAnalyticsAttributionBackfill(): Promise<void> {
+    const integrations = await this.prisma.integration.findMany({
+      where: {
+        type: 'social',
+        providerIdentifier: {
+          in: CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS,
+        },
+        deletedAt: null,
+      },
+      select: { id: true, organizationId: true },
+    });
+
+    for (const integration of integrations) {
+      await inngest.send({
+        // Stable id: a boot retried after a partial enqueue is deduplicated.
+        id: `analytics-attribution-backfill:${integration.id}`,
+        name: 'analytics/backfill',
+        data: {
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+        },
+      });
+    }
+
+    this._logger.log(
+      `Channel analytics attribution backfill enqueued for ${integrations.length} integration(s)`
+    );
   }
 
   // v1.0.0 cut-over guard: AuthService.fixedDecryption is GCM-only now — any
@@ -470,6 +673,7 @@ export class BackfillService {
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
     ledgerInTransaction = false,
+    timeout?: number,
     options: { transaction?: boolean } = {},
   ): Promise<void> {
     const key = `backfill:${label}`;
@@ -489,7 +693,7 @@ export class BackfillService {
             await tx.migrationLedger.create({ data: { key } });
           }
           await fn(tx);
-        });
+        }, timeout ? { timeout } : undefined);
       }
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
@@ -500,9 +704,10 @@ export class BackfillService {
   }
 
   /**
-   * One-time steps that perform slow per-row work (FS/network, crypto) must not
-   * run inside Prisma's interactive transaction: its default 5 s timeout would
-   * abort the step with P2028 and it would rerun from scratch on every boot.
+   * One-time steps that can run past Prisma's 5 s interactive-transaction
+   * timeout (per-row FS/network or crypto work, per-org seeding) must not run
+   * inside one: it would abort the step with P2028 and it would rerun from
+   * scratch on every boot.
    * The callback gathers values and writes each row with its own short statement;
    * because it writes only rows still in the legacy state, a partial run resumes
    * rather than redoing completed work.
@@ -516,6 +721,22 @@ export class BackfillService {
     try {
       await fn();
       await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  /**
+   * Reconciliation steps that run on every boot and write per-row short
+   * statements outside an interactive transaction, so partial progress commits
+   * and a crash/timeout resumes from the rows that still need healing.
+   */
+  private async _runReconciliationStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
     } catch (e) {
       this._logSkipped(label, e);
     }
@@ -599,13 +820,11 @@ export class BackfillService {
     });
 
     for (const config of configs) {
-      const fp = deriveFingerprint([
-        config.type,
-        config.region,
-        config.bucket,
-        config.endpoint,
-        config.credentials,
-      ]);
+      // Same values and util as the live save path: a backfilled fingerprint
+      // has to match the one StorageService computes or dedupe misses the row.
+      const fp = storageAccountFingerprint(config.type, config.credentials);
+      if (!fp) continue;
+      if (await this._storageFingerprintTaken(tx, config, fp)) continue;
 
       // Compare-and-set: only derive the fingerprint from the values we read
       // while the column is still null; a concurrent config save may have
@@ -648,10 +867,14 @@ export class BackfillService {
       }
 
       if (config.accountFingerprint === null) {
-        updates.accountFingerprint = deriveFingerprint([
+        const fp = shortLinkAccountFingerprint(
           config.identifier,
           config.credentials,
-        ]);
+          config.customDomain,
+        );
+        if (fp && !(await this._shortLinkFingerprintTaken(tx, config, fp))) {
+          updates.accountFingerprint = fp;
+        }
       }
 
       if (Object.keys(updates).length > 0) {
@@ -669,6 +892,111 @@ export class BackfillService {
         });
       }
     }
+  }
+
+  /**
+   * One-time repair for rows the old backfill stamped with its SHA-1/16-char
+   * hash of the *encrypted* credentials. That value never matches the live
+   * SHA-256 account fingerprint, and the `accountFingerprint: null` predicate
+   * never revisits it. Recompute from the decrypted credentials and correct
+   * mismatches; a row whose recomputed value would collide with another row's
+   * fingerprint is left alone (the duplicate is real data, not this step's job).
+   */
+  private async repairAccountFingerprints(tx: Prisma.TransactionClient) {
+    let repaired = 0;
+    let collisions = 0;
+
+    const storageConfigs = await tx.storageProviderConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of storageConfigs) {
+      const expected = storageAccountFingerprint(config.type, config.credentials);
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._storageFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.storageProviderConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    const shortLinks = await tx.orgShortLinkConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        identifier: true,
+        version: true,
+        customDomain: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of shortLinks) {
+      const expected = shortLinkAccountFingerprint(
+        config.identifier,
+        config.credentials,
+        config.customDomain,
+      );
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._shortLinkFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.orgShortLinkConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    this._logger.log(
+      `account fingerprints: ${repaired} repaired, ${collisions} left as duplicates`,
+    );
+  }
+
+  private async _storageFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.storageProviderConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
+  }
+
+  private async _shortLinkFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string; identifier: string; version: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.orgShortLinkConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        identifier: config.identifier,
+        version: config.version,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
   }
 
   private async backfillDefaultModels() {
@@ -774,9 +1102,14 @@ export class BackfillService {
 
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
+    // Compare-and-set on the value we read: a settings save that lands while
+    // this step runs must not be overwritten with the migrated copy of the old
+    // blob. The predicate matches nothing when the blob changed, so the newer
+    // value is kept. The step is ledger-gated and is not retried. A leftover
+    // mediaProviders key is inert, because no code uses it any more.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
   }
@@ -827,9 +1160,12 @@ export class BackfillService {
       });
     }
 
+    // Compare-and-set on the blob we read, like the RAG step above: a budget
+    // save that lands while the per-org caps are being copied must not be
+    // overwritten with the migrated copy of the old blob.
     const { perOrgCaps: _migrated, ...remaining } = budget;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, budgetSettings: aiSettings.budgetSettings },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
   }
@@ -966,6 +1302,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1069,6 +1406,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
@@ -1235,6 +1577,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1382,6 +1725,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
@@ -1556,6 +1904,82 @@ export class BackfillService {
   }
 
   /**
+   * Mastodon-family providers have always stored favourites snapshots as the
+   * canonical `favorites` metric, but `Post.lastLikes` only read
+   * likes/reactions. The analytics sweep now resolves favourites, but it only
+   * revisits the last 30 days, so older posts would keep an empty counter for
+   * every consumer that reads the denormalized column. This one-off pass
+   * recomputes the counter from already-stored snapshots — no provider calls —
+   * and only fills posts whose `lastLikes` is still unset.
+   */
+  private async backfillMastodonFavouriteLikes(tx: Prisma.TransactionClient) {
+    const batchSize = 500;
+    let cursor: string | undefined;
+    let repaired = 0;
+
+    for (;;) {
+      const posts = await tx.post.findMany({
+        where: {
+          lastLikes: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          integration: {
+            providerIdentifier: { in: MASTODON_FAMILY_PROVIDERS },
+          },
+        },
+        select: { id: true, lastLikes: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+
+      if (posts.length === 0) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+
+      const snapshots = await tx.postAnalyticsSnapshot.findMany({
+        where: {
+          postId: { in: posts.map((post) => post.id) },
+          metric: { in: POST_COUNTER_METRICS },
+        },
+        orderBy: { date: 'desc' },
+        select: { postId: true, metric: true, value: true },
+      });
+
+      const latestByPost: Record<string, Record<string, number>> = {};
+      for (const snapshot of snapshots) {
+        const latest = (latestByPost[snapshot.postId] ??= {});
+        if (!(snapshot.metric in latest)) {
+          latest[snapshot.metric] = snapshot.value;
+        }
+      }
+
+      for (const post of posts) {
+        // A stored 0 is a valid counter; only fill posts that were never set.
+        if (post.lastLikes !== null && post.lastLikes !== undefined) continue;
+        const metrics = latestByPost[post.id];
+        if (!metrics) continue;
+        const { likes } = pickPostCounters(metrics);
+        if (likes === undefined) continue;
+        const { count } = await tx.post.updateMany({
+          where: { id: post.id, lastLikes: null },
+          data: { lastLikes: likes },
+        });
+        repaired += count;
+      }
+
+      if (posts.length < batchSize) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+      cursor = posts[posts.length - 1].id;
+    }
+  }
+
+  /**
    * Backfill File rows whose `metadata` column was stored as a JSON string
    * literal (legacy double-encoding) and rewrite them as JSON objects.
    */
@@ -1586,8 +2010,16 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the value we read: only rewrite the legacy
+        // double-encoded metadata while the column still holds it. A concurrent
+        // metadata save (design metadata, reclassify) makes the predicate miss
+        // and the newer object is kept instead of being replaced by the parse
+        // of the stale string.
+        await tx.file.updateMany({
+          where: {
+            id: row.id,
+            metadata: { equals: raw as Prisma.InputJsonValue },
+          },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
       }
@@ -1664,6 +2096,52 @@ export class BackfillService {
         }
       }
 
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Persist canonical storage-object identity keys for every existing File row
+   * (path + thumbnail) so refused save-media cleanup can use the bounded,
+   * indexed reference lookup. New rows are populated by FileRepository.
+   * Processes empty arrays only; a canonicalization failure writes a global
+   * unresolved marker so cleanup fails closed across shared storage.
+   *
+   * Runs outside an interactive transaction: each page read and per-row
+   * compare-and-set updateMany is its own short statement, so partial progress
+   * commits and the next boot resumes from the rows still empty.
+   */
+  private async backfillFileStorageIdentityKeys(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
+    const BATCH_SIZE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageIdentityKeys: { isEmpty: true },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: { id: true, organizationId: true, path: true, thumbnail: true },
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and roll the whole step back on every boot.
+        await db.file.updateMany({
+          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          data: {
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+            ),
+          },
+        });
+      }
+      if (rows.length < BATCH_SIZE) break;
       cursor = rows[rows.length - 1].id;
     }
   }

@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -13,6 +13,9 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockTranslations: {} as Record<string, string>,
   mockHasPermission: vi.fn(),
   mockSearchParam: vi.fn(),
+  mockCapabilities: {
+    periodEndCancel: true, promoCodes: false, planChange: true, portal: true, proration: false,
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -83,9 +86,7 @@ beforeEach(() => {
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
   mockBillingConfig.mockReturnValue({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
-    } } },
+    data: { org: { checkoutMode: 'embedded', capabilities: mockCapabilities } },
   });
   mockHasPermission.mockReturnValue(true);
   mockSearchParam.mockReturnValue(null);
@@ -333,6 +334,52 @@ describe('MainBillingComponent retention discount', () => {
     warn.mockRestore();
   });
 
+  it('does not duplicate the shared rate-limit notice when the discount is throttled', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/apply-discount', { method: 'POST' })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    // The offer stays retryable rather than latching the loading spinner on.
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('does not duplicate the shared rate-limit notice when the discount is throttled', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/apply-discount', { method: 'POST' })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    // The offer stays retryable rather than latching the loading spinner on.
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
   it('shows a generic error and re-enables the action when the request rejects', async () => {
     await openDiscountOffer();
     mockFetch.mockRejectedValueOnce(new Error('Network unavailable'));
@@ -397,5 +444,164 @@ describe('MainBillingComponent billing permissions', () => {
       '/billing/finish-trial',
       expect.anything()
     );
+  });
+});
+
+describe('MainBillingComponent pending downgrade', () => {
+  it('labels the pending plan as a renewal downgrade', () => {
+    render(<MainBillingComponent sub={{ ...subscription(), pendingTier: 'PRO' }} />);
+
+    expect(screen.getByText('Downgrade at renewal')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Current Plan' })).toBeTruthy();
+  });
+
+  it('does not announce a downgrade when the subscription is already scheduled to cancel', () => {
+    render(
+      <MainBillingComponent
+        sub={{
+          ...subscription(new Date('2031-01-01')),
+          pendingTier: 'PRO',
+        }}
+      />
+    );
+
+    expect(screen.queryByText(/Downgrade/)).toBeNull();
+  });
+
+  it('refuses a lower-tier selection with a different billing period before calling the API', async () => {
+    render(<MainBillingComponent sub={subscription()} />);
+
+    // Monthly → yearly switch while selecting a lower tier.
+    const toggle = screen.getByText('MONTHLY').nextElementSibling
+      ?.firstElementChild as HTMLElement;
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Purchase' })[1]);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
+        'warning'
+      )
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('shows a lower-tier selection as a pending downgrade instead of switching the plan', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ pendingTier: 'PRO' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Your plan will change at the end of the current billing period'
+      )
+    );
+    expect(
+      within(screen.getByText('PRO').parentElement!).getByText(
+        'Downgrade at renewal'
+      )
+    ).toBeTruthy();
+    expect(
+      within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+        name: 'Current Plan',
+      })
+    ).toBeTruthy();
+  });
+
+  it('allows a same-period downgrade right after an immediate period switch', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'x' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    // Monthly → yearly switch on the current TEAM plan (same tier, immediate).
+    const toggle = screen.getByText('MONTHLY').nextElementSibling
+      ?.firstElementChild as HTMLElement;
+    fireEvent.click(toggle);
+    fireEvent.click(
+      within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Subscription updated successfully'
+      )
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByText('TEAM').parentElement!).getByRole('button', {
+          name: 'Current Plan',
+        })
+      ).toBeTruthy()
+    );
+
+    // The local period state now says YEARLY even though the subscription prop
+    // still carries MONTHLY; the downgrade guard must use the local state.
+    mockFetch.mockClear();
+    mockToast.mockClear();
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ id: 'x' }),
+    });
+
+    fireEvent.click(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/billing/subscribe',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"period":"YEARLY"'),
+        })
+      )
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(
+      'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
+      'warning'
+    );
+  });
+});
+
+describe('MainBillingComponent plan changes with a scheduled cancellation', () => {
+  afterEach(() => {
+    mockCapabilities.proration = false;
+  });
+
+  it('offers plan purchases while the subscription is active', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getAllByRole('button', { name: 'Purchase' }).length).toBeGreaterThan(0);
+    await waitFor(
+      () => expect(mockFetch).toHaveBeenCalledWith('/billing/prorate', expect.anything()),
+      { timeout: 1500 }
+    );
+  });
+
+  it('hides plan changes and points to Resume when cancelled', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
   });
 });

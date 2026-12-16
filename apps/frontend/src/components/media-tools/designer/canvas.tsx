@@ -632,6 +632,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           (c) => c.id === selectedIds[0] && c.type === 'path'
         )
       : undefined;
+  // Lock is inherited, so a path inside a locked group is read-only here even
+  // when its own `locked` flag is false. Keep the target resolved so the user
+  // gets the lock message rather than the misleading "Select a path first".
+  const penEditLocked =
+    !!penEditTarget &&
+    isEffectivelyLocked(
+      (pageOutput as DesignerOutput | undefined)?.children || [],
+      penEditTarget
+    );
 
   const mousePosRef = useRef({ x: 0, y: 0 });
   const awarenessThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1083,15 +1092,25 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             );
             return;
           }
+          if (penEditLocked) {
+            toaster.show(
+              t('designer_layer_locked', 'Layer is locked'),
+              'warning'
+            );
+            return;
+          }
           const local = { x: pos.x - target.x, y: pos.y - target.y };
           if (effectiveTool === 'pen-add-anchor') {
-            updateElement(target.id, refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local)));
-            pushHistory();
+            const accepted = updateElement(
+              target.id,
+              refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local))
+            );
+            if (accepted) pushHistory();
             return;
           }
           const idx = findNodeAt(target.nodes || [], local, hitRadius);
           if (idx >= 0) {
-            updateElement(
+            const accepted = updateElement(
               target.id,
               refitPathElement(
                 target,
@@ -1100,7 +1119,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   : convertAnchorAt(target.nodes || [], idx, !!target.closed)
               )
             );
-            pushHistory();
+            if (accepted) pushHistory();
           }
           return;
         }
@@ -1206,6 +1225,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       setSelectedIds,
       store,
       penEditTarget,
+      penEditLocked,
       selectedIds,
       addElement,
       updateElement,
@@ -2808,12 +2828,16 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             </>
           )}
 
-          {/* Direct Selection: expose the selected path's anchors for dragging. */}
+          {/* Direct Selection: expose the selected path's anchors for dragging.
+              A locked path (own lock or a locked parent group) keeps its
+              anchors visible for inspection, but they refuse to drag and say
+              why instead of silently editing geometry. */}
           {effectiveTool === 'direct-select' && penEditTarget && (
             <>
               {(penEditTarget.nodes || []).map((n, i) => (
                 <Rect
                   key={`node-${i}`}
+                  name="path-anchor"
                   x={penEditTarget.x + n.x - 4 / zoom}
                   y={penEditTarget.y + n.y - 4 / zoom}
                   width={8 / zoom}
@@ -2821,8 +2845,23 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   fill="#ffffff"
                   stroke="#2B5CD3"
                   strokeWidth={1 / zoom}
-                  draggable={true}
+                  draggable={!penEditLocked}
+                  onMouseDown={() => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                    }
+                  }}
                   onDragEnd={(e) => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                      return;
+                    }
                     const node = e.target;
                     const nodes = (penEditTarget.nodes || []).slice();
                     const dx = node.x() + 4 / zoom - (penEditTarget.x + nodes[i].x);
@@ -2838,8 +2877,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         ? { outX: (nodes[i].outX as number) + dx, outY: (nodes[i].outY as number) + dy }
                         : {}),
                     };
-                    updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory('edit_path');
+                    if (updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes))) {
+                      pushHistory('edit_path');
+                    }
                   }}
                 />
               ))}

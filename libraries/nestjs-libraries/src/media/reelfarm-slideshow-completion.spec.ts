@@ -37,6 +37,21 @@ describe('reelFarmSlideshowOptions', () => {
     }))).toEqual({ aspectRatio: '16:9', durationSeconds: 7.5, fitMode: 'contain' });
   });
 
+  it('applies the saved 9:16 aspect and slide duration recorded by the defaults path', () => {
+    // This is the envelope AiMediaService writes for a tracked job resolved from
+    // the org's saved media default (the studio path uses the same shape).
+    const inputJson = JSON.stringify({
+      operation: 'video',
+      prompt: 'a sunset',
+      input: { aspect_ratio: '9:16', keep_original_aspect_ratio: false, duration: 6 },
+    });
+    expect(reelFarmSlideshowOptions(inputJson)).toEqual({
+      aspectRatio: '9:16',
+      durationSeconds: 6,
+      fitMode: 'cover',
+    });
+  });
+
   it.each([
     [{ aspect_ratio: '2:3' }, 'aspect ratio'],
     [{ duration: 0 }, 'between 1 and 30'],

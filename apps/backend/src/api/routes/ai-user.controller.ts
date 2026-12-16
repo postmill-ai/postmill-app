@@ -10,6 +10,7 @@ import {
   Post,
   Put,
   Query,
+  UseFilters,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
@@ -27,6 +28,7 @@ import { z } from 'zod';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { rethrowAiRouteError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-ai-route-error';
+import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
@@ -36,7 +38,11 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
+import {
+  AiDefaultsService,
+  DefaultNotConfiguredError,
+} from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
+import { MediaCapabilityFilter } from '@postmill-ai/backend/api/routes/media-capability.filter';
 import { PROMPT_CONSTANTS } from '@postmill-ai/nestjs-libraries/ai/prompt-constants.const';
 import { BrandMemorySearchDto } from '@postmill-ai/backend/dtos/ai/brand-memory-search.dto';
 import type { BrandLogoFileEntry, BrandPaletteEntry } from '@postmill-ai/nestjs-libraries/brands/brand-kit';
@@ -369,6 +375,9 @@ export class AiUserController {
   }
 
   @Post('/media')
+  // Same answer as the classic /media tool routes: an org that has not configured the
+  // capability gets a deliberate 409 with the configuration message, not a 5xx/Sentry report.
+  @UseFilters(MediaCapabilityFilter)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async createMediaJob(
     @GetOrgFromRequest() org: Organization,
@@ -463,6 +472,15 @@ export class AiUserController {
           );
       }
     } catch (err) {
+      // Deliberate org-configuration refusals are not Postmill failures. Let them
+      // reach MediaCapabilityFilter (409), exactly like the classic media routes —
+      // wrapping them in a 5xx made them read as app errors and spammed Sentry.
+      if (
+        err instanceof CapabilityNotAvailable ||
+        err instanceof DefaultNotConfiguredError
+      ) {
+        throw err;
+      }
       rethrowAiRouteError(err, 'Media operation failed');
     }
   }

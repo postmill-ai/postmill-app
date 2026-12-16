@@ -214,7 +214,9 @@ export class CalendarShareRepository {
         ...(cursor ? { id: { gt: cursor } } : {}),
         campaignId: target.scope === 'CAMPAIGN' ? target.campaignId! : { not: null },
         state: 'DRAFT',
-        approvalStatus: 'pending',
+        // Campaign drafts created before the approval flow (or tagged into a
+        // campaign later) have no stored status and are treated as pending.
+        AND: [{ OR: [{ approvalStatus: 'pending' }, { approvalStatus: null }] }],
       },
       select: { id: true, campaignId: true, campaign: { select: { name: true } } },
       orderBy: { id: 'asc' },
@@ -237,7 +239,7 @@ export class CalendarShareRepository {
         id: postId,
         campaignId: target.scope === 'CAMPAIGN' ? target.campaignId! : { not: null },
         state: 'DRAFT',
-        approvalStatus: 'pending',
+        AND: [{ OR: [{ approvalStatus: 'pending' }, { approvalStatus: null }] }],
       },
       data: approved
         ? {

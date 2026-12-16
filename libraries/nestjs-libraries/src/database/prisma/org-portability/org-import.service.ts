@@ -63,6 +63,8 @@ import {
   orgPortabilityModelNames,
 } from './org-portability.domains';
 
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const INSERT_BATCH_SIZE = 500;
 const FILE_ID_KEYS = new Set(['fileId', 'originalFileId', 'maskFileId', 'introFileId', 'outroFileId']);
@@ -605,6 +607,7 @@ export class OrgImportService {
         metadata: { orgImportJobId: jobId, outcome },
         // Only the initiator started the import; do not fan this out to the whole org.
         targetUserIds: [initiatorId],
+        inAppTargetUserId: initiatorId,
         channels: { email: false, push: false, inApp: true },
       });
     } catch (notificationError) {
@@ -1137,6 +1140,11 @@ export class OrgImportService {
         const stage = maps.files.get(source.id)!;
         row.path = stage.path;
         row.fileSize = Number(extraction.manifest.assets[source.id].size);
+        row.storageIdentityKeys = storedFileStorageIdentityKeys(
+          maps.organizationId,
+          stage.path,
+          typeof row.thumbnail === 'string' ? row.thumbnail : null,
+        );
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {
         try {

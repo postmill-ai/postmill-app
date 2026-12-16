@@ -18,7 +18,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - No active AI provider for an org ⇒ AI is **OFF** for that org on all four surfaces:
   `AiScope = 'utility' | 'generator' | 'agent' | 'mcp'`
   (`libraries/providers/kernel/src/domains/ai.ts:58`; per-surface model defaults in
-  `SURFACE_DEFAULTS`, `ai-model.provider.ts:48-53`).
+  `SURFACE_DEFAULTS`, `ai-model.provider.ts:48-53`). **Active means `isActive` AND `enabled`** —
+  switching a provider Off retains `isActive` for re-enable but must immediately remove it from
+  primary, category-default, and fallback execution (`OrgAiSettingsRepository.getActive`,
+  `AIModelProvider._fallbackProviderConfig`).
 - AI keys live in `AIOrgProviderConfig`, encrypted at rest (see Encryption below);
   decrypted per-request via `OrgAiSettingsService` → `EncryptionService`.
 
@@ -107,7 +110,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
   and persists the stored `File.path`; an id or path that does not belong to the caller's
   organization is rejected with **400**. A relative `../` path has no `File` row and can
-  never reach a filesystem sink.
+  never reach a filesystem sink. Campaign copy is the one explicit exception: it passes
+  `onUnresolvedMedia` so a draft whose file was permanently deleted is still copied without
+  that item, and the copy response reports the affected drafts.
 - **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
   It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
   agent's `posts.get` tool. A File row deleted after scheduling must still let the user
@@ -186,7 +191,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   for new and existing LOCAL emails when email delivery is configured: both return
   `{ activate: true }` and the `activate` header. Existing accounts receive an
   account-exists email notice instead of an error, never receive auth cookies or a
-  new session, and burn equivalent cost-12 password work. The notice links sign-in
+  new session, and burn equivalent cost-12 password work. When the existing account
+  is still pending activation, the notice carries a fresh purpose-scoped activation
+  link (`purpose: 'activation'`, 7-day `exp`) bound to the account's newest active
+  session when one exists; otherwise the link carries no `sid` and `activate`
+  creates the session. An activated account's notice has no
+  activation link. The notice also links sign-in
   (or the `/?org=<jwt>` invite URL when an invite cookie is present) and
   password reset. An invite is read-only pre-checked with
   `OrganizationService.assertInviteUsable`, which returns the same consumed,
@@ -204,6 +214,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   LOCAL addresses. Only a LOCAL account enqueues reset mail, and the request does
   not await the enqueue; failures are logged without changing the response.
   Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`.
+
+- **Activation chooses the password.** `POST /auth/activate` must carry a new
+  password (`ActivateUserDto`), and `activateUserWithPassword` writes its hash and
+  `activated: true` in one update. The password stored when a LOCAL account was
+  registered is never trusted or preserved: a pending account can be created by
+  someone who does not own the mailbox (KAN-864), so the password they chose must
+  stop working as soon as the mailbox owner completes the emailed link. The
+  activation page is a set-password form; it does not activate on page load.
+  Specs: `auth.service.spec.ts`, `users.repository.activation.spec.ts`,
+  `after.activate.spec.tsx`.
 
 ## JWT
 
@@ -225,6 +245,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   carry `purpose: 'password_reset'` with a real 20-minute `exp` and an HMAC of the current password
   hash; `forgotReturn` requires the purpose and a matching fingerprint, so a link is single-use and
   dies on any password change. Activation links carry `purpose: 'activation'` with a 7-day `exp`.
+- Activation links are signed with `purpose: 'activation'` and a 7-day `exp`, and
+  carry the newest active session id (`sid`) when there is one. `activate` accepts
+  that purpose or a legacy
+  purpose-free pending-activation link, requires a new password in the same request,
+  and returns the invalid-link result for reset, session and malformed tokens before
+  any user lookup or session signing.
 - **Session verification rejects non-session shapes**, not just the `purpose` claim
   (`AuthService.isSessionPayload`): the pre-purpose reset link shape (`{ id, expires }`) and the
   pending-activation shape (`activated: false`) are rejected by `AuthContextResolver` and therefore
@@ -256,10 +282,21 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   password update succeeds.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+- OAuth login exchanges the provider code server-side and hands the browser a
+  short-lived, provider-bound, **single-use signed ticket**
+  (`issueProviderLoginTicket`), not a raw provider access token. Its `jti` is
+  burned from Redis on redemption, so a replay is rejected. `/auth/register` and
+  `/auth/login` verify that ticket and never call a provider adapter with a
+  client-supplied token, so a token minted for another OAuth app on the same
+  provider cannot be replayed as a login
+  (`apps/backend/src/services/auth/auth.service.ts`).
+
 - Refresh fails closed for deactivated accounts. `AuthService.refreshAccessToken`
   resolves the session owner *before* rotating and rejects `activated === false`, so a
   deactivated account gets no login success, no JWT and no fresh refresh token. The
   pre-activation session is deliberately left intact so email activation can still use it.
+  The collaboration socket handshake resolves through the same `AuthContextResolver` as
+  HTTP, which rejects a deactivated user (and disabled org memberships) before joining a room.
 
 ## Collaboration rooms, permissions, and resource limits
 
@@ -319,6 +356,18 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   Enforcement: `CollaborationGateway.initialize` and
   `apps/frontend/src/components/media-tools/designer/collaboration.ts`.
 
+## API keys — the membership is the grant
+
+- An API key authenticates only while its granting user has an **enabled**
+  `UserOrganization` row in the key's own organization. `ApiKeysRepository.findActiveByHash`
+  returns `null` otherwise (removed membership = no row, seat-disabled = `disabled: true`),
+  and `resolveApiKeyRole` maps the membership's real role — never synthesize a
+  `member`/`owner` fallback in the middleware or MCP resolver. A membership in a
+  different org never keeps a key alive.
+- Removing a teammate (`OrganizationRepository.deleteTeamMember`) revokes their active
+  API keys for that org in the same transaction as the membership delete, so a later
+  re-invite cannot revive the old credential.
+
 ## Federation (Postmill ID)
 
 - `id_token`s for first-party SSO are **RS256** with the auto-generated instance key
@@ -349,7 +398,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   in another org does not count. Consent and install also resolve the granting member's **current**
   `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a read-only member
   cannot grant it and a later role downgrade or removed/disabled membership closes existing tokens
-  (`403 access_denied`).
+  (`403 access_denied`). Admin removal (`OrganizationRepository.deleteTeamMember`) also deletes that
+  membership's OAuth authorizations and federation grants in the same transaction as the membership;
+  self-leave is covered by the fail-closed membership checks even before its grant rows are cleaned up.
+  (`FederationRepository.findByAccessToken`).
+- `email_verified` is an **explicit stored proof** (`User.emailVerified`), never
+  `User.activated`: OAuth users are created activated, LOCAL users auto-activate when email
+  delivery is off, and an email-less provider lets the user type any address. True only after
+  an activation-link click or a provider-asserted verified address; placeholder
+  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -444,6 +501,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
   `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
   → 403.
+- `/auth/login`, `/auth/register`, `/auth/activate`, and
+  `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
+  activation codes, OAuth exchanges, or cookies are processed: they call
+  `assertTrustedAuthOrigin` (`apps/backend/src/services/auth/auth.origin.ts`). An
+  `Origin` (or `Referer`) must match `FRONTEND_URL`/`MAIN_URL`, a `Sec-Fetch-Site`
+  value must be `same-origin`/`none` when no URL source is present, and form content
+  types with no browser source metadata fail closed. JSON without fetch metadata stays
+  valid for non-browser clients; the frontend native-auth proxy forwards the browser's
+  original `Origin`, so its JSON submission passes the same check.
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
@@ -507,9 +573,29 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   POSTMILL-APP-D) — never reintroduce one.
 - The budget check is two-layered: the org-wide
   ceiling (`Organization.aiBudget*`, reason `org_budget_exceeded`, applies even when the call
-  resolves no single provider) and the per-provider cap (`provider_budget_exceeded`); both map to
-  **429** with `{ error: 'BudgetExceeded', message: <reason> }` so the frontend's
-  `ai-error-display` recognises it.
+  resolves no single provider) and the per-provider cap (`provider_budget_exceeded`, keyed to the
+  provider actually selected — including a non-active category default or fallback, not just the
+  org's primary row); both map to **429** with `{ error: 'BudgetExceeded', message: <reason> }` so
+  the frontend's `ai-error-display` recognises it. Monthly and daily windows are **UTC**: the day starts at 00:00
+  UTC and the month at 00:00 UTC on day 1. Enforcement, in-flight leases, alerts, and the Usage tab
+  must all use the same UTC windows so a non-UTC server host cannot grant a second day of headroom.
+  Threshold-alert dedupe is persisted in Redis (`ai:budget:alert:*`, `SET NX EX` to the end of the
+  UTC window) rather than process memory, so a restart or a second backend instance cannot resend an
+  alert for a window that already alerted; without Redis (single-instance dev) an in-process set is
+  the fallback.
+  Admission is an **atomic in-flight lease**, not a read-only
+  comparison: `checkBudget` takes a transaction-scoped PostgreSQL advisory lock per organization,
+  counts `AIBudgetReservation` rows alongside live `AISpendLog` spend, and inserts a conservative
+  lease before the provider call, clamped to the remaining headroom across every applicable cap;
+  `recordSpend` writes the real spend and drops that lease in the same locked transaction. This
+  makes concurrent callers on any instance share headroom instead of each spending the same
+  remaining budget. A caller is rejected only once spend plus in-flight leases reaches the cap
+  (minus the reservation buffer), not merely because the default estimate exceeds a small
+  remaining headroom. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never be used
+  immediately before a provider call. Abandoned leases expire after
+  `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is `AI_BUDGET_RESERVATION_USD`. Every lease
+  site must release in a `finally` (streams also on error/cancel), because a leaked lease holds
+  cap headroom until it expires.
 
 ## Disk-spooled uploads
 
@@ -523,6 +609,8 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 
 ## NOT_SECURED — dev-only toggle
 
+- `NOT_SECURED` is parsed as a boolean: `true` or `1` enables it; `false`, `0`, or any
+  other value leaves it off (the raw string is never tested for truthiness).
 - `NOT_SECURED` relaxes hardening **only when
   `NODE_ENV === 'development'`**: `notSecuredDev` skips helmet (CSP/HSTS/frameguard/noSniff)
   (`main.ts`) and drops `Secure`/`sameSite` on auth/CSRF cookies
@@ -539,9 +627,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   cookie/helmet transport flags (and selected dev shortcuts elsewhere); it is not a
   general middleware bypass. Dev/local only, regardless.
 - The AI Designer Socket.IO handshake (`apps/backend/src/api/gateways/ai-designer.gateway.ts`
-  `_authenticate`) skips its CSRF check under the same `NOT_SECURED && NODE_ENV ===
-  'development'` gate — never on `NOT_SECURED` alone (pinned by `ai-designer.gateway.spec.ts`).
-  Any new `NOT_SECURED` branch must use this dev-only form.
+  `_authenticate`) skips its CSRF check under the same `isNotSecuredDev` gate — never on
+  `NOT_SECURED` alone (pinned by `ai-designer.gateway.spec.ts`).
+  Any new `NOT_SECURED` branch must call `isNotSecuredDev` instead of testing the raw env string.
 - AI Designer `start`, `message` and `revise` attachment IDs are bounded DTO fields, but DTO validation is not
   authorization. The conductor's read-only preparation resolves every submitted live File through the current
   org, enforces count/type bounds and extracts documents before `start` creates/announces a session or writes
@@ -564,7 +652,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   (`requireToolPermission` in `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always
   inside the ceiling; unset `allowedScopes` = no ceiling. Never turn `allowedScopes` back
   into a required set — that locks read-only `pos_` tokens and non-admin API keys out of
-  MCP entirely.
+  MCP entirely. The MCP entrypoints and the strategy read `mcpsettings` from
+  `AiSettingsManager` per request (never capture it at boot), so disabling MCP or
+  revoking a scope applies without a restart.
 - Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
   **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
   effective role permissions once per turn; every registered tool enforces the exact
@@ -596,18 +686,28 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   also match by suffix (`password`, `token`, `secret`, `apikey`) so `repeatPassword`,
   `newPassword`, `providerToken` and `clientSecret` are covered while `tokenUrl`,
   `publicKey` and `tokenCount` stay visible; the `secretSettings` and provider-config
-  `credentials` containers are redacted whole; the `referer` header URL is
-  query-scrubbed too, and `scrubUrl` also redacts the token path segment of
-  `/auth/activate/<jwt>` and `/auth/forgot/<token>` in every URL it scrubs, including that
-  `referer`; `SENSITIVE_QUERY_PARAMS` (`code`, `state`, `signature` plus the
-  credential names) redacts secrets in `request.url`, `query_string` (string, object and
-  tuple forms), breadcrumb URLs and Sentry's `http.query` breadcrumb field;
+  `credentials` containers are redacted whole; `VALUE_PREFIXES` separately redacts
+  credential-prefixed values; the `referer` header URL is scrubbed too, and `scrubUrl`
+  also redacts the token path segment of `/auth/activate/<jwt>` and `/auth/forgot/<token>`
+  in every URL it scrubs, including that `referer`; `SENSITIVE_QUERY_PARAMS` (`code`,
+  `state`, `signature` plus the credential names) redacts secrets in `query_string`
+  (string, object and tuple forms);
   `CREDENTIAL_PATH_PATTERNS` redacts credentials carried in the path itself (MCP
   `/mcp/:id`, `/sse/:id`, `/message/:id`, media-job webhook, org-export download, comms
   webhook, public share/report links and Meta data-deletion codes) from `request.url`,
   `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
   `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
-  URLs and messages, plus any Postmill token prefix in a path;
+  URLs and messages, plus any Postmill token prefix in a path; structured URL fields
+  (`request.url`, the `referer` header, breadcrumb URLs, Replay navigation/breadcrumb
+  URLs, span/trace URL fields and `http.url` log attributes) keep the path and safe query
+  parameters while credential query values (including `X-Amz-*`/`X-Goog-*` and
+  signed-asset `sig`, `key`, `se`, `sp`, `sr`, `skoid` params), userinfo and credential
+  path segments are redacted; every embedded URL in
+  free-form text (exception values, `event.message`, `logentry`, `extra` strings and
+  breadcrumb messages) is reduced to scheme + host, and Sentry's split outgoing-fetch
+  `http.query`/`http.fragment`/`url.query`/`url.fragment` fields are dropped, so signed
+  query credentials, userinfo, path and fragment tokens never reach Sentry (KAN-1200,
+  KAN-2210);
   handshake request bodies are narrower: `code`/`state` are scrubbed only when the
   event route is an OAuth handshake or the account activation submission
   (`/integrations/social*`, `/integrations/(public/)provider/*/connect`,
@@ -619,8 +719,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Sentry Replay is masked at capture: the client `replayIntegration`
   (`libraries/react-shared-libraries/src/sentry/initialize.sentry.client.ts`) sets
   `maskAllText: true` and `maskAllInputs: true`, and `beforeAddRecordingEvent` runs
-  `scrubReplayEvent` from the shared helper to redact `code`/`state`/`token` query values
-  in later replay navigation/resource spans and breadcrumb URLs. Replay frames never pass
+  `scrubReplayEvent` from the shared helper to redact credential query values and signed
+  asset params: structured Replay URL fields (navigation/resource span `description`/`name`
+  and breadcrumb `data.url`/`from`/`to`/`previous`/`route`) keep path and safe query
+  context, while free-form messages and console arguments reduce embedded URLs to origin
+  (relative paths still have credential query values redacted) and mask inline tokens.
+  Replay frames never pass
   through `beforeSend`, so they need this separate hook. Replay is not started at all on a
   page load whose URL carries a credential (`shouldRecordSentryReplay`): any page load
   whose query carries a credential parameter (OAuth callbacks on `/integrations/social/*`,
@@ -628,6 +732,11 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   and password-reset links (`/auth/activate/<jwt>`, `/auth/forgot/<token>`). The raw page
   URL is carried by the rrweb meta event and `replay_event.urls` / `request.url`, which do
   not pass through the recording hook.
+- Render download failures keep the HTTP status and asset host/index but never the
+  source URL's userinfo, path, query or fragment in logs, Sentry events, or the stored
+  `MediaJob.error` (`media/design-render/render-assets.ts`,
+  `ffmpeg-video-encoder.service.ts`, `video-render.service.ts`; shared helper:
+  `libraries/helpers/src/utils/url-redaction.ts`).
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
@@ -704,6 +813,13 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   organizations: it returns **409** and changes nothing when the caller is the only enabled
   Owner, so ownership must be transferred first. Sole-member organizations are still erased
   with the account.
+
+- `@CheckIntegratorPolicies(...)` is the credential-scoped variant of the billing gate:
+  same `402` outcome, but enforced **only** for public-API credentials (API key / `pos_`
+  OAuth token) and never for the dashboard session cookie. Use it on dual-consumed public
+  routes where the in-app UI must stay ungated — e.g. `/public/v1/analytics/*` mutations
+  (KAN-1609). `PoliciesGuard` merges these policies only when `PublicAuthMiddleware`
+  stamped a header auth source.
 - `@CheckPolicies` alone is **not** RBAC: a viewer on a paid plan passes it. `OrgRbacGuard`
   is allow-by-default, so every org-resource mutation needs `@RequirePermission` (or a
   justified `INTENTIONALLY_UNGATED` entry) — enforced by
@@ -730,6 +846,44 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   payloads never include it.
   Public display names never fall back to email: they use `name: null`; campaign surfaces render
   `team_member_fallback` and the inbox handled-by label renders `comment_inbox.a_teammate`.
+
+## Last enabled Owner invariant
+
+- Every path that can remove an Owner — primary role assignment, the legacy role route,
+  member removal, and account self-deletion — takes a transaction-scoped PostgreSQL advisory
+  lock keyed by organization, then re-reads the enabled-Owner count and mutates in the same
+  transaction. Why: a standalone count followed by a separate update/delete lets two
+  concurrent requests each observe two Owners and remove both, stranding the organization.
+  Enforcement: `database/prisma/owner-membership.guard.ts` used by
+  `RolesRepository.assignRoleToMember`, `OrganizationRepository.changeTeamMemberRole`,
+  `OrganizationRepository.deleteTeamMember`, and `DeletionService.deleteUser`.
+
+## Self-service organization leave
+
+- `POST /settings/team/leave` (`LeaveOrganizationController`) is **self-scoped**, not
+  RBAC-gated: every authenticated member may remove their own membership, including roles
+  without `members:manage` or `settings:read`. It is therefore not in the org-resource RBAC
+  coverage set; gating it on any org permission would trap members whose role lacks it.
+- The last **enabled Owner** cannot leave: `OrganizationService.leaveOrganization` rejects with
+  403, and `OrganizationRepository.leaveOrganization` repeats the check under a transaction-scoped
+  per-organization advisory lock before deleting anything. `User.isSuperAdmin` does not bypass
+  this invariant.
+- The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
+  organization (other organizations' rows stay), so a re-invite cannot deliver notifications
+  queued before the leave. The controller then moves the `showorg` cookie to the caller's next
+  active organization, or clears it so the app lands on **No active workspace**.
+
+## Team membership mutations
+
+- `DELETE /settings/team/:id` requires `members:manage`, but that permission cannot target the
+  caller: `OrganizationService.deleteTeamMember` rejects `actorId === userId` with 403 before any
+  membership read, so clearing a bulk selection can never delete the caller or strand the
+  organization without an owner. There is no self-service leave flow: a member leaves an
+  organization only when another member with `members:manage` removes them, or by deleting their
+  account (`DELETE /user/me`).
+- The Team table offers row selection only for rows `canManageMember` allows (not yourself; owners
+  only when the actor is an owner), and Select all skips the rest. Bulk removal filters the
+  selection through the same predicate again before issuing any DELETE.
 
 ## Brand Kits and Knowledge isolation
 
@@ -826,6 +980,22 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `<tenantId>/`. Adapter confinement is the backstop when a caller passes a permissive prefix list.
 - Delete paths come from the caller's `File` row (`getFileById(org, id)`), so adoption is the only
   way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
+- Client-supplied storage paths are canonicalized to the adapter-resolved spelling (trim
+  whitespace/C0 controls as platform-S3 does, strip query/fragment, decode percent escapes, parse
+  http(s) URLs with WHATWG URL semantics for backslash and dot segments, collapse repeated segments)
+  before reading and before `File.path` is persisted, so an alias cannot create a row whose stored
+  spelling diverges from the object's storage identity. Only URL delimiters (percent, query,
+  fragment, whitespace/control/non-ASCII) are re-encoded; literal path characters such as `+` and
+  `@` stay literal because org-mounted S3-family adapters read the URL pathname verbatim as the
+  object key. Legacy rows saved under a non-canonical alias are still recognized at cleanup time.
+- Refusal cleanup checks that the canonical spelling resolves inside the caller's platform tenant
+  namespace, resolves the owning adapter, and compares the adapter-resolved object identity (for
+  example a flat org-mounted S3/R2/MediaLocker key extracted from the last path segment, a platform
+  S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
+  when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
+  `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
+  flat-key alias under another directory. Removal always passes the canonical spelling so a raw C0,
+  whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 
@@ -885,6 +1055,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
 - [ ] Cookie-authenticated routes outside `authenticatedController` have their own CSRF/same-site check (e.g. `POST /auth/refresh` → `AuthRefreshMiddleware`).
+- [ ] New owner-destructive membership writes use the transaction-scoped owner lock and guard.
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.

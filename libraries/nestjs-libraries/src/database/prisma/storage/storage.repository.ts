@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { storedFileStorageIdentityKeys } from '../file/storage-object-path';
 
 @Injectable()
 export class StorageRepository {
@@ -111,10 +112,7 @@ export class StorageRepository {
   // Source = files whose bytes live on that backend. File.storageProviderId is
   // the provenance recorded at write time; null means the platform base. Folder
   // ancestry is deliberately NOT used: a folder can be detached from its mount
-  // without moving the bytes, and a descendant folder with no direct provider id
-  // inherits the nearest mount root at runtime. Because the File row records the
-  // backend that actually holds the bytes, selecting on it includes those
-  // descendant-folder files instead of stopping at the mount root (KAN-1244).
+  // without moving the bytes.
   #sourceMediaWhere(
     orgId: string,
     source: { id: string; type: StorageProviderType }
@@ -163,20 +161,48 @@ export class StorageRepository {
       where: cursor ? { ...where, id: { gt: cursor } } : where,
       orderBy: { id: 'asc' },
       take: limit,
-      select: { id: true, name: true, path: true, type: true, fileSize: true },
+      select: {
+        id: true,
+        name: true,
+        originalName: true,
+        path: true,
+        type: true,
+        fileSize: true,
+        metadata: true,
+      },
     });
   }
 
-  updateMediaLocation(
+  async updateMediaLocation(
     orgId: string,
     id: string,
     path: string,
     folderId: string | null,
     storageProviderId: string | null
   ) {
+    const existing =
+      typeof this._file.model.file.findFirst === 'function'
+        ? await this._file.model.file.findFirst({
+            where: { id, organizationId: orgId },
+            select: { thumbnail: true },
+          })
+        : null;
     return this._file.model.file.update({
       where: { id, organizationId: orgId },
-      data: { path, folderId, storageProviderId },
+      data: {
+        path,
+        folderId,
+        storageProviderId,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                orgId,
+                path,
+                existing.thumbnail
+              ),
+            }
+          : {}),
+      },
     });
   }
 

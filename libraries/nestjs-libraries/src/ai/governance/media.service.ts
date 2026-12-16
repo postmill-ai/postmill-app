@@ -1,7 +1,15 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { randomBytes } from 'crypto';
 import sharp from 'sharp';
+import type { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
@@ -29,6 +37,7 @@ import {
   MediaProviderAdapter,
   MediaProviderCapabilities,
   MediaGenerationResult,
+  MediaJobSubmission,
 } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
 import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { MediaGenerateOptions, OutpaintMode } from '@postmill-ai/provider-kernel';
@@ -46,12 +55,17 @@ import type {
   GenerationOperation,
   MediaOperation,
 } from '@postmill-ai/nestjs-libraries/ai/governance/media-operation.types';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 import {
   AI_MEDIA_CATEGORIES,
   MEDIA_CATEGORY_OPERATION,
   type AiMediaCategory,
 } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
+import {
+  serializeTimelineDesignTarget,
+  type TimelineMediaContext,
+} from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // Read-only, credential-free view of which media providers are active per operation.
 // Surfaced to non-admin users (4F) so they can see what media capabilities the org
@@ -181,28 +195,6 @@ const OPERATION_CREDIT_TYPE: Record<MediaOperation, undefined> = {
   caption: undefined,
   'video-bg': undefined,
   'video-upscale': undefined,
-};
-
-// Rough default per-operation USD cost. The @reaatech/media-pipeline-mcp-cost ledger
-// records the `usd` it is given (it carries no pricing table), so the facade supplies
-// these estimates. They populate AIMediaJob.costUsd and feed the §6 budget view as the
-// $-denominated layer on top of the count-based credit allowance (§6.4).
-const OPERATION_COST_USD: Record<MediaOperation, number> = {
-  image: 0.04,
-  video: 0.5,
-  audio: 0.1,
-  avatar: 0.5,
-  upscale: 0.01,
-  'bg-remove': 0.01,
-  inpaint: 0.02,
-  outpaint: 0.05,
-  tts: 0.015,
-  stt: 0.01,
-  'focal-point': 0.005,
-  slide: 0.5,
-  caption: 0.05,
-  'video-bg': 0.5,
-  'video-upscale': 0.5,
 };
 
 // Operations whose output is freshly generated/edited visual media — eligible for
@@ -470,12 +462,16 @@ export class AiMediaService {
     }
   }
 
-  private async _assertMediaBudget(orgId: string | undefined, providerId: string): Promise<void> {
-    if (!this._budget) return;
+  private async _assertMediaBudget(
+    orgId: string | undefined,
+    providerId: string,
+  ): Promise<string | undefined> {
+    if (!this._budget) return undefined;
     const check = await this._budget.checkBudget('media', orgId, providerId);
     if (!check.allowed) {
       throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
     }
+    return check.reservationId;
   }
 
   // Lazy, guarded singletons for the @reaatech media-pipeline infra packages.
@@ -525,7 +521,7 @@ export class AiMediaService {
 
   async detectFocalPoint(
     imageUrl: string,
-    options?: { orgId?: string },
+    options?: { orgId?: string; userId?: string },
   ): Promise<{ x: number; y: number; source: 'provider' | 'fallback' }> {
     const fallback = { x: 0.5, y: 0.5, source: 'fallback' as const };
     if (!options?.orgId || !this._defaultsResolution) {
@@ -799,7 +795,13 @@ export class AiMediaService {
     orgId: string,
     url: string,
     namePrefix: string,
-    options: { internal?: 'design-asset' } = {},
+    options: {
+      internal?: 'design-asset';
+      source?: string;
+      jobId?: string;
+      /** Run the paid storage write + File insert under the caller's fence/lease. */
+      writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -810,25 +812,32 @@ export class AiMediaService {
     // file save below checks again with the same bytes; passing them also lets
     // the row carry a size for cloud URLs, which cannot be stat()-ed.
     await this._storageService.assertWithinQuota(orgId, bytes.length);
-    const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    try {
-      const saved = await this._fileService.saveFile(
-        orgId,
-        fileName,
-        path,
-        fileName,
-        undefined,
-        bytes.length,
-        { internal: options.internal },
-      );
-      return { id: saved.id, path: saved.path, name: saved.name };
-    } catch (err) {
-      // The object is already written; a failed row save must not leave it orphaned.
-      // Cleanup is warn-only and never masks the original refusal.
-      await this._discardOrphanedObject(adapter, path);
-      throw err;
-    }
+    const persist = async () => {
+      const path = await adapter.writeBuffer(bytes, mime);
+      try {
+        const saved = await this._fileService!.saveFile(
+          orgId,
+          fileName,
+          path,
+          fileName,
+          undefined,
+          bytes.length,
+          {
+            internal: options.internal,
+            ...(options.source ? { source: options.source } : {}),
+            ...(options.jobId ? { jobId: options.jobId } : {}),
+          },
+        );
+        return { id: saved.id, path: saved.path, name: saved.name };
+      } catch (err) {
+        // The object is already written; a failed row save must not leave it orphaned.
+        // Cleanup is warn-only and never masks the original refusal.
+        await this._discardOrphanedObject(adapter, path);
+        throw err;
+      }
+    };
+    return options.writeGuard ? options.writeGuard(persist) : persist();
   }
 
   private async _discardOrphanedObject(adapter: IStorageAdapter, path: string): Promise<void> {
@@ -903,7 +912,7 @@ export class AiMediaService {
 
   async textToSpeechAndSave(
     text: string,
-    options: { orgId: string; voice?: string; instructions?: string; provider?: string },
+    options: { orgId: string; userId?: string; voice?: string; instructions?: string; provider?: string },
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -936,19 +945,24 @@ export class AiMediaService {
     // unlike an async media job there is no later lifecycle completion to notify
     // the user. The Designer can be unmounted (or switched away) by then, which
     // suppresses its toast, so record a persistent in-app notice here — the one
-    // point where the file is known to be in Files.
-    try {
-      await this._notificationService?.notify({
-        orgId: options.orgId,
-        category: 'media',
-        title: 'Voiceover ready',
-        message: 'Your generated voiceover is ready in Files.',
-        link: '/files',
-        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    // point where the file is known to be in Files. Address it to the requesting
+    // member only; never create an org-wide row when no initiator is known.
+    if (options.userId) {
+      try {
+        await this._notificationService?.notify({
+          orgId: options.orgId,
+          category: 'media',
+          title: 'Voiceover ready',
+          message: 'Your generated voiceover is ready in Files.',
+          link: '/files',
+          metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+          targetUserIds: [options.userId],
+          inAppTargetUserId: options.userId,
+          channels: { email: false, push: false, inApp: true },
+        });
+      } catch (err) {
+        this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+      }
     }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
@@ -1216,6 +1230,8 @@ export class AiMediaService {
     provider: string,
     model: string,
     orgId?: string,
+    reservationId?: string,
+    chargeId?: string,
   ): Promise<number> {
     const usd = OPERATION_COST_USD[operation] ?? 0;
     const ledger = await this._getCostLedger();
@@ -1246,6 +1262,9 @@ export class AiMediaService {
     if (this._budget) {
       try {
         await this._budget.recordSpend({
+          // A tracked async job gets a deterministic charge id so the lifecycle
+          // can reverse exactly this charge (and only if the row exists).
+          ...(chargeId ? { id: chargeId } : {}),
           scope: 'media',
           organizationId: orgId,
           provider,
@@ -1253,6 +1272,7 @@ export class AiMediaService {
           inputTokens: 0,
           outputTokens: 0,
           costUsd: usd,
+          reservationId,
         });
       } catch (err) {
         this._logger.warn(`Media spend recording failed: ${(err as Error)?.message}`);
@@ -1274,9 +1294,23 @@ export class AiMediaService {
     artifactUrl?: string;
     status?: string;
     error?: string;
-  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number }> {
+    reservationId?: string;
+    designId?: string;
+    designTarget?: TimelineMediaContext['designTarget'];
+    // The caller's cancellation/timeout signal. When it is already aborted at
+    // persistence time, the artifact was paid for but the caller has discarded
+    // (or is about to discard) the result — announce it instead of leaving only
+    // a passive media-queue row.
+    signal?: AbortSignal;
+  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number; jobId?: string }> {
     const model = params.model || params.provider;
-    const costUsd = await this._chargeCost(params.operation, params.provider, model, params.orgId);
+    const costUsd = await this._chargeCost(
+      params.operation,
+      params.provider,
+      model,
+      params.orgId,
+      params.reservationId,
+    );
     const provenance = await this._signProvenance(
       params.operation,
       params.provider,
@@ -1284,22 +1318,90 @@ export class AiMediaService {
       params.artifactUrl,
     );
 
+    let jobId: string | undefined;
     if (params.orgId) {
-      await this._aiSettings.createMediaJob({
-        organizationId: params.orgId,
-        userId: params.userId,
-        provider: params.provider,
-        operation: params.operation,
-        status: params.status ?? 'done',
-        artifactUrl: params.artifactUrl || undefined,
-        provenance,
-        costUsd,
-        creditType: OPERATION_CREDIT_TYPE[params.operation],
-        error: params.error,
-      });
+      // The provider has already produced (and been charged for) this result. A
+      // history-row write failure must not escape to the caller's fallback catch:
+      // that would discard the result, submit a second provider, and charge again.
+      try {
+        const job = await this._aiSettings.createMediaJob({
+          organizationId: params.orgId,
+          userId: params.userId,
+          provider: params.provider,
+          operation: params.operation,
+          status: params.status ?? 'done',
+          artifactUrl: params.artifactUrl || undefined,
+          provenance,
+          costUsd,
+          creditType: OPERATION_CREDIT_TYPE[params.operation],
+          error: params.error,
+          ...(params.designId ? { designId: params.designId } : {}),
+          ...(params.designTarget
+            ? { designTarget: serializeTimelineDesignTarget(params.designTarget) }
+            : {}),
+        });
+        jobId = job?.id;
+      } catch (err) {
+        this._logger.warn(
+          `Media job history write failed (non-fatal) provider=${params.provider} operation=${params.operation}: ${(err as Error).message}`,
+        );
+      }
+      if (params.signal?.aborted) {
+        await this._notifyAbandonedGeneration({
+          jobId,
+          orgId: params.orgId,
+          userId: params.userId,
+          operation: params.operation,
+        });
+      }
     }
 
-    return { artifactUrl: params.artifactUrl, provenance, costUsd };
+    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId };
+  }
+
+  /**
+   * The provider call cannot be interrupted (media adapters take no
+   * AbortSignal), so a cancelled Designer run or its per-asset timeout can
+   * finish AFTER the caller stopped listening — the cost ledger was charged
+   * and an AIMediaJob row was written, but the caller discards the URL. Record
+   * a requester-targeted notice that points at the completed job so the paid
+   * artifact is not undisclosed. Best-effort: a notification failure must never
+   * turn a completed generation into an error.
+   *
+   * The artifact URL is deliberately NOT copied into the notice metadata: the
+   * notification row is organization-shared (every member's inbox returns it),
+   * and image adapters may return an inline `data:...;base64,` artifact that
+   * would put a multi-megabyte payload into every org member's inbox. The
+   * `/media/queue?job=<id>` link and the job row already disclose it.
+   */
+  private async _notifyAbandonedGeneration(params: {
+    jobId?: string;
+    orgId: string;
+    userId?: string;
+    operation: MediaOperation;
+  }): Promise<void> {
+    if (!this._notificationService || !params.userId) return;
+    try {
+      const noun = params.operation === 'image' ? 'image' : params.operation;
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: `AI ${noun} ready`,
+        message: `Your AI ${noun} finished after the request was cancelled or timed out. The generated result is available in the media queue.`,
+        link: params.jobId ? `/media/queue?job=${params.jobId}` : '/media/queue',
+        metadata: {
+          mediaJobId: params.jobId,
+          operation: params.operation,
+          reason: 'abandoned',
+        },
+        targetUserIds: [params.userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Abandoned media notification failed: ${(err as Error)?.message}`,
+      );
+    }
   }
 
   // The job-history row is internal bookkeeping. Once a provider has produced output,
@@ -1378,11 +1480,16 @@ export class AiMediaService {
     const candidates = await this._resolveForOperation(options?.orgId, 'image', sourceUrl);
 
     for (const candidate of candidates) {
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         // MediaGenerateOptions carries no AbortSignal, so a cancel cannot
-        // interrupt an in-flight adapter HTTP call here — callers check the
-        // signal around this await. Only the facade fallback below aborts.
+        // interrupt an in-flight adapter HTTP call here. Callers check the
+        // signal around this await; `_persistJob` announces the artifact when
+        // the caller has already abandoned it. The facade fallback below can
+        // abort its own call.
         const result = await candidate.adapter.generateImage(prompt, {
           credentials: candidate.credentials,
           model: candidate.model,
@@ -1403,6 +1510,8 @@ export class AiMediaService {
           orgId: options?.orgId,
           userId: options?.userId,
           artifactUrl: first,
+          reservationId,
+          signal: options?.signal,
         });
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
@@ -1414,6 +1523,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} image generation failed: ${(err as Error).message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1444,6 +1555,7 @@ export class AiMediaService {
       orgId: options?.orgId,
       userId: options?.userId,
       artifactUrl: generated.image,
+      signal: options?.signal,
     });
 
     return { multi: false, image: generated.image, images: [generated.image] };
@@ -1471,7 +1583,7 @@ export class AiMediaService {
       voice?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     const orientation = videoOrientationToGenerationOptions(options?.orientation);
     const candidates = await this._resolveForOperation(
@@ -1490,60 +1602,112 @@ export class AiMediaService {
     let lastError: Error | undefined;
     let orientationApplied: boolean | null = options?.orientation ? false : null;
     for (const candidate of candidates) {
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
+      try {
+        // Provider-wide support is not enough: the selected model/operation may
+        // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
+        // Ask the adapter about this request so the response can report the
+        // truth instead of silently ignoring the orientation.
+        const appliedForCandidate =
+          options?.orientation && operation === 'video'
+            ? candidate.adapter.capabilities.videoOrientation !== false &&
+              (candidate.adapter.videoOrientationApplies?.({
+                model: candidate.model,
+                input: candidate.settings as MediaGenerateOptions['input'],
+                sourceUrl: options?.sourceUrl,
+              }) ??
+                true)
+            : null;
+        if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
+        // An adapter that cannot set the frame must receive exactly the same
+        // options as before the public API started sending an orientation.
+        const generationOptions = appliedForCandidate === false ? {} : orientation;
 
-      // Provider-wide support is not enough: the selected model/operation may
-      // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
-      // Ask the adapter about this request so the response can report the
-      // truth instead of silently ignoring the orientation.
-      const appliedForCandidate =
-        options?.orientation && operation === 'video'
-          ? candidate.adapter.capabilities.videoOrientation !== false &&
-            (candidate.adapter.videoOrientationApplies?.({
+        const method =
+          operation === 'video'
+            ? candidate.adapter.generateVideo.bind(candidate.adapter)
+            : operation === 'audio'
+              ? candidate.adapter.generateAudio.bind(candidate.adapter)
+              : candidate.adapter.generateAvatar.bind(candidate.adapter);
+
+        // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
+        if (options?.orgId && this._lifecycle) {
+          // Completion-time work reads the resolved provider settings from
+          // inputJson.input (e.g. Reel.Farm's local aspect/duration conversion).
+          // The studio path already records them; the defaults path must too,
+          // otherwise a job resolved from the org's saved default silently falls
+          // back to the adapter's built-in values. Keep the studio-shaped envelope
+          // and merge the public-API orientation decision when present.
+          const jobInput: Record<string, unknown> = {
+            operation,
+            model: candidate.model,
+            prompt,
+            input: candidate.settings ?? {},
+          };
+          if (appliedForCandidate !== null) {
+            jobInput.orientation = options!.orientation as VideoOrientation;
+            jobInput.orientationApplied = appliedForCandidate;
+          }
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            userId: options.userId,
+            provider: candidate.adapter.identifier,
+            operation,
+            creditType: OPERATION_CREDIT_TYPE[operation],
+            version: candidate.version ?? 'v1',
+            inputJson: JSON.stringify(jobInput),
+            designId: options?.designId,
+            designTarget: options?.designTarget,
+          });
+
+          let submission: MediaJobSubmission;
+          try {
+            submission = await method(prompt, {
+              credentials: candidate.credentials,
               model: candidate.model,
               input: candidate.settings as MediaGenerateOptions['input'],
               sourceUrl: options?.sourceUrl,
-            }) ??
-              true)
-          : null;
-      if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
-      // An adapter that cannot set the frame must receive exactly the same
-      // options as before the public API started sending an orientation.
-      const generationOptions = appliedForCandidate === false ? {} : orientation;
+              voice: options?.voice,
+              webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
+              ...generationOptions,
+            });
+          } catch (err) {
+            lastError = err as Error;
+            this._logger.warn(
+              `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
+            );
+            await this._lifecycle.failJob(job, lastError.message, { notify: false });
+            continue;
+          }
 
-      const method =
-        operation === 'video'
-          ? candidate.adapter.generateVideo.bind(candidate.adapter)
-          : operation === 'audio'
-            ? candidate.adapter.generateAudio.bind(candidate.adapter)
-            : candidate.adapter.generateAvatar.bind(candidate.adapter);
+          // The provider has accepted the submission — only now charge. Charging before
+          // the call debited every failed fallback candidate, and all-failed runs left the
+          // org paying for a job that produced nothing.
+          const costUsd = await this._chargeCost(
+            operation,
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            options.orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
 
-      // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
-      if (options?.orgId && this._lifecycle) {
-        const costUsd = await this._chargeCost(
-          operation,
-          candidate.adapter.identifier,
-          candidate.adapter.identifier,
-          options.orgId,
-        );
-        const job = await this._lifecycle.createPendingJob({
-          organizationId: options.orgId,
-          userId: options.userId,
-          provider: candidate.adapter.identifier,
-          operation,
-          costUsd,
-          creditType: OPERATION_CREDIT_TYPE[operation],
-          version: candidate.version ?? 'v1',
-          ...(appliedForCandidate !== null
-            ? {
-                inputJson: JSON.stringify({
-                  orientation: options!.orientation as VideoOrientation,
-                  orientationApplied: appliedForCandidate,
-                } satisfies VideoOrientationInputJson),
-              }
-            : {}),
-        });
+          if (submission.artifactUrl) {
+            // Synchronous provider — complete immediately (download + store + notify).
+            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            return { artifact: finished?.artifactUrl || job.id, orientationApplied };
+          }
 
+          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          return { artifact: job.id, orientationApplied };
+        }
+
+        // Untracked path (no org context) — submit and return the provider's raw job id.
         try {
           const submission = await method(prompt, {
             credentials: candidate.credentials,
@@ -1551,57 +1715,27 @@ export class AiMediaService {
             input: candidate.settings as MediaGenerateOptions['input'],
             sourceUrl: options?.sourceUrl,
             voice: options?.voice,
-            webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
             ...generationOptions,
           });
-
-          if (submission.artifactUrl) {
-            // Synchronous provider — complete immediately (download + store + notify).
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-            return {
-              artifact: finished?.artifactUrl || job.id,
-              orientationApplied,
-            };
-          }
-
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-          return { artifact: job.id, orientationApplied };
+          await this._persistJob({
+            operation,
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            reservationId,
+          });
+          return {
+            artifact: submission.artifactUrl || submission.jobId,
+            orientationApplied,
+          };
         } catch (err) {
           lastError = err as Error;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
           );
-          await this._lifecycle.failJob(job, lastError.message, { notify: false });
         }
-        continue;
-      }
-
-      // Untracked path (no org context) — submit and return the provider's raw job id.
-      try {
-        const submission = await method(prompt, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          sourceUrl: options?.sourceUrl,
-          voice: options?.voice,
-          ...generationOptions,
-        });
-        await this._persistJob({
-          operation,
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-        });
-        return {
-          artifact: submission.artifactUrl || submission.jobId,
-          orientationApplied,
-        };
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1622,7 +1756,7 @@ export class AiMediaService {
       sourceUrl?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<VideoGenerationResult> {
     return this._startAsyncJob('video', prompt, options);
   }
@@ -1635,21 +1769,21 @@ export class AiMediaService {
       sourceUrl?: string;
       category?: string;
       orientation?: VideoOrientation;
-    },
+    } & TimelineMediaContext,
   ): Promise<string> {
     return (await this.generateVideoResult(prompt, options)).artifact;
   }
 
   async generateAudio(
     prompt: string,
-    options?: { orgId?: string; userId?: string; voice?: string },
+    options?: { orgId?: string; userId?: string; voice?: string } & TimelineMediaContext,
   ): Promise<string> {
     return (await this._startAsyncJob('audio', prompt, options)).artifact;
   }
 
   async generateAvatar(
     prompt: string,
-    options?: { orgId?: string; userId?: string; sourceUrl?: string },
+    options?: { orgId?: string; userId?: string; sourceUrl?: string } & TimelineMediaContext,
   ): Promise<string> {
     return (await this._startAsyncJob('avatar', prompt, options)).artifact;
   }
@@ -1671,7 +1805,10 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.textToSpeech) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const result = await candidate.adapter.textToSpeech(text, {
           credentials: candidate.credentials,
@@ -1685,6 +1822,7 @@ export class AiMediaService {
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
           userId: options?.userId,
+          reservationId,
         });
         if (Buffer.isBuffer(result)) return result;
         if (typeof result === 'string') return Buffer.from(result, 'base64');
@@ -1694,6 +1832,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} TTS failed: ${lastError.message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1719,7 +1859,10 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToText) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const text = await candidate.adapter.speechToText(audio, {
           credentials: candidate.credentials,
@@ -1742,6 +1885,7 @@ export class AiMediaService {
               organizationId: options.orgId,
               provider: candidate.adapter.identifier,
               text,
+              ...(options.userId ? { userId: options.userId } : {}),
             });
             transcriptPath = stored.path;
           } catch (err) {
@@ -1761,6 +1905,7 @@ export class AiMediaService {
             orgId: options?.orgId,
             userId: options?.userId,
             artifactUrl: transcriptPath,
+            reservationId,
           });
         } catch (err) {
           this._logger.warn(
@@ -1774,6 +1919,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1798,7 +1945,10 @@ export class AiMediaService {
 
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToTextWords) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const result = await candidate.adapter.speechToTextWords(audio, {
           credentials: candidate.credentials,
@@ -1810,12 +1960,15 @@ export class AiMediaService {
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
           userId: options?.userId,
+          reservationId,
         });
         return result;
       } catch (err) {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} word-level STT failed: ${(err as Error).message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1950,7 +2103,7 @@ export class AiMediaService {
     );
   }
 
-  async upscaleImage(imageUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
+  async upscaleImage(imageUrl: string, options?: { orgId?: string; userId?: string; scale?: number }): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -1967,7 +2120,10 @@ export class AiMediaService {
 
       for (const candidate of candidates) {
         if (!candidate.adapter.upscaleImage) continue;
-        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
         try {
           const result = await candidate.adapter.upscaleImage(resolvedUrl, {
             credentials: candidate.credentials,
@@ -1980,13 +2136,17 @@ export class AiMediaService {
             operation: 'upscale',
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
+            userId: options?.userId,
             artifactUrl: result,
+            reservationId,
           });
           return persisted.artifactUrl || result;
         } catch (err) {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
           );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
         }
       }
 
@@ -1997,7 +2157,7 @@ export class AiMediaService {
     }
   }
 
-  async removeBackground(imageUrl: string, options?: { orgId?: string }): Promise<string> {
+  async removeBackground(imageUrl: string, options?: { orgId?: string; userId?: string }): Promise<string> {
     const transientInputs: TransientInputCleanup[] = [];
     try {
       const resolvedUrl = await this._resolveEditImageUrl(
@@ -2018,7 +2178,10 @@ export class AiMediaService {
       let lastError: unknown;
       for (const candidate of candidates) {
         if (!candidate.adapter.removeBackground) continue;
-        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
         try {
           const result = await candidate.adapter.removeBackground(resolvedUrl, {
             credentials: candidate.credentials,
@@ -2030,7 +2193,9 @@ export class AiMediaService {
             operation: 'bg-remove',
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
+            userId: options?.userId,
             artifactUrl: result,
+            reservationId,
           });
           return persisted.artifactUrl || result;
         } catch (err) {
@@ -2038,6 +2203,8 @@ export class AiMediaService {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
           );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
         }
       }
 
@@ -2057,6 +2224,7 @@ export class AiMediaService {
     prompt: string,
     options?: {
       orgId?: string;
+      userId?: string;
       input?: MediaGenerateOptions['input'];
       modelByProvider?: Record<string, string>;
     },
@@ -2085,7 +2253,10 @@ export class AiMediaService {
       let lastError: unknown;
       for (const candidate of candidates) {
         if (!candidate.adapter.inpaintImage) continue;
-        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
         try {
           const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
             credentials: candidate.credentials,
@@ -2099,7 +2270,9 @@ export class AiMediaService {
             operation: 'inpaint',
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
+            userId: options?.userId,
             artifactUrl: result,
+            reservationId,
           });
           return persisted.artifactUrl || result;
         } catch (err) {
@@ -2107,6 +2280,8 @@ export class AiMediaService {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
           );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
         }
       }
 
@@ -2200,7 +2375,7 @@ export class AiMediaService {
     imageUrl: string,
     cutoutUrl: string,
     maskUrl: string,
-    options: { orgId: string },
+    options: { orgId: string; userId?: string },
   ): Promise<{
     background: { url: string; fileId: string };
   }> {
@@ -2219,13 +2394,29 @@ export class AiMediaService {
           },
         },
       );
-      const backgroundUrl = await this._compositeMagicGrab(imageUrl, generatedUrl, reconstructionMaskUrl, options.orgId);
-      const backgroundFile = await this.saveUrlToFile(
-        options.orgId,
-        backgroundUrl,
-        'magic-grab-background',
-        { internal: 'design-asset' }
-      );
+      let backgroundFile: { id: string; path: string; name: string };
+      try {
+        const backgroundUrl = await this._compositeMagicGrab(
+          imageUrl,
+          generatedUrl,
+          reconstructionMaskUrl,
+          options.orgId
+        );
+        backgroundFile = await this.saveUrlToFile(
+          options.orgId,
+          backgroundUrl,
+          'magic-grab-background',
+          { internal: 'design-asset' }
+        );
+      } catch (err) {
+        // The inpaint above has already been billed. Without a durable record
+        // the requester only sees the transient error, so leave a notice before
+        // rethrowing. Everything after the paid provider call is covered: a mask
+        // or inpaint failure happens before the paid result exists and must not
+        // claim a loss.
+        await this._notifyMagicGrabBackgroundNotSaved(options.orgId, options.userId, err);
+        throw err;
+      }
       return {
         background: { url: backgroundFile.path, fileId: backgroundFile.id },
       };
@@ -2239,6 +2430,28 @@ export class AiMediaService {
           await this._fileService?.deleteFile(options.orgId, file.id).catch(() => undefined);
         }
       }));
+    }
+  }
+
+  private async _notifyMagicGrabBackgroundNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown,
+  ) {
+    if (!userId || !this._notificationService) return;
+    const quotaRefusal =
+      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+    try {
+      await this._notificationService.notifyMagicGrabBackgroundNotSaved(
+        orgId,
+        userId,
+        quotaRefusal ? 'storage-quota' : 'save-failed',
+      );
+    } catch (notifyErr) {
+      // Never mask the save failure because the notice failed.
+      this._logger.warn(
+        `Magic Grab background loss notification failed: ${(notifyErr as Error).message}`,
+      );
     }
   }
 
@@ -2296,7 +2509,10 @@ export class AiMediaService {
       let lastError: unknown;
       for (const candidate of candidates) {
         if (!candidate.adapter.outpaintImage) continue;
-        await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
         try {
           const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
             credentials: candidate.credentials,
@@ -2309,6 +2525,7 @@ export class AiMediaService {
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
             artifactUrl: result,
+            reservationId,
           });
           return persisted.artifactUrl || result;
         } catch (err) {
@@ -2316,6 +2533,8 @@ export class AiMediaService {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
           );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
         }
       }
 
@@ -2331,44 +2550,83 @@ export class AiMediaService {
 
   // ── Video edits (async) ──
 
-  async upscaleVideo(videoUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
+  async upscaleVideo(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; scale?: number } & TimelineMediaContext,
+  ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'video-upscale');
 
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.upscaleVideo) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
+      const reservationId = await this._assertMediaBudget(
+        orgId,
+        candidate.adapter.identifier,
+      );
       try {
-        const submission = await candidate.adapter.upscaleVideo(videoUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          scale: options?.scale,
-        });
-        if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost('video-upscale', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-upscale',
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-upscale'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.upscaleVideo(videoUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+            scale: options?.scale,
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
+          const costUsd = await this._chargeCost(
+            'video-upscale',
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -2382,7 +2640,10 @@ export class AiMediaService {
     );
   }
 
-  async removeVideoBackground(videoUrl: string, options?: { orgId?: string; model?: string }): Promise<string> {
+  async removeVideoBackground(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; model?: string } & TimelineMediaContext,
+  ): Promise<string> {
     // A caller-pinned model (the Designer's White/Green-screen choice) must be
     // on the curated 'video-background' allowlist — the client sends a raw
     // Replicate model id, so without this check the field would be an
@@ -2397,37 +2658,73 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.removeVideoBackground) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
+      const reservationId = await this._assertMediaBudget(
+        orgId,
+        candidate.adapter.identifier,
+      );
       try {
-        const submission = await candidate.adapter.removeVideoBackground(videoUrl, {
-          credentials: candidate.credentials,
-          model: options?.model || candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost('video-bg', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-bg',
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-bg'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.removeVideoBackground(videoUrl, {
+            credentials: candidate.credentials,
+            model: options?.model || candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
+          const costUsd = await this._chargeCost(
+            'video-bg',
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -2455,7 +2752,7 @@ export class AiMediaService {
       aspect?: 'square' | 'wide' | 'tall';
       width?: number;
       height?: number;
-    },
+    } & TimelineMediaContext,
   ): Promise<string> {
     if (!this._moduleRef) {
       throw new CapabilityNotAvailable(
@@ -2483,6 +2780,8 @@ export class AiMediaService {
       aspect: options?.aspect,
       targetWidth: options?.width,
       targetHeight: options?.height,
+      designId: options?.designId,
+      designTarget: options?.designTarget,
     });
   }
 

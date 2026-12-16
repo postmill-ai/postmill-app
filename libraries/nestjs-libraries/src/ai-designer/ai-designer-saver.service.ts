@@ -176,13 +176,6 @@ export class AiDesignerSaverService {
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult['outputPreviews']> {
     const baseName = options.name || 'ai-design';
-    // The buffers were written by _renderAndPersistFiles through the adapter the
-    // save folder resolves to; record that same backend as the row's provenance.
-    const storageProviderId =
-      await this._storageService.resolveStorageConfigIdForFolder(
-        options.saveFolderId ?? null,
-        orgId
-      );
     // Measure every delivered page BEFORE minting any row, and gate the whole
     // set once. `saveGeneratedMedia` still quota-checks each row inside the
     // per-org lock as the final authority, but without this aggregate gate a
@@ -230,6 +223,13 @@ export class AiDesignerSaverService {
         ? await this._designService.getDesign(orgId, options.supersedesDesignId)
         : null;
     const retainedPreviewFileId = replacedDesign?.previewFileId ?? null;
+    // The buffers were written by _renderAndPersistFiles through the adapter the
+    // save folder resolves to; record that same backend as the row's provenance.
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
+        options.saveFolderId ?? null,
+        orgId
+      );
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
     const registeredIds: string[] = [];
     let pageIndex = 0;

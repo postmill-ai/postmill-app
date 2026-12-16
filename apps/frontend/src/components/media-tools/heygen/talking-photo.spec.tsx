@@ -97,4 +97,31 @@ describe('TalkingPhoto', () => {
 
     await waitFor(() => expect(showMock).toHaveBeenCalledWith('Failed to start the render', 'warning'));
   });
+
+  it('names the AI budget and links to AI settings on a 429 BudgetExceeded refusal', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      clone() {
+        return this;
+      },
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    });
+
+    await generate();
+
+    await waitFor(() =>
+      expect(showMock).toHaveBeenCalledWith(
+        'AI budget exceeded — contact your admin to increase limits.',
+        'warning',
+        '/settings/ai/llm-providers',
+        'Open settings'
+      )
+    );
+    expect(showMock).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
 });

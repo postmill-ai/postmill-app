@@ -3,6 +3,7 @@ import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 import { UsersService } from '@postmill-ai/nestjs-libraries/database/prisma/users/users.service';
+import { isProviderVerifiedEmail } from '@postmill-ai/nestjs-libraries/database/prisma/users/email-verification';
 import {
   InviteJoinFailureReason,
   OrganizationService,
@@ -11,6 +12,11 @@ import {
   AuthService as AuthChecker,
   AUTH_TOKEN_PURPOSE,
 } from '@postmill-ai/helpers/auth/auth.service';
+import {
+  oauthStateMatchesCookie,
+  OAuthLoginStateError,
+  requiresBrowserBoundOAuthState,
+} from '@postmill-ai/helpers/auth/oauth.state';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
 import dayjs from 'dayjs';
@@ -20,8 +26,14 @@ import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth
 import { NewsletterService } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import crypto from 'crypto';
 import { getValidSession } from '@postmill-ai/nestjs-libraries/auth/session-binding';
+import {
+  sign as signJwt,
+  verify as verifyJwt,
+  JwtPayload,
+} from 'jsonwebtoken';
 
 // Fixed bcrypt hash at the same cost as `AuthService.hashPassword` (12).
 // LOCAL login compares against it when the email is unknown, so the bcrypt
@@ -33,6 +45,150 @@ export const DUMMY_PASSWORD_HASH =
 const ACTIVATION_TTL = '7d';
 
 const PASSWORD_RESET_TTL = '20m';
+
+// The browser only ever holds a short-lived, server-signed ticket between the
+// OAuth code exchange (POST /auth/oauth/:provider/exists) and the final
+// register/login step. Raw provider access tokens are exchanged server-side and
+// never accepted back from the client: an access token issued to *another*
+// OAuth app on the same provider must not be usable as a Postmill login.
+const PROVIDER_LOGIN_TICKET_ISSUER = 'postmill';
+const PROVIDER_LOGIN_TICKET_AUDIENCE = 'postmill:provider-login';
+const PROVIDER_LOGIN_TICKET_PURPOSE = 'provider-login';
+const PROVIDER_LOGIN_TICKET_TTL_SECONDS = 10 * 60;
+// A ticket is single-use: its jti is stored in Redis until it is redeemed (or
+// the ticket expires, at which point the key's TTL removes it). Redemption is
+// GETDEL, so two concurrent register/login requests cannot both succeed.
+const PROVIDER_LOGIN_TICKET_KEY_PREFIX = 'provider-login-ticket:';
+
+export interface ProviderLoginIdentity {
+  id: string;
+  email?: string;
+  emailVerified?: boolean;
+  name?: string | null;
+  picture?: string | null;
+}
+
+export interface ProviderLoginTicket extends ProviderLoginIdentity {
+  jti: string;
+}
+
+interface ProviderLoginTicketPayload extends JwtPayload {
+  purpose?: string;
+  provider?: string;
+  providerId?: string;
+  email?: string;
+  emailVerified?: boolean;
+  name?: string | null;
+  picture?: string | null;
+}
+
+function createProviderLoginTicket(
+  provider: string,
+  user: ProviderLoginIdentity
+): { ticket: string; jti: string } {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
+
+  const jti = crypto.randomUUID();
+
+  const ticket = signJwt(
+    {
+      purpose: PROVIDER_LOGIN_TICKET_PURPOSE,
+      provider: provider.toUpperCase(),
+      providerId: user.id,
+      email: user.email,
+      emailVerified: user.emailVerified === true,
+      name: user.name ?? null,
+      picture: user.picture ?? null,
+    },
+    secret,
+    {
+      algorithm: 'HS256',
+      expiresIn: PROVIDER_LOGIN_TICKET_TTL_SECONDS,
+      issuer: PROVIDER_LOGIN_TICKET_ISSUER,
+      audience: PROVIDER_LOGIN_TICKET_AUDIENCE,
+      jwtid: jti,
+    }
+  );
+
+  return { ticket, jti };
+}
+
+/**
+ * Mint a single-use login ticket and register its jti in Redis. The raw
+ * provider credential never leaves the server; the browser carries this ticket
+ * back to /auth/register or /auth/login, where `loginOrRegisterProvider`
+ * redeems it exactly once.
+ */
+export async function issueProviderLoginTicket(
+  provider: string,
+  user: ProviderLoginIdentity
+): Promise<string> {
+  const { ticket, jti } = createProviderLoginTicket(provider, user);
+
+  await ioRedis.set(
+    `${PROVIDER_LOGIN_TICKET_KEY_PREFIX}${jti}`,
+    '1',
+    'EX',
+    PROVIDER_LOGIN_TICKET_TTL_SECONDS
+  );
+
+  return ticket;
+}
+
+function readProviderLoginTicket(
+  provider: Provider,
+  token: string
+): ProviderLoginTicket | null {
+  if (!token || !process.env.JWT_SECRET) {
+    return null;
+  }
+
+  let payload: ProviderLoginTicketPayload;
+  try {
+    payload = verifyJwt(token, process.env.JWT_SECRET, {
+      algorithms: ['HS256'],
+      issuer: PROVIDER_LOGIN_TICKET_ISSUER,
+      audience: PROVIDER_LOGIN_TICKET_AUDIENCE,
+    }) as ProviderLoginTicketPayload;
+  } catch {
+    return null;
+  }
+
+  if (
+    payload.purpose !== PROVIDER_LOGIN_TICKET_PURPOSE ||
+    payload.provider !== provider.toUpperCase() ||
+    typeof payload.providerId !== 'string' ||
+    !payload.providerId ||
+    typeof payload.jti !== 'string' ||
+    !payload.jti
+  ) {
+    return null;
+  }
+
+  return {
+    id: payload.providerId,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    emailVerified: payload.emailVerified === true,
+    name: typeof payload.name === 'string' ? payload.name : null,
+    picture: typeof payload.picture === 'string' ? payload.picture : null,
+    jti: payload.jti,
+  };
+}
+
+// A provider's identity must be a real, non-blank string. Adapters that
+// stringify a missing subject (`String(userData.id)`) or receive a numeric
+// subject used to yield the literal ids 'undefined'/'null' or a non-string,
+// which matched one shared account or threw a TypeError (KAN-1511).
+function isUsableProviderId(id: unknown): id is string {
+  if (typeof id !== 'string') {
+    return false;
+  }
+  const trimmed = id.trim();
+  return trimmed !== '' && trimmed !== 'undefined' && trimmed !== 'null';
+}
 
 @Injectable()
 export class AuthService {
@@ -82,6 +238,22 @@ export class AuthService {
       { id: user.id, email: user.email, activated: false, ...(sid ? { sid } : {}) },
       ACTIVATION_TTL
     );
+  }
+
+  private async newestActiveSessionId(
+    userId: string
+  ): Promise<string | undefined> {
+    return ((await this._userService.getUserSessions(userId)) ?? [])[0]?.id;
+  }
+
+  private async createActivationLink(
+    user: Pick<User, 'id' | 'email'>
+  ): Promise<string> {
+    const sessionId = await this.newestActiveSessionId(user.id);
+    return `<a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(
+      user,
+      sessionId
+    )}">Activate your account</a>`;
   }
 
   async createSession(userId: string, ip: string, userAgent: string) {
@@ -248,6 +420,18 @@ export class AuthService {
           // either would let anonymous callers distinguish account existence.
           AuthChecker.hashPassword(body.password);
 
+          // A pending account cannot sign in until it activates, and older
+          // notices carried no activation link — the likeliest reason someone
+          // registers twice. Send a fresh activation link (purpose-scoped,
+          // short-lived, bound to the newest active session if there is one)
+          // so the notice can actually finish the registration. Register never
+          // creates a session for someone else's pending account. Activated
+          // accounts get no activation link.
+          const activationLink =
+            existingUser.activated === false
+              ? await this.createActivationLink(existingUser)
+              : null;
+
           const signInLink =
             addToOrg && typeof addToOrg !== 'boolean' && inviteToken
               ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
@@ -257,7 +441,7 @@ export class AuthService {
             existingUser.email,
             'You already have a Postmill account',
             `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
-             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
+             <p>${activationLink ? `${activationLink}. ` : ''}${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
           ).catch((err) => {
             Logger.warn(
               `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
@@ -323,7 +507,17 @@ export class AuthService {
       }
 
       if (!existingUser.activated) {
-        throw new Error('User is not activated');
+        // Email delivery can be switched off after a LOCAL account was created
+        // pending activation. In that mode there is no activation mail to
+        // send, and resend fails closed (#1578), so the account would be
+        // permanently unreachable. Match how new signups behave with email
+        // off: a correct password activates the account on login.
+        if (this._notificationService.hasEmailProvider()) {
+          throw new Error('User is not activated');
+        }
+
+        await this._userService.activateUser(existingUser.id);
+        existingUser.activated = true;
       }
 
       user = existingUser;
@@ -442,6 +636,24 @@ export class AuthService {
     }
   }
 
+  // Existing provider accounts created before the explicit flag existed (or
+  // before the provider started asserting verification) get it upgraded on a
+  // later sign-in, but only when the provider-supplied address is the one
+  // already on the account. Never trust a typed address.
+  private async _upgradeProviderEmailVerification(
+    user: User,
+    providerUser: { email?: string; emailVerified?: boolean }
+  ): Promise<User> {
+    if (
+      user.emailVerified !== true &&
+      isProviderVerifiedEmail(providerUser.email, providerUser.emailVerified) &&
+      providerUser.email?.toLowerCase() === user.email.toLowerCase()
+    ) {
+      return this._userService.verifyUserEmail(user.id);
+    }
+    return user;
+  }
+
   private async loginOrRegisterProvider(
     provider: Provider,
     body: CreateOrgUserDto,
@@ -449,24 +661,50 @@ export class AuthService {
     userAgent: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string }
   ): Promise<{ user: User; addedOrg: UserOrganization | false }> {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
-    const providerUser = await providerInstance.getUser(body.providerToken);
+    // body.providerToken is a Postmill-signed ticket minted by checkExists
+    // after the server exchanged the authorization code. Never call the
+    // adapter with a client-supplied access token: that token may belong to a
+    // different OAuth app, and the adapter cannot tell which client it was
+    // issued to (X/GitHub/LinkedIn have no audience field to check).
+    const providerUser = readProviderLoginTicket(provider, body.providerToken);
 
-    if (!providerUser) {
-      throw new Error('Invalid provider token');
+    // Central backstop: an adapter that cannot verify the caller must never
+    // yield an identity. An empty id used to resolve to one shared provider
+    // account, so anyone repeating the request was logged into it (KAN-1332).
+    // The same holds for a stringified missing subject (KAN-1511).
+    if (!providerUser || !isUsableProviderId(providerUser.id)) {
+      throw new BadRequestException('Invalid provider token');
     }
 
-    // The signed payload is the credential, so burn it before touching the
-    // account: a replay must fail even if the first exchange stopped at the
-    // register screen. (checkExists leaves the token intact for this hop.)
-    await this._consumeProviderToken(providerInstance, body.providerToken);
+    // Redeem the ticket exactly once, before touching the account: a replay
+    // must fail even if the first exchange stopped at the register screen.
+    // GETDEL is atomic, so concurrent redemptions cannot both win.
+    const redeemed = await ioRedis.getdel(
+      `${PROVIDER_LOGIN_TICKET_KEY_PREFIX}${providerUser.jti}`
+    );
+    if (redeemed !== '1') {
+      throw new BadRequestException(
+        'Sign-in could not be completed. Please restart the sign-in and try again.'
+      );
+    }
 
     const user = await this._userService.getUserByProvider(
       providerUser.id,
       provider
     );
     if (user) {
-      return { user, addedOrg: false as const };
+      // Match LOCAL login: a disabled account must not be signed back in by
+      // an otherwise-valid provider token. Fail before jwt()/createSession() so
+      // the login boundary never reports success or opens a refresh session for it.
+      if (!user.activated) {
+        throw new BadRequestException('User is not activated');
+      }
+      return {
+        user: await this._upgradeProviderEmailVerification(user, providerUser),
+        addedOrg: false as const,
+      };
     }
 
     const invited = addToOrg && typeof addToOrg !== 'boolean' ? addToOrg : undefined;
@@ -493,6 +731,13 @@ export class AuthService {
       password: '',
       provider,
       providerId: providerUser.id,
+      // Only a provider-supplied address can be verified by the provider; when
+      // the provider returned none, the address above is user-typed (Apple with
+      // a hidden relay) and is unverified until an activation-style proof.
+      emailVerified: isProviderVerifiedEmail(
+        providerUser.email,
+        providerUser.emailVerified
+      ),
       datafast_visitor_id: body.datafast_visitor_id,
       name: providerUser.name || body.name || undefined,
       lastName: body.lastName || undefined,
@@ -502,25 +747,42 @@ export class AuthService {
     let addedOrg: UserOrganization | false = false;
     let registrationOrgId: string;
 
-    if (invited) {
-      const created = await this._organizationService.createInvitedUser(
-        registration,
-        ip,
-        userAgent,
-        invited,
-      );
-      newUser = created.user;
-      addedOrg = created.membership;
-      registrationOrgId = invited.orgId;
-    } else {
-      const created = await this._organizationService.createOrgAndUser(
-        registration,
-        ip,
-        userAgent,
-        { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
-      );
-      newUser = created.users[0].user;
-      registrationOrgId = created.id;
+    try {
+      if (invited) {
+        const created = await this._organizationService.createInvitedUser(
+          registration,
+          ip,
+          userAgent,
+          invited,
+        );
+        newUser = created.user;
+        addedOrg = created.membership;
+        registrationOrgId = invited.orgId;
+      } else {
+        const created = await this._organizationService.createOrgAndUser(
+          registration,
+          ip,
+          userAgent,
+          { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
+        );
+        newUser = created.users[0].user;
+        registrationOrgId = created.id;
+      }
+    } catch (error) {
+      // Two registrations for the same provider subject can both miss the
+      // lookup above. The unique (providerName, providerId) index lets exactly
+      // one insert win; converge the loser on that account instead of creating
+      // a duplicate user/organization (KAN-1027).
+      if ((error as { code?: string })?.code === 'P2002') {
+        const existingUser = await this._userService.getUserByProvider(
+          providerUser.id,
+          provider
+        );
+        if (existingUser) {
+          return { user: existingUser, addedOrg: false as const };
+        }
+      }
+      throw error;
     }
 
     this._track('register', email, body.datafast_visitor_id).catch(
@@ -646,7 +908,13 @@ export class AuthService {
     );
   }
 
-  async activate(code: string, tracking: string) {
+  async activate(
+    code: string,
+    password: string,
+    tracking: string,
+    ip = '',
+    userAgent = ''
+  ) {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
@@ -674,6 +942,14 @@ export class AuthService {
       return null;
     }
 
+    // The link proves mailbox ownership; the password is the only credential the
+    // person who clicked it chooses. Never activate with whatever was stored at
+    // registration — that may have been set by someone pre-registering the
+    // address (KAN-864).
+    if (!password) {
+      return false;
+    }
+
     if (user.id && !user.activated) {
       // The activation token identifies the account by id: the email may have
       // been reused by a newly registered user after this account was deleted.
@@ -686,7 +962,10 @@ export class AuthService {
       if (getUserAgain.activated) {
         return false;
       }
-      const activated = await this._userService.activateUser(user.id);
+      const activated = await this._userService.activateUserWithPassword(
+        user.id,
+        password
+      );
       if (!activated) {
         return false;
       }
@@ -704,7 +983,8 @@ export class AuthService {
         ? await getValidSession(this._userService, user.id, user.sid)
         : null;
       const sessionId =
-        session?.id ?? (await this.createSession(user.id, '', '')).sessionId;
+        session?.id ??
+        (await this.createSession(user.id, ip, userAgent)).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload
@@ -724,9 +1004,8 @@ export class AuthService {
       return true;
     }
 
-    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
     const sessionId =
-      sessions[0]?.id ??
+      (await this.newestActiveSessionId(user.id)) ??
       (await this.createSession(user.id, '', '')).sessionId;
 
     // Do NOT await the enqueue: only a pending account reaches this call, so
@@ -753,22 +1032,61 @@ export class AuthService {
     return providerInstance.generateLink(query);
   }
 
+  /**
+   * Refuse a provider this deployment cannot authenticate with before any
+   * adapter or user lookup. Every auth module is registered in the kernel
+   * regardless of its credentials, so kernel resolution alone let an
+   * unconfigured provider (e.g. Farcaster with no Neynar key) reach the
+   * account lookup (KAN-1332).
+   */
+  private async assertProviderConfigured(provider: string) {
+    if (!(await this._providerManager.isConfigured(provider))) {
+      throw new BadRequestException(
+        `${provider} sign-in is not configured on this deployment`
+      );
+    }
+  }
+
   async checkExists(
     provider: string,
     code: string,
     redirectUri?: string,
     state?: string,
+    stateCookie?: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
     ip = '',
     userAgent = ''
   ) {
+    await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
+      // OAuth login is bound to the browser that started it: the authorize
+      // endpoint sets an HttpOnly cookie with the per-attempt state, and the
+      // callback must echo that same state. A missing or mismatched pair fails
+      // closed before the code is exchanged (login CSRF).
+      if (
+        requiresBrowserBoundOAuthState(provider) &&
+        !oauthStateMatchesCookie(state, stateCookie)
+      ) {
+        throw new OAuthLoginStateError(
+          'Login state is missing or was not issued to this browser — restart the login'
+        );
+      }
       token = await providerInstance.getToken(code, redirectUri, state);
     } catch (error) {
       const providerError = (error as { response?: { data?: { error?: string } } })
         ?.response?.data?.error;
+      // A callback whose one-time login state is missing, forged, expired or
+      // reused is a recoverable user error, not a 500.
+      if (
+        error instanceof OAuthLoginStateError ||
+        (error as { code?: string })?.code === 'OAUTH_LOGIN_STATE_INVALID'
+      ) {
+        throw new BadRequestException(
+          'Sign-in could not be completed. Please restart the sign-in and try again.'
+        );
+      }
       if (
         providerError === 'invalid_grant' ||
         (error instanceof Error && error.message === 'invalid_grant')
@@ -779,16 +1097,18 @@ export class AuthService {
       }
       throw error;
     }
-    // A one-time credential that was already consumed or has expired (Wallet)
-    // yields no token; fail with the same recoverable 400, never a 500.
-    if (!token) {
+    // An adapter returns '' when it could not verify the caller (Farcaster's
+    // unapproved signer, wallet's missing/expired/bad signature) — including a
+    // one-time credential that was already consumed. getUser('') must never
+    // reach the account lookup; fail with the recoverable 400, never a 500.
+    if (!token || !token.trim()) {
       throw new BadRequestException(
         'Sign-in could not be completed. Please restart the sign-in and try again.'
       );
     }
     const user = await providerInstance.getUser(token);
-    if (!user) {
-      throw new Error('Invalid user');
+    if (!user || !isUsableProviderId(user.id)) {
+      throw new BadRequestException('Invalid user');
     }
     const checkExists = await this._userService.getUserByProvider(
       user.id,
@@ -801,6 +1121,12 @@ export class AuthService {
       // branch below returns the token for the /auth/register hop, which
       // consumes it when it creates the account.
       await this._consumeProviderToken(providerInstance, token);
+      // Same rule as loginOrRegisterProvider: never mint a callback JWT or
+      // open a refresh session for a deactivated account. BadRequestException
+      // keeps the OAuth callback a recoverable 400.
+      if (!checkExists.activated) {
+        throw new BadRequestException('User is not activated');
+      }
       let addedOrg: UserOrganization | false = false;
       let inviteError: InviteJoinFailureReason | undefined;
       if (addToOrg && typeof addToOrg !== 'boolean') {
@@ -845,15 +1171,30 @@ export class AuthService {
         ip,
         userAgent
       );
-      const jwt = await this.jwt(checkExists, sessionId);
+      // Existing users sign in through this shorter path (not routeAuth), so
+      // the upgrade has to happen here too.
+      const verified = await this._upgradeProviderEmailVerification(
+        checkExists,
+        user
+      );
+      const jwt = await this.jwt(verified, sessionId);
       return {
         jwt,
         refreshToken,
-        userId: checkExists.id,
+        userId: verified.id,
         addedOrg,
         inviteError,
       };
     }
+
+    // No account yet: this exchange is the only chance to verify the provider
+    // credential, so burn it before minting the ticket. The ticket itself is
+    // then redeemed exactly once by /auth/register or /auth/login.
+    await this._consumeProviderToken(providerInstance, token);
+
+    // The client must not receive the raw provider token — /auth/register and
+    // /auth/login only accept this short-lived, provider-bound signed ticket.
+    const loginTicket = await issueProviderLoginTicket(provider, user);
 
     // Providers whose identity can lack an email (Apple with a hidden relay
     // address) signal the register form to re-prompt for one; the user-supplied
@@ -862,7 +1203,7 @@ export class AuthService {
     // destructuring at the controller.)
     if (!user.email) {
       return {
-        token,
+        token: loginTicket,
         userId: undefined as string | undefined,
         emailRequired: true as const,
         addedOrg: false as const,
@@ -870,7 +1211,7 @@ export class AuthService {
     }
 
     return {
-      token,
+      token: loginTicket,
       userId: undefined as string | undefined,
       addedOrg: false as const,
     };

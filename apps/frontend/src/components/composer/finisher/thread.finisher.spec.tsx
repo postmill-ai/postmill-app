@@ -113,4 +113,15 @@ describe('ThreadFinisher', () => {
       'Saved closing post'
     );
   });
+
+  it('points at Files so media saved from the text-only editor stays discoverable', () => {
+    renderFinisher('threads');
+
+    expect(
+      screen.getByText(/Thread finishers publish text only/)
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
+    ).toBe('/files');
+  });
 });

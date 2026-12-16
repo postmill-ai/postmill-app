@@ -2,11 +2,13 @@ import {
   PrismaRepository,
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { Injectable, Logger } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
+import { storedFileStorageIdentityKeys } from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
 // resolved path only when it stays inside the root (else null). The containment test is a
@@ -67,6 +69,41 @@ const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 export function mimeFromName(name: string): string {
   const ext = extname(name).toLowerCase();
   return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+/**
+ * Recover the best-known MIME for a stored file. Uploads persist the sniffed
+ * MIME in `metadata.mimeType`; older rows and generated media may only have the
+ * extension in `name`/`originalName`. Category values (`File.type`) are not
+ * MIMEs and must never be returned here.
+ */
+export function mimeFromStoredFile(file: {
+  name?: string | null;
+  originalName?: string | null;
+  metadata?: unknown;
+}): string | undefined {
+  const metadata =
+    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+      ? (file.metadata as Record<string, unknown>)
+      : {};
+  const stored =
+    typeof metadata.mimeType === 'string'
+      ? metadata.mimeType
+      : typeof metadata.mime === 'string'
+        ? metadata.mime
+        : undefined;
+  // Only a type the stored-artifact allowlist admits may become the
+  // destination's Content-Type hint: `name` is client-settable via bulk-save,
+  // so `x.svg` must not turn into an inline `image/svg+xml` object on R2.
+  if (stored && STORED_ARTIFACT_ALLOWED_MIME.has(stored)) {
+    return stored;
+  }
+  for (const candidate of [file.name, file.originalName]) {
+    if (!candidate) continue;
+    const mime = mimeFromName(candidate);
+    if (STORED_ARTIFACT_ALLOWED_MIME.has(mime)) return mime;
+  }
+  return undefined;
 }
 
 /** The bare category stored in `File.type`, derived from a full MIME type. */
@@ -182,17 +219,18 @@ export class FileRepository {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      jobId?: string;
       // MIME detected from the uploaded bytes (upload endpoints). Preferred
       // over the extension map so a normalized storage filename cannot
       // downgrade a known type to application/octet-stream.
       mimeType?: string;
     },
+    storageProviderId?: string | null,
     /**
      * Transaction client from `withOrgQuotaLock`. When present, the folder
      * lookup and insert run inside the lock's transaction.
      */
-    tx?: Prisma.TransactionClient,
-    storageProviderId?: string | null
+    tx?: Prisma.TransactionClient
   ) {
     const mimeType = options?.mimeType || mimeFromName(fileName);
     const fileType = mediaCategoryFromMime(mimeType);
@@ -214,6 +252,7 @@ export class FileRepository {
       if (options.pageNumber !== undefined) meta.pageNumber = options.pageNumber;
     }
     if (options?.sourceDesignName) meta.sourceDesignName = options.sourceDesignName;
+    if (options?.jobId) meta.jobId = options.jobId;
 
     let resolvedFileSize = fileSize ?? 0;
 
@@ -255,6 +294,7 @@ export class FileRepository {
       name: fileName,
       type: fileType,
       path: filePath,
+      storageIdentityKeys: storedFileStorageIdentityKeys(org, filePath, null),
       originalName: originalName || null,
       fileSize: resolvedFileSize,
       metadata: meta as Prisma.InputJsonValue,
@@ -300,6 +340,11 @@ export class FileRepository {
         organization: { connect: { id: org } },
         name: data.name,
         path: data.path,
+        storageIdentityKeys: storedFileStorageIdentityKeys(
+          org,
+          data.path,
+          null
+        ),
         // Callers pass either a bare category or a full MIME; only the bare
         // category is stored, so the library's type filter can find the row.
         type: data.type.includes('/') ? mediaCategoryFromMime(data.type) : data.type,
@@ -319,6 +364,29 @@ export class FileRepository {
         type: true,
         folderId: true,
       },
+    });
+  }
+
+  // Crash-recovery lookup: generated media carries the owning AIMediaJob id in its
+  // metadata (`mediaJobId`), so a completion that stored its artifact but crashed
+  // before marking the job completed can reuse the File instead of re-rendering.
+  // `source` separates the primary artifact from its thumbnail.
+  findGeneratedMediaByJobId(
+    org: string,
+    mediaJobId: string,
+    source: string,
+  ) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: mediaJobId } },
+          { metadata: { path: ['source'], equals: source } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
     });
   }
 
@@ -358,6 +426,31 @@ export class FileRepository {
         thumbnail: true,
         thumbnailTimestamp: true,
         metadata: true,
+      },
+    });
+  }
+
+  /**
+   * Live `.pdesign` export artifacts for one media job. The export stamps
+   * `mediaJobId` on the File precisely so a failed/crashed runner can find and
+   * remove the artifact it may have written before recording the failure.
+   */
+  findDesignExportFilesByJob(org: string, jobId: string, fileId?: string) {
+    return this._file.model.file.findMany({
+      where: {
+        ...(fileId ? { id: fileId } : {}),
+        organizationId: org,
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: jobId } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
       },
     });
   }
@@ -448,9 +541,11 @@ export class FileRepository {
   }
 
   /**
-   * Any row referencing this storage path, live or trashed. Cleanup of an
-   * untracked object must not delete bytes another row still points at, and
-   * trashed rows count: restoring one must still find its object.
+   * Any row referencing this storage path or thumbnail, live or trashed, across
+   * every organization. Used when deciding whether an object may be discarded:
+   * bytes another row points at must never be removed, and two organizations can
+   * share a custom storage provider publicUrl, so the lookup must be path-global.
+   * Trashed rows count because restoring one must still find its object.
    */
   findAnyByPath(org: string, filePath: string) {
     return this._file.model.file.findFirst({
@@ -459,6 +554,127 @@ export class FileRepository {
         path: filePath,
       },
       select: { id: true },
+    });
+  }
+
+  /**
+   * Any row referencing one of these storage paths, in any organization, live
+   * or trashed. Path-ownership checks that gate a storage delete must include
+   * trashed rows so a restore never points at bytes another save already
+   * removed, and must not be org-scoped: a path referenced by another tenant's
+   * row is still tracked bytes and must never be unlinked.
+   *
+   * Besides the primary object path, a File row persists storage references in
+   * `thumbnail` (video poster frames) and `metadata.generatedPosterUrl`
+   * (rendered video posters); all of them are tracked bytes.
+   */
+  findAnyByStorageReference(storagePaths: string[]) {
+    const paths = [...new Set(storagePaths.filter((p) => !!p))];
+    if (!paths.length) {
+      return Promise.resolve(null);
+    }
+    return this._file.model.file.findFirst({
+      where: {
+        OR: [
+          { path: { in: paths } },
+          { thumbnail: { in: paths } },
+          ...paths.map((path) => ({
+            metadata: { path: ['generatedPosterUrl'], equals: path },
+          })),
+        ],
+      },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Bounded, indexed reference lookup for refused save-media cleanup. Matches
+   * persisted storage-object identity keys (GIN-indexed; normalized at write
+   * time so query/fragment/dot-segment/percent-encoded/alias/flat-key variants
+   * share identities) plus raw path/thumbnail equality (B-tree indexed and
+   * covers rows written before the identity backfill). No organization or
+   * deletedAt filter: custom storage can be shared across organizations and a
+   * trashed row still owns its restore bytes.
+   *
+   * Fails closed while any legacy File row still has an empty identity-key set
+   * (for example before the boot backfill finishes, when seed-on-init is
+   * disabled, or a row written by an older replica during a rolling deploy):
+   * such a row may reference the requested object through an alias the raw
+   * path/thumbnail check cannot see, so deletion must wait until it is healed.
+   * The check is a single indexed query against the partial empty-keys index.
+   */
+  async findStorageReference(candidate: {
+    identityKeys: string[];
+    rawPaths: string[];
+  }) {
+    const unfilled =
+      typeof this._file.$queryRaw === 'function'
+        ? await this._file.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "File"
+            WHERE cardinality("storageIdentityKeys") = 0
+            LIMIT 1
+          `
+        : await this._file.model.file.findFirst({
+            where: { storageIdentityKeys: { isEmpty: true } },
+            select: { id: true },
+          });
+    const unfilledRow = Array.isArray(unfilled) ? unfilled[0] : unfilled;
+    if (unfilledRow) {
+      return unfilledRow;
+    }
+
+    const or: Prisma.FileWhereInput[] = [];
+    if (candidate.identityKeys.length) {
+      or.push({
+        storageIdentityKeys: { hasSome: candidate.identityKeys },
+      });
+    }
+    if (candidate.rawPaths.length) {
+      or.push(
+        { path: { in: candidate.rawPaths } },
+        { thumbnail: { in: candidate.rawPaths } }
+      );
+    }
+    if (!or.length) {
+      return Promise.resolve(null);
+    }
+    return this._file.model.file.findFirst({
+      where: { OR: or },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Candidate rows whose persisted storage references live under any public
+   * prefix owned by an org. Callers canonicalize the returned spellings and
+   * compare object identities, so legacy rows saved under a non-canonical path
+   * alias (dot segment, query string, encoded segment, ...) are still treated
+   * as tracked by refusal cleanup.
+   */
+  findStorageReferencesByPrefixes(publicPrefixes: string[]) {
+    const prefixes = [...new Set(publicPrefixes.filter((p) => !!p))];
+    if (!prefixes.length) {
+      return Promise.resolve([]);
+    }
+    return this._file.model.file.findMany({
+      where: {
+        OR: [
+          ...prefixes.map((prefix) => ({ path: { startsWith: prefix } })),
+          ...prefixes.map((prefix) => ({ thumbnail: { startsWith: prefix } })),
+          ...prefixes.map((prefix) => ({
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: prefix,
+            },
+          })),
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        metadata: true,
+      },
     });
   }
 
@@ -501,6 +717,40 @@ export class FileRepository {
   }
 
   /**
+   * Of `storagePaths`, return the ones still referenced as the primary path or
+   * thumbnail of another File row in the organization. Trashed rows are
+   * included because they can still be restored; only `excludeFileId` is
+   * excluded.
+   */
+  async findReferencedStoragePaths(
+    org: string,
+    excludeFileId: string,
+    storagePaths: string[]
+  ): Promise<Set<string>> {
+    if (!storagePaths.length) return new Set();
+    const rows =
+      (await this._file.model.file.findMany({
+        where: {
+          organizationId: org,
+          id: { not: excludeFileId },
+          OR: [
+            { path: { in: storagePaths } },
+            { thumbnail: { in: storagePaths } },
+          ],
+        },
+        select: { path: true, thumbnail: true },
+      })) ?? [];
+    const candidates = new Set(storagePaths);
+    const referenced = new Set<string>();
+    for (const row of rows) {
+      if ((row as { id?: string }).id === excludeFileId) continue;
+      if (candidates.has(row.path)) referenced.add(row.path);
+      if (row.thumbnail && candidates.has(row.thumbnail)) referenced.add(row.thumbnail);
+    }
+    return referenced;
+  }
+
+  /**
    * Permanently remove the DB row. Callers must delete the underlying storage
    * object before invoking this.
    */
@@ -533,6 +783,8 @@ export class FileRepository {
         organizationId: true,
         folderId: true,
         path: true,
+        thumbnail: true,
+        metadata: true,
       },
       orderBy: { id: 'asc' },
       take,
@@ -572,7 +824,11 @@ export class FileRepository {
     return r.count;
   }
 
-  saveMediaInformation(org: string, data: SaveMediaInformationDto) {
+  async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
+    const existing = await this._file.model.file.findFirst({
+      where: { id: data.id, organizationId: org },
+      select: { path: true, thumbnail: true },
+    });
     return this._file.model.file.update({
       where: {
         id: data.id,
@@ -582,6 +838,17 @@ export class FileRepository {
         alt: data.alt,
         thumbnail: data.thumbnail,
         thumbnailTimestamp: data.thumbnailTimestamp,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                org,
+                existing.path,
+                data.thumbnail === undefined
+                  ? existing.thumbnail
+                  : data.thumbnail
+              ),
+            }
+          : {}),
       },
       select: {
         id: true,
@@ -609,7 +876,11 @@ export class FileRepository {
     // run mints ~15 internal files. Hidden by default; internal AI-designer
     // code paths that genuinely need them opt in. Direct access (getFileById,
     // path loads) is unaffected, so delivered designs keep rendering.
-    includeAiDesigner?: boolean
+    includeAiDesigner?: boolean,
+    // A `?highlight=` deep link names one file to surface (agent/studio result
+    // cards). It is pinned onto the first page when the folder listing would
+    // page it out; see the tail of this method.
+    highlight?: string
   ) {
     const pageNum = (page || 1) - 1;
     const pageSize = limit || 18;
@@ -669,6 +940,32 @@ export class FileRepository {
 
     const query = { where };
 
+    // The listing shape shared by the page query and the highlight pin below.
+    const listSelect = {
+      id: true,
+      name: true,
+      originalName: true,
+      path: true,
+      thumbnail: true,
+      alt: true,
+      thumbnailTimestamp: true,
+      fileSize: true,
+      type: true,
+      tags: true,
+      description: true,
+      folderId: true,
+      createdAt: true,
+      // metadata.dimensions lets the designer media picker place an image
+      // without a blocking full-image probe.
+      metadata: true,
+      folder: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+    };
+
     // Count and page are independent reads over the same `where` — awaiting
     // them one after the other doubled the latency of every folder click.
     const [total, results] = await Promise.all([
@@ -676,34 +973,28 @@ export class FileRepository {
       this._file.model.file.findMany({
         where,
         orderBy,
-        select: {
-          id: true,
-          name: true,
-          originalName: true,
-          path: true,
-          thumbnail: true,
-          alt: true,
-          thumbnailTimestamp: true,
-          fileSize: true,
-          type: true,
-          tags: true,
-          description: true,
-          folderId: true,
-          createdAt: true,
-          // metadata.dimensions lets the designer media picker place an image
-          // without a blocking full-image probe.
-          metadata: true,
-          folder: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-        },
+        select: listSelect,
         skip: pageNum * pageSize,
         take: pageSize,
       }),
     ]);
+
+    // A `?highlight=` deep link must find its file even in a busy folder where
+    // the artifact sorts onto a later page. Pin it to page 1 — same `where`, so
+    // it stays org-scoped, non-deleted, inside the requested folder and inside
+    // the user's filters. Later pages never pin: the user has moved on.
+    if (
+      highlight &&
+      pageNum === 0 &&
+      !results.some((file: { id: string }) => file.id === highlight)
+    ) {
+      const pinned = await this._file.model.file.findMany({
+        where: { ...where, id: highlight },
+        select: listSelect,
+        take: 1,
+      });
+      if (pinned.length) results.unshift(pinned[0]);
+    }
 
     const pages = Math.ceil(total / pageSize);
 
@@ -871,17 +1162,35 @@ export class FileRepository {
   }
 
   // Cross-provider moves relocate the bytes, so the row's `path` changes along
-  // with the folder.
-  moveFileWithPath(
+  // with the folder. Refresh the stored storage-object identities too so the
+  // old path is no longer protected and the new path is.
+  async moveFileWithPath(
     org: string,
     fileId: string,
     folderId: string | null,
     newPath: string,
     storageProviderId: string | null
   ) {
+    const existing = await this._file.model.file.findFirst({
+      where: { id: fileId, organizationId: org },
+      select: { thumbnail: true },
+    });
     return this._file.model.file.update({
       where: { id: fileId, organizationId: org },
-      data: { folderId, path: newPath, storageProviderId },
+      data: {
+        folderId,
+        path: newPath,
+        storageProviderId,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                org,
+                newPath,
+                existing.thumbnail
+              ),
+            }
+          : {}),
+      },
     });
   }
 
@@ -1207,6 +1516,18 @@ export class FileRepository {
     });
   }
 
+  /** Live artifacts stamped with a Bulk Create media-job id (row files + imported row images). */
+  findFilesByJobId(org: string, jobId: string) {
+    return this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        metadata: { path: ['jobId'], equals: jobId },
+      },
+      select: { id: true },
+    });
+  }
+
   /**
    * Folder ids whose bytes live on a BYO provider: every folder bound to an
    * org-owned, non-LOCAL storage config, plus all of its descendants (nested
@@ -1266,11 +1587,26 @@ export class FileRepository {
    * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
    * bucket and must not be charged against — or block — the hosted plan cap.
    * `assertWithinQuota` adds the incoming write to this figure.
+   *
+   * `excludeFileId` removes one row from the total. A cross-provider migration
+   * moves an existing `File` row between backends: its bytes are already part
+   * of the org total when the destination quota is checked, so a caller
+   * admitting the copied object must discount that row to avoid counting the
+   * same file twice.
    */
   async getStorageBytes(
     org: string,
-    tx?: Prisma.TransactionClient
+    txOrOptions?: Prisma.TransactionClient | { excludeFileId?: string },
   ): Promise<number> {
+    const isTx =
+      !!txOrOptions &&
+      typeof txOrOptions === 'object' &&
+      'file' in (txOrOptions as Record<string, unknown>);
+    const tx = isTx ? (txOrOptions as Prisma.TransactionClient) : undefined;
+    const excludeFileId =
+      !isTx && txOrOptions && 'excludeFileId' in txOrOptions
+        ? txOrOptions.excludeFileId
+        : undefined;
     const fileModel = tx ? tx.file : this._file.model.file;
     const providerBackedFolderIds = await this.#providerBackedFolderIds(org, tx);
     const result = await fileModel.aggregate({
@@ -1278,6 +1614,7 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: null,
+        ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
         ...(providerBackedFolderIds.length
           ? {
               OR: [

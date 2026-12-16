@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ChatOpenAI } from '@langchain/openai';
+import { ChatPromptTemplate } from '@langchain/core/prompts';
+import { OutputParserException } from '@langchain/core/output_parsers';
+import { RunnableLambda } from '@langchain/core/runnables';
+import { z } from 'zod';
 import { AIModelProvider } from './ai-model.provider';
 import { BadRequestException } from '@nestjs/common';
-import { BudgetExceeded, GuardrailViolation, AiConfigurationError } from './governance/errors';
+import { BudgetExceeded, CapabilityNotAvailable, GuardrailViolation, AiConfigurationError } from './governance/errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
@@ -50,8 +55,12 @@ vi.mock('@postmill-ai/nestjs-libraries/providers/provider-resolution.service', (
   },
 }));
 
-// Minimal ProviderKernel stub — the facade only calls listManifests('ai') for an error message.
-const mockKernel = { listManifests: vi.fn().mockReturnValue([]) };
+// Minimal ProviderKernel stub — the facade calls listManifests('ai') for an error
+// message and getMetadata('ai', …) for provider model hints.
+const mockKernel = {
+  listManifests: vi.fn().mockReturnValue([]),
+  getMetadata: vi.fn(),
+};
 
 const mockGetActiveProvider = vi.fn().mockResolvedValue({
   identifier: 'openai',
@@ -108,6 +117,16 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/ai-settings.manager', () => ({
   },
 }));
 
+// The embedding-model lookup reuses the shared 24h catalog cache when running
+// against Redis. Tests must exercise the fetcher each time (no cross-test cache).
+vi.mock('./defaults/defaults-cache', () => ({
+  getOrCacheModelList: vi.fn(
+    (_domain: string, _providerId: string, _version: string, _creds: any, fetcher: () => Promise<any>) =>
+      fetcher(),
+  ),
+  bustDefaultsCatalogCache: vi.fn(),
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/telemetry.service', () => ({
   TelemetryService: class MockTelemetry {
     configure = vi.fn();
@@ -131,8 +150,12 @@ vi.mock('@postmill-ai/nestjs-libraries/ai/governance/provider-health.service', (
 let budgetAllowed = true;
 vi.mock('@postmill-ai/nestjs-libraries/ai/governance/budget.service', () => ({
   BudgetService: class MockBudget {
-    checkBudget = vi.fn().mockImplementation(async () => ({ allowed: budgetAllowed }));
+    checkBudget = vi.fn().mockImplementation(async () => ({
+      allowed: budgetAllowed,
+      reservationId: budgetAllowed ? 'lease-1' : undefined,
+    }));
     recordSpend = vi.fn();
+    releaseReservation = vi.fn();
   },
 }));
 
@@ -179,6 +202,7 @@ describe('AIModelProvider', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    (mockKernel.getMetadata as any).mockReset().mockReturnValue(undefined);
     budgetAllowed = true;
 
     mockGetActiveProvider.mockResolvedValue({
@@ -237,6 +261,280 @@ describe('AIModelProvider', () => {
     it('returns defaults for mcp scope', () => {
       const defaults = provider.getSurfaceDefaults('mcp');
       expect(defaults.textModel).toBe('gpt-4.1');
+    });
+  });
+
+  describe('embeddingModel', () => {
+    const makeAdapter = (overrides: Record<string, any> = {}) => ({
+      identifier: 'openai',
+      name: 'OpenAI',
+      type: 'direct' as const,
+      credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+      capabilities: { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true },
+      listModels: vi.fn().mockResolvedValue([]),
+      validateCredentials: vi.fn().mockResolvedValue({ ok: true }),
+      createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+      createLangchainModel: vi.fn(),
+      createImageModel: vi.fn(),
+      createEmbeddingModel: vi.fn().mockReturnValue({}),
+      createSpeechModel: vi.fn(),
+      ...overrides,
+    });
+
+    it('resolves an embedding-kind catalog model instead of the chat model', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1');
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+      expect(openai.createEmbeddingModel).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'gpt-4.1',
+      );
+    });
+
+    it('honors an explicit embedding model override', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1', { modelId: 'text-embedding-3-large' });
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-large',
+      );
+    });
+
+    it('allows an embedding model whose dimension matches the vector store', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).resolves.toBeDefined();
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the model width does not fit the vector store', async () => {
+      const google = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-004',
+            label: 'Text Embedding 004',
+            kind: 'embedding',
+            dimension: 768,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(google);
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).rejects.toBeInstanceOf(CapabilityNotAvailable);
+      expect(google.createEmbeddingModel).not.toHaveBeenCalled();
+    });
+
+    it('prefers a catalog embedding model whose width matches the vector store', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-large',
+            label: 'Text Embedding 3 Large',
+            kind: 'embedding',
+            dimension: 3072,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await provider.embeddingModel('utility', 'org-1', { dimension: 1536 });
+
+      expect(openai.createEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-test-key' },
+        'text-embedding-3-small',
+      );
+      expect(openai.createEmbeddingModel).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'text-embedding-3-large',
+      );
+    });
+
+    it('keeps a capability gap when neither the primary nor the fallback can embed', async () => {
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const fallback = makeAdapter({
+        identifier: 'openai',
+        name: 'OpenAI',
+        createEmbeddingModel: undefined,
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'openai') return fallback;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-openai-own' },
+        defaultModel: 'gpt-4o',
+      });
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('throws CapabilityNotAvailable when the catalog has no embedding model', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the adapter cannot embed', async () => {
+      const openai = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('throws CapabilityNotAvailable when the provider returns no embedding model', async () => {
+      const openai = makeAdapter({
+        createEmbeddingModel: vi.fn().mockReturnValue(undefined),
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+    });
+
+    it('resolveEmbeddingModel reports the catalog embedding model for status', async () => {
+      const openai = makeAdapter({
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'gpt-4.1',
+            label: 'GPT-4.1',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'text-embedding-3-small',
+            label: 'Text Embedding 3 Small',
+            kind: 'embedding',
+            dimension: 1536,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockReturnValue(openai);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toEqual({
+        providerId: 'openai',
+        modelId: 'text-embedding-3-small',
+        dimension: 1536,
+      });
+    });
+
+    it('resolveEmbeddingModel returns null when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toBeNull();
+    });
+
+    it('does not record a provider failure when the provider cannot embed', async () => {
+      const anthropic = makeAdapter({ createEmbeddingModel: undefined });
+      (resolution.resolveAI as any).mockReturnValue(anthropic);
+
+      await expect(provider.embeddingModel('utility', 'org-1')).rejects.toBeInstanceOf(
+        CapabilityNotAvailable,
+      );
+      expect(health.recordError).not.toHaveBeenCalled();
     });
   });
 
@@ -313,6 +611,21 @@ describe('AIModelProvider', () => {
         if (prev === undefined) delete process.env.OPENAI_API_KEY;
         else process.env.OPENAI_API_KEY = prev;
       }
+    });
+
+    it('returns null (AI off) when the active row is switched off, even with retained credentials', async () => {
+      // Disabling keeps `isActive` so re-enabling restores the primary, but the
+      // retained (decrypted) credentials must not keep AI running.
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        isActive: true,
+        defaultModel: 'gpt-4.1',
+        credentials: { apiKey: 'sk-disabled-key' },
+      });
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+      expect(resolved).toBeNull();
     });
 
     it('returns the resolved config with active provider credentials', async () => {
@@ -494,6 +807,873 @@ describe('AIModelProvider', () => {
       expect(spend.model).toBe('gpt-4.1');
       expect(spend.scope).toBe('utility');
     });
+
+    it('releases the lease when invoke returns no usage metadata', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (budget.recordSpend as any).mockClear();
+      const customAdapter = {
+        identifier: 'openai',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLangchainModel: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({ content: 'no usage here' }),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      await model.invoke([{ role: 'user', content: 'hi' }]);
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+  });
+
+  describe('langchainModel with a real ChatOpenAI', () => {
+    const fakeOpenAiFetch = vi.fn().mockImplementation(async (_url: any, init: any) => {
+      const body = JSON.parse(init.body as string);
+      const jsonSchema = body.response_format?.type === 'json_schema';
+      const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+      const message = jsonSchema
+        ? { role: 'assistant', content: JSON.stringify({ title: 'ok' }) }
+        : {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: toolName,
+                  arguments: JSON.stringify({ title: 'ok', value: 'ok' }),
+                },
+              },
+            ],
+          };
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1,
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              finish_reason: jsonSchema ? 'stop' : 'tool_calls',
+              message,
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const useRealChatOpenAi = () => {
+      const realModel = new ChatOpenAI({
+        apiKey: 'sk-test',
+        model: 'gpt-4.1',
+        maxRetries: 0,
+        configuration: { fetch: fakeOpenAiFetch as any },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) =>
+        id === 'openai'
+          ? {
+              identifier: 'openai',
+              name: 'OpenAI',
+              type: 'direct' as const,
+              credentialFields: [{ key: 'apiKey', required: true }],
+              capabilities: { text: true, image: true, vision: true, embeddings: true, speech: true, tools: true },
+              listModels: vi.fn().mockResolvedValue([]),
+              validateCredentials: vi.fn().mockResolvedValue({ ok: true }),
+              createLangchainModel: vi.fn().mockReturnValue(realModel),
+            }
+          : undefined,
+      );
+    };
+
+    it('records spend for bindTools(...).invoke() from usage_metadata', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = model.bindTools([
+        { name: 'lookup', description: 'Look up a value', schema: z.object({ value: z.string() }) },
+      ]);
+      const result: any = await runnable.invoke('Find it');
+
+      expect(result.tool_calls?.[0]?.name).toBe('lookup');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records spend for withStructuredOutput(...).invoke() from the raw message', async () => {
+      useRealChatOpenAi();
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const structured = model.withStructuredOutput(z.object({ title: z.string() }));
+      const result = await structured.invoke('Extract a title');
+
+      expect(result).toEqual({ title: 'ok' });
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('records spend when a json_schema reply fails the zod schema', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        expect(body.response_format?.type).toBe('json_schema');
+        expect(body.response_format?.json_schema?.strict).toBe(true);
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'stop',
+                message: {
+                  role: 'assistant',
+                  content: JSON.stringify({ title: 123 }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() })),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('keeps the caller callbacks on a structured call inside a traced chain', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        expect(body.stream).toBe(true);
+        expect(body.response_format?.json_schema?.strict).toBe(true);
+        const chunk = (choices: any[], usage?: any) =>
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: body.model,
+            choices,
+            ...(usage ? { usage } : {}),
+          })}\n\n`;
+        const sse = [
+          chunk([{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }]),
+          chunk([{ index: 0, delta: { content: '{"title":"ok"}' }, finish_reason: null }]),
+          chunk([{ index: 0, delta: {}, finish_reason: 'stop' }]),
+          chunk([], { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }),
+          'data: [DONE]\n\n',
+        ].join('');
+        return new Response(sse, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = RunnableLambda.from(async (input: any, config: any) =>
+        ChatPromptTemplate.fromTemplate('Extract a title: {input}')
+          .pipe(model.withStructuredOutput(z.object({ title: z.string() })))
+          .invoke({ input }, config),
+      );
+
+      const events: any[] = [];
+      for await (const event of runnable.streamEvents('hi', { version: 'v2' })) {
+        events.push(event);
+      }
+
+      expect(events.some((event) => event.event === 'on_chat_model_end')).toBe(true);
+      expect(
+        events.every((event) =>
+          /^on_(chain|prompt|chat_model)_(start|stream|end)$/.test(event.event),
+        ),
+      ).toBe(true);
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+
+    it('still throws a structured-output parse failure and records its spend once', async () => {
+      useRealChatOpenAi();
+      fakeOpenAiFetch.mockImplementationOnce(async (_url: any, init: any) => {
+        const body = JSON.parse(init.body as string);
+        const toolName = body.tools?.[0]?.function?.name ?? 'lookup';
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl-test',
+            object: 'chat.completion',
+            created: 1,
+            model: body.model,
+            choices: [
+              {
+                index: 0,
+                finish_reason: 'tool_calls',
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: {
+                        name: toolName,
+                        arguments: JSON.stringify({ nope: 1 }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+      (budget.recordSpend as any).mockClear();
+      const model = await provider.langchainModel('utility', 'org-123');
+
+      const runnable = ChatPromptTemplate.fromTemplate('Extract a title: {input}').pipe(
+        model.withStructuredOutput(z.object({ title: z.string() }), { method: 'functionCalling' }),
+      );
+
+      await expect(runnable.invoke({ input: 'nothing useful' })).rejects.toBeInstanceOf(
+        OutputParserException,
+      );
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        inputTokens: 12,
+        outputTokens: 8,
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+      });
+    });
+  });
+
+  describe('deferred fallback and failure accounting', () => {
+    const OPENAI_401 =
+      '{"error":{"message":"Incorrect API key provided: sk-abc***","type":"invalid_request_error"}}';
+    const deferredUpstreamError = (statusCode: number, body: string) => {
+      const err: any = new Error(`Upstream ${statusCode}`);
+      err[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      err.statusCode = statusCode;
+      err.responseBody = body;
+      err.isRetryable = statusCode >= 500;
+      return err;
+    };
+
+    function wireDeferredFallback(primaryModel: any, fallbackModel: any) {
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(primaryModel),
+        createLangchainModel: vi.fn().mockReturnValue(primaryModel),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(fallbackModel),
+        createLangchainModel: vi.fn().mockReturnValue(fallbackModel),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o-mini' }
+          : null,
+      );
+      return { primaryAdapter, fallbackAdapter };
+    }
+
+    it('does not record model construction as a provider success', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const success = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.languageModel('utility', 'org-123');
+      await provider.langchainModel('utility', 'org-123');
+      expect(success).not.toHaveBeenCalled();
+
+      const model = await provider.languageModel('utility', 'org-123');
+      await (model as any).doGenerate({ prompt: [] });
+      expect(success).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+    });
+
+    it('opens the breaker after repeated deferred outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const model: any = await provider.languageModel('utility', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          new ProviderUpstreamError(
+            { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+            'unavailable',
+            'upstream overloaded',
+          ),
+        );
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('unavailable');
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+    });
+
+    it('does not let deferred auth failures for org A pause the provider for org B', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(401, OPENAI_401));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      // A revoked key is the org's account problem, not a provider outage.
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('closed');
+
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-b', 'openai'))).toBe('closed');
+    });
+
+    it('opens the breaker for the failing org only after repeated deferred outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      mockGetActiveProvider.mockImplementation(async (orgId: string) => ({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        imageModel: undefined,
+        credentials: { apiKey: `sk-${orgId}` },
+      }));
+
+      const modelA: any = await provider.languageModel('utility', 'org-a');
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(deferredUpstreamError(503, 'upstream overloaded'));
+        await expect(modelA.doGenerate({ prompt: [] })).rejects.toThrow();
+      }
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+      expect(breaker.canAttempt(circuitBreakerKey('org-b', 'openai'))).toBe(true);
+
+      // Org B still reaches the provider and does not close org A's breaker.
+      const modelB: any = await provider.languageModel('utility', 'org-b');
+      await expect(modelB.doGenerate({ prompt: [] })).resolves.toBeDefined();
+      expect(breaker.getState(circuitBreakerKey('org-a', 'openai'))).toBe('open');
+    });
+
+    it('releases a failed attempt lease and records the fallback under its own lease', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+      (budget.checkBudget as any).mockImplementation(
+        async (_scope: string, _orgId: string, provider: string) => ({
+          allowed: true,
+          reservationId: provider === 'anthropic' ? 'lease-primary' : 'lease-fallback',
+        }),
+      );
+      const releaseReservation = vi.fn().mockResolvedValue(undefined);
+      (budget as any).releaseReservation = releaseReservation;
+      (budget.recordSpend as any).mockClear();
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      await model.doGenerate({ prompt: [] });
+
+      expect(releaseReservation).toHaveBeenCalledWith('lease-primary');
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: 'openai', reservationId: 'lease-fallback' }),
+      );
+    });
+
+    it('falls back for deferred LanguageModel doGenerate failures', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = {
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Fallback response' }],
+          usage: { inputTokens: 2, outputTokens: 3 },
+        }),
+      };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const result = await model.doGenerate({ prompt: [] });
+
+      expect(result.content[0].text).toBe('Fallback response');
+      expect(primaryModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doGenerate).toHaveBeenCalledTimes(1);
+      expect(fallbackAdapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-openai-own' },
+        'gpt-4o-mini',
+        expect.any(Object),
+      );
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LanguageModel doStream failures', async () => {
+      const primaryModel = {
+        doStream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        doStream: vi.fn().mockResolvedValue({
+          stream: new ReadableStream({ start(controller) { controller.close(); } }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const response = await model.doStream({ prompt: [] });
+
+      expect(response.stream).toBeInstanceOf(ReadableStream);
+      // A stream response is not a success until it is drained.
+      expect(health.recordSuccess).not.toHaveBeenCalledWith('openai');
+      await response.stream.getReader().read();
+
+      expect(primaryModel.doStream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.doStream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain invoke failures', async () => {
+      const primaryModel = {
+        invoke: vi.fn().mockRejectedValue(new Error('primary invoke down')),
+      };
+      const fallbackModel = {
+        invoke: vi.fn().mockResolvedValue({
+          content: 'Fallback response',
+          usage_metadata: { input_tokens: 4, output_tokens: 6 },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const result: any = await model.invoke([{ role: 'user', content: 'hi' }]);
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.invoke).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.invoke).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('falls back for deferred LangChain stream failures', async () => {
+      const primaryModel = {
+        stream: vi.fn().mockRejectedValue(new Error('primary stream down')),
+      };
+      const fallbackModel = {
+        stream: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            yield { content: 'Fallback ' };
+            yield { content: 'response' };
+          },
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('utility', 'org-123');
+      const stream: any = await model.stream([{ role: 'user', content: 'hi' }]);
+      const chunks: any[] = [];
+      for await (const chunk of stream) chunks.push(chunk);
+
+      expect(chunks.map((chunk) => chunk.content).join('')).toBe('Fallback response');
+      expect(primaryModel.stream).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.stream).toHaveBeenCalledTimes(1);
+      expect(health.recordError).toHaveBeenCalledWith('anthropic');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('opens the org breaker and records health errors for repeated LangChain mid-stream outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const outage = () =>
+        new ProviderUpstreamError(
+          { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+          'unavailable',
+          'upstream overloaded',
+        );
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockImplementation(async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'partial' };
+              throw outage();
+            },
+          })),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      for (let i = 0; i < 5; i++) {
+        const stream = await model.stream([{ role: 'user', content: 'hi' }]);
+        const consume = async () => {
+          for await (const _chunk of stream) {
+            // drain until the provider errors
+          }
+        };
+        await expect(consume()).rejects.toThrow();
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('records LangChain stream success only when the stream completes', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const success = vi.spyOn(breaker, 'recordSuccess');
+      (health.recordSuccess as any).mockClear();
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockImplementation(async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'complete', usage_metadata: { input_tokens: 1, output_tokens: 1 } };
+            },
+          })),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      const stream = await model.stream([{ role: 'user', content: 'hi' }]);
+      expect(success).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+
+      for await (const _chunk of stream) {
+        // drain to completion
+      }
+
+      expect(success).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('does not count a LangChain consumer cancel as a provider failure', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockImplementation(async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'first' };
+              yield { content: 'second' };
+            },
+          })),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      const stream = await model.stream([{ role: 'user', content: 'hi' }]);
+      for await (const _chunk of stream) {
+        break;
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('falls back for Runnables returned by bindTools (AgentGraphService path)', async () => {
+      const primaryModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('bound primary down')),
+        }),
+      };
+      const fallbackModel = {
+        bindTools: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({
+            content: 'Fallback response',
+            usage_metadata: { input_tokens: 1, output_tokens: 1 },
+          }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const bound: any = model.bindTools([]);
+      const result: any = await bound.invoke('hello');
+
+      expect(result.content).toBe('Fallback response');
+      expect(primaryModel.bindTools).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.bindTools).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back for Runnables returned by withStructuredOutput', async () => {
+      const primaryModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(new Error('structured primary down')),
+        }),
+      };
+      const fallbackModel = {
+        withStructuredOutput: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockResolvedValue({ category: 'technology' }),
+        }),
+      };
+      wireDeferredFallback(primaryModel, fallbackModel);
+
+      const model = await provider.langchainModel('generator', 'org-123');
+      const structured: any = model.withStructuredOutput({ name: 'category' });
+      const result = await structured.invoke('classify this');
+
+      expect(result).toEqual({ category: 'technology' });
+      expect(primaryModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+      expect(fallbackModel.withStructuredOutput).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not call an unconfigured deferred fallback, even with OPENAI_API_KEY in the environment', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary down')),
+      };
+      const fallbackModel = { doGenerate: vi.fn() };
+      const { fallbackAdapter } = wireDeferredFallback(primaryModel, fallbackModel);
+      mockGetByIdentifier.mockResolvedValue(null);
+
+      const prev = process.env.OPENAI_API_KEY;
+      process.env.OPENAI_API_KEY = 'sk-deployment-env';
+      try {
+        const model: any = await provider.languageModel('utility', 'org-123');
+        await expect(model.doGenerate({ prompt: [] })).rejects.toThrow('primary down');
+      } finally {
+        if (prev === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prev;
+      }
+
+      expect(fallbackAdapter.createLanguageModel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('caller cancellation accounting (KAN-1920)', () => {
+    const abortError = () =>
+      Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+
+    it('keeps the breaker closed and records no health error for repeated deferred aborts', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const model: any = await provider.languageModel('utility', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(abortError());
+        await expect(model.doGenerate({ prompt: [] })).rejects.toMatchObject({ name: 'AbortError' });
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not spend a deferred fallback call after the caller cancels', async () => {
+      const primaryModel = {
+        doGenerate: vi.fn().mockRejectedValue(abortError()),
+      };
+      const fallbackModel = { doGenerate: vi.fn() };
+      wireCancellationFallback(primaryModel, fallbackModel);
+
+      const model: any = await provider.languageModel('utility', 'org-123');
+      await expect(model.doGenerate({ prompt: [] })).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(fallbackModel.doGenerate).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('keeps a cancelled LangChain invoke out of health and breaker accounting', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          invoke: vi.fn().mockRejectedValue(abortError()),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      await expect(model.invoke([{ role: 'user', content: 'hi' }])).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('keeps the breaker closed for repeated immediate generateText aborts', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const controller = new AbortController();
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockImplementationOnce(async () => {
+          controller.abort();
+          throw abortError();
+        });
+        await expect(
+          provider.generateText('utility', 'hello', {
+            orgId: 'org-123',
+            signal: controller.signal,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not record health for a cancelled direct-model call', async () => {
+      mockGetByIdentifier.mockResolvedValue({ credentials: { apiKey: 'sk-test' } });
+      mockDoGenerate.mockRejectedValueOnce(abortError());
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'hi' }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('does not retry an immediate cancellation on the fallback provider', async () => {
+      const primaryModel = { doGenerate: vi.fn().mockRejectedValue(abortError()) };
+      const fallbackModel = { doGenerate: vi.fn() };
+      wireCancellationFallback(primaryModel, fallbackModel);
+
+      await expect(provider.generateText('utility', 'hello', { orgId: 'org-123' })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+
+      expect(fallbackModel.doGenerate).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('still counts a provider TimeoutError as an outage', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+
+      for (let i = 0; i < 5; i++) {
+        mockDoGenerate.mockRejectedValueOnce(
+          Object.assign(new Error('Request timed out'), { name: 'TimeoutError' }),
+        );
+        await expect(provider.generateText('utility', 'hello', { orgId: 'org-123' })).rejects.toThrow();
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+    });
+
+    // Same wiring as the deferred block above, but keyed for an aborted
+    // primary: the fallback must never be constructed or called.
+    function wireCancellationFallback(primaryModel: any, fallbackModel: any) {
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(primaryModel),
+        createLangchainModel: vi.fn().mockReturnValue(primaryModel),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(fallbackModel),
+        createLangchainModel: vi.fn().mockReturnValue(fallbackModel),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'openai'
+          ? { credentials: { apiKey: 'sk-openai-own' }, defaultModel: 'gpt-4o-mini' }
+          : null,
+      );
+      return { primaryAdapter, fallbackAdapter };
+    }
   });
 
   describe('languageModel stream usage recording', () => {
@@ -552,6 +1732,208 @@ describe('AIModelProvider', () => {
 
       expect(budget.recordSpend).toHaveBeenCalledTimes(1);
     });
+
+    it('releases the lease when the stream errors before the finish part', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.error(new Error('stream boom'));
+          },
+        }),
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+
+      await expect(drain(response.stream)).rejects.toThrow('stream boom');
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('releases the lease and records no provider failure when the consumer cancels the stream', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([{ type: 'text-delta', delta: 'PAR' }]),
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+      await response.stream.cancel('user pressed stop');
+
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('records stream success only when the stream completes, not at construction', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const success = vi.spyOn(breaker, 'recordSuccess');
+      (health.recordSuccess as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockResolvedValue({
+        stream: partsStream([
+          { type: 'text-delta', delta: 'PONG' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 3, outputTokens: 1 } },
+        ]),
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+      expect(success).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+
+      await drain(response.stream);
+      expect(success).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('opens the org breaker and records health errors for repeated mid-stream outages', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const outage = () =>
+        new ProviderUpstreamError(
+          { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+          'unavailable',
+          'upstream overloaded',
+        );
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-delta', delta: 'partial' });
+            controller.error(outage());
+          },
+        }),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        await expect(drain(response.stream)).rejects.toThrow();
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+    });
+
+    it('does not count caller aborts mid-stream as provider failures', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => {
+        const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: 'text-delta', delta: 'partial' });
+              controller.error(abort);
+            },
+          }),
+        };
+      });
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        await expect(drain(response.stream)).rejects.toMatchObject({ name: 'AbortError' });
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('records a failure for a mid-stream provider error part instead of the following finish part', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const outage = () =>
+        new ProviderUpstreamError(
+          { domain: 'ai', providerId: 'openai', providerName: 'OpenAI' },
+          'unavailable',
+          'upstream overloaded',
+        );
+      // OpenAI-compatible providers emit an `error` part for a failed SSE chunk
+      // and then a terminal `finish` part with finishReason 'error'.
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([
+          { type: 'text-delta', delta: 'partial' },
+          { type: 'error', error: outage() },
+          { type: 'finish', finishReason: 'error' },
+        ]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        const parts = await drain(response.stream);
+        // The part is passed through to the consumer unchanged.
+        expect(parts.map((p) => p.type)).toEqual(['text-delta', 'error', 'finish']);
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('treats a finish part with finishReason error as a failure even without an error part', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([{ type: 'finish', finishReason: 'error', usage: { inputTokens: 4, outputTokens: 0 } }]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      const response = await (model as any).doStream({ prompt: [] });
+      await drain(response.stream);
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).toHaveBeenCalledTimes(1);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('treats an AI SDK v3 finish part with unified reason error as a failure', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      // v3 adapters (deepseek, togetherai, fireworks, gateway, …) report the
+      // finish reason as `{ unified, raw }` and may map an upstream outage to
+      // `unified: 'error'` without emitting a separate error part.
+      (mockLanguageModel as any).doStream = vi.fn().mockImplementation(async () => ({
+        stream: partsStream([
+          { type: 'text-delta', delta: 'partial' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'error', raw: 'insufficient_system_resource' },
+            usage: { inputTokens: 4, outputTokens: 0 },
+          },
+        ]),
+      }));
+      const model = await provider.languageModel('agent', 'org-123');
+
+      for (let i = 0; i < 5; i++) {
+        const response = await (model as any).doStream({ prompt: [] });
+        await drain(response.stream);
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('open');
+      expect(health.recordError).toHaveBeenCalledTimes(5);
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
   });
 
   describe('imageModel', () => {
@@ -606,6 +1988,9 @@ describe('AIModelProvider', () => {
       const result = await model.generate('test prompt');
 
       expect(result).toBe('fallback-image');
+      // KAN-1229: the image fallback must be budget-gated against its own
+      // provider id, not just the primary's.
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
       expect(createFallbackImageModel).toHaveBeenCalledWith(
         { apiKey: 'sk-openai-own' },
         'chatgpt-image-latest',
@@ -619,14 +2004,14 @@ describe('AIModelProvider', () => {
       const primaryAdapter = {
         identifier: 'anthropic',
         name: 'Anthropic',
-        credentialFields: [{ key: 'apiKey' }],
+        credentialFields: [{ key: 'apiKey', required: true }],
         createLanguageModel: vi.fn(),
         createLangchainModel: vi.fn(),
       };
       const fallbackAdapter = {
         identifier: 'openai',
         name: 'OpenAI',
-        credentialFields: [{ key: 'apiKey' }],
+        credentialFields: [{ key: 'apiKey', required: true }],
         createImageModel: createFallbackImageModel,
       };
       (resolution.resolveAI as any).mockImplementation((id: string) => {
@@ -702,6 +2087,47 @@ describe('AIModelProvider', () => {
         else process.env.OPENAI_API_KEY = prev;
       }
 
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+    });
+
+    it('skips a switched-off fallback image provider instead of using its retained credentials', async () => {
+      const createFallbackImageModel = vi.fn();
+      const primaryAdapter = {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn(),
+        createLangchainModel: vi.fn(),
+      };
+      const fallbackAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return primaryAdapter;
+        if (id === 'openai') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'openai',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        credentials: { apiKey: 'sk-disabled-openai' },
+      });
+
+      await expect(provider.imageModel('utility', 'org-123')).rejects.toThrow(
+        'Image generation is not available',
+      );
       expect(createFallbackImageModel).not.toHaveBeenCalled();
     });
 
@@ -829,6 +2255,403 @@ describe('AIModelProvider', () => {
         { apiKey: 'gw-key' },
         'chatgpt-image-latest',
       );
+    });
+
+    // KAN-1921: construction is not a provider request. A model that is built
+    // but never used must not mark the provider healthy in the breaker/health
+    // trackers, and a failure at generate() must be accounted for and fall
+    // back instead of only being converted to a ProviderUpstreamError.
+    it('does not record a provider success at construction', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.imageModel('utility', 'org-123');
+
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerSuccess).not.toHaveBeenCalled();
+      breakerSuccess.mockRestore();
+    });
+
+    it('records success only when generate() succeeds', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const result = await model.generate('test prompt');
+
+      expect(result).toBe('b64-image-data');
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerSuccess.mockRestore();
+    });
+
+    it('falls back to the image fallback provider after a generate failure', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const primaryDoGenerate = vi.fn().mockRejectedValue(upstreamError);
+      const fallbackDoGenerate = vi.fn().mockResolvedValue({ images: ['fallback-image'] });
+      const createFallbackImageModel = vi.fn().mockReturnValue({ doGenerate: fallbackDoGenerate });
+      const primaryAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+      };
+      const fallbackAdapter = {
+        identifier: 'gateway',
+        name: 'Vercel AI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: createFallbackImageModel,
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') return primaryAdapter;
+        if (id === 'gateway') return fallbackAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'gateway'
+          ? { credentials: { apiKey: 'gw-own' }, defaultModel: 'openai/gpt-4o' }
+          : null,
+      );
+
+      const model = await provider.imageModel('utility', 'org-123');
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+
+      const result = await model.generate('test prompt');
+
+      expect(result).toBe('fallback-image');
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      // The fallback uses its OWN org credentials — never the active provider's.
+      expect(createFallbackImageModel).toHaveBeenCalledWith(
+        { apiKey: 'gw-own' },
+        'chatgpt-image-latest',
+      );
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(health.recordSuccess).toHaveBeenCalledWith('gateway');
+    });
+
+    it('surfaces the primary error and records a failure when there is no image fallback', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const doGenerate = vi.fn().mockRejectedValue(upstreamError);
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerFailure.mockRestore();
+    });
+
+    it('opens the breaker after repeated generate failures and stops calling the provider', async () => {
+      const upstreamError: any = new Error('primary image provider is down');
+      upstreamError[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      upstreamError.statusCode = 503;
+      upstreamError.responseBody = 'upstream overloaded';
+      upstreamError.isRetryable = true;
+      const doGenerate = vi.fn().mockRejectedValue(upstreamError);
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({ doGenerate }),
+      });
+
+      const model = await provider.imageModel('utility', 'org-123');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await model.generate('test prompt').catch(() => undefined);
+      }
+      expect(doGenerate).toHaveBeenCalledTimes(5);
+
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect((caught as ProviderUpstreamError).kind).toBe('unavailable');
+      expect((caught as Error).message).toContain('circuit breaker open');
+      expect(doGenerate).toHaveBeenCalledTimes(5);
+    });
+
+    it('does not count a caller cancellation as a provider failure and does not retry the fallback', async () => {
+      const controller = new AbortController();
+      const primaryDoGenerate = vi.fn().mockImplementation(() => {
+        controller.abort();
+        const abortErr: any = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        return Promise.reject(abortErr);
+      });
+      const createFallbackImageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({ images: ['fallback-image'] }),
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+          };
+        }
+        if (id === 'gateway') {
+          return {
+            identifier: 'gateway',
+            name: 'Vercel AI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: createFallbackImageModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'gw-own' },
+        defaultModel: 'openai/gpt-4o',
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model
+        .generate('test prompt', { signal: controller.signal })
+        .catch((error: unknown) => error);
+
+      // The newer kernel leaves a caller abort unconverted so accounting can
+      // recognize the cancellation; it must not become a provider failure.
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe('AbortError');
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      // The caller cancelled — no fallback with the already-aborted signal.
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
+    });
+
+    it('does not count a budget denial toward the breaker or health', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+      const model = await provider.imageModel('utility', 'org-123');
+
+      budgetAllowed = false;
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
+    });
+
+    it('fails closed when the image fallback provider has no org credentials', async () => {
+      const primaryDoGenerate = vi.fn().mockRejectedValue(new Error('primary image provider is down'));
+      const createFallbackImageModel = vi.fn();
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: vi.fn().mockReturnValue({ doGenerate: primaryDoGenerate }),
+          };
+        }
+        if (id === 'gateway') {
+          return {
+            identifier: 'gateway',
+            name: 'Vercel AI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createImageModel: createFallbackImageModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackImageProvider: 'gateway',
+      });
+      mockGetByIdentifier.mockResolvedValue(null);
+
+      const model = await provider.imageModel('utility', 'org-123');
+      const caught = await model.generate('test prompt').catch((error: unknown) => error);
+
+      expect(primaryDoGenerate).toHaveBeenCalledTimes(1);
+      expect(createFallbackImageModel).not.toHaveBeenCalled();
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('primary image provider is down');
+    });
+  });
+
+  describe('embeddingModel', () => {
+    const embeddingCallError = (statusCode: number, body: string) => {
+      const err: any = new Error(`Upstream ${statusCode}`);
+      err[Symbol.for('vercel.ai.error.AI_APICallError')] = true;
+      err.statusCode = statusCode;
+      err.responseBody = body;
+      err.isRetryable = statusCode === 429 || statusCode >= 500;
+      return err;
+    };
+
+    it('does not record a provider success at construction', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      await provider.embeddingModel('utility', 'org-123');
+
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(breakerSuccess).not.toHaveBeenCalled();
+      breakerSuccess.mockRestore();
+    });
+
+    it('records success only when doEmbed() succeeds', async () => {
+      const doEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerSuccess = vi.spyOn(breaker, 'recordSuccess');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.1, 0.2]]);
+      expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+      expect(breakerSuccess).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerSuccess.mockRestore();
+    });
+
+    it('falls back to the configured fallback provider after a doEmbed failure', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere'
+          ? { credentials: { apiKey: 'cohere-own' }, defaultModel: 'embed-english-v3.0' }
+          : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.3, 0.4]]);
+      expect(primaryDoEmbed).toHaveBeenCalledTimes(1);
+      expect(createFallbackEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'cohere-own' },
+        'embed-english-v3.0',
+      );
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(health.recordSuccess).toHaveBeenCalledWith('cohere');
+    });
+
+    it('records a failure when doEmbed fails and there is no fallback', async () => {
+      const doEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(breakerFailure).toHaveBeenCalledWith(circuitBreakerKey('org-123', 'openai'));
+      breakerFailure.mockRestore();
+    });
+
+    // KAN-1921 review: the embedding request still carries the scope's chat
+    // model id (KAN-1604), so the provider deterministically rejects it. That
+    // is a configuration error, not an outage, and must not pause text
+    // generation for every organization through the shared provider breaker.
+    it('does not count a deterministic request rejection toward the breaker or health', async () => {
+      const doEmbed = vi
+        .fn()
+        .mockRejectedValue(embeddingCallError(404, '{"error":{"message":"model not found"}}'));
+      (resolution.resolveAI as any).mockReturnValue({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed }),
+      });
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(ProviderUpstreamError);
+        expect((caught as ProviderUpstreamError).kind).toBe('invalid_request');
+      }
+
+      expect(doEmbed).toHaveBeenCalledTimes(5);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      expect(breaker.canAttempt(circuitBreakerKey('org-123', 'openai'))).toBe(true);
+      breakerFailure.mockRestore();
+    });
+
+    it('does not count a budget denial toward the breaker or health', async () => {
+      const model = await provider.embeddingModel('utility', 'org-123');
+      const breaker = (provider as any)._circuitBreaker;
+      const breakerFailure = vi.spyOn(breaker, 'recordFailure');
+
+      budgetAllowed = false;
+      const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(breakerFailure).not.toHaveBeenCalled();
+      breakerFailure.mockRestore();
     });
   });
 
@@ -1291,6 +3114,29 @@ describe('AIModelProvider', () => {
       },
     );
 
+    it('skips a switched-off fallback provider instead of using its retained credentials', async () => {
+      const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'gateway',
+        defaultModel: 'openai/gpt-4o',
+        credentials: { apiKey: 'gw-key' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        identifier: 'openai',
+        enabled: false,
+        isActive: false,
+        credentials: { apiKey: 'sk-disabled-openai' },
+        defaultModel: 'gpt-4o-mini',
+      });
+
+      await expect(
+        provider.generateText('utility', 'Hello world', { orgId: 'org-123' }),
+      ).rejects.toThrow('gateway down');
+
+      // Disabled means no fallback execution at all — not with the retained key.
+      expect(createOpenaiLanguageModel).not.toHaveBeenCalled();
+    });
+
     it('reuses the active provider credentials when the active provider IS the fallback', async () => {
       const createOpenaiLanguageModel = wireHubPrimaryWithOpenaiFallback();
       // The scope default resolves to gateway while the org's ACTIVE provider is
@@ -1319,6 +3165,221 @@ describe('AIModelProvider', () => {
         expect.any(Object),
       );
       expect(mockGetByIdentifier).not.toHaveBeenCalledWith('org-123', 'openai', expect.anything());
+    });
+  });
+
+  // KAN-1236: SURFACE_DEFAULTS text models are OpenAI IDs. A non-OpenAI provider
+  // (active row or global fallback) without a stored defaultModel must receive a
+  // model from its OWN catalog — never `gpt-4.1` / `gpt-5.2`.
+  describe('provider-compatible model resolution (KAN-1236)', () => {
+    const anthropicModels = [
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', kind: 'text', capabilities: { text: true, vision: true } },
+      { id: 'claude-sonnet-5', label: 'Claude Sonnet 5', kind: 'text', capabilities: { text: true, vision: true } },
+    ];
+
+    const makeAnthropicAdapter = (models: any[] = anthropicModels) => {
+      const createLanguageModel = vi.fn().mockReturnValue({
+        doGenerate: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Anthropic response' }],
+          usage: { inputTokens: 1, outputTokens: 1 },
+        }),
+      });
+      return {
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        type: 'direct' as const,
+        credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+        capabilities: { text: true, vision: true },
+        listModels: vi.fn().mockResolvedValue(models),
+        createLanguageModel,
+        createLangchainModel: vi.fn(),
+      };
+    };
+
+    const activeAnthropic = (defaultModel = '', apiKey = 'sk-ant') => {
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel,
+        reasoningModel: '',
+        credentials: { apiKey },
+      });
+    };
+
+    const wirePrimaryOpenaiWithAnthropicFallback = (anthropicAdapter: any) => {
+      const failingOpenai = {
+        doGenerate: vi.fn().mockRejectedValue(new Error('primary provider down')),
+      };
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createLanguageModel: vi.fn().mockReturnValue(failingOpenai),
+            createLangchainModel: vi.fn(),
+          };
+        }
+        if (id === 'anthropic') return anthropicAdapter;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'anthropic',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'openai',
+        defaultModel: 'gpt-4.1',
+        credentials: { apiKey: 'sk-openai' },
+      });
+    };
+
+    const fallbackAnthropicConfig = (defaultModel: string | null, apiKey = 'sk-ant') => {
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'anthropic' ? { credentials: { apiKey }, defaultModel } : null,
+      );
+    };
+
+    it('auto-picks from the active non-OpenAI provider catalogue when no model is stored', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.providerId).toBe('anthropic');
+      expect(resolved?.modelId).toBe('claude-haiku-4-5');
+      expect(adapter.listModels).toHaveBeenCalledWith({ apiKey: 'sk-ant' });
+    });
+
+    it('honours the provider metadata modelHints when auto-picking', async () => {
+      (mockKernel.getMetadata as any).mockReturnValue({
+        kind: 'direct',
+        modelHints: { 'low-reasoning': ['claude-sonnet-5'] },
+      });
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('keeps a stored model that exists in the active provider catalogue', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('claude-sonnet-5');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('uses a stored active model as is, even when the catalogue does not list it', async () => {
+      const adapter = makeAnthropicAdapter();
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      // e.g. an Azure deployment name, which is valid but absent from the
+      // provider's static catalogue.
+      activeAnthropic('my-claude-deployment');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('my-claude-deployment');
+      expect(adapter.listModels).not.toHaveBeenCalled();
+    });
+
+    it('keeps a stored model when the provider catalog degrades to the placeholder entry', async () => {
+      // OpenAI-compatible adapters return a single `default` entry when the live
+      // `/models` call fails; that must not overwrite an explicit stored model.
+      const adapter = makeAnthropicAdapter([{ id: 'default', label: 'Default', kind: 'text', capabilities: { text: true } }]);
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('claude-sonnet-5', 'sk-ant-placeholder');
+
+      const resolved = await provider.resolveConfigForScope('utility', 'org-123');
+
+      expect(resolved?.modelId).toBe('claude-sonnet-5');
+    });
+
+    it('reports a clear missing-model error for an active non-OpenAI provider with no catalogue model', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      (resolution.resolveAI as any).mockImplementation((id: string) => (id === 'anthropic' ? adapter : undefined));
+      activeAnthropic('', 'sk-ant-empty-active');
+
+      const caught: any = await (provider as any)
+        ._resolveConfig('utility', 'org-123')
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toContain('AI provider "anthropic" has no compatible model');
+      expect(caught.message).toContain('low-reasoning');
+    });
+
+    it('resolves a compatible model for a non-OpenAI fallback provider with no stored model', async () => {
+      const adapter = makeAnthropicAdapter();
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null);
+
+      const result = await provider.generateText('utility', 'Hello', { orgId: 'org-123' });
+
+      expect(result).toBe('Anthropic response');
+      expect(adapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'claude-haiku-4-5',
+        expect.any(Object),
+      );
+      expect(adapter.createLanguageModel).not.toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'gpt-4.1',
+        expect.any(Object),
+      );
+    });
+
+    it('uses a stored fallback model as is, even when the catalogue does not list it', async () => {
+      const adapter = makeAnthropicAdapter();
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      // Azure deployment names and Bedrock inference-profile ids are valid ids
+      // that the provider's static catalogue does not list.
+      fallbackAnthropicConfig('my-claude-deployment');
+
+      const result = await provider.generateText('utility', 'Hello', { orgId: 'org-123' });
+
+      expect(result).toBe('Anthropic response');
+      expect(adapter.createLanguageModel).toHaveBeenCalledWith(
+        { apiKey: 'sk-ant' },
+        'my-claude-deployment',
+        expect.any(Object),
+      );
+      expect(adapter.listModels).not.toHaveBeenCalled();
+    });
+
+    it('reports a clear missing-model error instead of sending an OpenAI ID to a fallback provider', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null, 'sk-ant-empty-fallback');
+
+      const caught: any = await provider
+        .generateText('utility', 'Hello', { orgId: 'org-123' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.message).toContain('primary provider down');
+      expect(caught.message).not.toContain('no compatible model');
+      expect(adapter.createLanguageModel).not.toHaveBeenCalled();
+    });
+
+    it('keeps the primary BudgetExceeded when the fallback has no compatible model', async () => {
+      const adapter = makeAnthropicAdapter([]);
+      wirePrimaryOpenaiWithAnthropicFallback(adapter);
+      fallbackAnthropicConfig(null, 'sk-ant-empty-budget');
+      budgetAllowed = false;
+
+      const caught: any = await provider
+        .generateText('utility', 'Hello', { orgId: 'org-123' })
+        .catch((err: unknown) => err);
+
+      expect(caught).toBeInstanceOf(BudgetExceeded);
+      expect(adapter.listModels).toHaveBeenCalled();
+      expect(adapter.createLanguageModel).not.toHaveBeenCalled();
     });
   });
 
@@ -1651,6 +3712,40 @@ describe('AIModelProvider', () => {
       expect(resolve).toHaveBeenLastCalledWith('utility', 'org-123', { reasoning: true });
     });
 
+    it('budget-checks the resolved non-active default provider, not the active one', async () => {
+      // KAN-1229: a category default may select an enabled provider that is not
+      // the org's active row. The budget gate must see that provider so its cap
+      // is enforced instead of silently skipped.
+      (defaultsResolution.resolve as any).mockResolvedValue({
+        providerId: 'anthropic',
+        version: 'v1',
+        model: 'claude-sonnet',
+        source: 'stored',
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') {
+          return {
+            identifier: 'anthropic',
+            name: 'Anthropic',
+            credentialFields: [{ key: 'apiKey', label: 'API Key', type: 'password', required: true }],
+            createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+            createLangchainModel: vi.fn(),
+          };
+        }
+        return undefined;
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-anthropic' },
+        defaultModel: 'claude-sonnet',
+      });
+
+      await provider.languageModel('generator', 'org-123');
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('generator', 'org-123', 'anthropic', {
+        checkOnly: true,
+      });
+    });
+
     it('falls back to SURFACE_DEFAULTS when no candidate is resolved', async () => {
       (defaultsResolution.resolve as any).mockResolvedValue(null);
       mockGetActiveProvider.mockResolvedValue({
@@ -1937,6 +4032,7 @@ describe('AIModelProvider', () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
       });
+      (budget.releaseReservation as any).mockClear();
       (guardrails.checkInput as any).mockRejectedValueOnce(new GuardrailViolation('blocked prompt'));
 
       await expect(
@@ -1944,6 +4040,23 @@ describe('AIModelProvider', () => {
       ).rejects.toThrow(GuardrailViolation);
 
       expect(mockDoGenerate).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('releases the lease when output guardrails reject after a successful call', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (budget.releaseReservation as any).mockClear();
+      (guardrails.checkOutput as any).mockRejectedValueOnce(
+        new GuardrailViolation('blocked output'),
+      );
+
+      await expect(
+        provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { prompt: 'Hello' }),
+      ).rejects.toThrow(GuardrailViolation);
+
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
     });
 
     it('rejects with BudgetExceeded when budget check disallows text generation', async () => {

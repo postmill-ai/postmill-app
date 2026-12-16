@@ -257,13 +257,20 @@ export class CampaignsController {
   @Post('/:id/copy')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.CAMPAIGNS])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the already-copied campaign is returned instead of creating a duplicate.',
+  })
   async copy(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Param('id') id: string,
     @Body() body: CopyCampaignDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
   ) {
-    return this._campaignsService.copy(id, org.id, user?.id, body);
+    return this._campaignsService.copy(id, org.id, user?.id, body, idempotencyKey);
   }
 
   @Get('/:id/drafts')

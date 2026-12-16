@@ -26,6 +26,7 @@ import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const PAGE_SIZE = 25;
 
@@ -36,6 +37,21 @@ const STATUS_DISPLAY: Record<
   active: { pill: 'green', labelKey: 'active', label: 'Active' },
   pending: { pill: 'amber', labelKey: 'pending', label: 'Pending' },
   disabled: { pill: 'red', labelKey: 'disabled', label: 'Disabled' },
+};
+
+/**
+ * `customFetch` resolves with the raw `Response` for 4xx/5xx too, so callers
+ * must inspect `ok` themselves. Nest returns either a string or an array of
+ * validation messages; surface whichever is present, else the translated
+ * fallback.
+ */
+const getResponseErrorMessage = async (res: Response, fallback: string) => {
+  const body = await res.json().catch(() => ({} as { message?: unknown }));
+  const message = body?.message;
+  if (Array.isArray(message)) {
+    return message.filter(Boolean).join(', ') || fallback;
+  }
+  return typeof message === 'string' && message ? message : fallback;
 };
 
 const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
@@ -57,10 +73,14 @@ const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
     });
     // Guard the success path — the shared fetch does not throw on 4xx, so an unconditional
     // success toast + onDone() previously fired even on a 400 (spurious "created", swallowed error).
+    // A 429 already gets the shared localized rate-limit notice.
     if (!res.ok) {
-      const body = await res.json().catch(() => ({} as any));
-      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toast.show(msg || t('create_user_failed', 'Failed to create user'), 'warning');
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('create_user_failed', 'Failed to create user')),
+          'warning'
+        );
+      }
       return;
     }
     toast.show(t('user_created', 'User created successfully'), 'success');
@@ -117,9 +137,15 @@ export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
     const { url } = await res.json();
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
-    } else {
+    } else if (typeof url === 'string' && url) {
       copy(url);
       toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    } else {
+      // Never report "copied" for a link the server did not return.
+      toast.show(
+        t('invite_link_unavailable', 'Invitation created, but the link could not be copied'),
+        'warning'
+      );
     }
     onDone();
   }, [fetch, toast, t, onDone]);
@@ -181,7 +207,21 @@ export const TeamsComponent = () => {
   );
 
   const loadTeam = useCallback(async () => {
-    return (await (await fetch('/settings/team')).json()).users as Array<{
+    const res = await fetch('/settings/team');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // Reading `.users` off a refusal envelope (402 team-seat cap, 403 RBAC)
+    // yielded `undefined`, which rendered "No team members yet". Throw so SWR
+    // lands in its error state and the list shows the failure with a retry.
+    if (!res.ok) {
+      // Tag the status so the hook's shouldRetryOnError can skip the retry: a
+      // 402 was already handled by the payment dialog, and re-requesting a final
+      // refusal would re-open that dismissed dialog on every backoff.
+      throw Object.assign(
+        new Error(t('failed_loading_team', 'Failed to load team')),
+        { status: res.status }
+      );
+    }
+    return ((await res.json()).users || []) as Array<{
       roleId: string | null;
       disabled?: boolean;
       user: {
@@ -191,10 +231,13 @@ export const TeamsComponent = () => {
         profile?: { name?: string | null; pictureId?: string | null } | null;
       };
     }>;
-  }, [fetch]);
+  }, [fetch, t]);
 
   const { data, mutate, isLoading, error } = useSWR('/api/teams', loadTeam, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
+    // The app-wide budget retries three times; skip it for final 4xx refusals
+    // (the handled 402 paywall must not re-open) while keeping 5xx retries.
+    shouldRetryOnError: shouldRetryReadError,
   });
 
   const { members, totalMembers, currentPage } = useMemo(() => {
@@ -224,6 +267,19 @@ export const TeamsComponent = () => {
     };
   }, [data, search, roleFilter, sortBy, page]);
 
+  // Selection only ever applies to rows the actor may actually remove. Deriving
+  // it from the predicate keeps a stale id (role changed, permissions reloaded)
+  // from showing a count or a Remove Selected action for an unmanageable row.
+  const manageableMemberIds = useMemo(
+    () => new Set((data || []).filter(canManageMember).map((m) => m.user.id)),
+    [data, canManageMember]
+  );
+
+  const selectedManageableIds = useMemo(
+    () => Array.from(selected).filter((id) => manageableMemberIds.has(id)),
+    [selected, manageableMemberIds]
+  );
+
   const openInvite = useCallback(() => {
     modals.openModal({
       title: t('invite_member', 'Invite Member'),
@@ -251,27 +307,113 @@ export const TeamsComponent = () => {
 
   const remove = useCallback((toRemove: { user: { id: string } }) => async () => {
     if (!(await deleteDialog(t('are_you_sure_remove_team_member', 'Are you sure you want to remove this team member?')))) return;
-    await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+    const fallback = t('remove_team_member_failed', 'Failed to remove team member');
+    try {
+      const res = await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        // The shared response handler already shows the localized rate-limit
+        // notice; a second toast would replace it with the raw throttler text.
+        if (res.status !== 429) {
+          toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        }
+      }
+    } catch {
+      toast.show(fallback, 'warning');
+    }
     await mutate();
-  }, [fetch, mutate, t]);
+  }, [fetch, mutate, t, toast]);
 
   const changeRole = useCallback((member: { user: { id: string } }) => async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!e.target.value) return;
-    await fetch(`/settings/roles/team/${member.user.id}/role`, {
-      method: 'PUT',
-      body: JSON.stringify({ roleId: e.target.value }),
-    });
+    const roleId = e.target.value;
+    if (!roleId) return;
+    const fallback = t('change_team_member_role_failed', 'Failed to change team member role');
+    try {
+      const res = await fetch(`/settings/roles/team/${member.user.id}/role`, {
+        method: 'PUT',
+        body: JSON.stringify({ roleId }),
+      });
+      if (!res.ok) {
+        // 429 already has the shared localized notice; don't overwrite it.
+        if (res.status !== 429) {
+          toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        }
+      }
+    } catch {
+      toast.show(fallback, 'warning');
+    }
     await mutate();
-  }, [fetch, mutate]);
+  }, [fetch, mutate, t, toast]);
 
   const bulkRemove = useCallback(async () => {
     if (!(await deleteDialog(t('remove_selected_confirm', 'Are you sure you want to remove the selected members?')))) return;
-    for (const id of selected) {
-      await fetch(`/settings/team/${id}`, { method: 'DELETE' });
+    // Defense in depth: never send a DELETE for a row the actor cannot manage,
+    // even if selection state was populated before a role or permission change.
+    const ids = selectedManageableIds;
+    if (!ids.length) {
+      setSelected(new Set());
+      return;
     }
-    setSelected(new Set());
-    await mutate();
-  }, [fetch, selected, mutate, t]);
+
+    const fallback = t('remove_selected_failed', 'Failed to remove the selected members');
+    const failed = new Set<string>();
+    const gone = new Set<string>();
+    let firstError: string | null = null;
+    let toastableFailure = false;
+
+    // Sequential, not parallel: the server's last-owner guard counts owners and
+    // then deletes without a lock, so concurrent removals could delete every
+    // owner of the organization at once.
+    for (const id of ids) {
+      try {
+        const res = await fetch(`/settings/team/${id}`, { method: 'DELETE' });
+        if (!res.ok) {
+          failed.add(id);
+          // 404 means the member is already gone; a retained id has no row left
+          // to uncheck. 429 is already covered by the shared localized notice.
+          if (res.status === 404) {
+            gone.add(id);
+          }
+          if (res.status !== 429) {
+            toastableFailure = true;
+            firstError ||= await getResponseErrorMessage(res, fallback);
+          }
+        }
+      } catch {
+        failed.add(id);
+        toastableFailure = true;
+      }
+    }
+
+    // Refresh and keep only retryable failures selected so the user can see
+    // exactly which members are still present and retry them.
+    let fresh: Array<{ user: { id: string } }> | undefined;
+    try {
+      fresh = await mutate();
+    } catch {
+      // The refusal is already captured; keep the failures selected on a failed refresh.
+    }
+    const presentIds = Array.isArray(fresh)
+      ? new Set(fresh.map((member) => member.user.id))
+      : null;
+    setSelected(
+      new Set(
+        [...failed].filter(
+          (id) => !gone.has(id) && (!presentIds || presentIds.has(id))
+        )
+      )
+    );
+
+    if (failed.size && toastableFailure) {
+      const message = failed.size === ids.length
+        ? firstError || fallback
+        : t(
+            'remove_selected_partial_failed',
+            '{{failed}} of {{total}} selected members could not be removed',
+            { failed: failed.size, total: ids.length }
+          );
+      toast.show(message, 'warning');
+    }
+  }, [fetch, selectedManageableIds, mutate, t, toast]);
 
   const memberRoleDisplay = useCallback((roleId: string | null) => {
     if (!roleId) return '—';
@@ -418,18 +560,19 @@ export const TeamsComponent = () => {
               ]}
               data={members}
               keyExtractor={(m: any) => m.user.id}
-              selectedIds={Array.from(selected)}
-              onSelectionChange={(ids) => setSelected(new Set(ids))}
+              selectedIds={canManageMembers ? selectedManageableIds : undefined}
+              onSelectionChange={canManageMembers ? (ids) => setSelected(new Set(ids)) : undefined}
+              isSelectable={canManageMember}
               page={currentPage + 1}
               total={totalMembers}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />
 
-            {selected.size > 0 && (
+            {canManageMembers && selectedManageableIds.length > 0 && (
               <div className="flex items-center gap-[8px] mt-[12px] pt-[12px] border-t border-newTableBorder">
                 <span className="text-[13px] text-newTableText">
-                  {t('n_selected_count', '{{count}} selected', { count: selected.size })}
+                  {t('n_selected_count', '{{count}} selected', { count: selectedManageableIds.length })}
                 </span>
                 <Button secondary className="h-[32px]! text-[12px]!" onClick={bulkRemove}>
                   {t('remove_selected', 'Remove Selected')}

@@ -155,6 +155,7 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'make it anime',
       trimStartMs: 2000,
       trimEndMs: 5000,
+      userId: 'user-1',
     });
 
     expect(result).toBe('job-1');
@@ -173,8 +174,41 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'make it anime',
       'https://cdn.example.com/uploads/segment.mp4',
+      { userId: 'user-1' },
     );
     expect(mockRmSync).toHaveBeenCalled();
+  });
+
+  it('threads options.userId to videoToVideo for trimmed and whole-source paths', async () => {
+    const { service, mocks } = makeService();
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'make it anime',
+      trimStartMs: 2000,
+      trimEndMs: 5000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'make it anime',
+      'https://cdn.example.com/uploads/segment.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'whole clip',
+      trimStartMs: 0,
+      trimEndMs: 10000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'whole clip',
+      'https://example.com/v.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
   });
 
   it('clamps trimEndMs to the probed duration', async () => {
@@ -196,9 +230,15 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'p',
       trimStartMs: 0,
       trimEndMs: 10000,
+      userId: 'user-1',
     });
     expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
-    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'p', 'https://example.com/v.mp4');
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'p',
+      'https://example.com/v.mp4',
+      { userId: 'user-1' },
+    );
   });
 
   it('reads org-storage files through the storage adapter instead of safeFetch', async () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FormData } from 'undici';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 import { TemplateStoreSubmissionService, TEMPLATE_STORE_QUEUED_TIMEOUT_MS } from './template-store-submission.service';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
@@ -62,7 +63,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const repository = {
     findPairing: vi.fn(async () => ({ needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-1', scopes: 'profile:read templates:publish' })),
     pendingSubmissions: vi.fn(async () => [submission]),
-    stalledQueuedSubmissions: vi.fn(async () => []),
+    stalledSubmissions: vi.fn(async () => []),
     expiredSubmissions: vi.fn(async () => []),
     cleanupPendingSubmissions: vi.fn(async () => []),
     findSubmission: vi.fn(async () => submission),
@@ -102,6 +103,10 @@ function fixture(overrides: Record<string, unknown> = {}) {
     resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
     resolveAdapterForFile: vi.fn(async () => ({ adapter: local, configId: null })),
     getAdapter: vi.fn(async () => bound),
+    getOrgStoragePublicPrefixes: vi.fn(async () => [
+      '/uploads/org-1/',
+      'https://app.postmill.ai/uploads/org-1/',
+    ]),
   };
   const files = {
     getFileById: vi.fn(async () => ({
@@ -331,7 +336,7 @@ describe('TemplateStoreSubmissionService exact-byte intake', () => {
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(2, 'org-1', expect.objectContaining({
       outputIndex: 1,
       templateStoreSubmissionId: f.submission.id,
-    }));
+    }), 'user-1');
   });
 
   it('passes through an unknown additive store status without coercing it', async () => {
@@ -466,7 +471,7 @@ describe('TemplateStoreSubmissionService organization artifact reservations', ()
       reservedBytes: 600,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
@@ -815,6 +820,21 @@ describe('TemplateStoreSubmissionService enqueue classification', () => {
     expect(f.submission.status).toBe('failed');
     expect(f.submission.errorCode).toBe('render_enqueue_failed');
   });
+
+  it('treats a concurrent quota rejection as a resumable allowance shortfall', async () => {
+    const f = fixture();
+    const doc = { version: 17, mode: 'video', outputs: [{ id: 'output-1', durationMs: 1000, bitrateKbps: 100 }] };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Video', doc });
+    f.store.request.mockResolvedValue(response(200, { sellerAgreement: { version: 'agreement-1' } }));
+    f.video.enqueueRender.mockRejectedValue(new QuotaExceededException('video_exports'));
+
+    await f.service.create({ id: 'org-1' } as any, { id: 'user-1' } as any, {
+      designId: 'design-1', name: 'Video', categories: ['coffee'], offers: [{ licenseType: 'non_exclusive', priceCents: 100 }], sellerAgreementVersion: 'agreement-1',
+    } as any, 'video', vi.fn().mockResolvedValue(undefined), f.jobsReady);
+
+    expect(f.submission.status).toBe('awaiting_credits');
+    expect(f.submission.errorCode).toBe('video_export_allowance');
+  });
 });
 
 
@@ -1150,7 +1170,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       archivePath: null,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
@@ -1173,6 +1193,72 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     await expect(f.service.processPending()).resolves.toEqual({ dispatched: 1 });
     expect(f.submission.status).toBe('queued');
     expect(inngestState.sent).toHaveLength(1);
+  });
+
+  it('fails an unconsumed video intent once its renders finish and stops redispatching it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'completed' });
+    f.files.getSubmissionFileByJob.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'render.mp4',
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.submission.errorMessage).toMatch(/renders finished/);
+    expect(f.submission.errorMessage).toMatch(/re-sync/);
+    expect(f.submission.nextAttemptAt).toBeNull();
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('keeps a stalled video intent active while a render is still running', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'processing' });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('rendering');
+    expect(f.submission.errorCode).toBeUndefined();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('fails a stalled video intent promptly when its render already failed', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      mode: 'video',
+      status: 'rendering',
+      renders: [{ outputId: 'output-1', jobId: 'job-1', status: 'rendering' }],
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+    f.video.getJob.mockResolvedValue({ id: 'job-1', status: 'failed', error: 'renderer failed' });
+
+    await expect(f.service.processPending()).resolves.toEqual({ dispatched: 0 });
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('render_failed');
+    expect(inngestState.sent).toEqual([]);
   });
 
   it('resumes a failed unconsumed intent so an operator can recover it after re-syncing Inngest', async () => {
@@ -1295,7 +1381,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
       templateStoreSubmissionId: 'sub-1',
       composition: sourceDoc.outputs[0],
       uncharged: true,
-    }));
+    }), 'user-1');
     expect(f.submission.status).toBe('rendering');
     expect(f.submission.renders).toEqual([{
       outputId: 'output-1',
@@ -1359,7 +1445,7 @@ describe('TemplateStoreSubmissionService cancellation interleavings', () => {
     expect(f.video.enqueueRender).toHaveBeenNthCalledWith(3, 'org-1', expect.objectContaining({
       composition: sourceDoc.outputs[2],
       uncharged: true,
-    }));
+    }), 'user-1');
     expect(f.submission.status).toBe('rendering');
     expect(f.submission.renders).toEqual([
       { outputId: 'output-1', jobId: 'job-new-output-1', status: 'rendering' },
@@ -1397,7 +1483,7 @@ describe('TemplateStoreSubmissionService preflight', () => {
         id: 'output-1', name: 'Story', formatId: 'story', width: 1080, height: 1920,
         children: [
           { fileId: 'file-1', src: 'https://cdn.stock.example/photo.jpg', fontFamily: 'Custom Sans' },
-          { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/local.png' },
+          { fileId: 'missing-2', src: 'https://app.postmill.ai/uploads/org-1/local.png' },
           { fileId: 'missing-3', src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { fontFamily: 'System Serif' },
         ],
@@ -1449,8 +1535,8 @@ describe('TemplateStoreSubmissionService preflight', () => {
       outputs: [{
         id: 'output-1', width: 1080, height: 1080,
         children: [
-          { src: 'https://app.postmill.ai/uploads/local.png' },
-          { src: 'https://app.postmill.ai/api/uploads/local-api.png' },
+          { src: 'https://app.postmill.ai/uploads/org-1/local.png' },
+          { src: 'https://app.postmill.ai/api/uploads/org-1/local-api.png' },
           { src: 'https://app.postmill.ai/download/local.png' },
           { src: 'https://cdn.third-party.example/uploads/photo.jpg' },
           { src: 'https://cdn.third-party.example/api/uploads/photo.jpg' },
@@ -1487,6 +1573,35 @@ describe('TemplateStoreSubmissionService preflight', () => {
 
     const result = await f.service.preflight({ id: 'org-1' } as any, 'design-1', { jobReady: true }, vi.fn());
     expect(result.rights.externalHosts).toEqual(['app.postmill.ai', 'cdn.third-party.example']);
+  });
+
+  it("reports another org's upload URL as external during preflight", async () => {
+    vi.stubEnv('FRONTEND_URL', 'https://app.postmill.ai');
+    const f = fixture();
+    const doc = {
+      version: 17,
+      mode: 'image',
+      outputs: [{
+        id: 'output-1', width: 1080, height: 1080,
+        children: [
+          { fileId: 'file-1', src: 'https://app.postmill.ai/uploads/org-1/own.png' },
+          { fileId: 'file-2', src: 'https://app.postmill.ai/uploads/org-2/foreign.png' },
+        ],
+      }],
+    };
+    f.designs.getDesign.mockResolvedValue({ id: 'design-1', name: 'Launch', doc });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'own.png', fileSize: 100, metadata: {},
+    });
+
+    const result = await f.service.preflight(
+      { id: 'org-1' } as any,
+      'design-1',
+      { jobReady: true },
+      vi.fn()
+    );
+
+    expect(result.rights.externalHosts).toEqual(['app.postmill.ai']);
   });
 
   it('limits rights.fontFamilies to bundled custom fonts even when the document uses other families', async () => {
@@ -1546,6 +1661,7 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
     category: 'media',
     title,
     targetUserIds: ['user-1'],
+    inAppTargetUserId: 'user-1',
     link: '/media/designer?designId=design-1',
   });
 
@@ -1597,7 +1713,7 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
       archivePath: null,
       updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
     });
-    f.repository.stalledQueuedSubmissions.mockResolvedValue([f.submission]);
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
     f.repository.pendingSubmissions.mockResolvedValue([]);
 
     await f.service.processPending();

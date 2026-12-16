@@ -50,6 +50,7 @@ function makeStorageService() {
     resolution as any,
     {} as any,
     {} as any,
+    { clearStorageBindings: vi.fn() } as any,
   );
 }
 
@@ -63,6 +64,7 @@ function makeController(storageService: StorageService) {
   return new FilesController(
     fileService,
     storageService,
+    {} as any,
     {} as any,
     {} as any,
     {} as any,

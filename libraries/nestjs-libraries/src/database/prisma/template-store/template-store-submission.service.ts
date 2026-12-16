@@ -30,6 +30,8 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { inngest, isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import type { CreateTemplateStoreSubmissionDto } from '@postmill-ai/nestjs-libraries/dtos/template-store/submission.dto';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
@@ -39,7 +41,8 @@ export const TEMPLATE_STORE_MAX_SUBMISSION_BYTES = 600 * 1024 * 1024;
 export const TEMPLATE_STORE_MAX_UPLOAD_ATTEMPTS = 8;
 export const TEMPLATE_STORE_DESTINATION_MISMATCH_MESSAGE =
   'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.';
-// A queued submission whose handler never claims it stays at the indeterminate
+// A queued submission whose handler never claims it — or a video submission whose
+// renders finished before any handler consumed the result — stays at the indeterminate
 // progress bar forever. Bounding the wait turns that into an actionable failure
 // instead of an endless redispatch loop. Override with the env var if needed.
 export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
@@ -119,9 +122,24 @@ const isInstanceUploadUrl = (url: URL, origin: string | null) =>
   url.origin === origin &&
   /^\/(?:api\/)?uploads\//.test(url.pathname);
 
-const externalHosts = (doc: unknown) => {
+const externalHosts = (doc: unknown, localPrefixes: readonly string[]) => {
   const hosts = new Set<string>();
   const origin = instanceOrigin();
+  const isLocal = (entry: string) => {
+    try {
+      const url = new URL(entry);
+      if (!isInstanceUploadUrl(url, origin)) return false;
+      // The frontend uploads route can also appear as /api/uploads/...; treat
+      // the alias as the same org-scoped path, never as a host-agnostic local URL.
+      if (url.pathname.startsWith('/api/uploads/')) {
+        url.pathname = url.pathname.slice('/api'.length);
+        return isStoragePathWithinPrefixes(url.toString(), localPrefixes);
+      }
+    } catch {
+      return false;
+    }
+    return isStoragePathWithinPrefixes(entry, localPrefixes);
+  };
   const walk = (value: unknown) => {
     if (Array.isArray(value)) {
       for (const item of value) walk(item);
@@ -132,7 +150,7 @@ const externalHosts = (doc: unknown) => {
       if (typeof entry === 'string' && /^https?:\/\//i.test(entry)) {
         try {
           const url = new URL(entry);
-          if (!isInstanceUploadUrl(url, origin)) hosts.add(url.host);
+          if (!isLocal(entry)) hosts.add(url.host);
         } catch {
           continue;
         }
@@ -222,6 +240,7 @@ export class TemplateStoreSubmissionService {
         // A submission is one member's action, not an org-wide event. The media
         // category still obeys that member's email/push/in-app preferences.
         targetUserIds: [submission.submittedByUserId],
+        inAppTargetUserId: submission.submittedByUserId,
       });
     } catch (error) {
       this._logger.warn(
@@ -567,29 +586,60 @@ export class TemplateStoreSubmissionService {
     return configured > 0 ? configured : TEMPLATE_STORE_QUEUED_TIMEOUT_MS;
   }
 
-  private async failStalledQueued() {
-    const stalled = await this._repository.stalledQueuedSubmissions(
+  private async failStalledSubmissions() {
+    const stalled = await this._repository.stalledSubmissions(
       new Date(Date.now() - this.queuedTimeoutMs())
     );
     for (const submission of stalled) {
+      if (submission.status === 'rendering' && submission.mode === 'video') {
+        const progress = await this.stalledRenderProgress(submission);
+        if (progress === 'pending' || progress === 'failed') continue;
+      }
       const failed = await this._repository.transitionSubmission(
         submission.organizationId,
         submission.id,
-        ['queued'],
+        ['queued', 'rendering'],
         {
           status: 'failed',
           errorCode: TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
-          errorMessage: TEMPLATE_STORE_HANDLER_UNAVAILABLE_MESSAGE,
+          errorMessage: submission.status === 'rendering'
+            ? 'The video renders finished, but the submission was not processed in time. The connected Inngest app may be missing the template-store handler, or its queue may be busy; re-sync Inngest if needed, then resume this submission.'
+            : TEMPLATE_STORE_HANDLER_UNAVAILABLE_MESSAGE,
           nextAttemptAt: null,
         }
       );
       if (!failed.count) continue;
       this._logger.warn(
-        `Submission ${submission.id} was not consumed after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
+        `Submission ${submission.id} made no progress after ${this.queuedTimeoutMs()}ms; marked handler_unavailable`
       );
       await this.notifyFailed(submission, 'handler_unavailable');
       await this.cleanup(submission.organizationId, submission.id, 'failed');
     }
+  }
+
+  /**
+   * A video submission moves to `rendering` as soon as its renders are reserved, so it can
+   * time out before the Inngest handler ever consumes it. Only fail it once no render is still
+   * in flight; a running render is real progress, and cleanup would otherwise leave the row
+   * marked `cleanup_pending` instead of actionable.
+   */
+  private async stalledRenderProgress(submission: any): Promise<'pending' | 'complete' | 'failed'> {
+    const renders = submission.renders as RenderArtifact[];
+    for (const render of renders) {
+      if (render.status === 'completed' || render.status === 'deleted') continue;
+      if (!render.jobId) return 'complete';
+      const job = await this._video.getJob(submission.organizationId, render.jobId);
+      if (!job) {
+        await this.fail(submission, 'render_missing', 'A video render job is missing');
+        return 'failed';
+      }
+      if (job.status === 'failed') {
+        await this.fail(submission, 'render_failed', job.error || 'A video render failed');
+        return 'failed';
+      }
+      if (job.status !== 'completed') return 'pending';
+    }
+    return 'complete';
   }
 
   async processPending() {
@@ -608,7 +658,7 @@ export class TemplateStoreSubmissionService {
         await this.cleanup(expired.organizationId, expired.id, 'needs_reconciliation');
       }
     }
-    await this.failStalledQueued();
+    await this.failStalledSubmissions();
     const pending = await this._repository.pendingSubmissions();
     for (const submission of pending) await this.dispatch(submission.id);
     return { dispatched: pending.length };
@@ -683,14 +733,18 @@ export class TemplateStoreSubmissionService {
       try {
         const output = doc.outputs.find((candidate: any) => candidate.id === render.outputId);
         if (!output) throw new Error('A video output is missing');
-        const job = await this._video.enqueueRender(submission.organizationId, {
-          composition: output,
-          outputIndex: doc.outputs.indexOf(output),
-          format: 'mp4',
-          scale: 1,
-          templateStoreSubmissionId: submission.id,
-          uncharged,
-        });
+        const job = await this._video.enqueueRender(
+          submission.organizationId,
+          {
+            composition: output,
+            outputIndex: doc.outputs.indexOf(output),
+            format: 'mp4',
+            scale: 1,
+            templateStoreSubmissionId: submission.id,
+            uncharged,
+          },
+          submission.submittedByUserId,
+        );
         const reserved = renders.map((item, itemIndex) => itemIndex === index ? { outputId: item.outputId, jobId: job.id, status: 'rendering' as const } : item);
         const written = await this._repository.transitionSubmission(
           submission.organizationId,
@@ -704,6 +758,17 @@ export class TemplateStoreSubmissionService {
         }
         renders = reserved;
       } catch (error) {
+        // The pre-flight allowance callback passed, but a concurrent admission
+        // took the last slot before this job was reserved. Treat it like the
+        // pre-flight shortfall (resumable), not a hard enqueue failure.
+        if (error instanceof QuotaExceededException) {
+          await this._repository.transitionSubmission(submission.organizationId, submission.id, RENDER_RESERVATION_STATUSES, {
+            status: 'awaiting_credits',
+            errorCode: 'video_export_allowance',
+            errorMessage: 'Video-export allowance is unavailable. Resume after renewing the allowance.',
+          });
+          return false;
+        }
         await this.fail(submission, 'render_enqueue_failed', (error as Error).message || 'A video render could not be queued');
         return false;
       }
@@ -1134,10 +1199,11 @@ export class TemplateStoreSubmissionService {
     const doc = this._designerDocs.validate(design.doc);
     const documentFontFamilies = new Set(collectDocFontFamilies(doc));
     const required = doc.mode === 'video' ? doc.outputs.length : 0;
-    const [assets, customFonts, available] = await Promise.all([
+    const [assets, customFonts, available, localPrefixes] = await Promise.all([
       this.inspectAssets(org.id, doc),
       this._brands.getCustomFonts(org.id, doc.brandProfileId),
       doc.mode === 'video' ? getVideoExportAllowance() : Promise.resolve(0),
+      this._storage.getOrgStoragePublicPrefixes(org.id),
     ]);
     const bundledFontFamilies = [...new Set(
       customFonts
@@ -1160,7 +1226,7 @@ export class TemplateStoreSubmissionService {
         stock: assets.stock,
         customFonts: bundledFontFamilies.length > 0,
         fontFamilies: bundledFontFamilies,
-        externalHosts: externalHosts(doc),
+        externalHosts: externalHosts(doc, localPrefixes),
       },
       missingAssets: assets.missingAssets,
       videoExports: { required, available },

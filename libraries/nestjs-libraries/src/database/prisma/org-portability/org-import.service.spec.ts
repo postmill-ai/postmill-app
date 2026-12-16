@@ -228,3 +228,25 @@ describe('OrgImportService._stageAssets File inventory', () => {
     }
   });
 });
+describe('OrgImportService._mapRow File provenance', () => {
+  it('drops the archived backend because imported assets are staged on the platform base', () => {
+    const maps = makeMaps();
+    maps.ids.File.set('file-source', 'file-destination');
+    maps.ids.StorageProviderConfig.set('archived-s3-config', 'imported-s3-config');
+
+    const row = (makeService() as any)._mapRow(
+      'File',
+      {
+        id: 'file-source',
+        organizationId: 'org-source',
+        path: 'https://cdn.archived.example.com/key.png',
+        storageProviderId: 'archived-s3-config',
+      },
+      maps,
+      new Map(),
+    );
+
+    expect(row).toMatchObject({ id: 'file-destination' });
+    expect(row.storageProviderId).toBeNull();
+  });
+});

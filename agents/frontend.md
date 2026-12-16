@@ -21,9 +21,8 @@ Tests: [`agents/testing.md`](./testing.md).
 
 | Group | Contents | Boundary files |
 |---|---|---|
-| `(app)/` | Authenticated shell. `layout.tsx`, `error.tsx`, `not-found.tsx`; nests `(site)/`, `(preview)/`, `api/`, `auth/`, `integrations/`, `oauth/`, `setup/` | yes |
+| `(app)/` | Authenticated shell. `layout.tsx`, `error.tsx`, `not-found.tsx`; nests `(site)/`, `api/`, `auth/`, `integrations/`, `oauth/`, `setup/` | yes |
 | `(app)/(site)/` | Main product surface: `dashboard/`, `posts/`, `media/`, `analytics/`, `campaigns/`, `comments/`, `replies/`, `settings/`, `billing/`, `agents/`, `files/`, `profile/`, `user/`, `uploads/`, `err/`; own `layout.tsx`, `page.tsx`, `error.tsx`, `not-found.tsx` | yes |
-| `(app)/(preview)/` | Public post preview `p/[id]/page.tsx` | — |
 | `(provider)/` | Provider embed surface (`provider/…`); own `layout.tsx`, `error.tsx`, `not-found.tsx` | yes |
 | `(extension)/` | Browser-extension modal (`layout.tsx`, `modal/`) | no error.tsx |
 | `share/` | Public share pages (`analytics/`, `campaign/`, `calendar/`; own `layout.tsx`) | — |
@@ -64,10 +63,84 @@ What the fetch wrapper does automatically:
 - `afterRequest` (in `layout.context.tsx`) is the session/billing chokepoint: 401/`logout` header →
   redirect `/auth/logout?returnUrl=<current page>` (built by `signOutUrl`); the proxy forwards a
   same-origin value to `/auth/login`; `reload`/`onboarding` headers → redirect/reload; **402 → payment dialog**;
-  **406 → finish-trial dialog**. The wrapper always settles and returns the response once
-  `afterRequest` finishes; its boolean no longer controls whether the caller sees the response.
-  After a 402/403/406 dialog or redirect the caller receives the response, so check `res.ok` and
-  reset any in-progress UI. Handlers must clone before reading the body.
+  **406 → finish-trial dialog**; **403 `NO_WORKSPACE` → `/no-workspace`**. Concurrent refusals of the same
+  kind share one pending decision (and one billing-tab side effect), so a multi-artifact batch prompts once.
+  Abandoning that dialog — a store-wide `closeAll`, or the modal host unmounting — settles it as a decline,
+  so the batch's requests resolve and the next refusal prompts again. The wrapper always settles
+  and returns the response once `afterRequest` finishes; its boolean is legacy and no longer withholds
+  the response. After a handled refusal the caller receives the response, so check `res.ok` and reset
+  any in-progress UI (a save-media batch confirms the files that persisted, releases the composer lock
+  and warns about the rest). `afterRequest` receives a clone of a failure response, so a handler may
+  read the body (the dialog message) without consuming it for the caller; success responses are not
+  cloned.
+- A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
+  `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
+  per-file `/files/save-media` calls and the Designer's per-output upload calls use it because the
+  batch must settle and report the files that already persisted; the caller then stashes the saved
+  count, routes to `/no-workspace`, and the page shows a persistent notice. Do not use it for
+  ordinary reads.
+- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()`, which returns a
+  batch id, and pairs it with `endNoWorkspaceBatch(flushNotice, id)` in a `finally`, so **every**
+  request — including app-wide polls such as the unread-count refresh — defers its
+  `NO_WORKSPACE` redirect until the batch settles. Always pass that id (and to
+  `extendNoWorkspaceBatchDeferral`): each batch owns its own deadline, so a late settlement from a
+  batch that already expired must not clear a newer batch's deferral. The
+  deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
+  request that noticed. A settling batch reads that flag without consuming it
+  (`isNoWorkspaceRedirectPending`) so it still records the files it saved; the last settling batch
+  consumes it (`consumeNoWorkspaceRedirectPending`) and routes. Overlapping batches must not navigate
+  before the others finish — the consume returns false while any batch is active. The deferral is
+  capped by `NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
+  redirect forever, and the tab still reaches `/no-workspace`. A batch that can legitimately run
+  longer — the Designer static export, which renders and uploads one file per output — passes its
+  own bound (`NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS`) and calls
+  `extendNoWorkspaceBatchDeferral()` after every settled output, so only a task that stops making
+  progress hits the cap. Without this, an unmarked poll could unload the tab before the saved files
+  were reported, or a hung save could leave the composer locked on a workspace the user no longer
+  belongs to. A batch that can still hold persisted files when its bound lapses — the uploader's
+  per-file saves and the export, which uploads outputs one at a time — passes a notice flusher to
+  `beginNoWorkspaceBatch()`; the layout calls `flushExpiredNoWorkspaceBatchNotices()` before a
+  cap-triggered redirect and `consumeNoWorkspaceRedirectPending()` flushes it when the last batch
+  out performs the redirect (which may be a different, still-healthy batch), so those files are
+  reported even though the expired batch never settled. Track that count as each row/output lands,
+  not only when the batch returns, and pass the same flusher to
+  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. The
+  uploader's flusher also reports saves that are still unresolved: the server can commit a
+  `/files/save-media` row after the tab stops observing the response, so `/no-workspace` shows a
+  separate "still saving" notice and an Open Files link instead of presenting the confirmed count as
+  the whole outcome. A late settlement subtracts its share of that uncertain notice before adding the
+  row to the confirmed count, so the two notices never disagree or double count. Do not flush when the
+  consume returns false or when the tab is already on `/no-workspace`.
+- Local (non-Transloadit) uploads need the same treatment because `XHRUpload` talks to
+  `/files/upload-server` with its own XMLHttpRequest and never reaches `afterRequest`. The uploader
+  begins the batch on `upload-start` and inspects the raw XHR: a `403 NO_WORKSPACE` is read from the
+  upload itself, Uppy's default retry is skipped for it, and the deferred redirect is only routed
+  once the batch settles — a sibling request may have been accepted before the revocation and store
+  its row after the error, so the completion path stashes and reports **every** stored row in
+  composer order. Until `complete`, the uploader leaves Uppy's file state intact (Uppy's `error`
+  event would otherwise clear the added-order metadata the late success still needs). A poll that
+  answers `NO_WORKSPACE` while those uploads are in flight is deferred by the active batch, then
+  picked up from `isNoWorkspaceRedirectPending()` when the last upload completes. Local uploads renew
+  their own deferral window on `upload-progress`, because a 1 GB video can legitimately outlast the
+  fixed cap; a stalled upload emits no progress and still expires.
+- **402 is handled once per user action.** The handler shares an open payment dialog, opens at most
+  one `/billing` tab, and suppresses a second prompt for the same endpoint, refreshing that window on
+  each suppressed retry, so an export loop, a page mounting several paywalled SWR resources, or
+  SWR's retry backoff cannot stack modals.
+  A loop must still stop on a 402 rather than treating it like a per-item validation error, and an
+  SWR loader must throw `PaymentRequiredError` from `components/layout/payment-required.ts` for a
+  402 (not a plain `Error`): the app-wide `shouldRetryOnError` skips retries for it. Do not display
+  that error's message — the dialog already explained the paywall.
+  The Designer video-export loop stops the batch on 402, records the refused outputs as skipped so
+  the dialog reports a partial batch, and keeps already-enqueued renders polling — Retry re-enqueues
+  only the skipped outputs.
+- The `NO_WORKSPACE` redirect goes through `navigateToNoWorkspace()` in
+  `components/layout/no.workspace.ts`; never assign `window.location` directly for it. That helper
+  flushes any unfinished `/files/save-media` batch into a sessionStorage handoff, and
+  `/no-workspace` renders it as a persistent saved-media notice. A multi-file batch registers with
+  `beginNoWorkspaceMediaSaveBatch()` and calls `recordSaved()` for each row as its call returns
+  (2xx), then `settle()` when the whole batch finishes with the workspace intact. The redirect can
+  therefore outrun the uploader without losing the rows it already persisted.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 
@@ -659,22 +732,26 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half, and Freeze Frame selects the inserted hold so the Inspector and a repeat shortcut act on a
-  live clip rather than the replaced original. A split partitions the clip's transitions
-  (`splitClipTransitions`): the incoming edge stays on the first half, the outgoing edge on the
-  second, so the new internal boundary stays a plain cut. Split is a labeled transport action.
-  Freeze Frame uses fixed-duration replacement: it holds
-  the source frame for up to 2 seconds with the original crop/fit/focal/filter/mask/blend state,
-  bakes any keyframed or motion-path transform at the cut, and carries no fades, transitions,
-  keyframes, motion path or ramp. It then resumes at the source mapping for the cut plus the hold.
-  Near the clip end the hold consumes
-  the remaining tail without creating an empty resumed segment; output duration stays unchanged.
-  Freeze Frame partitions transitions the same way when it creates a resumed part: the first part
-  keeps only the incoming edge and the final part only the outgoing edge, so the inserted hold —
-  and the seam left when it is deleted — stays a plain cut. Near the clip end, where no resumed
-  part is created, the first part keeps its outgoing edge because there is no resumed part to move
-  it onto; the resumed part always drops its inherited incoming edge. Consecutive clips follow the
-  renderer's
+  half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut: it clones
+  the original clip's crop/fit/focal/filter/mask/blend state, bakes any keyframed or motion-path
+  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The hold
+  freezes the source frame the clip shows at the cut through its speed, reverse and speed-curve
+  mapping. The resumed half keeps the whole remaining source window, continuing from that same cut
+  source through the original end with its speed curve split at the cut, and keeps the original
+  outer fade-out and outgoing transition. The first and resumed segments split keyframes and motion
+  paths at the cut with interpolated boundary values; only the original outer fades/transitions
+  survive on them.
+  Boundary frames carry only the props their own keyframe group animates (manual, entrance,
+  emphasis, exit), so they never override another group. The split goes through the shared
+  `splitKeyframes` (`designer-doc/keyframes`). An entrance that straddles the cut continues on the
+  resumed half, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
+  their authored shape — the boundary handles are derived from the original curve, including the
+  midpoint frame that `easeInOut` requires. An existing freeze tail moves with the resumed half
+  instead of being duplicated. The hold ripples later clips on that track by 2 s, so a flush
+  successor stays flush, and grows the output duration only when the inserted hold pushes past the
+  current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
+  is a no-op.
+  Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge
   sits in a dedicated top lane clear of the ruler and both full-height trim edges; tiny cut-only pairs
   omit it, but every pair with an existing transition keeps its control. The badge opens the existing
@@ -1164,7 +1241,16 @@ render of every row. The export activity
 ceiling, reads each file through its folder-resolved adapter, streams the zip (never `zipSync`)
 and lands the artifact via `writeBuffer` + `saveGeneratedMedia`. The media-jobs sweep routes
 export jobs to their own event (never the provider-poll path) and fails stuck ones past a 15 min
-budget. Import (`POST /media/designs/import`, disk-spooled, 1 GB cap via
+budget plus a 60 s grace, only after an atomic `processing → failed` claim — the runner marks
+`completed` through the same kind of conditional claim, so a job the sweep already declared dead is
+never late-completed (its late artifact File row + blob is removed instead). A payload missing at
+dispatch (TTL expired) is failed through a `pending → failed` claim carrying the error, and the Bulk
+Create runner starts only after winning a `pending → processing` claim — so a late dispatch cannot
+overwrite a job another runner already claimed or completed. The exporter likewise claims its own
+`pending → processing` transition before work and records `processing → completed` with the
+`artifactUrl` in one conditional write, so a late runner cannot overwrite a sweep outcome and only
+one outcome is recorded. Import
+(`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
 `fileId`/`originalFileId`/`maskFileId` + their paired `/uploads/…` srcs
@@ -1260,7 +1346,10 @@ same dialog and media-create policy/RBAC checks; choosing a template loads an un
 without creating a duplicate source Design. Image assignment targets show their source thumbnail and a
 meaningful layer/location label, never a raw element id. Each enqueue creates an org-scoped `DesignBatch`
 whose id is carried by the job payload and every generated Design; failed batches remove that metadata
-during rollback. Batch list/detail routes are org-scoped media reads. My Designs shows batch cards plus
+during rollback. The job row also records the batch folder and whether enqueue created it, so a pending
+job whose 24 h payload expired fails through a `pending → failed` claim and removes the empty batch and
+its auto-created folder; a caller-selected folder is preserved. Batch list/detail routes are org-scoped
+media reads. My Designs shows batch cards plus
 unbatched root designs, while `/media/designer?batchId=<id>` opens the sibling variations directly. A
 variation loads its batch identity with the document and exposes Back to batch after save/reload.
 

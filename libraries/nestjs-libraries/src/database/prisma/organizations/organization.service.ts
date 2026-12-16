@@ -213,7 +213,15 @@ export class OrganizationService {
     return { url };
   }
 
-  async deleteTeamMember(org: Organization, userId: string) {
+  async deleteTeamMember(org: Organization, userId: string, actorId: string) {
+    // Self-removal is not a team-management action, so clearing a bulk selection
+    // can never delete the caller — or, for an owner, the last owner. There is
+    // no self-service leave flow: another member with members:manage removes
+    // you, or you delete your account (DELETE /user/me).
+    if (actorId === userId) {
+      throw new ForbiddenException('You cannot remove your own membership');
+    }
+
     const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
     const findOrgToDelete = userOrgs.find((orgUser) => orgUser.id === org.id);
     if (!findOrgToDelete) {
@@ -233,7 +241,8 @@ export class OrganizationService {
     }
 
     // F1: removing the last enabled owner strands the org — rejected
-    // unconditionally, even for a superadmin caller.
+    // unconditionally, even for a superadmin caller. The repository repeats
+    // this check under a per-org lock so concurrent removals cannot race it.
     if (isOwner(userRole)) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
@@ -245,6 +254,45 @@ export class OrganizationService {
     }
 
     return this._organizationRepository.deleteTeamMember(org.id, userId);
+  }
+
+  /**
+   * Self-service leave (KAN-1566). Unlike `deleteTeamMember`, this is not an
+   * admin action: the caller removes only their own membership. The last
+   * enabled owner still cannot leave (that would strand the organization);
+   * the repository repeats the check under the per-org owner lock.
+   */
+  async leaveOrganization(org: Organization, actor: User) {
+    const userOrgs = await this._organizationRepository.getOrgsByUserId(actor.id);
+    const membership = userOrgs.find((userOrg) => userOrg.id === org.id);
+    if (!membership) {
+      throw new NotFoundException('User is not part of this organization');
+    }
+
+    const myRole = membership.users?.[0]?.roleId;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
+    if (isOwner(myRole)) {
+      const owners = await this._rolesService.countOwners(org.id);
+      if (owners <= 1) {
+        throw new HttpException(
+          'Cannot leave as the last owner',
+          HttpStatus.FORBIDDEN
+        );
+      }
+    }
+
+    await this._organizationRepository.leaveOrganization(org.id, actor.id);
+
+    // The session cookie's `showorg` points at the org we just left. Switch to
+    // the first remaining active org, or none when this was the last one.
+    const nextOrg = userOrgs.find(
+      (userOrg) =>
+        userOrg.id !== org.id && !userOrg.users?.[0]?.disabled
+    );
+
+    return { nextOrgId: nextOrg?.id ?? null };
   }
 
   async changeTeamMemberRole(
@@ -290,6 +338,8 @@ export class OrganizationService {
     }
 
     // F1: demoting the last enabled owner strands the org — unconditional.
+    // The repository repeats this check under a per-org lock so concurrent
+    // demotions cannot both observe the pre-mutation owner count.
     const newRoleIsOwner = roleId ? isOwner(roleId) : false;
     if (isOwner(userRole) && !newRoleIsOwner) {
       const owners = await this._rolesService.countOwners(org.id);

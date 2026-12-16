@@ -22,6 +22,7 @@ const PROVIDER_ENV_VARS = [
   'GITHUB_CLIENT_ID',
   'GITHUB_CLIENT_SECRET',
   'NEYNAR_CLIENT_ID',
+  'NEYNAR_SECRET_KEY',
   'STRIPE_PUBLISHABLE_KEY',
   'FACEBOOK_SSO_ENABLED',
   'FACEBOOK_APP_ID',
@@ -274,9 +275,10 @@ describe('AuthProviderManager', () => {
       ]);
     });
 
-    it('keeps the Farcaster/Wallet env gates (NEYNAR_CLIENT_ID / STRIPE_PUBLISHABLE_KEY)', async () => {
+    it('keeps the Farcaster/Wallet env gates (NEYNAR_CLIENT_ID + NEYNAR_SECRET_KEY / STRIPE_PUBLISHABLE_KEY)', async () => {
       clearProviderEnv();
       process.env.NEYNAR_CLIENT_ID = 'neynar-id';
+      process.env.NEYNAR_SECRET_KEY = 'neynar-key';
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
       const { manager } = makeManager({});
 
@@ -287,6 +289,26 @@ describe('AuthProviderManager', () => {
         'FARCASTER',
         'WALLET',
       ]);
+    });
+
+    it('does not advertise FARCASTER on the channel client id alone (no backend secret, KAN-1499)', async () => {
+      clearProviderEnv();
+      process.env.NEYNAR_CLIENT_ID = 'neynar-id';
+      const { manager } = makeManager({});
+
+      const result = await manager.getProviders();
+
+      expect(result.providers.map((p: any) => p.provider)).toEqual(['LOCAL']);
+    });
+
+    it('does not advertise FARCASTER on the backend secret alone (no frontend client id, KAN-1499)', async () => {
+      clearProviderEnv();
+      process.env.NEYNAR_SECRET_KEY = 'neynar-key';
+      const { manager } = makeManager({});
+
+      const result = await manager.getProviders();
+
+      expect(result.providers.map((p: any) => p.provider)).toEqual(['LOCAL']);
     });
 
     it('does not advertise FACEBOOK/X/LINKEDIN when the SSO flags are off, even with channel creds set', async () => {
@@ -410,6 +432,63 @@ describe('AuthProviderManager', () => {
         { provider: 'LOCAL', displayName: 'Email', version: 'v1', status: 'active' },
         { provider: 'GITHUB', displayName: 'GitHub', version: 'v1', status: 'active' },
       ]);
+    });
+  });
+
+  describe('isConfigured', () => {
+    it('always treats LOCAL as configured', async () => {
+      clearProviderEnv();
+      const { manager, repo } = makeManager({});
+
+      await expect(manager.isConfigured('LOCAL')).resolves.toBe(true);
+      expect(repo.list).not.toHaveBeenCalled();
+    });
+
+    it('refuses a provider with no env credentials and no enabled DB config (KAN-1332)', async () => {
+      clearProviderEnv();
+      const { manager } = makeManager({});
+
+      await expect(manager.isConfigured('FARCASTER')).resolves.toBe(false);
+      await expect(manager.isConfigured('WALLET')).resolves.toBe(false);
+      await expect(manager.isConfigured('GITHUB')).resolves.toBe(false);
+    });
+
+    it('accepts a provider whose env credential gate is satisfied', async () => {
+      clearProviderEnv();
+      process.env.GITHUB_CLIENT_ID = 'gh-id';
+      process.env.GITHUB_CLIENT_SECRET = 'gh-secret';
+      const { manager } = makeManager({});
+
+      await expect(manager.isConfigured('GITHUB')).resolves.toBe(true);
+    });
+
+    it('admits FARCASTER only when both Neynar credentials are present (KAN-1499)', async () => {
+      clearProviderEnv();
+      process.env.NEYNAR_CLIENT_ID = 'neynar-id';
+      const clientIdOnly = makeManager({});
+      await expect(clientIdOnly.manager.isConfigured('FARCASTER')).resolves.toBe(
+        false
+      );
+
+      process.env.NEYNAR_SECRET_KEY = 'neynar-key';
+      const both = makeManager({});
+      await expect(both.manager.isConfigured('FARCASTER')).resolves.toBe(true);
+    });
+
+    it('accepts a provider with an enabled DB config, even without env credentials', async () => {
+      clearProviderEnv();
+      const { manager } = makeManager({
+        repo: {
+          list: vi.fn().mockResolvedValue([
+            { provider: 'FARCASTER', enabled: true },
+            { provider: 'GITHUB', enabled: false },
+          ]),
+        },
+      });
+
+      await expect(manager.isConfigured('FARCASTER')).resolves.toBe(true);
+      await expect(manager.isConfigured('GITHUB')).resolves.toBe(false);
+      await expect(manager.isConfigured('undefined-provider')).resolves.toBe(false);
     });
   });
 
