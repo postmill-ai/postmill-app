@@ -26,12 +26,15 @@ import { HttpExceptionFilter } from '@postmill-ai/nestjs-libraries/services/exce
 import { ConfigurationChecker } from '@postmill-ai/helpers/configuration/configuration.checker';
 import { startMcp } from '@postmill-ai/nestjs-libraries/chat/start.mcp';
 import { isDev } from '@postmill-ai/helpers/utils/is.dev';
-import { shouldFailFastOnFatalConfiguration } from '@postmill-ai/helpers/utils/not.secured';
+import {
+  isNotSecuredDev,
+  shouldFailFastOnFatalConfiguration,
+} from '@postmill-ai/helpers/utils/not.secured';
 import { CollaborationGateway } from './services/collaboration/collaboration.gateway';
 import { AiDesignerGateway } from './api/gateways/ai-designer.gateway';
 import { createGracefulShutdown } from './services/graceful-shutdown';
 import { startParentProcessGuard } from './services/parent-process-guard';
-import { CORS_EXPOSED_HEADERS } from './cors.config';
+import { CORS_EXPOSED_HEADERS, getCorsOrigins } from './cors.config';
 
 // v3.6.0 added BigInt columns (e.g. Organization.localStorageQuotaBytes,
 // StorageProviderConfig.quotaBytes). Express serializes responses with
@@ -56,7 +59,7 @@ async function start() {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
     cors: {
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development' ? { credentials: true } : {}),
+      ...(!isNotSecuredDev(process.env) ? { credentials: true } : {}),
       allowedHeaders: [
         'Content-Type',
         'Authorization',
@@ -71,13 +74,9 @@ async function start() {
       ],
       exposedHeaders: [
         ...CORS_EXPOSED_HEADERS,
-        ...(process.env.NODE_ENV === 'development' && process.env.NOT_SECURED ? ['auth', 'showorg', 'impersonate'] : []),
+        ...(isNotSecuredDev(process.env) ? ['auth', 'showorg', 'impersonate'] : []),
       ],
-      origin: [
-        process.env.FRONTEND_URL,
-        'http://localhost:6274',
-        ...(process.env.MAIN_URL ? [process.env.MAIN_URL] : []),
-      ],
+      origin: getCorsOrigins(),
     },
   });
 
@@ -142,7 +141,7 @@ async function start() {
   // prod NOT_SECURED must not strip CSP/HSTS/frameguard/noSniff wholesale (same re-guard
   // as the auth cookies in auth.controller.ts). Noted quirk (not changed): isDev() is
   // also true when NODE_ENV is unset, so an unset-NODE_ENV deploy still gets no helmet.
-  const notSecuredDev = process.env.NOT_SECURED && process.env.NODE_ENV === 'development';
+  const notSecuredDev = isNotSecuredDev(process.env);
   if (!isDev() && !notSecuredDev) {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const helmet = require('helmet');
@@ -188,7 +187,7 @@ async function start() {
   const port = process.env.PORT || 3000;
 
   // Fail-fast config validation BEFORE accepting traffic (A1). In production (or when
-  // CONFIG_CHECK_STRICT is set) a fatal-missing secret exits non-zero before listen.
+  // CONFIG_CHECK_STRICT is true or 1) a fatal-missing secret exits non-zero before listen.
   checkConfiguration();
 
   // Multi-replica websocket hazard (A4): the collaboration gateway holds a live Y.Doc
@@ -243,7 +242,7 @@ function checkConfiguration() {
   checker.check();
 
   // Fail-fast (A1): refuse to boot on a fatal-missing secret in production, or anywhere
-  // CONFIG_CHECK_STRICT is set. NOT_SECURED never bypasses the exit, so a stray
+  // CONFIG_CHECK_STRICT is true or 1. NOT_SECURED never bypasses the exit, so a stray
   // production NOT_SECURED cannot make a broken deployment listen.
   if (checker.hasFatalIssues()) {
     const failFast = shouldFailFastOnFatalConfiguration(process.env);

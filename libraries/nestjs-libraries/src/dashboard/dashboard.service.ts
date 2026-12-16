@@ -28,6 +28,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { PlanInterface } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
+import {
+  parseTimelineDesignTarget,
+  type TimelineDesignTarget,
+} from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -90,6 +94,10 @@ export interface DashboardMediaJobsResponse {
     fileId: string | null;
     /** Content-classified File type — may differ from `operation` (e.g. slideshow → image). */
     fileType: string | null;
+    /** Design that owns a timeline job; null for dashboard/API/legacy jobs. */
+    designId: string | null;
+    /** Clip a target-based transform must resume into; null for inserts. */
+    designTarget: TimelineDesignTarget | null;
     error: string | null;
     createdAt: Date;
   }>;
@@ -169,11 +177,18 @@ export class DashboardService {
     return `dashboard:summary:${orgId}:${userId}`;
   }
 
-  private _attentionCacheKey(orgId: string, userId: string, permittedKinds: AttentionKind[]) {
+  private _attentionCacheKey(
+    orgId: string,
+    userId: string,
+    permittedKinds: AttentionKind[],
+    timezone?: string,
+  ) {
     const permissionHash = createHash('sha256')
       .update(JSON.stringify([...permittedKinds].sort()))
       .digest('hex');
-    return `dashboard:attention:${orgId}:${userId}:${permissionHash}`;
+    // "today" in schedule-gaps depends on the zone, so a payload computed for
+    // one zone must not be served to a viewer in another.
+    return `dashboard:attention:${orgId}:${userId}:${permissionHash}:${timezone || 'UTC'}`;
   }
 
   async getSummary(
@@ -291,7 +306,13 @@ export class DashboardService {
 
   async getMediaJobs(
     orgId: string,
-    opts: { limit?: number; status?: string; provider?: string; cursor?: string } = {}
+    opts: {
+      limit?: number;
+      status?: string;
+      provider?: string;
+      cursor?: string;
+      designId?: string;
+    } = {}
   ): Promise<DashboardMediaJobsResponse> {
     // The dashboard widget calls this with no options and still gets the original
     // 20-job payload; the queue page passes filters and a cursor.
@@ -299,7 +320,12 @@ export class DashboardService {
     const { jobs, counts } = await this._aiSettingsService.getMediaJobsWithCounts(
       orgId,
       limit,
-      { status: opts.status, provider: opts.provider, cursor: opts.cursor }
+      {
+        status: opts.status,
+        provider: opts.provider,
+        cursor: opts.cursor,
+        ...(opts.designId ? { designId: opts.designId } : {}),
+      }
     );
     // Batch-resolve the File row per completed artifact in one query (same
     // approach as MediaStudioService._resolveFileMap) so the queue can offer
@@ -336,6 +362,10 @@ export class DashboardService {
           // without a video export) — consumers must key previews off this, not
           // the requested operation.
           fileType: file?.type ?? null,
+          // Designer timeline ownership. The re-attach effect filters on
+          // designId and applies designTarget instead of inserting a new clip.
+          designId: j.designId ?? null,
+          designTarget: parseTimelineDesignTarget(j.designTarget),
           error: j.error ?? null,
           createdAt: j.createdAt,
         };
@@ -459,7 +489,12 @@ export class DashboardService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string,
   ): Promise<DashboardAttentionResponse> {
-    const cacheKey = this._attentionCacheKey(orgId, userId, permittedKinds);
+    const cacheKey = this._attentionCacheKey(
+      orgId,
+      userId,
+      permittedKinds,
+      timezone,
+    );
 
     try {
       const cached = await this._redisService.get(cacheKey);

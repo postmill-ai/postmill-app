@@ -15,6 +15,18 @@ class TestBadBodyError extends Error {
   }
 }
 
+class TestRefreshTokenError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: BodyInit,
+    message = '',
+  ) {
+    super(message);
+    this.name = 'RefreshTokenError';
+  }
+}
+
 const jsonResponse = (body: any, status = 200) =>
   ({
     ok: status >= 200 && status < 300,
@@ -37,7 +49,7 @@ beforeEach(() => {
     ssrfSafeDispatcher: {},
     isSafePublicHttpsUrl: async () => true,
     undiciFetch: vkFetch as any,
-    RefreshTokenError: class extends Error {},
+    RefreshTokenError: TestRefreshTokenError,
     BadBodyError: TestBadBodyError,
     timer: async () => undefined,
     sharp: vi.fn(),
@@ -75,6 +87,44 @@ describe('VkProvider API errors returned in a 200 body', () => {
     expect(error.message).toContain('Access denied');
     expect(vkFetch).toHaveBeenCalledTimes(1);
   });
+
+  it('raises RefreshTokenError when VK reports a revoked/expired token (code 5)', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({
+        error: {
+          error_code: 5,
+          error_msg: 'User authorization failed: invalid access_token.',
+        },
+      }),
+    );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails())
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('User authorization failed');
+  });
+
+  it.each([27, 28, 1114, 1116, 1117])(
+    'maps other VK token error code %i to RefreshTokenError',
+    async (errorCode) => {
+      vkFetch.mockResolvedValueOnce(
+        jsonResponse({
+          error: { error_code: errorCode, error_msg: 'Token is not valid' },
+        }),
+      );
+
+      const error = await new VkProvider()
+        .post('123', 'tok', postDetails())
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestRefreshTokenError);
+      expect(error).not.toBeInstanceOf(TestBadBodyError);
+      expect(error.message).toContain('Token is not valid');
+    },
+  );
 
   it('keeps flood control retriable', async () => {
     vkFetch.mockResolvedValueOnce(
@@ -155,5 +205,35 @@ describe('VkProvider API errors returned in a 200 body', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(TestBadBodyError);
     expect(error.message).toContain('Too many requests');
+  });
+});
+
+describe('VkProvider.uploadMedia', () => {
+  it('uploads a query-string image with its real filename and MIME type', async () => {
+    mediaFetch.mockResolvedValue(new Response(Buffer.from('png-bytes')));
+    const provider = new VkProvider();
+    let uploadForm: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (url: string, init: any = {}) => {
+      if (url.includes('photos.getWallUploadServer')) {
+        return {
+          json: async () => ({
+            response: { upload_url: 'https://upload.vk.test/' },
+          }),
+        } as any;
+      }
+      if (url === 'https://upload.vk.test/') {
+        uploadForm = init.body;
+        return { json: async () => ({ photo: 'p', server: 's', hash: 'h' }) } as any;
+      }
+      return { json: async () => ({ response: [{ id: 'photo-1' }] }) } as any;
+    });
+
+    await (provider as any).uploadMedia('2', 'token', {
+      media: [{ id: 'm1', path: 'https://host/pic.png?x=1' }],
+    });
+
+    const photo = uploadForm?.get('photo') as File;
+    expect(photo.name).toBe('pic.png');
+    expect(photo.type).toBe('image/png');
   });
 });

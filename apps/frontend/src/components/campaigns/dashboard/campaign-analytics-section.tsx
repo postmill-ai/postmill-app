@@ -10,6 +10,7 @@ import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-
 import {
   useCampaignAnalytics,
   resolveCampaignAnalyticsRange,
+  CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS,
 } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 
 interface CampaignAnalyticsSectionProps {
@@ -27,7 +28,7 @@ export const CampaignAnalyticsSection: FC<CampaignAnalyticsSectionProps> = ({
   endDate,
 }) => {
   const t = useT();
-  const { from, to } = useMemo(
+  const { from, to, capped } = useMemo(
     () => resolveCampaignAnalyticsRange(startDate, endDate),
     [startDate, endDate]
   );
@@ -76,6 +77,13 @@ export const CampaignAnalyticsSection: FC<CampaignAnalyticsSectionProps> = ({
       </h3>
       <span className="text-[12px] text-newTableText">
         {t('campaign_analytics_range', 'Post metrics · {{range}}', { range: windowLabel })}
+        {capped
+          ? ` · ${t(
+              'campaign_analytics_range_capped',
+              'limited to the last {{days}} days',
+              { days: CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS }
+            )}`
+          : ''}
         {hasWeekly ? ` · ${t('campaign_analytics_rollup', 'daily / weekly rollups')}` : ''}
       </span>
     </div>

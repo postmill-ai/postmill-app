@@ -101,7 +101,8 @@ Deep tour of the libraries: `agents/libraries.md`.
 4. `BigInt.prototype.toJSON = Number` — Express `JSON.stringify` throws on BigInt columns
    (e.g. `StorageProviderConfig.quotaBytes`); serialized as JS number.
 5. `NestFactory.create(AppModule, { rawBody: true, cors: … })` — CORS allowlist:
-   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`. Response
+   `FRONTEND_URL`, `http://localhost:6274` (Inngest dev), optional `MAIN_URL`, and
+   `chrome-extension://<EXTENSION_ID>` when `EXTENSION_ID` is set. Response
    headers that cross-origin browser callers may read live in `CORS_EXPOSED_HEADERS`
    (`apps/backend/src/cors.config.ts`); keep the list there, not inline in `main.ts`.
 6. Single-run SIGTERM/SIGINT handler → close idle/websocket connections → drain HTTP for up to
@@ -129,8 +130,8 @@ Deep tour of the libraries: `agents/libraries.md`.
     `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter` (maps kernel errors → HTTP; retired → 410).
 14. `loadSwagger(app)`.
 15. `checkConfiguration()` — `ConfigurationChecker` (`@postmill-ai/helpers/configuration/configuration.checker`)
-    runs **before** listen; fatal-missing secrets exit non-zero in production or under
-    `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses the exit).
+    runs **before** listen; fatal-missing secrets exit non-zero in production or when
+    `CONFIG_CHECK_STRICT` is `true`/`1` (`NOT_SECURED` never bypasses the exit).
 16. `app.listen(port)` (`PORT` default 3000; `BACKEND_LISTEN_HOST` optional), then
     `CollaborationGateway.initialize(server)` (socket auth resolves through
     `AuthContextResolver`, the same as HTTP).

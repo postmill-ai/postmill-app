@@ -95,6 +95,9 @@ export const BLEND_LABELS: Record<string, string> = {
   'darker-color': 'Darker Color', 'lighter-color': 'Lighter Color',
 };
 
+/** i18n key for a blend mode option label (e.g. `designer_blend_color_dodge`). */
+export const blendLabelKey = (mode: string) => `designer_blend_${mode.replace(/-/g, '_')}`;
+
 /**
  * Photoshop-style layers panel.
  *

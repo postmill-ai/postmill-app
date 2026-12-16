@@ -2,6 +2,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { Component as ModalComponent } from '../layout/new-modal';
 import { InformationComponent } from './information.component';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -126,6 +127,47 @@ describe('InformationComponent character counters', () => {
 
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('closes only the details popover on the first Escape and the modal on the second', () => {
+    useLaunchStore.setState({
+      current: facebook.id,
+      integrations: [facebook] as any,
+      selectedIntegrations: [{ integration: facebook } as any],
+    });
+    const closeModal = vi.fn();
+    render(
+      <ModalComponent
+        closeModal={closeModal}
+        zIndex={200}
+        isLast={true}
+        modal={{
+          id: 'composer',
+          title: 'Composer',
+          children: (
+            <InformationComponent
+              chars={{ [facebook.id]: facebook.limit }}
+              totalChars={0}
+              totalAllowedChars={facebook.limit}
+              isPicture={false}
+            />
+          ),
+        }}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Details' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.getByRole('dialog', { name: 'Composer' })).toBeTruthy();
+    expect(closeModal).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(trigger, { key: 'Escape', code: 'Escape' });
+    expect(closeModal).toHaveBeenCalledTimes(1);
+    expect(closeModal).toHaveBeenCalledWith('composer');
   });
 
   it('keeps global empty counters neutral and labels every selected platform', () => {

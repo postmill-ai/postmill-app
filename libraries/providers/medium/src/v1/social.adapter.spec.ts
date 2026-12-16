@@ -37,6 +37,7 @@ describe('MediumProvider comments capabilities', () => {
   it('does not expose comment methods for unsupported capabilities', () => {
     expect((provider as any).fetchComments).toBeUndefined();
     expect((provider as any).replyToComment).toBeUndefined();
+    expect((provider as any).likeComment).toBeUndefined();
   });
 });
 

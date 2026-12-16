@@ -43,6 +43,7 @@ describe('IntegrationsController — delegation (A-19)', () => {
       manager as any,
       {} as any,
       {} as any,
+      {} as any,
       {} as any
     );
   });
