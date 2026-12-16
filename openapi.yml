@@ -1381,6 +1381,26 @@ paths:
           description: ""
       tags:
         - Integrations
+  /integrations/social/{integration}/credentials:
+    post:
+      operationId: IntegrationsController_prepareChannelCredentials
+      parameters:
+        - name: integration
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareChannelCredentialsDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Integrations
   /integrations/social/{integration}:
     get:
       operationId: IntegrationsController_getIntegrationUrl
@@ -2483,6 +2503,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
     delete:
@@ -7625,7 +7649,12 @@ paths:
   /dashboard/attention:
     get:
       operationId: DashboardController_getAttention
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7638,7 +7667,12 @@ paths:
   /dashboard/brief:
     get:
       operationId: DashboardController_getBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7650,7 +7684,12 @@ paths:
         - Dashboard
     post:
       operationId: DashboardController_generateBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "201":
           description: ""
@@ -10485,6 +10524,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/campaign/{id}:
@@ -10509,6 +10551,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}:
@@ -10548,6 +10593,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/posts:
@@ -10654,6 +10702,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/post/{postId}:
@@ -10673,6 +10724,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/metric/{metric}:
@@ -10716,6 +10770,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/day:
@@ -10742,6 +10799,16 @@ paths:
           in: query
           schema:
             type: string
+        - name: from
+          required: false
+          in: query
+          schema:
+            type: string
+        - name: to
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -10749,6 +10816,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -10793,6 +10863,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/best-time:
@@ -10817,6 +10890,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/recommendations:
@@ -10831,6 +10907,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/health:
@@ -10846,6 +10925,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/refresh/{integrationId}:
@@ -10860,6 +10942,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/content-insights:
@@ -10869,6 +10954,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/narrate:
@@ -10903,6 +10991,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/export:
@@ -10949,6 +11040,9 @@ paths:
             application/json:
               schema:
                 type: string
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies:
@@ -10974,6 +11068,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10988,6 +11085,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules:
@@ -10997,6 +11097,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11011,6 +11114,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules/{id}:
@@ -11031,6 +11137,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11044,6 +11153,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/share:
@@ -11053,6 +11165,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11067,6 +11182,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11075,6 +11193,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist:
@@ -11090,6 +11211,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11108,6 +11232,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -11137,6 +11264,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}:
@@ -11161,6 +11291,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11174,6 +11307,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks:
@@ -11193,6 +11329,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks/timeseries:
@@ -11212,6 +11351,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/campaign-report/{token}:
@@ -11415,10 +11557,12 @@ components:
       type: apiKey
       in: header
       name: Authorization
+      description: Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.
     bearer:
       scheme: bearer
       bearerFormat: Token
       type: http
+      description: "OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted."
   schemas:
     CreateOrgUserDto:
       type: object
@@ -11906,6 +12050,17 @@ components:
       required:
         - name
         - picture
+    PrepareChannelCredentialsDto:
+      type: object
+      properties:
+        state:
+          type: string
+          maxLength: 4096
+        credentials:
+          type: object
+      required:
+        - state
+        - credentials
     IntegrationValidateTimeDto:
       type: object
       properties:
@@ -13477,7 +13632,7 @@ components:
             $ref: "#/components/schemas/UploadCompleteDestinationDto"
       required:
         - destinations
-    ChannelTogglesDto:
+    PartialChannelTogglesDto:
       type: object
       properties:
         email:
@@ -13486,38 +13641,34 @@ components:
           type: boolean
         inApp:
           type: boolean
-      required:
-        - email
-        - push
-        - inApp
     NotificationPreferenceCategoriesDto:
       type: object
       properties:
         post_published:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         post_failed:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         channels:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         comments:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         budget:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         media:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         announcements:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         streak:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         agent:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         analytics:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
     UpdateNotificationPreferenceDto:
       type: object
       properties:
         masters:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         categories:
           $ref: "#/components/schemas/NotificationPreferenceCategoriesDto"
         digestFrequency:
@@ -13539,6 +13690,19 @@ components:
       required:
         - token
         - platform
+    ChannelTogglesDto:
+      type: object
+      properties:
+        email:
+          type: boolean
+        push:
+          type: boolean
+        inApp:
+          type: boolean
+      required:
+        - email
+        - push
+        - inApp
     BroadcastNotificationDto:
       type: object
       properties:
@@ -15088,7 +15252,7 @@ components:
             - vertical
             - horizontal
           type: string
-          description: Output orientation.
+          description: Required output orientation. Honoured only when the selected provider/model has an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame; MiniMax has no aspect control; image-to-video on Kling, fal, Wan and Qwen as well as Replicate/ElevenLabs/fal models without aspect_ratio (or whose schema ignores it for a supplied image, such as Replicate Kling/Seedance image-to-video) cannot change the frame. In those cases the job response sets outputOrientationApplied=false.
         customParams:
           type: object
           description: Generator-specific parameters.

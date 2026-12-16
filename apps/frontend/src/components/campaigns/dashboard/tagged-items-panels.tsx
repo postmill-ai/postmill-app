@@ -67,7 +67,7 @@ export const PanelItem: FC<{
           {(item.name || '?').charAt(0).toUpperCase()}
         </div>
       )}
-      <div className="flex flex-col min-w-0 text-left">
+      <div className="flex flex-col min-w-0 text-start">
         <span className="text-[13px] text-textColor truncate">{item.name}</span>
         {item.subtitle && (
           <span className="text-[11px] text-newTableText truncate">{item.subtitle}</span>
@@ -215,7 +215,7 @@ export const AddItemsModal: FC<{
               type="button"
               disabled={alreadyTagged || taggingId === entity.id}
               onClick={() => tag(entity)}
-              className="flex items-center gap-[8px] w-full text-left px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
+              className="flex items-center gap-[8px] w-full text-start px-[12px] py-[8px] rounded-[8px] bg-newBgColorInner border border-newTableBorder hover:border-newTableText/30 transition-colors disabled:opacity-50"
             >
               {entity.icon ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -366,6 +366,14 @@ export const TaggedItemsPanels: FC<{
         const r = await fetch(`/campaigns/${campaignId}/items/${entityType}/${entityId}`, {
           method: 'DELETE',
         });
+        // 404 means the tag is already gone (removed in another tab, by a
+        // teammate, or with the campaign). Refresh so the stale row disappears,
+        // then warn instead of leaving a row that fails on every retry.
+        if (r.status === 404) {
+          onMutate();
+          toaster.show(t('failed_to_untag_item', 'Failed to remove item'), 'warning');
+          return;
+        }
         if (!r.ok) throw new Error();
         toaster.show(t('item_untagged', 'Item removed'), 'success');
         onMutate();
