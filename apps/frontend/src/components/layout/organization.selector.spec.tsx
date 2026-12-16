@@ -53,6 +53,21 @@ describe('OrganizationSelector', () => {
     expect(items[0].classList.contains('cursor-pointer')).toBe(true);
   });
 
+  it('references the menu only while it is mounted', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    const controls = trigger.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls!)).not.toBeNull();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+  });
+
   it('opens with the keyboard and supports roving navigation, Escape and focus restoration', () => {
     render(<OrganizationSelector />);
 

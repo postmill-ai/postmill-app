@@ -149,7 +149,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
             aria-label={t('select_organization', 'Select organization')}
             aria-haspopup="menu"
             aria-expanded={open}
-            aria-controls={menuId}
+            aria-controls={listVisible ? menuId : undefined}
             onClick={() => {
               initialFocus.current = 'first';
               setHovered(false);
