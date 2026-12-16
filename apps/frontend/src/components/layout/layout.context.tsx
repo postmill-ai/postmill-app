@@ -157,7 +157,24 @@ function LayoutContextInner(params: { children: ReactNode }) {
         if ((options as FetchRequestInit).suppressPaymentDialog) {
           return true;
         }
-        const paymentMessage = (await response.clone().json()).message;
+        // Read the dialog copy from a clone. `afterRequest` returning true hands
+        // this same Response back to the caller, which then reports why the
+        // write was refused (readErrorMessage); consuming the original body
+        // here makes that read throw and the caller shows its generic fallback
+        // instead of the server's plan-limit reason.
+        const paymentMessage =
+          (await response
+            .clone()
+            .json()
+            .then((body) =>
+              typeof body?.message === 'string' && body.message
+                ? body.message
+                : null
+            )
+            .catch(() => null)) ||
+          // No body reason (for example a raw billing-exception envelope with
+          // only section/action): show a real sentence, never "undefined".
+          t('upgrade_required', 'You need to upgrade to use this feature');
         if (
           await deleteDialog(
             t('payment_required_message', '{{message}}', {
