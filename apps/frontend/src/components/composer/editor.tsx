@@ -100,6 +100,11 @@ import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/c
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
+const COMPOSER_LATE_SAVE_NOTICE = {
+  key: 'upload_finished_after_composer_closed',
+  fallback:
+    'The upload finished after the composer closed. Saved to Files: {{files}}',
+};
 
 // Rich-text formatting (links / bullets / headings) in the markdown/html editor
 // is gated on the shared provider-capabilities matrix (`richText`) rather than an
@@ -976,6 +981,7 @@ export const Editor: FC<{
     // The composer hides upload retry/cancel controls, so do not leave a
     // failed file in the queue for Uppy to retry silently on the next add.
     removeFailedFilesOnComplete: true,
+    lateSaveNotice: COMPOSER_LATE_SAVE_NOTICE,
     onStart: () => {},
     onEnd: () => setLoading(false),
   });

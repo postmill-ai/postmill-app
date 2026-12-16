@@ -3225,6 +3225,8 @@
   "try_different_keyword": "Farklı bir anahtar kelime veya bu popüler aramalardan birini deneyin.",
   "upload_target_removed": "Bu yüklemenin ait olduğu gönderi kaldırıldığı için ek başka bir gönderiye eklenmedi.",
   "upload_failed": "Yükleme başarısız oldu",
+  "upload_finished_after_view_closed": "Yükleme sayfadan ayrıldıktan sonra tamamlandı. Dosyalar'a kaydedildi: {{files}}",
+  "upload_finished_after_composer_closed": "Yükleme, düzenleyici kapatıldıktan sonra tamamlandı. Medyanız Dosyalar'a kaydedildi: {{files}}",
   "uploaded_n_files": "{{count}} dosya yüklendi",
   "uploading_ellipsis": "Yükleniyor…",
   "uploading_to_all_files": "Tüm Dosyalara yükleniyor",

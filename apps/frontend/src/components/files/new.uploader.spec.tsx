@@ -493,6 +493,25 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
   });
 
+  it('aborts an in-flight upload on unmount so a late failure cannot surface', async () => {
+    const { uppy, onFileUploadError, unmount } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    uppy.addFile(makeFile('late.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+    expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Storage is full' });
+    });
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onFileUploadError).not.toHaveBeenCalled();
+  });
+
   it('removes only the failed file and unlocks by default', async () => {
     const { uppy } = setup({ validateBeforeAdd: true });
     uppy.addFile(makeFile('first.png', 'image/png'));

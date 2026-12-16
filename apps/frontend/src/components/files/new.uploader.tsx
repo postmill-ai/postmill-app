@@ -314,6 +314,11 @@ export function useUppyUploader(props: {
    * saved row would never reach `onUploadSuccess`.
    */
   removeFailedFilesOnComplete?: boolean;
+  /**
+   * Copy used for the sticky Files notice when a batch finishes after its
+   * host unmounted. Hosts that do not provide one get host-neutral wording.
+   */
+  lateSaveNotice?: { key: string; fallback: string };
 }) {
   const {
     onUploadSuccess,
@@ -328,6 +333,7 @@ export function useUppyUploader(props: {
     validateBeforeAdd = false,
     notifySavedFilesOnPartialFailure = false,
     removeFailedFilesOnComplete = false,
+    lateSaveNotice,
   } = props;
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
@@ -378,6 +384,12 @@ export function useUppyUploader(props: {
   const acquireLockRef = useRef(acquireLock);
   const releaseLockRef = useRef(releaseLock);
   const tRef = useRef(t);
+  const lateSaveNoticeRef = useRef(lateSaveNotice);
+  // A batch can still be uploading/saving when its host (the composer editor)
+  // unmounts. The Uppy instance deliberately outlives the component so the
+  // already-uploaded artifacts can still be persisted, but a callback owned by
+  // the unmounted host is no longer a valid delivery target.
+  const hostMountedRef = useRef(true);
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
@@ -402,6 +414,7 @@ export function useUppyUploader(props: {
   acquireLockRef.current = acquireLock;
   releaseLockRef.current = releaseLock;
   tRef.current = t;
+  lateSaveNoticeRef.current = lateSaveNotice;
 
   const uppyRef = useRef<Uppy | null>(null);
   // Set while the owning component is unmounted (thread item deleted, channel
@@ -425,7 +438,9 @@ export function useUppyUploader(props: {
     // Reset on setup so React StrictMode's mount/cleanup/remount cycle does not
     // leave the instance permanently disposed.
     disposedRef.current = false;
+    hostMountedRef.current = true;
     return () => {
+      hostMountedRef.current = false;
       disposedRef.current = true;
       const uppy = uppyRef.current;
       uppy?.cancelAll();
@@ -1282,16 +1297,71 @@ export function useUppyUploader(props: {
       );
     };
 
+    // Saved media whose host is gone must not vanish into the Files list without
+    // a trace. Name the files (first few, then a count) in a sticky notice that
+    // survives until dismissed and links straight to the folder the rows were
+    // actually filed in.
+    const notifySavedMediaWithoutHost = (savedMedia: any[]) => {
+      const names = savedMedia
+        .map((file) => file?.originalName || file?.name)
+        .filter(
+          (name): name is string =>
+            typeof name === 'string' && name.trim().length > 0
+        );
+      const shown = names.slice(0, 3);
+      const remaining = names.length - shown.length;
+      const namedFiles = shown.length
+        ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+        : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+            count: savedMedia.length,
+          });
+      // The save response carries each row's own folderId. A batch is filed in
+      // one folder (or the root); only link a folder when every row agrees, so a
+      // mixed batch lands on the honest Files root instead of an arbitrary one.
+      const savedFolderIds = new Set(
+        savedMedia.map((file) => file?.folderId ?? null)
+      );
+      const folderId =
+        savedFolderIds.size === 1 ? [...savedFolderIds][0] : null;
+      const href = folderId
+        ? `/files?folderId=${encodeURIComponent(folderId)}`
+        : '/files';
+
+      const notice = lateSaveNoticeRef.current ?? {
+        key: 'upload_finished_after_view_closed',
+        fallback:
+          'The upload finished after you left the page. Saved to Files: {{files}}',
+      };
+
+      toastRef.current.show(
+        tRef.current(notice.key, notice.fallback, { files: namedFiles }),
+        'success',
+        href,
+        tRef.current('open_in_files', 'Open in Files'),
+        true
+      );
+    };
+
     const deliverSavedMedia = async (
       savedFiles: any[],
-      rethrowOnError = false
+      rethrowOnError = false,
+      notifyPerFile = false
     ) => {
       const saved = savedFiles.filter(
         (file) =>
           file && typeof file === 'object' && Boolean((file as any).id)
       );
       if (saved.length === 0) return 0;
+      if (!hostMountedRef.current) {
+        notifySavedMediaWithoutHost(saved);
+        return saved.length;
+      }
       try {
+        if (notifyPerFile) {
+          for (const savedFile of saved) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+        }
         await callbacksRef.current.onUploadSuccess(saved);
       } catch (error) {
         if (rethrowOnError) throw error;
@@ -1477,7 +1547,7 @@ export function useUppyUploader(props: {
       releaseLocalBatch();
     });
     uppy.on('upload-start', () => {
-      if (disposedRef.current) return;
+      if (disposedRef.current || !hostMountedRef.current) return;
       beginLocalBatch();
       batchFolderIdRef.current = folderIdRef.current ?? '';
       callbacksRef.current.onStart();
@@ -1551,7 +1621,6 @@ export function useUppyUploader(props: {
       return (async () => {
         try {
           const saved = await saveTransloaditMedia(status.results ?? {});
-          if (disposedRef.current) return;
           await warnSaveOutcomes(
             saved.savedRows.length,
             saved.total,
@@ -1559,10 +1628,14 @@ export function useUppyUploader(props: {
             saved.unconfirmedNames
           );
           if (saved.savedRows.length > 0) {
-            for (const savedFile of saved.savedRows) {
-              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            if (hostMountedRef.current) {
+              for (const savedFile of saved.savedRows) {
+                callbacksRef.current.onFileUploadSuccess?.(savedFile);
+              }
+              callbacksRef.current.onUploadSuccess(saved.savedRows);
+            } else {
+              notifySavedMediaWithoutHost(saved.savedRows);
             }
-            callbacksRef.current.onUploadSuccess(saved.savedRows);
           }
           if (saved.lostWorkspace) {
             markNoWorkspaceRedirectPending();
@@ -1595,7 +1668,14 @@ export function useUppyUploader(props: {
           ),
         });
         if (!hasErrorInfo) uppy.info(message, 'error', 5000);
-        callbacksRef.current.onFileUploadError?.(file, message);
+        if (hostMountedRef.current) {
+          callbacksRef.current.onFileUploadError?.(file, message);
+        } else {
+          // Uppy's error UI died with the host, and the host callback that used
+          // to raise a global warning is no longer a valid delivery target. Keep
+          // the failure visible: a dropped upload must not look like a success.
+          toastRef.current.show(message, 'warning');
+        }
         // Uppy's single-file retryUpload does not emit `complete`, so a failed
         // retry must settle itself. The file stays visible for another try.
         // A preserved Transloadit batch can also end here without a `complete`
@@ -1729,8 +1809,6 @@ export function useUppyUploader(props: {
             lostWorkspace,
           } = await saveTransloaditMedia(allRes);
 
-          if (disposedRef.current) return;
-
           const canCombineNotice = Boolean(callbacksRef.current.onUploadFinished);
           const failures: UploadFailure[] = canCombineNotice
             ? [
@@ -1775,25 +1853,36 @@ export function useUppyUploader(props: {
           // Never confirm an empty batch: the host treats the callbacks as proof
           // that at least one result reached Files.
           if (savedRows.length > 0) {
-            for (const savedFile of savedRows) {
-              callbacksRef.current.onFileUploadSuccess?.(savedFile);
-            }
             if (canCombineNotice) {
-              await callbacksRef.current.onUploadFinished?.(
-                savedRows,
-                failures
-              );
+              if (hostMountedRef.current) {
+                for (const savedFile of savedRows) {
+                  callbacksRef.current.onFileUploadSuccess?.(savedFile);
+                }
+                await callbacksRef.current.onUploadFinished?.(
+                  savedRows,
+                  failures
+                );
+              } else {
+                notifySavedMediaWithoutHost(savedRows);
+              }
             } else {
               const savedCount = await deliverSavedMedia(
                 savedRows,
-                refused.length > 0 || unconfirmedNames.length > 0
+                refused.length > 0 || unconfirmedNames.length > 0,
+                true
               );
-              if (refused.length === 0 && unconfirmedNames.length === 0) {
+              if (
+                hostMountedRef.current &&
+                refused.length === 0 &&
+                unconfirmedNames.length === 0
+              ) {
                 reportBatchOutcome(savedCount, failed.length);
               }
             }
           } else if (canCombineNotice) {
-            await callbacksRef.current.onUploadFinished?.(savedRows, failures);
+            if (hostMountedRef.current) {
+              await callbacksRef.current.onUploadFinished?.(savedRows, failures);
+            }
           } else if (refused.length === 0 && unconfirmedNames.length === 0) {
             reportBatchOutcome(0, failed.length);
           }
@@ -1922,7 +2011,6 @@ export function useUppyUploader(props: {
           total,
           lostWorkspace,
         } = await saveTransloaditMedia(assembly.results ?? {});
-        if (disposedRef.current) return;
         retryWarning = () =>
           warnSaveOutcomes(
             savedRows.length,
@@ -1930,8 +2018,12 @@ export function useUppyUploader(props: {
             refused,
             unconfirmedNames
           );
-        for (const savedFile of savedRows) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
+        if (hostMountedRef.current) {
+          for (const savedFile of savedRows) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
+          }
+        } else if (savedRows.length > 0) {
+          notifySavedMediaWithoutHost(savedRows);
         }
         showRootFallbackNotice(unfiled);
         if (lostWorkspace) {
@@ -1975,7 +2067,9 @@ export function useUppyUploader(props: {
         isPaused: false,
       });
       if (transloaditRef.current.length === 0) {
-        callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+        if (hostMountedRef.current) {
+          callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+        }
         // Uppy's single-file retryUpload never emits `complete`, so the batch
         // completion callback would never see a saved retry. Forward the saved
         // row here so it still produces the persistent, destination-naming
@@ -1983,7 +2077,11 @@ export function useUppyUploader(props: {
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
           if (response.body?.id) {
-            callbacksRef.current.onUploadSuccess([response.body]);
+            if (hostMountedRef.current) {
+              callbacksRef.current.onUploadSuccess([response.body]);
+            } else {
+              notifySavedMediaWithoutHost([response.body]);
+            }
           }
         }
       }

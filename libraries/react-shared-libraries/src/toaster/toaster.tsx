@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import i18next from '../translation/i18next';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 type ToasterEvent = {
   text: string;
@@ -30,64 +30,73 @@ const subscribeToClient = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 export const Toaster = () => {
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // `useSuspense: false` keeps the live region mounted before translations
+  // finish loading, so a toast (or its dismiss label) never blanks the app.
+  const t = useT(undefined, { useSuspense: false });
   const mounted = useSyncExternalStore(
     subscribeToClient,
     getClientSnapshot,
     getServerSnapshot
   );
-  const [showToaster, setShowToaster] = useState(false);
-  const [toasterText, setToasterText] = useState('');
-  const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
-    ''
-  );
-  const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
-  const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
-  const [toasterSticky, setToasterSticky] = useState(false);
+  const [notice, setNotice] = useState<ToasterEvent | null>(null);
+  // Sticky notices are queued separately from whatever is on screen so a later
+  // transient toast can temporarily take the slot without destroying them, and
+  // a second late batch queues behind the first instead of replacing it.
+  const stickyNotices = useRef<ToasterEvent[]>([]);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHideTimer = useCallback(() => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  }, []);
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
-      const { text, type, href, hrefLabel, sticky } = params;
-      setToasterText(text);
-      setToasterType(type || 'success');
-      setToasterHref(href);
-      setToasterHrefLabel(hrefLabel);
-      setToasterSticky(!!sticky);
-      setShowToaster(true);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
+      const next: ToasterEvent = {
+        text: params.text,
+        type: params.type || 'success',
+        href: params.href,
+        hrefLabel: params.hrefLabel,
+        sticky: !!params.sticky,
+      };
+      clearHideTimer();
+      if (next.sticky) {
+        stickyNotices.current.push(next);
+        setNotice(stickyNotices.current[0]);
+        return;
       }
-      if (!sticky) {
-        timeoutRef.current = setTimeout(() => {
-          setShowToaster(false);
-          timeoutRef.current = null;
-        }, 4200);
-      }
+      setNotice(next);
+      // A transient toast may take the slot, but the sticky notice is still
+      // pending: bring it back as soon as the transient toast auto-hides.
+      hideTimer.current = setTimeout(() => {
+        hideTimer.current = null;
+        setNotice(stickyNotices.current[0] ?? null);
+      }, 4200);
     };
     toaster.addEventListener('show', onShow);
     return () => {
       toaster.removeEventListener('show', onShow);
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
+      clearHideTimer();
     };
-  }, []);
+  }, [clearHideTimer]);
   const dismiss = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    setShowToaster(false);
-  }, []);
+    clearHideTimer();
+    stickyNotices.current.shift();
+    setNotice(stickyNotices.current[0] ?? null);
+  }, [clearHideTimer]);
   // The toast lives in a body portal, which has no server-rendered markup.
   // Defer mounting until after hydration so SSR output and the first client
   // render match; the live region then exists before any toast can be shown.
   if (!mounted) {
     return <></>;
   }
-  const toast = showToaster ? (
+  const toasterText = notice?.text ?? '';
+  const toasterType = notice?.type || 'success';
+  const toasterHref = notice?.href;
+  const toasterHrefLabel = notice?.hrefLabel;
+  const toasterSticky = !!notice?.sticky;
+  const toast = notice ? (
     <div
       className={clsx(
         'animate-fadeDown rounded-[8px] gap-[18px] flex overflow-hidden bg-btnSimple p-[16px] min-w-[319px] fixed start-[50%] text-textColor z-[1000] top-[32px] -translate-x-[50%] before:content-[""] before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[4px]',
@@ -138,7 +147,7 @@ export const Toaster = () => {
         <button
           type="button"
           onClick={dismiss}
-          aria-label={i18next.t('dismiss', 'Dismiss')}
+          aria-label={t('dismiss', 'Dismiss')}
           className="shrink-0 rounded p-1 -m-1 text-textColor/70 hover:text-textColor focus:outline-none focus-visible:ring-2 focus-visible:ring-textColor/40"
         >
           <svg
