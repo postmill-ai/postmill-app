@@ -147,6 +147,7 @@ describe('DesignPreviewService', () => {
       removeFile: vi.fn().mockResolvedValue(undefined),
     };
     storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
     };
     fileService = {
@@ -494,6 +495,19 @@ describe('DesignPreviewService', () => {
 
       await expect(service.uploadPreview('org-1', Buffer.from('x'))).rejects.toThrow('db down');
       expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/preview-1.png');
+    });
+
+    it('rejects an over-quota preview before writing or saving it', async () => {
+      storageService.assertWithinQuota.mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+      );
+
+      await expect(service.savePreview('org-1', Buffer.from('png-bytes'))).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 9);
+      expect(adapter.writeBuffer).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
     });
   });
 });

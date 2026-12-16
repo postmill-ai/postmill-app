@@ -1,8 +1,11 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
-const uppyProps = vi.hoisted(() => ({ current: null as any }));
+const uppyProps = vi.hoisted(() => ({
+  current: null as any,
+  addFile: vi.fn(),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -10,7 +13,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
   useUppyUploader: (props: any) => {
     uppyProps.current = props;
-    return {};
+    return { addFile: uppyProps.addFile };
   },
 }));
 vi.mock('@uppy/react', () => ({
@@ -24,6 +27,7 @@ import { FileUploader } from './file-uploader';
 
 beforeEach(() => {
   uppyProps.current = null;
+  uppyProps.addFile.mockReset();
   cleanup();
 });
 
@@ -44,6 +48,21 @@ describe('FileUploader', () => {
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith(rows));
   });
 
+  it('passes the saved rows with their destination folder to the host', async () => {
+    const onUploadComplete = vi.fn();
+    render(
+      <FileUploader folderId="folder-b" onUploadComplete={onUploadComplete} />
+    );
+
+    const saved = [
+      { id: 'file-1', folderId: 'folder-a' },
+      { id: 'file-2', folderId: 'folder-a' },
+    ];
+    uppyProps.current.onUploadSuccess(saved);
+
+    await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith(saved));
+  });
+
   it('passes an empty list when the batch returned no rows', async () => {
     const onUploadComplete = vi.fn();
     render(<FileUploader folderId={null} onUploadComplete={onUploadComplete} />);
@@ -51,5 +70,18 @@ describe('FileUploader', () => {
     uppyProps.current.onUploadSuccess(undefined);
 
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith([]));
+  });
+
+  it('adds every chosen file to the uploader from the hidden input', () => {
+    render(<FileUploader folderId={null} onUploadComplete={vi.fn()} />);
+
+    const input = screen.getByRole('button', { name: /Upload/ }).parentElement!
+      .querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['x'], 'x.png', { type: 'image/png' });
+    // `files` is read-only in jsdom, so stub the FileList shape React reads.
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    fireEvent.change(input);
+
+    expect(uppyProps.addFile).toHaveBeenCalledWith(file);
   });
 });

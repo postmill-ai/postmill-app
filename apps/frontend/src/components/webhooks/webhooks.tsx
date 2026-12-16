@@ -15,6 +15,8 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 
 const PAGE_SIZE = 25;
@@ -82,13 +84,26 @@ const AddOrEditWebhook: FC<{ data?: any; reload: () => void }> = ({ data, reload
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    await fetch('/webhooks', {
+    const res = await fetch('/webhooks', {
       method: data?.id ? 'PUT' : 'POST',
       body: JSON.stringify({
         ...(data?.id ? { id: data.id } : {}),
         ...values,
       }),
     });
+    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+    // the raw Response instead of throwing. Keep the form open and surface the
+    // failure instead of confirming a webhook the server refused. A 429 already
+    // gets the shared localized notice from LayoutContext.afterRequest.
+    if (!res.ok) {
+      if (res.status !== 429) {
+        toast.show(
+          await readErrorMessage(res, t('webhook_save_failed', 'Could not save the webhook')),
+          'warning'
+        );
+      }
+      return;
+    }
     toast.show(
       data?.id ? t('webhook_updated_successfully', 'Webhook updated successfully') : t('webhook_added_successfully', 'Webhook added successfully'),
       'success'
@@ -195,8 +210,24 @@ export const Webhooks: FC = () => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
 
-  const list = useCallback(async () => (await fetch('/webhooks')).json(), [fetch]);
-  const { data, mutate, isLoading, error } = useSWR('webhooks', list);
+  const list = useCallback(async () => {
+    const res = await fetch('/webhooks');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // Parsing an error envelope as the list produced a broken table (or a crash
+    // on `[...data]`); throw so SWR renders the list's own error state.
+    if (!res.ok) {
+      throw Object.assign(
+        new Error(t('failed_loading_webhooks', 'Failed to load webhooks')),
+        { status: res.status }
+      );
+    }
+    return res.json();
+  }, [fetch, t]);
+  const { data, mutate, isLoading, error } = useSWR('webhooks', list, {
+    // 4xx refusals are final; retrying a handled 402 would re-open the payment
+    // dialog on every backoff. 5xx and network errors still retry.
+    shouldRetryOnError: shouldRetryReadError,
+  });
 
   const filtered = useMemo(() => {
     if (!data) return [];

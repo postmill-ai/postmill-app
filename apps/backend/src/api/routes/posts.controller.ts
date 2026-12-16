@@ -386,6 +386,7 @@ export class PostsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async generatePosts(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GeneratorDto,
     @Req() req: Request,
     @Res({ passthrough: false }) res: Response
@@ -394,7 +395,7 @@ export class PostsController {
     // is a clean status code, not a truncated NDJSON body.
     let stream: AsyncIterable<unknown>;
     try {
-      stream = await this._agentGraphService.start(org.id, body);
+      stream = await this._agentGraphService.start(org.id, body, user.id);
     } catch (err: any) {
       // The org's own AI provider said no → the global filter answers 502
       // with the provider named, not a Postmill 500.

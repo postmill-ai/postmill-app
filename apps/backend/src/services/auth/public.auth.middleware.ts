@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, NestMiddleware } from '@nestjs/common';
 import { Request, Response, NextFunction } from 'express';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
@@ -125,11 +126,20 @@ export class PublicAuthMiddleware implements NestMiddleware {
         }
 
         // Map the pos_ token to the granting user's ACTUAL org role (mirror the
-        // API-key branch) — never hard-code SUPERADMIN.
+        // API-key branch) — never hard-code SUPERADMIN. Fail closed when the
+        // granting membership is gone or disabled: OAuthService already
+        // enforces this, and keeping the check here means a future caller that
+        // bypasses that service still cannot fall back to a synthetic role.
         const oauthUserOrg = authorization.user?.organizations?.find(
           (o) => o.organizationId === authorization.organizationId
         );
-        const oauthRoleKey = oauthUserOrg?.roleRef?.key ?? 'member';
+        if (!oauthUserOrg || oauthUserOrg.disabled) {
+          res
+            .status(HttpStatus.UNAUTHORIZED)
+            .json({ msg: 'Invalid OAuth token' });
+          return;
+        }
+        const oauthRoleKey = oauthUserOrg.roleRef?.key ?? 'member';
 
         // @ts-ignore
         req.oauthScopes = scopes;
@@ -148,6 +158,11 @@ export class PublicAuthMiddleware implements NestMiddleware {
             },
           ],
         };
+        // The pos_ token was granted by a specific user. Stamp it like the
+        // API-key path so public routes (e.g. async media jobs) can attribute
+        // the request to its initiator.
+        // @ts-ignore
+        req.user = authorization.user;
       } else {
         const hash = crypto.createHash('sha256').update(credential).digest('hex');
         const apiKey = await this._apiKeysService.findActiveByHash(hash);
@@ -168,15 +183,22 @@ export class PublicAuthMiddleware implements NestMiddleware {
         const userOrg = apiKey.user.organizations?.find(
           (o) => o.organizationId === apiKey.organizationId,
         );
-        const roleKey =
-          userOrg?.roleRef?.key ??
-          (apiKey.user.isSuperAdmin ? 'owner' : 'member');
+        // Fail closed: no enabled membership in the key's own org means the
+        // credential no longer grants an organization context. Never synthesize
+        // a member/owner role for a removed or seat-disabled member.
+        const roleKey = resolveApiKeyRole(apiKey);
+        if (!userOrg || !roleKey) {
+          res
+            .status(HttpStatus.UNAUTHORIZED)
+            .json({ msg: 'Invalid API key' });
+          return;
+        }
         // @ts-ignore
         req.authSource = 'api-key' satisfies PublicAuthSource;
         // @ts-ignore
         req.org = {
           ...apiKey.organization,
-          users: [{ roleId: userOrg?.roleId ?? undefined, users: { role: roleKey } }],
+          users: [{ roleId: userOrg.roleId ?? undefined, users: { role: roleKey } }],
         };
         // @ts-ignore
         req.user = apiKey.user;

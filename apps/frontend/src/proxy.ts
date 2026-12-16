@@ -6,6 +6,7 @@ import {
   RETURN_URL_PARAM,
   sameOriginPath,
 } from '@postmill-ai/frontend/lib/return-url';
+import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
 import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import acceptLanguage from 'accept-language';
 import {
@@ -70,7 +71,6 @@ export async function proxy(request: NextRequest) {
 
   if (
     nextUrl.pathname.startsWith('/uploads/') ||
-    nextUrl.pathname.startsWith('/p/') ||
     nextUrl.pathname.startsWith('/provider/') ||
     nextUrl.pathname.startsWith('/share/') ||
     nextUrl.pathname.startsWith('/icons/') ||
@@ -79,9 +79,16 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
+  const callbackState = nextUrl.searchParams.get('state');
+  // Login callbacks carry either X's `login.<nonce>` state or the shared
+  // `postmill:<provider>:<nonce>` tag. Channel-connect callbacks have neither
+  // and are passed through to the integrations page.
+  const isLoginCallback =
+    nextUrl.href.indexOf('state=login') > -1 ||
+    !!oauthProviderFromState(callbackState);
   if (
     nextUrl.pathname.startsWith('/integrations/social/') &&
-    nextUrl.href.indexOf('state=login') === -1
+    !isLoginCallback
   ) {
     return topResponse;
   }
@@ -159,8 +166,15 @@ export async function proxy(request: NextRequest) {
   if (!nextUrl.pathname.startsWith('/auth') && !authCookie) {
     // Explicit pathname → login-provider map for OAuth callbacks carrying
     // state=login (channel-connect callbacks without state=login returned
-    // above and never reach this branch). /settings is the GitHub/Generic
-    // login callback; /integrations/social/* are the dual-use channel apps.
+    // above and never reach this branch). /integrations/social/* are the
+    // dual-use channel apps.
+    //
+    // /settings is shared by GitHub and generic OIDC, so its pathname alone
+    // cannot identify the provider. Both adapters tag the OAuth `state` with
+    // the provider that started the login; trust that tag so a DB-only OIDC
+    // config and a simultaneous GitHub config each exchange against the right
+    // adapter. The env fallback only chooses a route for an untagged callback;
+    // the adapter then refuses it because no stored nonce matches.
     const callbackProvider: Record<string, string> = {
       '/integrations/social/youtube': 'GOOGLE',
       '/integrations/social/facebook': 'FACEBOOK',
@@ -171,11 +185,17 @@ export async function proxy(request: NextRequest) {
       (nextUrl.pathname.startsWith('/settings') ||
         nextUrl.pathname.startsWith('/integrations/social/')) &&
       (nextUrl.searchParams.has('code') || nextUrl.searchParams.has('error'));
-    const provider = nextUrl.pathname.startsWith('/settings')
-      ? process.env.POSTMILL_GENERIC_OAUTH === 'true'
-        ? 'GENERIC'
-        : 'GITHUB'
-      : callbackProvider[nextUrl.pathname];
+    let provider = callbackProvider[nextUrl.pathname];
+    if (nextUrl.pathname.startsWith('/settings')) {
+      // /settings only ever carries the two shared-callback providers.
+      const tagged = oauthProviderFromState(nextUrl.searchParams.get('state'));
+      provider =
+        tagged === 'GITHUB' || tagged === 'GENERIC'
+          ? tagged
+          : process.env.POSTMILL_GENERIC_OAUTH === 'true'
+            ? 'GENERIC'
+            : 'GITHUB';
+    }
     // Any other signed-out page is a deep link the visitor asked for: park its
     // full pathname and query so the auth page can resume it after sign-in.
     // Callbacks are excluded — their one-shot `code` was not exchanged yet and

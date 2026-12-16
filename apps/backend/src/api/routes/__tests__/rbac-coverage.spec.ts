@@ -87,6 +87,10 @@ const SELF_SCOPED_CONTROLLERS = new Set<string>([
   'OAuthAppController',
   // /user/approved-apps/* — a user managing their own approved apps.
   'ApprovedAppsController',
+  // /settings/team/leave — self-service exit: the caller can only remove their
+  // own membership (the service refuses the last enabled owner). Gating it on
+  // an org permission would trap members whose role lacks that permission.
+  'LeaveOrganizationController',
 ]);
 
 // Super-admin controllers: the class-level gate is SuperAdminGuard, not RBAC.
@@ -96,6 +100,7 @@ const ADMIN_CONTROLLERS = new Set<string>([
   'AdminNotificationsController',
   'AdminProvidersController',
   'AdminOrgsController',
+  'AdminLifetimeCodesController',
 ]);
 
 // Public, unauthenticated, or external-callback controllers.

@@ -12,6 +12,9 @@ describe('RunGeneratorTool', () => {
   let ragService: {
     searchBrandMemory: ReturnType<typeof vi.fn>;
   };
+  let notificationService: {
+    notifyGeneratedPicturesSaved: ReturnType<typeof vi.fn>;
+  };
   let tool: RunGeneratorTool;
 
   beforeEach(() => {
@@ -21,24 +24,31 @@ describe('RunGeneratorTool', () => {
     ragService = {
       searchBrandMemory: vi.fn(),
     };
+    notificationService = {
+      notifyGeneratedPicturesSaved: vi.fn().mockResolvedValue(undefined),
+    };
     tool = new RunGeneratorTool(
       agentGraphService as unknown as AgentGraphService,
-      ragService as unknown as RagService
+      ragService as unknown as RagService,
+      notificationService as any
     );
   });
 
   function withTestPermissions(access: Record<string, any>) {
-  if (access?.mode === 'user' || access?.mode === 'comms') {
-    return { permissions: FULL_PERMISSIONS, ...access };
+    if (access?.mode === 'user' || access?.mode === 'comms') {
+      return { permissions: FULL_PERMISSIONS, ...access };
+    }
+    return access;
   }
-  return access;
-}
 
-const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
+  const makeContext = (
+    access: Record<string, any> = { mode: 'user' },
+    user: Record<string, any> | null = { id: 'user-1' }
+  ) => ({
     requestContext: {
       get: (key: string) => {
         if (key === 'organization') return JSON.stringify({ id: 'org-1' });
-        if (key === 'user') return JSON.stringify({ id: 'user-1' });
+        if (key === 'user' && user) return JSON.stringify(user);
         if (key === 'access') return JSON.stringify(withTestPermissions(access));
         return undefined;
       },
@@ -105,7 +115,13 @@ const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
     expect(res).toEqual({
       content: ['Final post'],
       pictureFileIds: ['file-2'],
+      filesUrl: '/files?highlight=file-2',
     });
+    expect(notificationService.notifyGeneratedPicturesSaved).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [{ id: 'file-2' }]
+    );
   });
 
   it('defaults isPicture to true when provided', async () => {
@@ -145,6 +161,177 @@ const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
     expect(res).toEqual({
       content: ['Post with picture'],
       pictureFileIds: ['file-pic'],
+      filesUrl: '/files?highlight=file-pic',
+    });
+    expect(notificationService.notifyGeneratedPicturesSaved).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [{ id: 'file-pic' }]
+    );
+  });
+
+  it('notifies with all saved files for a picture thread and links to the first', async () => {
+    ragService.searchBrandMemory.mockResolvedValue([]);
+    agentGraphService.start.mockReturnValue(
+      (async function* () {
+        yield {
+          event: 'on_chain_end',
+          data: {
+            output: {
+              content: [
+                {
+                  content: 'Thread one',
+                  image: { id: 'file-1', name: 'one.png', path: '/uploads/one.png' },
+                },
+                {
+                  content: 'Thread two',
+                  image: { id: 'file-2', name: 'two.png', path: '/uploads/two.png' },
+                },
+              ],
+            },
+          },
+        };
+      })()
+    );
+
+    const t = tool.run();
+    const res = await t.execute(
+      {
+        research: 'Write a picture thread',
+        isPicture: true,
+        format: 'thread_short',
+        tone: 'company',
+      },
+      makeContext() as any
+    );
+
+    expect(res).toEqual({
+      content: ['Thread one', 'Thread two'],
+      pictureFileIds: ['file-1', 'file-2'],
+      filesUrl: '/files?highlight=file-1',
+    });
+    expect(notificationService.notifyGeneratedPicturesSaved).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [
+        { id: 'file-1', name: 'one.png', path: '/uploads/one.png' },
+        { id: 'file-2', name: 'two.png', path: '/uploads/two.png' },
+      ]
+    );
+  });
+
+  it('notifies the requesting user for an MCP picture run with write scope', async () => {
+    ragService.searchBrandMemory.mockResolvedValue([]);
+    agentGraphService.start.mockReturnValue(
+      (async function* () {
+        yield {
+          event: 'on_chain_end',
+          data: {
+            output: {
+              content: [
+                { content: 'MCP picture post', image: { id: 'file-mcp' } },
+              ],
+            },
+          },
+        };
+      })()
+    );
+
+    const t = tool.run();
+    const res = await t.execute(
+      {
+        research: 'Write about MCP pictures',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'personal',
+      },
+      makeContext({
+        mode: 'mcp',
+        scopes: ['mcp:read', 'mcp:posts:write'],
+      }) as any
+    );
+
+    expect(res).toEqual({
+      content: ['MCP picture post'],
+      pictureFileIds: ['file-mcp'],
+      filesUrl: '/files?highlight=file-mcp',
+    });
+    expect(notificationService.notifyGeneratedPicturesSaved).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      [{ id: 'file-mcp' }]
+    );
+  });
+
+  it('returns the direct link but skips the notice when no requesting user is present', async () => {
+    ragService.searchBrandMemory.mockResolvedValue([]);
+    agentGraphService.start.mockReturnValue(
+      (async function* () {
+        yield {
+          event: 'on_chain_end',
+          data: {
+            output: {
+              content: [
+                { content: 'Anonymous picture post', image: { id: 'file-anon' } },
+              ],
+            },
+          },
+        };
+      })()
+    );
+
+    const t = tool.run();
+    const res = await t.execute(
+      {
+        research: 'Write without a user',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'personal',
+      },
+      makeContext({ mode: 'user' }, null) as any
+    );
+
+    expect(res).toEqual({
+      content: ['Anonymous picture post'],
+      pictureFileIds: ['file-anon'],
+      filesUrl: '/files?highlight=file-anon',
+    });
+    expect(notificationService.notifyGeneratedPicturesSaved).not.toHaveBeenCalled();
+  });
+
+  it('does not fail the tool when the picture notice fails', async () => {
+    ragService.searchBrandMemory.mockResolvedValue([]);
+    notificationService.notifyGeneratedPicturesSaved.mockRejectedValueOnce(
+      new Error('notification unavailable')
+    );
+    agentGraphService.start.mockReturnValue(
+      (async function* () {
+        yield {
+          event: 'on_chain_end',
+          data: {
+            output: {
+              content: [{ content: 'Saved post', image: { id: 'file-saved' } }],
+            },
+          },
+        };
+      })()
+    );
+
+    const t = tool.run();
+    const res = await t.execute(
+      {
+        research: 'Write despite notice failure',
+        isPicture: true,
+        format: 'one_short',
+        tone: 'personal',
+      },
+      makeContext() as any
+    );
+
+    expect(res).toEqual({
+      content: ['Saved post'],
+      pictureFileIds: ['file-saved'],
+      filesUrl: '/files?highlight=file-saved',
     });
   });
 

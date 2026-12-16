@@ -141,6 +141,18 @@ interface AddMediaToTimelineOptions {
   durationMs?: number;
   sticker?: boolean;
   at?: { x: number; y: number };
+  /**
+   * Provenance for a generated artifact. Insertion is idempotent per job id:
+   * if this document already carries a clip for the job, that clip is
+   * returned instead of inserting a second copy.
+   */
+  jobId?: string;
+  /**
+   * Checked after async metadata probing and before the clip is inserted.
+   * A render can finish after the user switched designs; returning false makes
+   * the landing a no-op so the artifact never leaks into another document.
+   */
+  isStillValid?: () => boolean;
 }
 
 export const timelineMediaTypeForPick = (
@@ -151,12 +163,45 @@ export const timelineMediaTypeForPick = (
   return picked === 'video' ? 'video' : 'image';
 };
 
+/**
+ * Find a clip already landed for a media job. Generated artifacts are shared
+ * by every session on a design, so a remount re-attach and the originating
+ * session's live poll can both observe the same completed job; whoever lands
+ * second must treat the existing clip as the result instead of inserting a
+ * duplicate.
+ */
+export function findClipByJobId(
+  store: StoreApi,
+  jobId: string | undefined
+): LandedClipRef | null {
+  if (!jobId) return null;
+  const outputs = store.getState().doc.outputs;
+  for (let outputIndex = 0; outputIndex < outputs.length; outputIndex++) {
+    const output = outputs[outputIndex];
+    if (!('tracks' in output)) continue;
+    for (const track of output.tracks) {
+      const clip = track.clips.find((candidate) => candidate.jobId === jobId);
+      if (clip) {
+        return {
+          outputIndex,
+          trackId: track.id,
+          clipId: clip.id,
+          startMs: clip.startMs,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 export interface AddImageClipOptions {
   url: string;
   fileId?: string;
   width?: number;
   height?: number;
   qr?: VideoClip['qr'];
+  /** Generated-artifact provenance (see AddMediaToTimelineOptions.jobId). */
+  jobId?: string;
   /**
    * Icon picks carry no meaningful intrinsic size (a 24×24 SVG would land
    * tiny — `fitWithin` never upscales), so they skip the aspect probe and take
@@ -324,6 +369,9 @@ export function addImageClipToTimeline(
   const state = store.getState();
   if (state.doc.mode !== 'video') return null;
 
+  const existing = findClipByJobId(store, options.jobId);
+  if (existing) return existing.clipId;
+
   const out = state.currentOutput;
   const vo = store.getState().doc.outputs[out] as VideoOutput;
   const startMs = Math.max(0, Math.min(state.playheadMs, vo.durationMs - 100));
@@ -358,6 +406,7 @@ export function addImageClipToTimeline(
     endMs,
     src: options.url,
     fileId: options.fileId,
+    jobId: options.jobId,
     qr: options.qr,
     // Explicit hint: the canvas overlay prefers it over the URL extension
     // sniff (extensionless AI-generated video URLs mis-sniff as images).
@@ -477,13 +526,23 @@ export interface AddVoiceoverOptions {
    * pin the original generation used). Absent for mic recordings.
    */
   voiceover?: { script: string; voice: string; instructions?: string; provider?: string };
+  /**
+   * Re-checked after the async duration probe, immediately before the clip is
+   * inserted. A long TTS request can outlive a design switch; landing into the
+   * design that is now open would autosave one design's audio into another.
+   * Callers with a design session pass a predicate captured when the request
+   * started; `false` aborts the landing with 'design-switched'.
+   */
+  designGuard?: () => boolean;
 }
 
 /**
  * Where the clip landed — callers toast differently when the playhead had no
  * room and the clip was placed elsewhere (the user is watching the playhead).
+ * 'design-switched' means the originating design is no longer open, so nothing
+ * was inserted and the asset stays in Files.
  */
-export type VoiceoverLanding = 'playhead' | 'relocated' | false;
+export type VoiceoverLanding = 'playhead' | 'relocated' | 'design-switched' | false;
 
 /**
  * Land a voiceover artifact (TTS output or a mic recording) on the timeline:
@@ -499,8 +558,10 @@ export type VoiceoverLanding = 'playhead' | 'relocated' | false;
  * landing track is the first audio track whose window is free at the chosen
  * point, created on demand when all of them are occupied (clips never stack
  * on top of each other). Returns 'playhead'/'relocated' so the caller can say
- * where it went; false only for a truly impossible doc (not video mode, no
- * track, or a sub-100ms output). addTrack/addClip push their own history.
+ * where it went; 'design-switched' when `designGuard` rejects the landing
+ * (nothing is inserted); false only for a truly impossible doc (not video
+ * mode, no track, or a sub-100ms output). addTrack/addClip push their own
+ * history.
  */
 export async function addVoiceoverToTimeline(
   store: StoreApi,
@@ -514,6 +575,9 @@ export async function addVoiceoverToTimeline(
     options.durationMs ?? (await probeAudioDuration(options.url));
 
   const current = store.getState();
+  // The probe is async, so the user may have switched designs while it ran.
+  // Never insert into the newly opened design.
+  if (options.designGuard && !options.designGuard()) return 'design-switched';
   const vo = current.doc.outputs[out] as VideoOutput;
   // addClip enforces a 100ms minimum clip length, so an output shorter than
   // that is the only truly unplaceable state.
@@ -641,6 +705,9 @@ export function addMediaToTimeline(
   const needsDuration = knownDurationMs === undefined;
   const needsDimensions = type === 'video' && !hasKnownDimensions;
 
+  const existing = findClipByJobId(store, options.jobId);
+  if (existing) return Promise.resolve(existing);
+
   return new Promise((resolve, reject) => {
     const state = store.getState();
     if (state.doc.mode !== 'video') {
@@ -653,6 +720,7 @@ export function addMediaToTimeline(
     let landedClipId: string | undefined;
 
     const correctLateMetadata = (metadata: VideoMetadata) => {
+      if (options.isStillValid && !options.isStillValid()) return;
       if (!landedSnapshot || !landedTrackId || !landedClipId) return;
       const cur = store.getState();
       const curVo = cur.doc.outputs[out] as VideoOutput | undefined;
@@ -698,6 +766,16 @@ export function addMediaToTimeline(
           : probeVideoMetadata(url, correctLateMetadata);
 
     probe.then(({ durationMs: probedDurationMs, width: probedWidth, height: probedHeight, probeFailed }) => {
+      if (options.isStillValid && !options.isStillValid()) {
+        resolve(null);
+        return;
+      }
+      // A peer may have landed this job while our metadata probe was running.
+      const landedMeanwhile = findClipByJobId(store, options.jobId);
+      if (landedMeanwhile) {
+        resolve(landedMeanwhile);
+        return;
+      }
       const durationMs = knownDurationMs ?? probedDurationMs;
       const natW = hasKnownDimensions ? knownWidth : probedWidth;
       const natH = hasKnownDimensions ? knownHeight : probedHeight;
@@ -729,6 +807,9 @@ export function addMediaToTimeline(
       const clipBase: Omit<VideoClip, 'startMs' | 'endMs' | 'id'> = {
         src: url,
         fileId,
+        // Generated-artifact provenance: makes a second landing of the same
+        // job (another session's re-attach, or a remount) a no-op.
+        ...(options.jobId ? { jobId: options.jobId } : {}),
         // The caller KNOWS the type (a video/audio pick or a generated
         // artifact) — pin it so an extensionless `/uploads/…/<hash>` video URL
         // is never mis-sniffed as a static image by the canvas overlay.

@@ -233,6 +233,23 @@ describe('ShortioAdapter', () => {
 
       const result = await adapter.expandShortLink(mockContext, 'https://myshort.io/abc123');
       expect(result).toBe('https://example.com/original');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://api.short.io/links/expand?domain=myshort.io&path=abc123',
+        expect.objectContaining({ method: 'GET' }),
+      );
+
+      fetchSpy.mockRestore();
+    });
+
+    it('uses the hostname and path from the supplied short URL', async () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, { originalURL: 'https://example.com/legacy' }));
+
+      const result = await adapter.expandShortLink(mockContext, 'https://old.myshort.io/legacy%20path');
+      expect(result).toBe('https://example.com/legacy');
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://api.short.io/links/expand?domain=old.myshort.io&path=legacy%20path',
+        expect.objectContaining({ method: 'GET' }),
+      );
 
       fetchSpy.mockRestore();
     });
@@ -241,7 +258,7 @@ describe('ShortioAdapter', () => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(404, 'Not Found', false));
 
       await expect(adapter.expandShortLink(mockContext, 'https://myshort.io/abc123'))
-        .rejects.toThrow('Short.io expand failed (404)');
+        .rejects.toThrow('Short.io link lookup failed (404)');
 
       fetchSpy.mockRestore();
     });

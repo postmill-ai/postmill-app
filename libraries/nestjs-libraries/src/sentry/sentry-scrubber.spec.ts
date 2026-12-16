@@ -152,11 +152,9 @@ describe('request URL and query strings', () => {
       },
     });
 
-    expect(event.request.url).not.toContain('oauth-code');
-    expect(event.request.url).not.toContain('oauth-state');
-    expect(event.request.url).not.toContain('oauth-signature');
-    expect(event.request.url).toContain('keep=visible');
-    expect(event.request.url).toContain('[REDACTED]');
+    expect(event.request.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]&signature=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts sensitive keys in a string query_string', () => {
@@ -221,8 +219,9 @@ describe('request URL and query strings', () => {
       },
     });
 
-    expect(event.request.url).not.toContain('encoded-secret');
-    expect(event.request.url).toContain('keep=visible');
+    expect(event.request.url).toBe(
+      'https://app.example.test/callback?client%5Fsecret=[REDACTED]&keep=visible'
+    );
   });
 });
 
@@ -237,7 +236,7 @@ describe('credential path segments', () => {
     expect(event.request.url).toBe(expected);
   });
 
-  it('redacts a key path but keeps the query and fragment in an absolute URL', () => {
+  it('redacts an absolute URL key path while keeping safe query and fragment', () => {
     const event = scrubEvent({
       request: {
         url: 'https://app.example.test/mcp/SECRETKEY123?keep=visible#section',
@@ -364,7 +363,9 @@ describe('scrubBreadcrumb', () => {
 
     expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
     expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
-    expect(breadcrumb.data.url).toContain('[REDACTED]');
+    expect(breadcrumb.data.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]'
+    );
     expect(breadcrumb.data.from).toContain('[REDACTED]');
     expect(breadcrumb.data.to).toContain('[REDACTED]');
     expect(breadcrumb.message).not.toContain('message-code');
@@ -372,7 +373,7 @@ describe('scrubBreadcrumb', () => {
   });
 
   it.each(['http', 'fetch'])(
-    'redacts OAuth secrets from the http.query of Sentry %s breadcrumbs',
+    'drops the split http.query of Sentry %s breadcrumbs',
     (category) => {
       const breadcrumb = scrubBreadcrumb({
         category,
@@ -384,9 +385,13 @@ describe('scrubBreadcrumb', () => {
         },
       });
 
-      expect(breadcrumb.data['http.query']).toBe(
-        '?client_id=123&code=[REDACTED]&state=[REDACTED]&keep=visible'
+      expect(breadcrumb.data['http.query']).toBeUndefined();
+      expect(breadcrumb.data.url).toBe(
+        'https://graph.facebook.com/v20.0/oauth/access_token'
       );
+      expect(breadcrumb.data.status_code).toBe(200);
+      expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
+      expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
     }
   );
 
@@ -417,6 +422,177 @@ describe('scrubBreadcrumb', () => {
   });
 });
 
+describe('KAN-1200 signed asset URLs', () => {
+  it('redacts URLs in exception values while keeping status and host context', () => {
+    const result = scrubEvent({
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value:
+              'Render media download failed (403) for asset-0 from ' +
+              'https://cdn.example.com/clip.mp4?X-Amz-Signature=secret&X-Amz-Credential=key',
+          },
+        ],
+      },
+    });
+
+    expect(result.exception.values[0].value).toBe(
+      'Render media download failed (403) for asset-0 from https://cdn.example.com',
+    );
+    expect(JSON.stringify(result)).not.toContain('secret');
+    expect(JSON.stringify(result)).not.toContain('X-Amz-Credential');
+    expect(JSON.stringify(result)).not.toContain('/clip.mp4');
+  });
+
+  it('redacts JSON-escaped URLs and userinfo in exception values', () => {
+    const result = scrubEvent({
+      exception: {
+        values: [
+          {
+            value:
+              'failed {"url":"https:\\/\\/user:pass@bucket.s3.amazonaws.com\\/o?token=abc"}',
+          },
+        ],
+      },
+    });
+
+    expect(result.exception.values[0].value).toBe(
+      'failed {"url":"https://bucket.s3.amazonaws.com"}',
+    );
+  });
+
+  it('redacts exception, message, logentry, request, extra and user fields', () => {
+    const result = scrubEvent({
+      message: 'GET https://cdn.example.com/a?token=secret failed',
+      logentry: { message: 'signed https://cdn.example.com/b?X-Amz-Signature=abc' },
+      request: {
+        url: 'https://api.example.com/media/render-asset/job/file?token=secret',
+        headers: { authorization: 'Bearer token', accept: 'application/json' },
+        cookies: { session: 'abc' },
+      },
+      user: { email: 'user@example.com', username: 'user' },
+      extra: {
+        source: 'https://cdn.example.com/clip.mp4?X-Amz-Signature=abc',
+        nested: { url: 'https://user:pass@cdn.example.com/private?token=secret' },
+      },
+      exception: { values: [{ value: 'boom https://cdn.example.com/x?token=secret' }] },
+    });
+
+    expect(result.message).toBe('GET https://cdn.example.com failed');
+    expect(result.logentry.message).toBe('signed https://cdn.example.com');
+    expect(result.request.url).toBe(
+      'https://api.example.com/media/render-asset/job/file?token=[REDACTED]'
+    );
+    expect(result.request.cookies).toBe('[REDACTED]');
+    expect(result.user).toEqual({ email: '[REDACTED]', username: '[REDACTED]' });
+    expect(result.extra.source).toBe('https://cdn.example.com');
+    expect(result.extra.nested.url).toBe('https://cdn.example.com');
+    expect(result.exception.values[0].value).toBe('boom https://cdn.example.com');
+  });
+
+  it('drops Inngest request bodies and redacts credential-prefixed values', () => {
+    const result = scrubEvent({
+      request: {
+        url: 'https://api.example.com/api/inngest',
+        headers: { 'x-inngest-signature': 'sig' },
+        data: '{"organizationId":"org-1"}',
+      },
+      extra: { note: 'Authorization: Bearer abc' },
+    });
+
+    expect(result.request.data).toBeUndefined();
+    expect(result.extra.note).toBe('[REDACTED]');
+  });
+
+  it('drops split query and fragment fields from fetch breadcrumbs', () => {
+    const result = scrubBreadcrumb({
+      category: 'fetch',
+      message: 'GET https://cdn.example.com/bucket/clip.mp4',
+      data: {
+        url: 'https://cdn.example.com/bucket/clip.mp4',
+        status_code: 403,
+        'http.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+        'http.fragment': 'fragmenttoken',
+        'http.response.status_code': 403,
+      },
+    });
+
+    expect(result.data.url).toBe('https://cdn.example.com/bucket/clip.mp4');
+    expect(result.data['http.query']).toBeUndefined();
+    expect(result.data['http.fragment']).toBeUndefined();
+    expect(result.data.status_code).toBe(403);
+    expect(result.data['http.response.status_code']).toBe(403);
+    expect(JSON.stringify(result)).not.toContain('deadbeefsig');
+    expect(JSON.stringify(result)).not.toContain('fragmenttoken');
+  });
+
+  it('drops split query fields from span data and trace context data', () => {
+    const result = scrubEvent({
+      type: 'transaction',
+      spans: [
+        {
+          op: 'http.client',
+          description: 'GET https://cdn.example.com/bucket/clip.mp4',
+          data: {
+            'http.method': 'GET',
+            'http.response.status_code': 403,
+            url: 'https://cdn.example.com/bucket/clip.mp4',
+            'url.full': 'https://cdn.example.com/bucket/clip.mp4',
+            'url.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+            'http.query': '?X-Amz-Credential=key&X-Amz-Signature=deadbeefsig',
+          },
+        },
+      ],
+      contexts: {
+        trace: {
+          data: {
+            'url.full':
+              'https://cdn.example.com/bucket/clip.mp4?X-Amz-Signature=deadbeefsig',
+          },
+        },
+      },
+    });
+
+    expect(result.spans[0].data['url.full']).toBe(
+      'https://cdn.example.com/bucket/clip.mp4'
+    );
+    expect(result.spans[0].data['url.query']).toBeUndefined();
+    expect(result.spans[0].data['http.query']).toBeUndefined();
+    expect(result.spans[0].data['http.response.status_code']).toBe(403);
+    expect(result.contexts.trace.data['url.full']).toBe(
+      'https://cdn.example.com/bucket/clip.mp4?X-Amz-Signature=[REDACTED]'
+    );
+    expect(JSON.stringify(result)).not.toContain('deadbeefsig');
+  });
+
+  it('redacts URLs in breadcrumb messages and data, then bounds the message', () => {
+    const result = scrubBreadcrumb({
+      message: `failed https://cdn.example.com/a?token=secret ${'x'.repeat(600)}`,
+      data: { url: 'https://cdn.example.com/b?X-Amz-Signature=abc' },
+    });
+
+    expect(result.message).toHaveLength(500);
+    expect(result.message).toContain('https://cdn.example.com');
+    expect(result.message).not.toContain('secret');
+    expect(result.data.url).toBe(
+      'https://cdn.example.com/b?X-Amz-Signature=[REDACTED]'
+    );
+  });
+
+  it('redacts embedded URLs in slash-leading values', () => {
+    const value =
+      '/redirect?next=https://cdn.example.com/clip.mp4?X-Amz-Signature=secret';
+    const event = scrubEvent({ extra: { link: value } });
+    const breadcrumb = scrubBreadcrumb({ message: value });
+
+    expect(event.extra.link).toBe('/redirect?next=https://cdn.example.com');
+    expect(breadcrumb.message).toBe('/redirect?next=https://cdn.example.com');
+    expect(JSON.stringify(event)).not.toContain('secret');
+    expect(JSON.stringify(breadcrumb)).not.toContain('secret');
+  });
+});
+
 describe('scrubLog', () => {
   it('redacts secrets from log messages and attributes', () => {
     const log = scrubLog({
@@ -437,8 +613,9 @@ describe('scrubLog', () => {
     expect(log.message).not.toContain('log-state');
     expect(log.message).toContain('[REDACTED]');
     expect(log.attributes.token).toBe('[REDACTED]');
-    expect(log.attributes['http.url']).not.toContain('attribute-code');
-    expect(log.attributes['http.url']).toContain('keep=visible');
+    expect(log.attributes['http.url']).toBe(
+      'https://app.example.test/callback?code=[REDACTED]&keep=visible'
+    );
     expect(log.attributes['user.email']).toBe('[REDACTED]');
     expect(log.attributes.nested['X-Api-Key']).toBe('[REDACTED]');
     expect(log.attributes.nested.visible).toBe('kept');

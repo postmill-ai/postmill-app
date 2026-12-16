@@ -343,6 +343,52 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     );
   });
 
+  it('web3 provider: authenticates with the staged connect code, not the callback code', async () => {
+    const provider = makeProvider({ usesStagedConnectCode: true, isWeb3: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-web3-stored', 'org-1');
+    redisStore.set('login:state-web3-stored', 'verifier');
+    const payload = Buffer.from(
+      JSON.stringify({ fid: 9, signer_uuid: 'signer+uuid=密码' }),
+      'utf8'
+    ).toString('base64');
+    consumeChannelCredentials.mockResolvedValue(payload);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      // The callback carries only the opaque state as `code`.
+      body('state-web3-stored', { code: 'state-web3-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-web3-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: payload }),
+      expect.anything()
+    );
+    expect(redisStore.has('login:state-web3-stored')).toBe(false);
+  });
+
+  it('web3 provider: falls back to the legacy callback code when nothing was staged', async () => {
+    const provider = makeProvider({ usesStagedConnectCode: true, isWeb3: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-web3-legacy', 'org-1');
+    redisStore.set('login:state-web3-legacy', 'verifier');
+    consumeChannelCredentials.mockResolvedValue(undefined);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-web3-legacy', { code: 'chat-id-123' })
+    );
+
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'chat-id-123' }),
+      expect.anything()
+    );
+  });
+
   it('standard OAuth provider: consumes both login: and organization: keys', async () => {
     const provider = makeProvider();
     getSocialIntegration.mockResolvedValue(provider);
@@ -699,7 +745,9 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
       provider: 'skool',
     } as any);
     getIntegrationById.mockResolvedValue(integration);
-    getSocialIntegration.mockResolvedValue(makeProvider({ isChromeExtension: true }));
+    const provider = makeProvider({ isChromeExtension: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    getSocialIntegrationUnchecked.mockReturnValue(provider);
 
     const result = await controller.extensionRefreshCookies({
       jwt: 'extension-jwt',
@@ -779,6 +827,7 @@ describe('NoAuthIntegrationsController channel egress', () => {
     organizationId: 'org-1',
     providerConfigId: 'cfg-1',
     providerIdentifier: 'testprovider',
+    providerVersion: 'v1',
     internalId: authDetails.id,
     token: 'token-1',
     refreshToken: 'refresh-token',
@@ -790,6 +839,7 @@ describe('NoAuthIntegrationsController channel egress', () => {
     vi.clearAllMocks();
     getAllowedSocialsIntegrations.mockReturnValue(['testprovider']);
     getSocialIntegration.mockResolvedValue(provider);
+    getSocialIntegrationUnchecked.mockReturnValue(provider);
     requireClientInformation.mockResolvedValue({});
     getOrgById.mockResolvedValue({ id: 'org-1', isTrailing: false });
     createOrUpdateIntegration.mockResolvedValue(integration);
@@ -955,4 +1005,92 @@ describe('NoAuthIntegrationsController channel egress', () => {
       }
     }
   );
+
+  const extensionRefreshPayload = {
+    integrationId: integration.id,
+    organizationId: integration.organizationId,
+    internalId: integration.internalId,
+    provider: 'testprovider',
+  };
+  const extensionRefreshBody = {
+    jwt: 'extension-jwt',
+    cookies: Buffer.from(JSON.stringify({ cookie: 'value' })).toString('base64'),
+  } as any;
+  const acceptExtensionJwt = () =>
+    vi.spyOn(AuthService, 'verifyJWT').mockReturnValue(extensionRefreshPayload);
+
+  it('resolves the stored adapter without the new-connection enablement gate', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await controller.extensionRefreshCookies(extensionRefreshBody);
+
+      // Skool has no env app, so the gated lookup would 404 before
+      // authenticate. Refresh an existing row through the unchecked path,
+      // pinned to the version stored on the integration.
+      expect(getSocialIntegrationUnchecked).toHaveBeenCalledWith(
+        'testprovider',
+        'v1'
+      );
+      expect(getSocialIntegration).not.toHaveBeenCalled();
+      expect(provider.authenticate).toHaveBeenCalledTimes(1);
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('still rejects a non-extension provider as a 400', async () => {
+    const provider = makeProvider({ isChromeExtension: false });
+    const { controller } = build(false, provider);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 400 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('returns 404 when the stored adapter is unknown or retired', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    getSocialIntegrationUnchecked.mockReturnValue(undefined);
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+
+  it('returns 404 for a soft-deleted channel instead of restoring it', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const { controller } = build(false, provider);
+    // getIntegrationById does not filter soft deletes, and the credential
+    // upsert clears deletedAt, so a refresh must not reach the write path.
+    getIntegrationById.mockResolvedValue({
+      ...integration,
+      deletedAt: new Date(),
+    });
+    const verifyJWT = acceptExtensionJwt();
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(extensionRefreshBody)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(provider.authenticate).not.toHaveBeenCalled();
+      expect(createOrUpdateIntegration).not.toHaveBeenCalled();
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
 });

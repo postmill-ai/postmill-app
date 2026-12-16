@@ -72,6 +72,7 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
     id: 'user-1',
     email: 'jane@acme.com',
     activated: true,
+    emailVerified: true,
     organizations: [
       { organizationId: 'org-1', disabled: false, roleRef: { key: 'owner' } },
     ],
@@ -84,6 +85,11 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
   },
   ...overrides,
 });
+
+const withUser = (overrides: Record<string, unknown>) => {
+  const grant = makeGrant();
+  return makeGrant({ user: { ...grant.user, ...overrides } });
+};
 
 describe('FederationService (Postmill ID)', () => {
   let repository: any;
@@ -502,6 +508,17 @@ describe('FederationService (Postmill ID)', () => {
       await expect(exchange()).rejects.toMatchObject({ status: 400 });
     });
 
+    it('rejects a code whose consenting membership was removed before exchange', async () => {
+      const grant = makeGrant();
+      grant.user.organizations = [
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByCode.mockResolvedValue(grant);
+
+      await expect(exchange()).rejects.toMatchObject({ status: 400 });
+      expect(repository.markCodeExchanged).not.toHaveBeenCalled();
+    });
+
     it('rejects a redirect_uri mismatch (400)', async () => {
       await expect(
         service.exchangeCode('the-code', `${REDIRECT_URI}/other`, 'verifier-1')
@@ -587,6 +604,49 @@ describe('FederationService (Postmill ID)', () => {
       });
     });
 
+    it('reports email_verified false when the account is activated but the address was never proven', async () => {
+      // The regression: `activated` is true for every OAuth sign-up and for
+      // LOCAL accounts auto-activated while email delivery is off.
+      repository.findByCode.mockResolvedValue(
+        withUser({ activated: true, emailVerified: false })
+      );
+
+      const result = await exchange();
+      const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
+      const claims = verify(result.id_token, publicKey, {
+        algorithms: ['RS256'],
+        audience: FEDERATION_AUDIENCE,
+        issuer: ISSUER,
+      }) as Record<string, unknown>;
+
+      expect(claims.email).toBe('jane@acme.com');
+      expect(claims.email_verified).toBe(false);
+    });
+
+    it('never reports a placeholder address as verified, even if the stored flag is set', async () => {
+      for (const email of [
+        'x_123@x.login.postmill.local',
+        'fb_123@facebook.login.postmill.local',
+        'wallet_abc123',
+        'farcaster_42',
+      ]) {
+        repository.findByCode.mockResolvedValue(
+          withUser({ email, emailVerified: true })
+        );
+
+        const result = await exchange();
+        const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
+        const claims = verify(result.id_token, publicKey, {
+          algorithms: ['RS256'],
+          audience: FEDERATION_AUDIENCE,
+          issuer: ISSUER,
+        }) as Record<string, unknown>;
+
+        expect(claims.email).toBe(email);
+        expect(claims.email_verified).toBe(false);
+      }
+    });
+
     it('omits email and org claims when those scopes were not granted', async () => {
       repository.findByCode.mockResolvedValue(makeGrant({ scope: 'profile' }));
 
@@ -626,6 +686,27 @@ describe('FederationService (Postmill ID)', () => {
         email_verified: true,
         org: { id: 'org-1', name: 'Acme', role: 'owner' },
       });
+    });
+
+    it('returns null when the granting membership was removed', async () => {
+      const grant = makeGrant({ scope: 'email org' });
+      grant.user.organizations = [
+        // A membership in a different org must not authenticate this grant.
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.getUserInfo('posf_stale')).resolves.toBeNull();
+    });
+
+    it('returns null when the granting membership is disabled', async () => {
+      const grant = makeGrant({ scope: 'email org' });
+      grant.user.organizations = [
+        { organizationId: 'org-1', roleRef: { key: 'owner' }, disabled: true },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.getUserInfo('posf_disabled')).resolves.toBeNull();
     });
   });
 
@@ -723,6 +804,20 @@ describe('FederationService (Postmill ID)', () => {
       repository.findByAccessToken.mockResolvedValue(null);
 
       await expect(service.installTemplate('posf_nope', file)).rejects.toMatchObject({
+        status: 401,
+        response: { error: 'invalid_token' },
+      });
+      expect(designService.importDesign).not.toHaveBeenCalled();
+    });
+
+    it('401s when the granting membership was removed, even with templates:install', async () => {
+      const grant = makeGrant({ scope: 'profile org templates:install' });
+      grant.user.organizations = [
+        { organizationId: 'other-org', roleRef: { key: 'owner' }, disabled: false },
+      ];
+      repository.findByAccessToken.mockResolvedValue(grant);
+
+      await expect(service.installTemplate('posf_stale', file)).rejects.toMatchObject({
         status: 401,
         response: { error: 'invalid_token' },
       });

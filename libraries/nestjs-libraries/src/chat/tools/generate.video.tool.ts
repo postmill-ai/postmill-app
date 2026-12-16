@@ -5,7 +5,11 @@ import { Injectable } from '@nestjs/common';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import {
+  parseOrg,
+  parseUser,
+  requireToolPermission,
+} from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class GenerateVideoTool implements AgentToolInterface {
@@ -43,9 +47,17 @@ export class GenerateVideoTool implements AgentToolInterface {
         checkAuth(inputData, context);
         requireToolPermission(context as any, 'generateVideoTool', inputData);
         const org = parseOrg(context as any);
+        const user = parseUser(context as any);
         const artifact = inputData.imageUrl
-          ? await this._aiDefaults.imageToVideo(org.id, inputData.prompt, inputData.imageUrl)
-          : await this._aiDefaults.textToVideo(org.id, inputData.prompt);
+          ? await this._aiDefaults.imageToVideo(
+              org.id,
+              inputData.prompt,
+              inputData.imageUrl,
+              { userId: user.id },
+            )
+          : await this._aiDefaults.textToVideo(org.id, inputData.prompt, {
+              userId: user.id,
+            });
         return { id: artifact };
       },
     });

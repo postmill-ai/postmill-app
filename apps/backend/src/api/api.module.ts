@@ -21,6 +21,7 @@ import { PermissionsService } from '@postmill-ai/backend/services/auth/permissio
 import { IntegrationsController } from '@postmill-ai/backend/api/routes/integrations.controller';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { SettingsController } from '@postmill-ai/backend/api/routes/settings.controller';
+import { LeaveOrganizationController } from '@postmill-ai/backend/api/routes/leave-organization.controller';
 import { SetupController } from '@postmill-ai/backend/api/routes/setup.controller';
 import { OrganizationsController } from '@postmill-ai/backend/api/routes/organizations.controller';
 import { PostsController } from '@postmill-ai/backend/api/routes/posts.controller';
@@ -93,6 +94,7 @@ import {
   AdminProvidersController,
 } from '@postmill-ai/backend/api/routes/providers.controller';
 import { AdminOrgsController } from '@postmill-ai/backend/api/routes/admin.orgs.controller';
+import { AdminLifetimeCodesController } from '@postmill-ai/backend/api/routes/admin.lifetime-codes.controller';
 import { InngestModule } from '@postmill-ai/nestjs-libraries/inngest/inngest.module';
 import { ReplicateStudioModule } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-studio.module';
 import { ReplicateStudioController } from './routes/replicate-studio.controller';
@@ -124,6 +126,7 @@ export const authenticatedController = [
   UsersController,
   IntegrationsController,
   SettingsController,
+  LeaveOrganizationController,
   SetupController,
   OrganizationsController,
   SocialCommentsController,
@@ -175,6 +178,7 @@ export const authenticatedController = [
   AiDesignerController,
   AdminProvidersController,
   AdminOrgsController,
+  AdminLifetimeCodesController,
   // PROVIDER_REMEDIATION 3.1: `/providers/catalog` was fully anonymous. It is
   // org-agnostic but must be authenticated — it fingerprints the deployment's exact
   // release + the `verified:false` beta cohort. Moved into the authenticated group so

@@ -40,6 +40,7 @@ import {
   PlatformS3StorageBase,
   S3StorageBase,
   makeS3StorageModule,
+  storedArtifactFile,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
 
@@ -155,6 +156,46 @@ describe('S3StorageBase', () => {
       expect(url).toContain('https://cdn.example.com/');
     });
 
+    it('allows a PDF upload copied into a BYO folder', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+
+      const url = await adapter.writeBuffer(body, 'application/pdf');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+      expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows text documents with no magic bytes when the declared type is allowed', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('name,value\nalpha,1\n'), 'text/csv');
+      await adapter.writeBuffer(Buffer.from('# Title\n\nBody'), 'text/markdown');
+      await adapter.writeBuffer(Buffer.from('name\tvalue\nalpha\t1\n'), 'text/tab-separated-values');
+
+      const keys = s3ClientMock.send.mock.calls.map(([cmd]) => cmd.config);
+      expect(keys.map((cmd) => cmd.ContentType)).toEqual([
+        'text/csv',
+        'text/markdown',
+        'text/tab-separated-values',
+      ]);
+      expect(keys[0].Key).toMatch(/\.csv$/);
+      expect(keys[1].Key).toMatch(/\.md$/);
+      expect(keys[2].Key).toMatch(/\.tsv$/);
+    });
+
+    it('rejects an active SVG type even when declared', async () => {
+      const adapter = make();
+      await expect(
+        adapter.writeBuffer(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'image/svg+xml'),
+      ).rejects.toThrow('Unsupported stored artifact type');
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
+    });
+
     it('allows an uploaded M4A detected from its magic bytes', async () => {
       s3ClientMock.send.mockResolvedValue({});
       const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
@@ -213,6 +254,66 @@ describe('S3StorageBase', () => {
         `https://nyc3.digitaloceanspaces.com/my-bucket/${cmd.config.Key}`,
       );
       expect(url).not.toContain('amazonaws.com');
+    });
+
+    it.each([
+      ['text/markdown', 'md', '# Title\n\nBody\n'],
+      ['text/csv', 'csv', 'name,value\none,1\n'],
+      ['text/tab-separated-values', 'tsv', 'name\tvalue\none\t1\n'],
+      ['application/json', 'json', '{"ok":true}\n'],
+    ])(
+      'allows an uploaded %s document and keeps its extension',
+      async (mime, ext, body) => {
+        s3ClientMock.send.mockResolvedValue({});
+        const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+        await adapter.writeBuffer(Buffer.from(body), mime);
+
+        const cmd = s3ClientMock.send.mock.calls[0][0];
+        expect(cmd.config.ContentType).toBe(mime);
+        expect(cmd.config.Key).toMatch(new RegExp(`\\.${ext}$`));
+      },
+    );
+
+    it('allows an uploaded PDF detected from its magic bytes', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(
+        Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'),
+      );
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+    });
+
+    it('ignores a category such as document instead of rejecting the text payload', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('# Title\n'), 'document');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('text/plain');
+      expect(cmd.config.Key).toMatch(/\.txt$/);
+    });
+  });
+
+  describe('storedArtifactFile', () => {
+    it('recovers a markdown MIME from the filename when there is no magic type', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 's3-artifact-md-'));
+      try {
+        const source = join(dir, 'notes.md');
+        writeFileSync(source, '# Title\n\nBody\n');
+
+        const artifact = await storedArtifactFile(source);
+
+        expect(artifact.mime).toBe('text/markdown');
+        expect(artifact.ext).toBe('md');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 
@@ -650,6 +751,18 @@ describe('S3StorageBase', () => {
 
       const cmd = s3ClientMock.send.mock.calls[0][0];
       expect(cmd.config.Key).toBe('file.png');
+    });
+  });
+
+  describe('resolveStorageObjectKey', () => {
+    it('resolves flat keys verbatim, preserving literal URL characters', () => {
+      const adapter = make();
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir1/a+b@c.png'),
+      ).toBe('a+b@c.png');
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir2/a+b@c.png'),
+      ).toBe('a+b@c.png');
     });
   });
 

@@ -209,7 +209,7 @@ openModal({
 
 ## Feedback
 
-- **Toasts**: `useToaster().show(text, 'success' | 'warning')` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. The message is exposed through a persistent `role="status"` / `aria-live="polite"` region, so screen-reader users hear every toast.
+- **Toasts**: `useToaster().show(text, 'success' | 'warning', href?, hrefLabel?, sticky = false)` from `@postmill-ai/react/toaster/toaster`. Renders through the single `<Toaster/>` mounted once in the app layout; auto-dismisses after ~4.2s with `animate-fadeDown`. The message is exposed through a persistent `role="status"` / `aria-live="polite"` region, so screen-reader users hear every toast. Opt into `sticky` only for a completed background job whose result must stay reachable (it adds a localized dismiss button and keeps any `href` action available) — including an upload that finished after its Files page/picker closed or that landed in a folder no longer on screen; normal feedback stays auto-dismissing. Sticky notices queue rather than replace each other and take precedence over transient toasts, which wait until the durable notice is dismissed. Prefer the existing `uploaded_n_files` / `saved_to_files` / `open_in_files` keys over new locale strings.
 - **Tooltips**: one global `react-tooltip` instance (`components/layout/top.tip.tsx`, `<Tooltip id="tooltip"/>`). Attach with attributes on the element: `data-tooltip-id="tooltip"` + `data-tooltip-content="..."`. Do not mount additional `Tooltip` instances.
 
 ## State conventions per context

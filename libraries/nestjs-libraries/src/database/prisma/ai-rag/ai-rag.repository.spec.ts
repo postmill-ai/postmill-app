@@ -31,6 +31,7 @@ describe('AiRagRepository', () => {
         findFirst: vi.fn().mockResolvedValue(null),
         findMany: vi.fn().mockResolvedValue([]),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         create: vi.fn(),
       },
       aIRagSourceVersion: {
@@ -103,6 +104,94 @@ describe('AiRagRepository', () => {
     });
   });
 
+  describe('sourceHasVectors', () => {
+    it('is true when every chunk row has an embedding', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 2, embedded: 2 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(true);
+      expect(model.$queryRawUnsafe).toHaveBeenCalledWith(
+        expect.stringContaining('LEFT JOIN "AIContentEmbedding"'),
+        'org-1',
+        'post',
+        'p1',
+      );
+    });
+
+    it('is false when the source has chunks but no vectors', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 2, embedded: 0 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+
+    it('is false when only some chunks are embedded', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 3n, embedded: 2n }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+
+    it('is false when the source has no chunk rows at all', async () => {
+      model.$queryRawUnsafe.mockResolvedValue([{ total: 0, embedded: 0 }]);
+
+      await expect(repository.sourceHasVectors('org-1', 'post', 'p1')).resolves.toBe(false);
+    });
+  });
+
+  describe('sourceRowsStillPresent', () => {
+    it('is true only when every org-scoped row id still exists', async () => {
+      model.aIContentIndex.findMany.mockResolvedValue([{ id: 'idx-0' }, { id: 'idx-1' }]);
+
+      await expect(
+        repository.sourceRowsStillPresent('org-1', 'post', 'p1', ['idx-0', 'idx-1']),
+      ).resolves.toBe(true);
+      expect(model.aIContentIndex.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          sourceType: 'post',
+          sourceId: 'p1',
+          id: { in: ['idx-0', 'idx-1'] },
+        },
+        select: { id: true },
+      });
+    });
+
+    it('is false when a row was replaced or deleted', async () => {
+      model.aIContentIndex.findMany.mockResolvedValue([{ id: 'idx-1' }]);
+      await expect(
+        repository.sourceRowsStillPresent('org-1', 'post', 'p1', ['idx-0', 'idx-1']),
+      ).resolves.toBe(false);
+    });
+
+    it('is false for an empty id list without querying', async () => {
+      await expect(
+        repository.sourceRowsStillPresent('org-1', 'post', 'p1', []),
+      ).resolves.toBe(false);
+      expect(model.aIContentIndex.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('clearContentHash', () => {
+    it('updates only the failed generation rows for the org/source', async () => {
+      model.aIContentIndex.updateMany.mockResolvedValue({ count: 2 });
+
+      await repository.clearContentHash('org-1', 'post', 'p1', ['idx-0', 'idx-1']);
+
+      expect(model.aIContentIndex.updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          sourceType: 'post',
+          sourceId: 'p1',
+          id: { in: ['idx-0', 'idx-1'] },
+        },
+        data: { contentHash: '' },
+      });
+    });
+
+    it('does nothing for an empty generation', async () => {
+      await repository.clearContentHash('org-1', 'post', 'p1', []);
+      expect(model.aIContentIndex.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('allocateSourceVersion', () => {
     it('atomically increments the source row version and returns it', async () => {
       model.aIRagSourceVersion.upsert.mockResolvedValue({ version: 7n });
@@ -128,7 +217,10 @@ describe('AiRagRepository', () => {
   describe('replaceSourceChunks', () => {
     beforeEach(() => {
       model.aIContentIndex.create.mockImplementation((data: any) =>
-        Promise.resolve({ ...data.data, id: `idx-${data.data.chunkIndex}` }),
+        Promise.resolve({
+          ...data.data,
+          id: data.data.id ?? `idx-${data.data.chunkIndex}`,
+        }),
       );
       model.$queryRawUnsafe.mockResolvedValue([{ version: 1n }]);
     });
@@ -166,6 +258,27 @@ describe('AiRagRepository', () => {
       });
       // No embedding writes when pgvector is unavailable.
       expect(model.$executeRawUnsafe).not.toHaveBeenCalled();
+    });
+
+    it('creates rows with the caller-supplied ids', async () => {
+      const result = await repository.replaceSourceChunks({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        contentHash: 'hash-1',
+        indexVersion: 1n,
+        chunks: ['a.', 'b.'],
+        embeddings: [],
+        pgvectorAvailable: false,
+        rowIds: ['row-a', 'row-b'],
+        formatVector: (arr) => '[' + arr.join(',') + ']',
+      });
+
+      expect(model.aIContentIndex.create).toHaveBeenCalledTimes(2);
+      expect(
+        model.aIContentIndex.create.mock.calls.map((call) => call[0].data.id),
+      ).toEqual(['row-a', 'row-b']);
+      expect(result.rows.map((row) => row.id)).toEqual(['row-a', 'row-b']);
     });
 
     it('materializes a version-0 row before locking so a legacy job cannot race a new submission', async () => {

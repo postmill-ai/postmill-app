@@ -1,6 +1,7 @@
 import { IsOptional, IsString } from 'class-validator';
+import { TimelineMediaContextDto } from '@postmill-ai/nestjs-libraries/dtos/ai/timeline-media-context.dto';
 
-export class GenerateVideoDto {
+export class GenerateVideoDto extends TimelineMediaContextDto {
   @IsOptional()
   @IsString()
   prompt?: string;

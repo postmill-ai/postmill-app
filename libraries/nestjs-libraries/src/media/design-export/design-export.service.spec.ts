@@ -91,11 +91,32 @@ const makeService = (over: {
   designPreviewService?: any;
 } = {}) => {
   const lifecycle = { createPendingJob: vi.fn(async (p: any) => ({ id: 'job-1', status: 'pending', ...p })) };
+  // Clone the fixture: the claim mock mutates the row it returns, and the shared
+  // `pendingExportJob` object must not leak status between tests.
+  const job = over.job ? { ...over.job } : null;
   const aiSettings = {
-    getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? over.job ?? null : null)),
-    getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? over.job ?? null : null)),
-    claimMediaJobStatus: vi.fn(async () => 1),
+    getMediaJobById: vi.fn(async (_org: string, id: string) => (id === 'job-1' ? job : null)),
+    getMediaJobByIdUnscoped: vi.fn(async (id: string) => (id === 'job-1' ? job : null)),
     updateMediaJob: vi.fn(async () => undefined),
+    claimMediaJobStatus: vi.fn(
+      async (
+        _org: string,
+        id: string,
+        from: string[],
+        to: string,
+        patch?: Record<string, unknown>
+      ) => {
+        if (id !== 'job-1') return 0;
+        // Enqueue-failure paths don't seed a job fixture; keep their claim
+        // succeeding as before while terminal-processExport tests exercise
+        // the status check and patch mutation.
+        if (!job) return 1;
+        if (!from.includes(job.status)) return 0;
+        job.status = to;
+        Object.assign(job, patch ?? {});
+        return 1;
+      }
+    ),
   };
   const designService = {
     getDesign: vi.fn(async () => over.design ?? null),
@@ -106,6 +127,8 @@ const makeService = (over: {
     getFileById: vi.fn(async (_org: string, id: string) => over.files?.[id] ?? null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: 'artifact-file-1', ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
+    deleteFile: vi.fn(async () => undefined),
+    discardDesignExportArtifacts: vi.fn(async () => 0),
   };
   const assetAdapter = { readFile: vi.fn(async () => PNG_BYTES) };
   const localAdapter = {
@@ -115,6 +138,7 @@ const makeService = (over: {
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => assetAdapter),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter: assetAdapter, configId: null })),
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
     assertWithinQuota: vi.fn(async () => undefined),
   };
@@ -148,7 +172,7 @@ const makeService = (over: {
     notificationService as any
   );
 
-  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService, notificationService };
+  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService, notificationService, job };
 };
 
 const pendingExportJob = {
@@ -320,8 +344,10 @@ describe('DesignExportService.processExport', () => {
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
   });
 
-  it('fails cleanly when the payload TTL expired', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
+  it('fails cleanly when the payload TTL expired and notifies the initiator', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
     redisMock.get.mockResolvedValue(null);
 
     await service.processExport('job-1');
@@ -330,11 +356,25 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: 'Export payload expired — please re-export the design',
     });
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringContaining('payload expired'),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+      })
+    );
   });
 
   it('no-ops when another runner holds the claim', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
-    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
     // Claim SET NX loses (returns null).
     redisMock.set.mockImplementation(async (key: string) =>
       key === 'design-export:claim:job-1' ? null : 'OK'
@@ -342,6 +382,86 @@ describe('DesignExportService.processExport', () => {
 
     await service.processExport('job-1');
 
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('does not start the export when the pending→processing claim lost a race', async () => {
+    const { service, aiSettings, localAdapter } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    // Another path already moved the row off `pending` after our read.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not late-complete a job the sweep already failed, and drops the orphaned artifact', async () => {
+    const { service, aiSettings, localAdapter, fileService, notificationService, job } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+    });
+    // The sweep fails the job while the runner is finishing: only the
+    // pending→processing claim succeeds, the terminal →completed claim loses.
+    const claim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(async (org, id, from, to, patch) => {
+      if (to === 'completed') {
+        job.status = 'failed';
+        return 0;
+      }
+      return claim(org, id, from, to, patch);
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    // The artifact was built, but a job declared dead must not be resurrected —
+    // no completed write, no ready notice, no thumbnail attach, and no
+    // orphaned File row.
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(fileService.discardDesignExportArtifacts).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      'artifact-file-1'
+    );
+    expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+  });
+
+  it('leaves an already-recorded failure alone when the runner also errors', async () => {
+    const { service, aiSettings, localAdapter, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Huge', doc: docWithMedia() },
+      files: {
+        'file-1': {
+          id: 'file-1',
+          folderId: null,
+          path: 'p',
+          originalName: 'big.mp4',
+          name: 'big.mp4',
+          fileSize: DESIGN_EXPORT_MAX_ASSET_BYTES + 1,
+        },
+      },
+    });
+    const claim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(async (org, id, from, to, patch) =>
+      to === 'failed' ? 0 : claim(org, id, from, to, patch)
+    );
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    // A losing →failed write keeps the recorded outcome (and its one notice).
+    expect(notificationService.notify).not.toHaveBeenCalled();
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
   });
 
@@ -381,11 +501,10 @@ describe('DesignExportService.processExport', () => {
       'org-1',
       expect.objectContaining({ name: 'Hero.pdesign', type: 'document', fileSize: artifact.length })
     );
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
-      status: 'completed',
-      artifactUrl: 'https://host.test/uploads/org-1/artifact.zip',
-      error: null,
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed',
+      { artifactUrl: 'https://host.test/uploads/org-1/artifact.zip', error: null }
+    );
 
     // The bundle parses back: manifest matches contents, doc verbatim.
     const parsed = parsePostmillFile(artifact);
@@ -437,7 +556,8 @@ describe('DesignExportService.processExport', () => {
         link: '/files',
         // One member's job must not fan out to the whole org.
         targetUserIds: ['user-1'],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
       })
     );
@@ -468,6 +588,8 @@ describe('DesignExportService.processExport', () => {
         title: 'Design export failed',
         message: expect.stringMatching(/over the 1 GB export ceiling/),
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ exportOutcome: 'failed' }),
       })
     );
@@ -485,10 +607,12 @@ describe('DesignExportService.processExport', () => {
 
     await expect(service.processExport('job-1')).resolves.toBeUndefined();
 
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
-      expect.objectContaining({ status: 'completed' })
+      ['processing'],
+      'completed',
+      expect.objectContaining({ artifactUrl: expect.any(String) })
     );
   });
 
@@ -526,10 +650,10 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error: expect.stringMatching(/over the 1 GB export ceiling/),
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+      { error: expect.stringMatching(/over the 1 GB export ceiling/), artifactUrl: null }
+    );
   });
 
   // KAN-1701: the export gates the hosted meter before the paid write, and the
@@ -551,10 +675,10 @@ describe('DesignExportService.processExport', () => {
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', expect.any(Number));
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
     expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error: expect.stringContaining('storage limit'),
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+      { error: expect.stringContaining('storage limit'), artifactUrl: null }
+    );
   });
 
   it('skips the thumbnail copy when the hosted meter refuses it', async () => {
@@ -578,10 +702,9 @@ describe('DesignExportService.processExport', () => {
     expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
     expect(localAdapter.removeFile).not.toHaveBeenCalled();
     expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed',
+      { artifactUrl: 'https://host.test/uploads/org-1/artifact.zip', error: null }
     );
   });
 
@@ -606,13 +729,9 @@ describe('DesignExportService.processExport', () => {
     expect(localAdapter.removeFile).toHaveBeenCalledWith(
       'https://host.test/uploads/org-1/artifact.zip',
     );
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({
-        status: 'failed',
-        error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
-      }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed',
+      { error: 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.', artifactUrl: null }
     );
   });
 
@@ -640,10 +759,9 @@ describe('DesignExportService.processExport', () => {
       'https://host.test/uploads/org-1/thumb.png',
     );
     // The thumbnail is best-effort: the export itself still completes.
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' }),
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed',
+      { artifactUrl: 'https://host.test/uploads/org-1/artifact.zip', error: null }
     );
   });
 
@@ -661,10 +779,8 @@ describe('DesignExportService.processExport', () => {
     const artifact: Buffer = localAdapter.writeBuffer.mock.calls[0][0];
     const parsed = parsePostmillFile(artifact);
     expect(parsed.manifest.assets).toBeUndefined();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed', expect.anything()
     );
   });
 
@@ -714,10 +830,123 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error: 'JPEG renderer unavailable',
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'failed', { error: 'JPEG renderer unavailable', artifactUrl: null }
+    );
+  });
+
+  it('keeps the artifact when the completion claim commits and then throws', async () => {
+    const { service, aiSettings, fileService, job } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
     });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const defaultClaim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(
+      async (org: string, id: string, from: string[], to: string, data: any = {}) => {
+        const count = await defaultClaim(org, id, from, to, data);
+        if (to === 'completed') throw new Error('database connection lost');
+        return count;
+      }
+    );
+
+    await service.processExport('job-1');
+
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalled();
+    expect(job?.status).toBe('completed');
+    expect(job?.artifactUrl).toBe('https://host.test/uploads/org-1/artifact.zip');
+    expect(fileService.discardDesignExportArtifacts).not.toHaveBeenCalled();
+  });
+
+  it('fails and discards when the completion claim throws without committing', async () => {
+    const { service, aiSettings, fileService, job } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const defaultClaim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(
+      async (org: string, id: string, from: string[], to: string, data: any = {}) => {
+        if (to === 'completed') throw new Error('database connection lost');
+        return defaultClaim(org, id, from, to, data);
+      }
+    );
+
+    await service.processExport('job-1');
+
+    expect(fileService.saveGeneratedMedia).toHaveBeenCalled();
+    expect(job?.status).toBe('failed');
+    expect(job?.artifactUrl).toBeNull();
+    expect(fileService.discardDesignExportArtifacts).toHaveBeenCalledWith('org-1', 'job-1');
+  });
+
+  it('discards only this runner’s artifact when the completion claim is lost', async () => {
+    const { service, aiSettings, fileService, job } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const defaultClaim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(
+      async (org: string, id: string, from: string[], to: string, data: any = {}) => {
+        if (to === 'completed') {
+          // The sweep failed the job while this runner was still exporting.
+          job!.status = 'failed';
+          return 0;
+        }
+        return defaultClaim(org, id, from, to, data);
+      }
+    );
+
+    await service.processExport('job-1');
+
+    expect(fileService.discardDesignExportArtifacts).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      'artifact-file-1'
+    );
+  });
+
+  it('keeps the artifact when the job completed after the runner failed', async () => {
+    const { service, fileService, aiSettings } = makeService({ job: pendingExportJob });
+    aiSettings.getMediaJobByIdUnscoped.mockResolvedValueOnce({
+      ...pendingExportJob,
+      status: 'completed',
+    });
+
+    await service.discardArtifact('org-1', 'job-1');
+
+    expect(fileService.discardDesignExportArtifacts).not.toHaveBeenCalled();
+  });
+
+  it('leaves the artifact for the sweep when the failure itself cannot be recorded', async () => {
+    const { service, aiSettings, fileService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const defaultClaim = aiSettings.claimMediaJobStatus.getMockImplementation()!;
+    aiSettings.claimMediaJobStatus.mockImplementation(
+      async (org: string, id: string, from: string[], to: string, data: any = {}) => {
+        if (to === 'completed') throw new Error('completion claim lost');
+        if (to === 'failed') throw new Error('failure claim lost');
+        return defaultClaim(org, id, from, to, data);
+      }
+    );
+
+    await expect(service.processExport('job-1')).rejects.toThrow('failure claim lost');
+
+    // The row is still processing, so the sweep will retry the failure and
+    // discard the artifact rather than deleting it behind a possibly-completed job.
+    expect(fileService.discardDesignExportArtifacts).not.toHaveBeenCalled();
   });
 
   it('exports a template source', async () => {
@@ -731,10 +960,8 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(designService.getTemplate).toHaveBeenCalledWith('org-1', 't1');
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed', expect.anything()
     );
   });
 
@@ -818,6 +1045,7 @@ describe('DesignExportService.processExport', () => {
       expect.objectContaining({
         metadata: {
           source: 'design-export',
+          mediaJobId: 'job-1',
           mime: 'application/zip',
           kind: 'design',
           designId: 'd1',
@@ -825,10 +1053,8 @@ describe('DesignExportService.processExport', () => {
         },
       })
     );
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed', expect.anything()
     );
   });
 
@@ -873,10 +1099,8 @@ describe('DesignExportService.processExport', () => {
 
     expect(localAdapter.writeBuffer).toHaveBeenCalledTimes(1);
     expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed', expect.anything()
     );
   });
 
@@ -904,10 +1128,8 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(fileService.saveMediaInformation).not.toHaveBeenCalled();
-    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
-      'org-1',
-      'job-1',
-      expect.objectContaining({ status: 'completed' })
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1', 'job-1', ['processing'], 'completed', expect.anything()
     );
   });
 });

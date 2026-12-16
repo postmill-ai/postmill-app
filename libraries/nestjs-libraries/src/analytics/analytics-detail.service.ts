@@ -55,6 +55,45 @@ export class AnalyticsDetailService {
     return this.analyticsRepository.getIntegrations(orgId, integrationIds);
   }
 
+  // AnalyticsSnapshot.date / PostAnalyticsSnapshot.date are @db.Date (UTC
+  // calendar days). Snapshot reads therefore use UTC day windows; response
+  // series still fill/label the requested calendar days using a local display
+  // window, matching AnalyticsOverviewService (KAN-802).
+  private getSnapshotWindow(from: string, to: string) {
+    return {
+      fromDate: dayjs.utc(from).startOf('day').toDate(),
+      toDate: dayjs.utc(to).endOf('day').toDate(),
+    };
+  }
+
+  private getPreviousSnapshotWindow(fromDate: Date, toDate: Date) {
+    const windowSize = dayjs.utc(toDate).diff(dayjs.utc(fromDate), 'day');
+    const prevToDate = dayjs
+      .utc(fromDate)
+      .subtract(1, 'day')
+      .endOf('day')
+      .toDate();
+    const prevFromDate = dayjs
+      .utc(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    return { windowSize, prevFromDate, prevToDate };
+  }
+
+  private getPreviousDisplayWindow(fromDate: Date, toDate: Date) {
+    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const prevToDate = dayjs(fromDate)
+      .subtract(1, 'day')
+      .endOf('day')
+      .toDate();
+    const prevFromDate = dayjs(prevToDate)
+      .subtract(windowSize, 'day')
+      .startOf('day')
+      .toDate();
+    return { windowSize, prevFromDate, prevToDate };
+  }
+
   // R1.5: per-post baseline (level just before `before`) for ONE metric under
   // campaign scope — Map<postId, value>. Missing (post, metric) ⇒ absent ⇒ the
   // level helpers treat it as baseline 0.
@@ -97,6 +136,8 @@ export class AnalyticsDetailService {
     const def = getMetricDef(metric);
     const fromDate = dayjs(from).startOf('day').toDate();
     const toDate = dayjs(to).endOf('day').toDate();
+    const { fromDate: snapshotFromDate, toDate: snapshotToDate } =
+      this.getSnapshotWindow(from, to);
     let dbIntegrations =
       scoped && !integrationIds.length
         ? []
@@ -150,10 +191,10 @@ export class AnalyticsDetailService {
       // fallback. When no explicit channel filter is passed, derive the channel
       // set from the campaign's own snapshots.
       snapshots = await this.analyticsRepository.getPostSnapshotsByCampaigns(
-        org.id, campaignIds, fromDate, toDate, explicitFilter
+        org.id, campaignIds, snapshotFromDate, snapshotToDate, explicitFilter
       );
       baselines = await this.postBaselines(
-        org.id, campaignIds, fromDate, explicitFilter, metric
+        org.id, campaignIds, snapshotFromDate, explicitFilter, metric
       );
       // Only an OMITTED filter derives channels from the rows. A supplied
       // filter that resolved to [] must stay empty (KAN-1143) — deriving here
@@ -164,42 +205,45 @@ export class AnalyticsDetailService {
         ids = dbIntegrations.map((i) => i.id);
       }
     } else {
-      snapshots = await this.getSnapshots(org.id, ids, fromDate, toDate);
+      snapshots = await this.getSnapshots(
+        org.id, ids, snapshotFromDate, snapshotToDate
+      );
       snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
         org, ids, dbIntegrations, fromDate, toDate, snapshots
       )).snapshots;
     }
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const {
+      windowSize,
+      prevFromDate: prevSnapshotFromDate,
+      prevToDate: prevSnapshotToDate,
+    } = this.getPreviousSnapshotWindow(snapshotFromDate, snapshotToDate);
+    const {
+      prevFromDate: prevDisplayFromDate,
+      prevToDate: prevDisplayToDate,
+    } = this.getPreviousDisplayWindow(fromDate, toDate);
     let previousSnapshots: any[] = [];
     if (compare) {
-      const prevToDate = dayjs(fromDate)
-        .subtract(1, 'day')
-        .endOf('day')
-        .toDate();
-      const prevFromDate = dayjs(prevToDate)
-        .subtract(windowSize, 'day')
-        .startOf('day')
-        .toDate();
-
       if (scoped) {
         // R1.6: previous window uses explicitFilter (not the derived channel
         // set), matching the current window and computeCampaignOverview.
         previousSnapshots = (
           await this.analyticsRepository.getPostSnapshotsByCampaigns(
-            org.id, campaignIds, prevFromDate, prevToDate, explicitFilter
+            org.id, campaignIds, prevSnapshotFromDate, prevSnapshotToDate, explicitFilter
           )
         ).filter((s) => s.metric === metric);
         prevBaselines = await this.postBaselines(
-          org.id, campaignIds, prevFromDate, explicitFilter, metric
+          org.id, campaignIds, prevSnapshotFromDate, explicitFilter, metric
         );
       } else {
         previousSnapshots = (
-          await this.getSnapshots(org.id, ids, prevFromDate, prevToDate)
+          await this.getSnapshots(
+            org.id, ids, prevSnapshotFromDate, prevSnapshotToDate
+          )
         ).filter((s) => s.metric === metric);
 
         previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
-          org, ids, dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
+          org, ids, dbIntegrations, prevDisplayFromDate, prevDisplayToDate, previousSnapshots, metric
         )).snapshots;
       }
     }
@@ -220,19 +264,11 @@ export class AnalyticsDetailService {
 
     let prevOffsetMap: Record<string, number> = {};
     if (compare) {
-      const prevToDate = dayjs(fromDate)
-        .subtract(1, 'day')
-        .endOf('day')
-        .toDate();
-      const prevFromDate = dayjs(prevToDate)
-        .subtract(windowSize, 'day')
-        .startOf('day')
-        .toDate();
       const dateOffset = windowSize + 1;
       prevOffsetMap = dayMapOf(
         previousSnapshots,
-        prevFromDate,
-        prevToDate,
+        prevDisplayFromDate,
+        prevDisplayToDate,
         dateOffset,
         prevBaselines
       );
@@ -302,7 +338,7 @@ export class AnalyticsDetailService {
       // read would leak sibling campaigns that share the channel.
       const topPostsSnapshots =
         await this.analyticsRepository.getMetricDetailTopPosts(
-          org.id, ids, metric, fromDate, toDate, scoped ? campaignIds : undefined
+          org.id, ids, metric, snapshotFromDate, snapshotToDate, scoped ? campaignIds : undefined
         );
       // Rows are value-desc LEVELS; dedup to one entry per post (its highest
       // row = latest level) so one daily-snapshotted post can't fill the list.
@@ -437,6 +473,10 @@ export class AnalyticsDetailService {
     const scoped = campaignIds.length > 0;
     const dateStart = dayjs(date).startOf('day').toDate();
     const dateEnd = dayjs(date).endOf('day').toDate();
+    // Unscoped snapshot/day reads use UTC days (`@db.Date`). Campaign scope
+    // keeps integration's day-only local-bound contract (KAN-1416).
+    const snapshotDateStart = dayjs.utc(date).startOf('day').toDate();
+    const snapshotDateEnd = dayjs.utc(date).endOf('day').toDate();
     let dbIntegrations =
       scoped && !integrationIds.length
         ? []
@@ -514,8 +554,12 @@ export class AnalyticsDetailService {
         : [];
     } else {
       const [snapshots, ps] = await Promise.all([
-        this.analyticsRepository.getDayAnalyticsSnapshots(org.id, ids, metric, dateStart, dateEnd),
-        this.analyticsRepository.getDayPostSnapshots(org.id, ids, metric, dateStart, dateEnd),
+        this.analyticsRepository.getDayAnalyticsSnapshots(
+          org.id, ids, metric, snapshotDateStart, snapshotDateEnd
+        ),
+        this.analyticsRepository.getDayPostSnapshots(
+          org.id, ids, metric, snapshotDateStart, snapshotDateEnd
+        ),
       ]);
       valueRows = snapshots;
       postSnapshots = ps;
@@ -633,34 +677,39 @@ export class AnalyticsDetailService {
     const def = getMetricDef(metric);
     const fromDate = dayjs(from).startOf('day').toDate();
     const toDate = dayjs(to).endOf('day').toDate();
+    const { fromDate: snapshotFromDate, toDate: snapshotToDate } =
+      this.getSnapshotWindow(from, to);
     const dbIntegrations = await this.getIntegrations(org.id, [integrationId]);
     if (dbIntegrations.length === 0) {
       throw new NotFoundException('Integration not found');
     }
 
-    let snapshots: SnapshotLike[] = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, fromDate, toDate);
+    let snapshots: SnapshotLike[] = await this.analyticsRepository.getChannelAnalyticsSnapshots(
+      org.id, integrationId, metric, snapshotFromDate, snapshotToDate
+    );
 
     snapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
       org, [integrationId], dbIntegrations, fromDate, toDate, snapshots, metric
     )).snapshots;
 
-    const windowSize = dayjs(toDate).diff(dayjs(fromDate), 'day');
+    const {
+      windowSize,
+      prevFromDate: prevSnapshotFromDate,
+      prevToDate: prevSnapshotToDate,
+    } = this.getPreviousSnapshotWindow(snapshotFromDate, snapshotToDate);
+    const {
+      prevFromDate: prevDisplayFromDate,
+      prevToDate: prevDisplayToDate,
+    } = this.getPreviousDisplayWindow(fromDate, toDate);
     const dateOffset = windowSize + 1;
     let previousSnapshots: any[] = [];
     if (compare) {
-      const prevToDate = dayjs(fromDate)
-        .subtract(1, 'day')
-        .endOf('day')
-        .toDate();
-      const prevFromDate = dayjs(prevToDate)
-        .subtract(windowSize, 'day')
-        .startOf('day')
-        .toDate();
-
-      previousSnapshots = await this.analyticsRepository.getChannelAnalyticsSnapshots(org.id, integrationId, metric, prevFromDate, prevToDate);
+      previousSnapshots = await this.analyticsRepository.getChannelAnalyticsSnapshots(
+        org.id, integrationId, metric, prevSnapshotFromDate, prevSnapshotToDate
+      );
 
       previousSnapshots = (await this.liveFallback.applyLiveFallbackIfNeeded(
-        org, [integrationId], dbIntegrations, prevFromDate, prevToDate, previousSnapshots, metric
+        org, [integrationId], dbIntegrations, prevDisplayFromDate, prevDisplayToDate, previousSnapshots, metric
       )).snapshots;
     }
 
@@ -675,19 +724,11 @@ export class AnalyticsDetailService {
 
     let prevDailyMap: Record<string, number> = {};
     if (compare) {
-      const prevToDate = dayjs(fromDate)
-        .subtract(1, 'day')
-        .endOf('day')
-        .toDate();
-      const prevFromDate = dayjs(prevToDate)
-        .subtract(windowSize, 'day')
-        .startOf('day')
-        .toDate();
       prevDailyMap = buildFilledDayMap(
         previousSnapshots,
         metric,
-        prevFromDate,
-        prevToDate,
+        prevDisplayFromDate,
+        prevDisplayToDate,
         def.kind,
         dateOffset
       );
@@ -706,7 +747,9 @@ export class AnalyticsDetailService {
       cursor = cursor.add(1, 'day');
     }
 
-    const postSnapshots = await this.analyticsRepository.getChannelPostSnapshots(org.id, integrationId, metric, fromDate, toDate);
+    const postSnapshots = await this.analyticsRepository.getChannelPostSnapshots(
+      org.id, integrationId, metric, snapshotFromDate, snapshotToDate
+    );
 
     // Same per-post dedup as getMetricDetail: rows are value-desc levels.
     const seenTopPosts = new Set<string>();
