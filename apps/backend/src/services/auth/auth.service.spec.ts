@@ -159,6 +159,7 @@ describe('AuthService (backend)', () => {
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
       activateUserWithPassword: vi.fn().mockResolvedValue(true),
+      activateUser: vi.fn().mockResolvedValue(undefined),
       verifyUserEmail: vi.fn().mockResolvedValue({ id: 'user-1', emailVerified: true }),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
@@ -1149,6 +1150,46 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
       ).rejects.toThrow('User is not activated');
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('activates a pending user on login when email delivery is off', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        ...existingUser,
+        activated: false,
+      });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      notificationService.hasEmailProvider.mockReturnValue(false);
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', ip: 'ip', userAgent: 'ua' })
+      );
+      expect(result.jwt).toBe('jwt:user-1');
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'user-1', activated: true })
+      );
+    });
+
+    it('keeps pending accounts closed when a wrong password is supplied', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        ...existingUser,
+        activated: false,
+      });
+      authCheckerMock.comparePassword.mockReturnValue(false);
+      notificationService.hasEmailProvider.mockReturnValue(false);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
+      ).rejects.toThrow('Invalid user name or password');
+      expect(usersService.activateUser).not.toHaveBeenCalled();
     });
 
     it('logs in: signs a jwt without the password and opens a session', async () => {

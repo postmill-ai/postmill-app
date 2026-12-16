@@ -210,6 +210,13 @@ export class UsersRepository {
     return count === 1;
   }
 
+  async activateUser(id: string) {
+    return this._user.model.user.update({
+      where: { id },
+      data: { activated: true },
+    });
+  }
+
   verifyUserEmail(id: string) {
     return this._user.model.user.update({
       where: {
