@@ -415,6 +415,32 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     );
     expect(h.locked).toBe(false);
   });
+
+  it('unlocks and names every file when every save-media request rejects', async () => {
+    h.fetch = vi.fn((url: string) => {
+      if (url === '/files/limits') return limitsResponse();
+      if (url === '/files/save-media') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 0 of 2 files. Could not save: a.png, b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
