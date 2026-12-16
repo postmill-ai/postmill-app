@@ -96,6 +96,7 @@ const ADMIN_CONTROLLERS = new Set<string>([
   'AdminNotificationsController',
   'AdminProvidersController',
   'AdminOrgsController',
+  'AdminLifetimeCodesController',
 ]);
 
 // Public, unauthenticated, or external-callback controllers.
