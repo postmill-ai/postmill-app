@@ -242,6 +242,10 @@ Operational notes:
   admin-granted (manual) subscription, or with no subscription at all cannot purchase add-ons (the
   UI hides the section and the backend rejects the purchase) — they have no base Stripe
   subscription for add-on items to ride on, and no local row to hold the add-on capacity.
+- **Scheduled cancellation:** while `Subscription.cancelAt` is set the UI also hides the add-on
+  section and `POST /billing/addons` answers **409** — buying or changing an add-on clears the
+  scheduled cancellation on that Stripe item, so it would keep billing past the end date. Resume
+  the subscription to change add-ons again.
 
 ### Manual overrides
 

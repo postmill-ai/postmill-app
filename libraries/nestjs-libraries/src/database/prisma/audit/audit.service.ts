@@ -1,5 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { AuditRepository } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.repository';
+import { Prisma } from '@prisma/client';
+import {
+  AuditLogCreateData,
+  AuditRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.repository';
 
 /**
  * Service wrapper over {@link AuditRepository} (ENHANCEMENTS_3 F1). Feature code should
@@ -46,6 +50,15 @@ export class AuditService {
     details?: string;
   }) {
     return this._audit.create(data);
+  }
+
+  /**
+   * Write an audit row inside a caller-owned transaction. The organization
+   * deletion tombstone uses this so the audit event commits atomically with the
+   * erasure and can carry a null `organizationId` after the org row is gone.
+   */
+  createInTransaction(tx: Prisma.TransactionClient, data: AuditLogCreateData) {
+    return this._audit.createInTransaction(tx, data);
   }
 
   findByOrg(
