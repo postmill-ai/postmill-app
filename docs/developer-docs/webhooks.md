@@ -81,7 +81,7 @@ Returns `{ success: true, status: 200 }` on success, or `{ success: false, statu
 | `post.published` | A post has been successfully published to a channel. |
 | `post.failed` | A post failed to publish. Flat payload: `{ event, postId, integrationName, subStep?, error }`. |
 | `comment.new` | A new comment was received on a published post (per-comment during sync, or batched digest). |
-| `comment.reply` | A reply was posted to an existing comment. |
+| `comment.reply` | A reply was posted to a post (top-level comment) or to an existing comment (threaded reply). |
 | `analytics.snapshot_complete` | The daily analytics snapshot collection has completed for the org. |
 | `analytics.anomaly_detected` | One or more analytics anomalies were detected during the daily sweep. |
 

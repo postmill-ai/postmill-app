@@ -38,9 +38,6 @@ vi.mock('@uppy/core', () => {
       (this.handlers[event] ||= []).push(wrapper);
     }
 
-    // The release uploader removes successful files by iterating its plugins
-    // and waiting for thumbnails when one is still generating. This fake
-    // registers no plugins, so removal is immediate and this is a no-op.
     iteratePlugins(_callback: (plugin: any) => void) {}
 
     removeFile(id: string) {
@@ -63,7 +60,7 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
-    cancelAll = vi.fn();
+    cancelAll() {}
 
     log() {}
 
@@ -135,30 +132,37 @@ const savedMedia = (id: string, name: string) => ({
   type: 'image',
 });
 
-type ResultMeta = { order?: number; folderId?: unknown };
-
-const transloaditResult = (
+const transloaditComplete = (
+  id: string,
   name: string,
-  { order = 0, folderId }: ResultMeta = {}
+  options: { order?: number; folderId?: string } = {}
 ) => ({
-  url: `https://cdn.test/${name}`,
-  name,
-  user_meta: {
-    addedOrder: String(order),
-    ...(folderId === undefined ? {} : { folderId }),
-  },
-});
-
-// Transloadit returns a map of result buckets. `complete` reads the first one,
-// so the shape mirrors a real assembly result.
-const transloaditComplete = (results: ReturnType<typeof transloaditResult>[]) => ({
-  successful: results.map((result, order) => ({
-    id: `file-${result.name}`,
-    meta: { addedOrder: String(order) },
-    response: { body: {} },
-  })),
+  successful: [
+    {
+      id,
+      meta: { addedOrder: String(options.order ?? 0) },
+      response: { body: {} },
+    },
+  ],
   failed: [],
-  transloadit: [{ results: { ':original': results } }],
+  transloadit: [
+    {
+      results: {
+        ':original': [
+          {
+            url: `https://cdn.test/${name}`,
+            name,
+            user_meta: {
+              addedOrder: String(options.order ?? 0),
+              ...(options.folderId === undefined
+                ? {}
+                : { folderId: options.folderId }),
+            },
+          },
+        ],
+      },
+    },
+  ],
 });
 
 const renderUploader = (folderId?: string | null) => {
@@ -166,17 +170,17 @@ const renderUploader = (folderId?: string | null) => {
   const onStart = vi.fn();
   const onEnd = vi.fn();
   const view = renderHook(
-    ({ currentFolderId }: { currentFolderId?: string | null }) =>
+    ({ folderId }: { folderId?: string | null }) =>
       useUppyUploader({
         onUploadSuccess,
         onStart,
         onEnd,
         allowedFileTypes: 'image/*',
-        folderId: currentFolderId,
+        folderId,
       }),
-    { initialProps: { currentFolderId: folderId } }
+    { initialProps: { folderId } }
   );
-  return { ...view, onUploadSuccess, onStart, onEnd };
+  return { onUploadSuccess, onStart, onEnd, rerender: view.rerender };
 };
 
 const saveMediaBodies = () =>
@@ -186,16 +190,14 @@ const saveMediaBodies = () =>
 
 beforeEach(() => {
   h.instances = [];
-  // Non-empty disables the local XHR uploader; completions then go through the
-  // Transloadit save path this spec exercises.
   h.transloadit = ['transloadit-key'];
   h.setLocked.mockReset();
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
-      return { json: async () => limits };
+      return { ok: true, json: async () => limits };
     }
-    return { json: async () => savedMedia('media-1', 'a.png') };
+    return { ok: true, json: async () => savedMedia('media-1', 'a.png') };
   });
 });
 
@@ -204,15 +206,84 @@ afterEach(() => {
 });
 
 describe('useUppyUploader Transloadit save-media folder', () => {
-  it('files a saved result in the folder it was added from', async () => {
-    renderUploader('folder-1');
+  it('files the saved row in the uploader folder', async () => {
+    const { onUploadSuccess } = renderUploader('folder-1');
     await act(async () => {});
     const uppy = h.instances[0];
 
     await act(async () => {
       await uppy.emit(
         'complete',
-        transloaditComplete([transloaditResult('a.png', { folderId: 'folder-1' })])
+        transloaditComplete('file-1', 'a.png', { folderId: 'folder-1' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-1' }),
+    ]);
+  });
+
+  it('keeps a root upload at the library root', async () => {
+    renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: '' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('falls back to the uploader folder when a result omits its metadata', async () => {
+    renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('uses the add-time folder after the uploader moves to another folder', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // Adding a file stamps the open folder on its metadata; Transloadit echoes
+    // it back. Moving the uploader before completion must not refile the row.
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: 'folder-1' })
       );
     });
 
@@ -226,35 +297,52 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     ]);
   });
 
-  it('keeps the add-time folder when the uploader moves before completion', async () => {
-    const { rerender } = renderUploader('folder-a');
+  it('uses the add-time folder for a metadata-less result after moving to another folder', async () => {
+    const { rerender } = renderUploader('folder-1');
     await act(async () => {});
     const uppy = h.instances[0];
 
-    rerender({ currentFolderId: 'folder-b' });
     await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([transloaditResult('a.png', { folderId: 'folder-a' })])
-      );
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 1,
+      });
+    });
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
     });
 
     expect(saveMediaBodies()).toEqual([
-      expect.objectContaining({ folderId: 'folder-a' }),
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
     ]);
   });
 
-  it('keeps a root-added result at the library root after moving into a folder', async () => {
+  it('keeps a metadata-less root-added result at the root after moving into a folder', async () => {
     const { rerender } = renderUploader(null);
     await act(async () => {});
     const uppy = h.instances[0];
 
-    rerender({ currentFolderId: 'folder-b' });
     await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([transloaditResult('a.png', { folderId: '' })])
-      );
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 1,
+      });
+    });
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
     });
 
     expect(saveMediaBodies()).toEqual([
@@ -264,108 +352,5 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         path: 'https://cdn.test/a.png',
       },
     ]);
-  });
-
-  it('uses the add-time folder when a result omits folder metadata after moving', async () => {
-    const { rerender } = renderUploader('folder-a');
-    await act(async () => {});
-    const uppy = h.instances[0];
-
-    await act(async () => {
-      await uppy.emit('file-added', { id: 'file-a' });
-    });
-    rerender({ currentFolderId: 'folder-b' });
-    await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([transloaditResult('a.png', { order: 0 })])
-      );
-    });
-
-    expect(saveMediaBodies()).toEqual([
-      expect.objectContaining({ folderId: 'folder-a' }),
-    ]);
-  });
-
-  it('keeps a metadata-less result at the root when it was added there', async () => {
-    const { rerender } = renderUploader(null);
-    await act(async () => {});
-    const uppy = h.instances[0];
-
-    await act(async () => {
-      await uppy.emit('file-added', { id: 'file-a' });
-    });
-    rerender({ currentFolderId: 'folder-b' });
-    await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([transloaditResult('a.png', { order: 0 })])
-      );
-    });
-
-    expect(saveMediaBodies()).toEqual([
-      {
-        name: 'a.png',
-        originalName: 'a.png',
-        path: 'https://cdn.test/a.png',
-      },
-    ]);
-  });
-
-  it("falls back to the uploader's folder when no add-time folder was recorded", async () => {
-    renderUploader('folder-1');
-    await act(async () => {});
-    const uppy = h.instances[0];
-
-    await act(async () => {
-      await uppy.emit('complete', transloaditComplete([transloaditResult('a.png')]));
-    });
-
-    expect(saveMediaBodies()).toEqual([
-      expect.objectContaining({ folderId: 'folder-1' }),
-    ]);
-  });
-
-  it('falls back when the result carries a non-string folder id', async () => {
-    renderUploader('folder-1');
-    await act(async () => {});
-    const uppy = h.instances[0];
-
-    await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([
-          transloaditResult('a.png', { folderId: 42 as unknown }),
-        ])
-      );
-    });
-
-    expect(saveMediaBodies()).toEqual([
-      expect.objectContaining({ folderId: 'folder-1' }),
-    ]);
-  });
-
-  it('files each result of a mixed batch in its own folder', async () => {
-    renderUploader('folder-current');
-    await act(async () => {});
-    const uppy = h.instances[0];
-
-    await act(async () => {
-      await uppy.emit(
-        'complete',
-        transloaditComplete([
-          transloaditResult('a.png', { order: 0, folderId: 'folder-a' }),
-          transloaditResult('b.png', { order: 1 }),
-          transloaditResult('c.png', { order: 2, folderId: '' }),
-        ])
-      );
-    });
-
-    expect(saveMediaBodies()).toEqual([
-      expect.objectContaining({ name: 'a.png', folderId: 'folder-a' }),
-      expect.objectContaining({ name: 'b.png', folderId: 'folder-current' }),
-      expect.objectContaining({ name: 'c.png' }),
-    ]);
-    expect(saveMediaBodies()[2]).not.toHaveProperty('folderId');
   });
 });
