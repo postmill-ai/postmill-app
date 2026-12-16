@@ -5,8 +5,8 @@
 -- ends with ROLLBACK, so it cannot modify data even when run with psql.
 --
 -- Run against production (or a replica) as an authorized operator:
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
---     -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt
+--   (umask 077; psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+--     -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt)
 --
 -- Or use the JSON evidence runner:
 --   DATABASE_URL=... node tools/db/audit-legacy-agency-orgs.mjs \

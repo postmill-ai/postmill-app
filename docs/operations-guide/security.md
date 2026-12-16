@@ -305,8 +305,8 @@ DATABASE_URL=postgresql://... \
 Or run the SQL directly:
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt
+(umask 077; psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f tools/db/audit-legacy-agency-orgs.sql > legacy-agency-audit.txt)
 ```
 
 Both commands above need a source checkout with `node_modules` installed. A Docker Compose
@@ -319,8 +319,9 @@ sets `DATABASE_URL`, so run it in the app container instead (substitute your app
   > legacy-agency-audit-$(date +%F).json)
 ```
 
-The JSON goes to stdout and the summary to stderr; `umask 077` keeps the redirected evidence
-file private to the host user.
+The JSON goes to stdout and the summary to stderr in the Docker form; direct `psql` writes
+its text reports to stdout. Both redirected forms use `umask 077` to keep the evidence file
+private to the host user.
 
 The SQL opens `BEGIN TRANSACTION READ ONLY`, sets a statement timeout, and ends with
 `ROLLBACK`; the runner additionally refuses to trust results unless
