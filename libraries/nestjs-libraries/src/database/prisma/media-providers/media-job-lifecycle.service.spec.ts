@@ -2270,6 +2270,30 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
     });
   });
 
+  describe('storeInputArtifact', () => {
+    it('stamps the intermediate input as internal so it stays out of the library', async () => {
+      const { service, mediaRepository } = makeService();
+
+      const result = await service.storeInputArtifact({
+        organizationId: 'org-1',
+        buffer: tinyMp4,
+        mime: 'video/mp4',
+        baseName: 'segment-123',
+      });
+
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith('org-1', expect.objectContaining({
+        type: 'video',
+        name: 'segment-123.mp4',
+        metadata: expect.objectContaining({
+          provider: 'segment-input',
+          source: 'ai-media-input',
+          internal: 'segment-input',
+        }),
+      }));
+      expect(result.mediaId).toBe('media-1');
+    });
+  });
+
   describe('processPendingJobs (polling sweep)', () => {
     it('processes each pending job and never throws on individual failures', async () => {
       const { service, jobs, aiSettings, pollJob } = makeService();

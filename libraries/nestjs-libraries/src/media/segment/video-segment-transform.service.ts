@@ -154,10 +154,24 @@ export class VideoSegmentTransformService {
         baseName: `segment-${Date.now()}`,
       });
 
-      return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
-        userId,
-        ...(designId || designTarget ? { designId, designTarget } : {}),
-      });
+      try {
+        return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
+          userId,
+          ...(designId || designTarget ? { designId, designTarget } : {}),
+        });
+      } catch (err) {
+        // The segment is only an intermediate input for the provider. If the
+        // transform never starts, remove both the storage object and its hidden
+        // File row so a failed request leaves no quota-consuming artifact.
+        try {
+          await this._fileService.deleteFile(orgId, stored.mediaId);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to clean up segment input artifact ${stored.mediaId}: ${(cleanupErr as Error).message}`,
+          );
+        }
+        throw err;
+      }
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
