@@ -4966,6 +4966,7 @@
   "failed_to_load_templates": "Impossibile caricare i modelli",
   "upload_in_progress": "Caricamento in corso, attendere e riprovare.",
   "media_upload_not_available": "Impossibile aggiungere contenuti multimediali a questo campo. Aggiungili al tuo post.",
+  "media_uploaded_to_files_not_attached": "Il contenuto multimediale è stato salvato in File, ma non può essere allegato a questo campo. Riutilizzalo da File invece di caricarlo di nuovo.",
   "media_saved_to_files_notice": "Il contenuto multimediale è stato salvato in File perché questo campo non può allegarlo.",
   "media_saved_to_files_inline": "{{count}} caricamento/i sono stati salvati in File perché questo campo non può allegare contenuti multimediali.",
   "thread_finisher_text_only": "I finisher di thread pubblicano solo testo. I media salvati qui in precedenza sono in File.",

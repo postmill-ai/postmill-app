@@ -4966,6 +4966,7 @@
   "failed_to_load_templates": "Falha ao carregar modelos",
   "upload_in_progress": "O upload está em andamento, aguarde e tente novamente.",
   "media_upload_not_available": "Não é possível adicionar mídia a este campo. Adicione-a à sua publicação.",
+  "media_uploaded_to_files_not_attached": "A mídia foi salva em Arquivos, mas não pode ser anexada a este campo. Reutilize-a de Arquivos em vez de enviá-la novamente.",
   "media_saved_to_files_notice": "A mídia foi salva em Arquivos porque este campo não pode anexá-la.",
   "media_saved_to_files_inline": "{{count}} envio(s) foram salvos em Arquivos porque este campo não pode anexar mídia.",
   "thread_finisher_text_only": "Encerramentos de thread publicam apenas texto. As mídias salvas aqui anteriormente estão em Arquivos.",

@@ -4961,6 +4961,7 @@
   "failed_to_load_templates": "Şablonlar yüklenemedi",
   "upload_in_progress": "Yükleme devam ediyor, lütfen bekleyin ve tekrar deneyin.",
   "media_upload_not_available": "Bu alana medya eklenemez. Bunun yerine gönderinize ekleyin.",
+  "media_uploaded_to_files_not_attached": "Medya Dosyalar'a kaydedildi ancak bu alana eklenemiyor. Yeniden yüklemek yerine Dosyalar'dan yeniden kullanın.",
   "media_saved_to_files_notice": "Bu alan ekleyemediği için medya Dosyalar'a kaydedildi.",
   "media_saved_to_files_inline": "Bu alan medya ekleyemediği için {{count}} yükleme Dosyalar'a kaydedildi.",
   "thread_finisher_text_only": "Konu bitiricileri yalnızca metin yayınlar. Daha önce buraya kaydedilen medya Dosyalar bölümündedir.",

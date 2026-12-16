@@ -4961,6 +4961,7 @@
   "failed_to_load_templates": "テンプレートの読み込みに失敗しました",
   "upload_in_progress": "アップロード中です。しばらくしてからもう一度お試しください。",
   "media_upload_not_available": "このフィールドにはメディアを追加できません。代わりに投稿に追加してください。",
+  "media_uploaded_to_files_not_attached": "メディアはファイルに保存されましたが、このフィールドには添付できません。再アップロードせず、ファイルから再利用してください。",
   "media_saved_to_files_notice": "このフィールドでは添付できないため、メディアはファイルに保存されました。",
   "media_saved_to_files_inline": "このフィールドではメディアを添付できないため、{{count}} 件のアップロードがファイルに保存されました。",
   "thread_finisher_text_only": "スレッドフィニッシャーはテキストのみを投稿します。以前ここに保存されたメディアはファイルにあります。",

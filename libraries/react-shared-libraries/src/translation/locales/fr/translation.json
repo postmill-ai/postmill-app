@@ -4966,6 +4966,7 @@
   "failed_to_load_templates": "Échec du chargement des modèles",
   "upload_in_progress": "Téléchargement en cours, veuillez patienter puis réessayer.",
   "media_upload_not_available": "Impossible d'ajouter des médias à ce champ. Ajoutez-les à votre publication à la place.",
+  "media_uploaded_to_files_not_attached": "Le média a été enregistré dans Fichiers, mais ne peut pas être joint à ce champ. Réutilisez-le depuis Fichiers au lieu de le téléverser à nouveau.",
   "media_saved_to_files_notice": "Le média a été enregistré dans Fichiers car ce champ ne peut pas le joindre.",
   "media_saved_to_files_inline": "{{count}} téléversement(s) ont été enregistrés dans Fichiers car ce champ ne peut pas joindre de média.",
   "thread_finisher_text_only": "Les finishers de fil publient uniquement du texte. Les médias enregistrés ici auparavant se trouvent dans Fichiers.",

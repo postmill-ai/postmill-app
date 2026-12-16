@@ -4979,6 +4979,7 @@
   "failed_to_load_templates": "Failed to load templates",
   "upload_in_progress": "Upload current in progress, please wait and then try again.",
   "media_upload_not_available": "Media can't be added to this field. Add it to your post instead.",
+  "media_uploaded_to_files_not_attached": "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again.",
   "media_saved_to_files_notice": "Media was saved to Files because this field cannot attach it.",
   "media_saved_to_files_inline": "{{count}} upload(s) were saved to Files because this field cannot attach media.",
   "thread_finisher_text_only": "Thread finishers publish text only. Media saved here previously is in Files.",

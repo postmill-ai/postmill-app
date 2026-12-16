@@ -4961,6 +4961,7 @@
   "failed_to_load_templates": "Gagal memuat template",
   "upload_in_progress": "Unggahan sedang berlangsung, harap tunggu lalu coba lagi.",
   "media_upload_not_available": "Media tidak dapat ditambahkan ke kolom ini. Tambahkan ke postingan Anda sebagai gantinya.",
+  "media_uploaded_to_files_not_attached": "Media telah disimpan ke File, tetapi tidak dapat dilampirkan ke kolom ini. Gunakan kembali dari File alih-alih mengunggahnya lagi.",
   "media_saved_to_files_notice": "Media disimpan ke Files karena kolom ini tidak dapat melampirkannya.",
   "media_saved_to_files_inline": "{{count}} unggahan disimpan ke Files karena kolom ini tidak dapat melampirkan media.",
   "thread_finisher_text_only": "Finisher utas hanya memublikasikan teks. Media yang sebelumnya disimpan di sini ada di Files.",

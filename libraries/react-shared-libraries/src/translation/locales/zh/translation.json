@@ -4961,6 +4961,7 @@
   "failed_to_load_templates": "加载模板失败",
   "upload_in_progress": "当前上传中，请稍后再试。",
   "media_upload_not_available": "无法向此字段添加媒体。请改为添加到帖子中。",
+  "media_uploaded_to_files_not_attached": "媒体已保存到文件，但无法附加到此字段。请从文件中重新使用，而不是再次上传。",
   "media_saved_to_files_notice": "由于此字段无法附加，媒体已保存到文件。",
   "media_saved_to_files_inline": "由于此字段无法附加媒体，{{count}} 个上传已保存到文件。",
   "thread_finisher_text_only": "主题串结尾内容仅发布文本。之前在此保存的媒体位于文件中。",

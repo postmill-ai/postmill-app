@@ -769,6 +769,15 @@ export const Editor: FC<{
       'warning'
     );
   }, [toaster, t]);
+  const notifyMediaSavedWithoutDestination = useCallback(() => {
+    toaster.show(
+      t(
+        'media_uploaded_to_files_not_attached',
+        "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again."
+      ),
+      'warning'
+    );
+  }, [toaster, t]);
 
   // Some hosts (the thread finisher) intentionally have no media destination
   // and a host's append handler can fail after the upload has already persisted
@@ -908,7 +917,9 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
-        notifyMediaUnavailable();
+        // The uploader has already persisted the file to Files, so the
+        // notice must point there instead of inviting a duplicate upload.
+        notifyMediaSavedWithoutDestination();
         uppy.clear();
         return;
       }
@@ -1174,9 +1185,9 @@ export const Editor: FC<{
                 editorInstance?.commands?.focus('end');
               }}
             />
-            <div className="w-full pointer-events-none">
-              <div className="w-full h-[46px] overflow-hidden absolute left-0 bg-newBgColorInner uppyChange">
-                {!mediaDisabled && (
+            {!mediaDisabled && (
+              <div className="w-full pointer-events-none">
+                <div className="w-full h-[46px] overflow-hidden absolute left-0 bg-newBgColorInner uppyChange">
                   <Dashboard
                     height={46}
                     uppy={uppy}
@@ -1188,9 +1199,9 @@ export const Editor: FC<{
                     hideCancelButton={true}
                     hideProgressAfterFinish={true}
                   />
-                )}
+                </div>
               </div>
-            </div>
+            )}
             <button
               type="button"
               aria-label={t('focus_editor', 'Focus editor')}

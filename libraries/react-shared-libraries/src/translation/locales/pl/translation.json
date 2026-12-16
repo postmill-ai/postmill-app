@@ -4979,6 +4979,7 @@
   "failed_to_load_templates": "Nie udało się wczytać szablonów",
   "upload_in_progress": "Trwa przesyłanie. Poczekaj i spróbuj ponownie.",
   "media_upload_not_available": "Nie można dodać multimediów do tego pola. Dodaj je do posta.",
+  "media_uploaded_to_files_not_attached": "Multimedia zapisano w Plikach, ale nie można ich dołączyć do tego pola. Użyj ich ponownie z Plików zamiast przesyłać je jeszcze raz.",
   "media_saved_to_files_notice": "Multimedia zapisano w Plikach, ponieważ to pole nie może ich załączyć.",
   "media_saved_to_files_inline": "{{count}} przesłanych plików zapisano w Plikach, ponieważ to pole nie może załączać multimediów.",
   "thread_finisher_text_only": "Zakończenia wątku publikują tylko tekst. Media zapisane tu wcześniej znajdują się w Plikach.",
