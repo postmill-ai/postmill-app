@@ -706,6 +706,7 @@
   "billing_hosted_description": "سيتم نقلك إلى {{provider}} للموافقة على الاشتراك ثم إعادتك إلى هنا.",
   "billing_continue_with_provider": "المتابعة عبر {{provider}}",
   "billing_native_only": "تُدار اشتراكات هذا النشر عبر متجر تطبيقات الهاتف.",
+  "billing_managed_by_admin": "تتم إدارته من قِبل المسؤول لديك",
   "billing_managed_by_store": "يُدار اشتراكك عبر متجر التطبيقات على هاتفك.",
   "billing_manage_in_store": "إدارة الاشتراك",
   "billing_resubscribe_after_end": "يمكنك الاشتراك مجددًا بعد انتهاء الفترة الحالية.",
@@ -4271,6 +4272,7 @@
   "design_save_conflict_version_name": "قبل حفظ التعارض",
   "design_saved": "تم حفظ التصميم",
   "saved_as_template": "تم الحفظ كقالب",
+  "new_template_created_original_unavailable": "القالب الأصلي لم يعد متاحًا، لذا تم إنشاء قالب جديد.",
   "failed_to_save_as_template": "فشل الحفظ كقالب",
   "could_not_add_media_to_timeline": "تعذرت إضافة الوسائط إلى الخط الزمني",
   "discard_unsaved_changes_confirm": "تجاهل التغييرات غير المحفوظة؟ سيتم استبدال تصميمك الحالي.",
@@ -8902,5 +8904,8 @@
   "remote_delete_confirmation_many": "حذف {{count}} إصدارًا منشورًا نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "remote_delete_confirmation_other": "حذف {{count}} إصدار منشور نهائيًا من Postmill ومن كل منصة مدعومة. لا يمكن التراجع عن هذا الإجراء.",
   "transcript_label": "النص المكتوب",
-  "transcript_empty": "لم يتم اكتشاف أي كلام"
+  "transcript_empty": "لم يتم اكتشاف أي كلام",
+  "telegram_bot_webhook_conflict": "يستقبل هذا البوت بالفعل رسائل الدردشة في مساحة عمل أو نشر آخر. يسمح تيليجرام للبوت إما بتلقي تحديثات الدردشة أو بالنشر إلى قناة، وليس كليهما. أنشئ بوتًا منفصلاً باستخدام @BotFather لهذه القناة.",
+  "telegram_bot_in_use_by_channel": "هذا البوت متصل بالفعل كقناة نشر في مساحة عمل أو نشر آخر. تحتاج الدردشة إلى بوت خاص بها. أنشئ بوتًا منفصلاً باستخدام @BotFather للدردشة.",
+  "telegram_bot_in_use_by_comms": "يتلقى هذا البوت بالفعل رسائل الدردشة في مساحة العمل هذه أو مساحة عمل أخرى. تحتاج هذه القناة إلى بوت خاص بها. أنشئ بوتًا منفصلاً باستخدام @BotFather لهذه القناة."
 }

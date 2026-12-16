@@ -697,6 +697,7 @@
   "billing_hosted_description": "Você será levado a {{provider}} para aprovar a assinatura e depois trazido de volta aqui.",
   "billing_continue_with_provider": "Continuar com {{provider}}",
   "billing_native_only": "As assinaturas desta instalação são gerenciadas pela loja de aplicativos móvel.",
+  "billing_managed_by_admin": "Gerenciado pelo seu administrador",
   "billing_managed_by_store": "Sua assinatura é gerenciada pela loja de aplicativos do seu telefone.",
   "billing_manage_in_store": "Gerenciar assinatura",
   "billing_resubscribe_after_end": "Você poderá assinar novamente quando o período atual terminar.",
@@ -4254,6 +4255,7 @@
   "design_save_conflict_version_name": "Antes de guardar o conflito",
   "design_saved": "Design salvo",
   "saved_as_template": "Salvo como modelo",
+  "new_template_created_original_unavailable": "O modelo original já não está disponível, por isso foi criado um novo modelo.",
   "failed_to_save_as_template": "Falha ao salvar como modelo",
   "could_not_add_media_to_timeline": "Não foi possível adicionar a mídia à linha do tempo",
   "discard_unsaved_changes_confirm": "Descartar alterações não salvas? Seu design atual será substituído.",
@@ -8580,5 +8582,8 @@
   "remote_delete_confirmation_many": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "remote_delete_confirmation_other": "Excluir permanentemente {{count}} publicações publicadas do Postmill e de todas as plataformas compatíveis. Esta ação não pode ser desfeita.",
   "transcript_label": "Transcrição",
-  "transcript_empty": "Nenhuma fala foi detectada"
+  "transcript_empty": "Nenhuma fala foi detectada",
+  "telegram_bot_webhook_conflict": "Este bot já recebe mensagens de chat em outro espaço de trabalho ou implantação. O Telegram permite que um bot receba atualizações de chat ou publique em um canal, mas não ambos. Crie um bot separado com @BotFather para este canal.",
+  "telegram_bot_in_use_by_channel": "Este bot já está conectado como canal de publicação em outro espaço de trabalho ou implantação. O chat precisa de seu próprio bot. Crie um bot separado com @BotFather para o chat.",
+  "telegram_bot_in_use_by_comms": "Este bot já recebe mensagens de chat neste ou em outro espaço de trabalho. Este canal precisa de seu próprio bot. Crie um bot separado com @BotFather para este canal."
 }

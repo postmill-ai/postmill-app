@@ -129,6 +129,8 @@ Before the import transaction may write, it locks the destination `Organization`
 importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
 ordinary write or membership change that committed during staging fails the import instead of
 merging with it, and writes that arrive after the lock wait until the import commits.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written.
 
 ---
 
@@ -281,6 +283,9 @@ Invariants:
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
   `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
   `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
+  or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
+  as the Postmill session logout — and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the

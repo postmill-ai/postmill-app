@@ -695,6 +695,7 @@
   "billing_hosted_description": "Anda akan diarahkan ke {{provider}} untuk menyetujui langganan, lalu dibawa kembali ke sini.",
   "billing_continue_with_provider": "Lanjutkan dengan {{provider}}",
   "billing_native_only": "Langganan untuk deployment ini dikelola melalui toko aplikasi seluler.",
+  "billing_managed_by_admin": "Dikelola oleh administrator Anda",
   "billing_managed_by_store": "Langganan Anda dikelola melalui toko aplikasi di ponsel Anda.",
   "billing_manage_in_store": "Kelola langganan",
   "billing_resubscribe_after_end": "Anda dapat berlangganan lagi setelah periode saat ini berakhir.",
@@ -4280,6 +4281,7 @@
   "design_save_conflict_version_name": "Sebelum menyimpan konflik",
   "design_saved": "Desain disimpan",
   "saved_as_template": "Disimpan sebagai template",
+  "new_template_created_original_unavailable": "Template asli tidak lagi tersedia, jadi template baru telah dibuat.",
   "failed_to_save_as_template": "Gagal menyimpan sebagai template",
   "could_not_add_media_to_timeline": "Tidak dapat menambahkan media ke timeline",
   "discard_unsaved_changes_confirm": "Buang perubahan yang belum disimpan? Desain Anda saat ini akan diganti.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
   "remote_delete_confirmation_other": "Hapus {{count}} publikasi yang dipublikasikan secara permanen dari Postmill dan semua platform yang didukung. Tindakan ini tidak dapat dibatalkan.",
   "transcript_label": "Transkrip",
-  "transcript_empty": "Tidak ada ucapan yang terdeteksi"
+  "transcript_empty": "Tidak ada ucapan yang terdeteksi",
+  "telegram_bot_webhook_conflict": "Bot ini sudah menerima pesan chat di ruang kerja atau penerapan lain. Telegram memungkinkan bot menerima pembaruan chat atau memposting ke saluran, bukan keduanya. Buat bot terpisah dengan @BotFather untuk saluran ini.",
+  "telegram_bot_in_use_by_channel": "Bot ini sudah terhubung sebagai saluran posting di ruang kerja atau penerapan lain. Chat memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk chat.",
+  "telegram_bot_in_use_by_comms": "Bot ini sudah menerima pesan chat di ruang kerja ini atau ruang kerja lain. Saluran ini memerlukan botnya sendiri. Buat bot terpisah dengan @BotFather untuk saluran ini."
 }

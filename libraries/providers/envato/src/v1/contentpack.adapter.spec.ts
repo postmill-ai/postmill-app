@@ -70,7 +70,9 @@ describe('EnvatoContentPack', () => {
       })
     );
 
-    await expect(pack.resolveDownload('10', 'videos')).resolves.toBe('https://e/intro.mp4');
+    await expect(pack.resolveDownload('10', 'videos')).resolves.toEqual({
+      url: 'https://e/intro.mp4',
+    });
   });
 
   it('rejects videos without a video preview instead of returning an image', async () => {

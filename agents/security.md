@@ -80,6 +80,31 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `uploadSimple` remote reads go through `readRemoteUploadBody` (20 MB running cap) so a
   malicious picture host with a missing/false header cannot exhaust the backend heap.
 
+## Media paths — owned rows or safeFetch, never raw user paths
+
+- **Never read a filesystem path straight from a request.** `MediaDto.path` accepts an
+  absolute `http(s)` URL or an uploaded file reference. `PostsService.createPost` resolves
+  every item through `FileService.getFileById(orgId, id)` (or `getFileByPath(orgId, path)`)
+  and persists the stored `File.path`; an id or path that does not belong to the caller's
+  organization is rejected with **400**. A relative `../` path has no `File` row and can
+  never reach a filesystem sink.
+- **`PostsService.updateMedia` reads stored posts and does not check ownership again.**
+  It runs from `getPost`, `getPostsByGroup`, the publish activity, the public API and the
+  agent's `posts.get` tool. A File row deleted after scheduling must still let the user
+  open the post (writes were already gated by `createPost`).
+- **Local reads are confined to `UPLOAD_DIRECTORY`.** `readOrFetch`
+  (`libraries/helpers/src/utils/read.or.fetch.ts`) routes absolute `http(s)` URLs through
+  `safeFetch` and resolves every local path with
+  `resolveUploadPath` (`libraries/helpers/src/utils/media.path.ts`): NUL/`..` shape
+  checks, `path.resolve` + `path.relative` containment, then a canonical `realpath`
+  check so a symlink inside the upload root cannot escape it. Keep the return value as the
+  sink argument — never `readFileSync(userSuppliedPath)`.
+- **`ValidUrlPath` is an origin check, not a substring check.** When
+  `RESTRICT_UPLOAD_DOMAINS` is set, `MediaDto` parses the URL and compares `host`
+  (exact hostname, optional explicit port) against the comma-separated allowlist; traversal
+  segments and non-`http(s)` schemes are rejected even when the variable is unset. Do not
+  reintroduce `path.indexOf(domain) > -1`.
+
 ## Secrets at rest — EncryptionService
 
 - **Never store secrets plaintext.** Encrypt via `EncryptionService`
@@ -156,29 +181,41 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Invite-cookie verification requires non-empty string `orgId` and invite `id` claims plus a valid,
   strictly future `timeLimit`. Purpose-free invites remain supported until invite tokens gain a
   purpose claim; any `purpose` other than `invite` is rejected.
-- **Enterprise provisioning is a separate credential domain.** `POST /enterprise/create-user`
-  verifies HS256 with `ENTERPRISE_PROVISIONING_SECRET`, never `JWT_SECRET`; it requires
+- **Enterprise provisioning is a separate credential domain.** The `/enterprise/create-user`,
+  `/enterprise/url`, and `/enterprise/delete-channel` routes verify HS256 with
+  `ENTERPRISE_PROVISIONING_SECRET`, never `JWT_SECRET`; they require
   `purpose: 'enterprise-provision'`, `iat`/`exp`, and a positive lifetime of at most five minutes.
   The secret must be at least 32 characters and different from `JWT_SECRET`; unset or invalid
   configuration disables provisioning. Session, reset, activation, invite, wrong-purpose, expired,
-  and session-secret-signed tokens cannot reach `createMaxUser`. The endpoint also requires a
+  and session-secret-signed tokens cannot reach `createMaxUser`, the organization lookup, or channel
+  deletion. The `create-user` route also requires a
   non-empty `id`, a valid `email`, and a 1–64 character `saasName` restricted to letters, digits,
   `_`, and `-` (alphanumeric at both ends); missing or literal `undefined` values are rejected.
-  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController.createUser`.
+  Enforcement: `AuthService.verifyEnterpriseProvisioningJWT` and `EnterpriseController`.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
 
-## Collaboration design permissions
+## Collaboration rooms, permissions, and resource limits
 
-- `/collaboration` rooms named `design_<id>` resolve an active, non-deleted design in the
-  authenticated organization before joining. Unknown, foreign, and unreadable designs are refused
-  with close code `4003`; members need `media:read` or `media:manage` to join.
+- `/collaboration` accepts only rooms named `design_<id>`, resolved to an active, non-deleted design
+  in the authenticated organization before joining. Other room names and unknown, foreign, or
+  unreadable designs are refused with close code `4003`; members need `media:read` or
+  `media:manage` to join.
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
 - Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
   member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
+- WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
+  equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
+  oversized frames with `1009`. A document above the ceiling is checked without mutating the live
+  document, is not broadcast, and closes only its sender with `1009`. The Designer treats these
+  closes as final instead of reconnecting, so a design too large to sync stays save-only.
+- An organization may retain at most 50 rooms and a room may have at most 20 connections. When a
+  new room would exceed the organization cap, an empty room awaiting cleanup is evicted first;
+  only when no empty room exists is the join refused with `4004`. Excess connections close with
+  `4005`. Enforcement: `CollaborationGateway._authorizeRoom`, `_handleConnection`,
+  `_evictEmptyRoom`, and `WebSocketServer` options in
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
 ## Federation (Postmill ID)
@@ -413,6 +450,19 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
 
+## System role keys and custom roles
+
+- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
+  Custom-role create requests and setup imports reject them with a bad-request error before any role
+  rows are written; role updates cannot change a key. Role-key privilege checks must also require
+  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
+  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
+  closed for custom roles.
+- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
+  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
+  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
+  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
+
 ## Two orthogonal access gates
 
 - **Billing gate** — `@CheckPolicies(...)`
@@ -573,9 +623,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   falls back to the destination organization owner (not the importing admin). Every imported custom
   role is checked against the importer's own permission ceiling before any role rows are written; a
   role above that ceiling fails the import job (status `failed`, nothing written, the archive must be
-  uploaded again) with an error naming the role. Owners retain their full grant ceiling, and super
-  admins retain the shared check's bypass, but super admins still need an owner/admin membership to
-  import.
+  uploaded again) with an error naming the role. Reserved system role keys are rejected the same way.
+  Owners retain their full grant ceiling, and super admins retain the shared check's bypass, but super
+  admins still need an owner/admin membership to import.
   An archive role above the importer's own assignment ceiling is not invited; it is listed as a
   skipped invitation in the job result and audit metadata so the owner can send it.
 
@@ -584,6 +634,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] No env AI-key read added anywhere; AI-off path still throws `AI_NOT_CONFIGURED_MESSAGE`.
 - [ ] Provider resolution goes through `ProviderResolutionService` — no legacy registry references.
 - [ ] New outbound HTTP to user-influenced URLs uses `safeFetch` (undici), not global `fetch`.
+- [ ] New media/file reads resolve to an org-owned `File` row and stay inside `UPLOAD_DIRECTORY` (no raw `readFileSync` on request paths).
 - [ ] New secrets encrypted via `EncryptionService` (`v2:` GCM); no plaintext secret columns.
 - [ ] No `BRPOP`/`BLPOP`/`BRPOPLPUSH` on shared `ioRedis` — used `ioRedis.duplicate()`.
 - [ ] New Inngest events have event-unique idempotency ids (or deliberately none).

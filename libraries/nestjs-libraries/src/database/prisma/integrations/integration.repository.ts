@@ -324,7 +324,7 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const postTimes = timezone
@@ -369,7 +369,10 @@ export class IntegrationRepository {
         rootInternalId: rootInternalId || internalId,
         ...(customInstanceDetails ? { customInstanceDetails } : {}),
         ...(providerConfigId ? { providerConfigId } : {}),
-        providerVersion,
+        // A brand-new row starts on the version the caller connected with
+        // (default v1); an existing row keeps its pin until an explicit
+        // upgrade, so a token/cookie refresh must not reset it.
+        providerVersion: providerVersion ?? 'v1',
         additionalSettings: additionalSettings
           ? JSON.stringify(additionalSettings)
           : '[]',
@@ -404,7 +407,11 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
         refreshNeeded: false,
-        providerVersion,
+        // Only an explicit version (a connect or an explicit upgrade) may
+        // change the pin. Refresh/re-auth callers omit it, so the stored
+        // version survives — see AGENTS.md: rows keep their version until an
+        // explicit upgrade.
+        ...(providerVersion ? { providerVersion } : {}),
       },
     });
 

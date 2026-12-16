@@ -94,6 +94,7 @@ import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/ap
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { requireWrite } from './tools/tool.helpers';
+import * as startMcpHelpers from './start.mcp';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
 // pass through from the strategy's authResult.
@@ -168,6 +169,37 @@ describe('startMcp auth helpers', () => {
   it('requires every requested scope', () => {
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read'])).toBe(true);
     expect(requireScopes({ authenticated: true, scopes: ['mcp:read'] }, ['mcp:read', 'mcp:admin'])).toBe(false);
+  });
+});
+
+describe('organization API key MCP scopes', () => {
+  it('gives a non-system admin role only the default read scope', () => {
+    const scopes = (startMcpHelpers as any).orgApiKeyMcpScopes?.(
+      { key: 'admin', isSystem: false },
+      false,
+    );
+    expect(scopes).toEqual(['mcp:read']);
+  });
+
+  it('keeps write scopes for system owner/admin roles and super admins', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.({ key: 'owner', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.({ key: 'admin', isSystem: true }, false)).toEqual([
+      'mcp:read',
+      'mcp:posts:write',
+    ]);
+    expect(scopesFor?.(undefined, true)).toEqual(['mcp:read', 'mcp:posts:write']);
+    expect(scopesFor?.({ key: 'member', isSystem: true }, true)).toEqual(['mcp:read']);
+  });
+
+  it('gives only the default read scope to members with no role', () => {
+    const scopesFor = (startMcpHelpers as any).orgApiKeyMcpScopes;
+    expect(scopesFor?.(null, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(undefined, false)).toEqual(['mcp:read']);
+    expect(scopesFor?.(null, true)).toEqual(['mcp:read', 'mcp:posts:write']);
   });
 });
 

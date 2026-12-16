@@ -328,11 +328,12 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
       integrationManager.getSocialIntegrationUnchecked = vi
         .fn()
-        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: false } });
 
       const result = await service.getInbox('org-1', 'user-1', {});
 
       expect(result.comments[0].canLike).toBe(false);
+      expect(result.comments[0].canReply).toBe(false);
     });
   });
 
@@ -995,6 +996,30 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
     });
 
+    it('keeps paging when a page is empty but returns a next cursor', async () => {
+      provider.fetchComments
+        .mockResolvedValueOnce({ comments: [], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({
+          comments: [
+            {
+              platformCommentId: 'platform-new',
+              author: { id: 'author-1', name: 'Author' },
+              content: 'from the second page',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            },
+          ],
+        });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(provider.fetchComments).toHaveBeenCalledTimes(2);
+      expect(provider.fetchComments.mock.calls[1][3]).toBe('page-2');
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-comment'],
+        'org-1',
+      );
+    });
+
     it('skips providers without comment read support', async () => {
       provider.commentsCapabilities.read = false;
 
@@ -1074,6 +1099,84 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({
           platformCommentId: 'external-comment',
           isOwn: undefined,
+        }),
+      );
+    });
+
+    it('stores a Discord thread message from the bot as own without firing the webhook', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-bot-follow-up',
+            parentPlatformCommentId: 'post-1',
+            // `internalId` is the guild id, so the author id cannot match it;
+            // the adapter asserts ownership after checking `author.bot` and
+            // the bot's `/users/@me` id.
+            author: { id: 'bot-user', name: 'Postmill' },
+            content: 'Follow-up posted by the bot',
+            createdAt: '2024-01-01T00:00:00.000Z',
+            isOwn: true,
+            raw: {
+              channel_id: 'thread-1',
+              author: { id: 'bot-user', bot: true },
+            },
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-bot-follow-up',
+          authorId: 'bot-user',
+          isOwn: true,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('fires the comment.new webhook for an incoming Discord comment', async () => {
+      const discordPost = {
+        ...post,
+        integration: {
+          ...post.integration,
+          providerIdentifier: 'discord',
+          internalId: 'guild-1',
+        },
+      };
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'discord-customer-comment',
+            author: { id: 'customer-1', name: 'Customer' },
+            content: 'A customer question',
+            createdAt: '2024-01-01T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', discordPost);
+
+      expect(syncRepository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'discord-customer-comment',
+          isOwn: undefined,
+        }),
+      );
+      expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
+        'org-1',
+        'comment.new',
+        expect.objectContaining({
+          commentId: 'discord-customer-comment',
         }),
       );
     });
@@ -1214,6 +1317,49 @@ describe('SocialCommentsService — controller-moved logic', () => {
       await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
         canLike: true,
       });
+    });
+
+    it('tells the UI when the provider cannot reply to comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: false, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: false,
+      });
+    });
+
+    it('keeps replies enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
+
+      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
+        canReply: true,
+      });
+    });
+
+    it('rejects a reply request when the provider turns replies off', async () => {
+      const replyToComment = vi.fn();
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: false, like: false },
+        replyToComment,
+      });
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Hello'),
+      ).rejects.toThrow('Replying to comments is not supported for this channel');
+      expect(replyToComment).not.toHaveBeenCalled();
     });
 
     it('rejects a like request when the provider turns likes off', async () => {

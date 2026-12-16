@@ -10,6 +10,7 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { Readable } from 'stream';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import {
   parseOrg,
   requireWrite,
@@ -175,21 +176,35 @@ the licensed download is minted server-side; never attach the preview URL.`,
           throw new Error('Unsupported file type.');
         }
 
-        // Count the incoming bytes against the org's hosted storage quota before
-        // writing: saveFile's own check only sees the (omitted) size and would
-        // otherwise accept an over-quota import and leave an orphaned object.
-        await this._storageService.assertWithinQuota(org.id, buffer.length);
+        let bytes = buffer;
+        let mimetype = detected.mime;
+        let ext = detected.ext;
+        if (detected.mime === 'image/tiff') {
+          try {
+            const png = await convertTiffToPng(buffer);
+            bytes = png.data;
+            mimetype = 'image/png';
+            ext = 'png';
+          } catch {
+            throw new Error('Unsupported file type.');
+          }
+        }
+
+        // Count the bytes actually stored against the org's hosted storage quota
+        // before writing: saveFile's own check only sees the (omitted) size and
+        // would otherwise accept an over-quota import and leave an orphaned object.
+        await this._storageService.assertWithinQuota(org.id, bytes.length);
         const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
         const getFile = await adapter.uploadFile({
-          buffer,
-          mimetype: detected.mime,
-          size: buffer.length,
+          buffer: bytes,
+          mimetype,
+          size: bytes.length,
           path: '',
           fieldname: '',
           destination: '',
           stream: new Readable(),
           filename: '',
-          originalname: `upload.${detected.ext}`,
+          originalname: `upload.${ext}`,
           encoding: '',
         });
 
@@ -205,7 +220,7 @@ the licensed download is minted server-side; never attach the preview URL.`,
             undefined,
             // Object storage returns a URL, so saveFile cannot stat the path;
             // pass the byte length or the row is metered as 0 bytes.
-            buffer.length
+            bytes.length
           );
         } catch (error) {
           await adapter.removeFile(getFile.path).catch(() => undefined);

@@ -1,21 +1,11 @@
 'use client';
 
 import { FC, ReactNode, useCallback, useMemo, useState } from 'react';
-import useSWR from 'swr';
 import clsx from 'clsx';
 import { Button } from '@postmill-ai/react/form/button';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import { useCustomProviderFunction } from '@postmill-ai/frontend/components/launches/helpers/use.custom.provider.function';
-
-const SWR_OPTIONS = {
-  refreshWhenHidden: false,
-  refreshWhenOffline: false,
-  revalidateOnFocus: false,
-  revalidateIfStale: false,
-  revalidateOnMount: true,
-  revalidateOnReconnect: false,
-  refreshInterval: 0,
-};
+import { useProviderFunctionList } from '@postmill-ai/frontend/components/launches/helpers/use.provider.function.list';
+import { ProviderFunctionError } from '@postmill-ai/frontend/components/composer/providers/shared/provider-function-error';
 
 export interface ContinueProviderProps {
   onSave: (data: any) => Promise<void>;
@@ -31,7 +21,6 @@ export interface EmptyStateMessage {
 
 export interface ContinueProviderConfig<TItem, TSelection> {
   endpoint: string;
-  swrKey: string;
   titleKey: string;
   titleDefault: string;
   emptyStateMessages: EmptyStateMessage[];
@@ -47,7 +36,6 @@ export function withContinueProvider<TItem, TSelection>(
 ): FC<ContinueProviderProps> {
   const {
     endpoint,
-    swrKey,
     titleKey,
     titleDefault,
     emptyStateMessages,
@@ -60,29 +48,16 @@ export function withContinueProvider<TItem, TSelection>(
 
   return function ContinueProviderComponent(props: ContinueProviderProps) {
     const { onSave, existingId, initialData, isSaving } = props;
-    const call = useCustomProviderFunction();
     const t = useT();
     const [selection, setSelection] = useState<TSelection | null>(null);
+    const {
+      items,
+      error,
+      loading,
+      reload,
+    } = useProviderFunctionList<TItem>(endpoint, { enabled: !initialData });
 
-    const loadData = useCallback(async () => {
-      // Skip fetch if initial data was provided
-      if (initialData) {
-        return initialData;
-      }
-      try {
-        return await call.get(endpoint);
-      } catch (e) {
-        // Handle error silently
-      }
-    }, [initialData]);
-
-    const { data, isLoading } = useSWR(
-      initialData ? null : swrKey,
-      loadData,
-      SWR_OPTIONS
-    );
-
-    const resolvedData = initialData || data;
+    const resolvedData = initialData || items;
 
     const handleSelect = useCallback(
       (item: TItem) => () => {
@@ -105,7 +80,20 @@ export function withContinueProvider<TItem, TSelection>(
       );
     }, [resolvedData, existingId]);
 
-    if (!isLoading && !resolvedData?.length) {
+    if (error) {
+      return (
+        <div className="flex flex-col gap-[20px]">
+          <div>{t(titleKey, titleDefault)}</div>
+          <ProviderFunctionError
+            error={error}
+            onRetry={reload}
+            retrying={loading}
+          />
+        </div>
+      );
+    }
+
+    if (!loading && !resolvedData?.length) {
       return (
         <div className="text-center flex flex-col justify-center items-center text-[18px] leading-[26px] h-[300px]">
           {emptyStateMessages.map((msg, index) => (

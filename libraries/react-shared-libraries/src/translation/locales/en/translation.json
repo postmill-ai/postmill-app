@@ -705,6 +705,7 @@
   "billing_hosted_description": "You will be taken to {{provider}} to approve the subscription and then brought back here.",
   "billing_continue_with_provider": "Continue with {{provider}}",
   "billing_native_only": "Subscriptions for this deployment are managed through the mobile app store.",
+  "billing_managed_by_admin": "Managed by your administrator",
   "billing_managed_by_store": "Your subscription is managed through the app store on your phone.",
   "billing_manage_in_store": "Manage subscription",
   "billing_resubscribe_after_end": "You can subscribe again once the current period ends.",
@@ -4296,6 +4297,7 @@
   "design_save_conflict_version_name": "Before conflict save",
   "design_saved": "Design saved",
   "saved_as_template": "Saved as template",
+  "new_template_created_original_unavailable": "The original template is no longer available, so a new template was created.",
   "failed_to_save_as_template": "Failed to save as template",
   "could_not_add_media_to_timeline": "Could not add media to timeline",
   "discard_unsaved_changes_confirm": "Discard unsaved changes? Your current design will be replaced.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "Permanently delete {{count}} published release from Postmill and every supported platform. This cannot be undone.",
   "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
   "transcript_label": "Transcript",
-  "transcript_empty": "No speech was detected."
+  "transcript_empty": "No speech was detected.",
+  "telegram_bot_webhook_conflict": "This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.",
+  "telegram_bot_in_use_by_channel": "This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.",
+  "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel."
 }
