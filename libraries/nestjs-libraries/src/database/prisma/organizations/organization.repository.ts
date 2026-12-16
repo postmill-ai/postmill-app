@@ -1031,10 +1031,14 @@ export class OrganizationRepository {
   async disableExcessNonOwnerUsers(orgId: string, keep: number) {
     const ownerRoleIds = await this.getOwnerRoleIds();
 
+    // Retained seats are chosen from currently ENABLED non-owner memberships.
+    // Already-disabled rows must not occupy a retention slot, otherwise a
+    // downgrade disables active members that fit the new allowance.
     const members = await this._userOrg.model.userOrganization.findMany({
       where: {
         organizationId: orgId,
         roleId: { notIn: ownerRoleIds },
+        disabled: false,
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true },
