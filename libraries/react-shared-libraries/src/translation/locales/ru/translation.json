@@ -5006,6 +5006,7 @@
   "select_type": "Выберите тип",
   "select_channel": "Выберите канал",
   "select_template": "Выберите шаблон",
+  "all_provider_accounts_already_connected": "Все доступные аккаунты уже подключены.",
   "select_list": "Выберите список",
   "select_board": "Выберите доску",
   "provider_function_load_failed": "Не удалось загрузить параметры. Повторите попытку.",
