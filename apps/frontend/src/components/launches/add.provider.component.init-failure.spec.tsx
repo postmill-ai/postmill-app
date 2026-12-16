@@ -171,7 +171,7 @@ const confirmExtensionWarning = async () => {
   render(
     <AddProviderComponent social={[chromeProvider]} article={[]} invite={false} />
   );
-  fireEvent.click(screen.getByText('TikTok'));
+  fireEvent.click(screen.getByRole('button', { name: 'TikTok' }));
   await waitFor(() => expect(mock.openModal).toHaveBeenCalled());
   // ChromeExtensionWarning: the modal renders onConfirm/onCancel props.
   (mock.openModal.mock.calls[0][0] as any).children.props.onConfirm();

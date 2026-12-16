@@ -343,6 +343,27 @@ describe('DesignerCanvas crop session', () => {
     expect(store.getState().history).toHaveLength(depthAfterCrop);
   });
 
+  it('does not expose crop editing for a member of a locked group', async () => {
+    const store = imageCropStore();
+    store.getState().addElement({
+      id: 'crop-group',
+      type: 'group',
+      x: 0,
+      y: 0,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      opacity: 1,
+      locked: true,
+      hidden: false,
+    });
+    store.getState().updateElement('crop-image', { parentId: 'crop-group' });
+    store.getState().setSelectedIds(['crop-image']);
+    store.getState().setActiveTool('crop');
+    await renderCanvas(store);
+    expect(document.querySelector('[data-testid="crop-actions"]')).toBeNull();
+  });
+
   it('does not expose crop editing for frozen, locked, or non-image targets', async () => {
     const frozen = imageCropStore();
     frozen.getState().setOutputFrozen(0, true);
@@ -536,7 +557,6 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(store.getState().doc.outputs[0].children[0].rotation).toBe(35);
     expect(store.getState().historyLabels.at(-1)).toBe('rotate_layer');
   });
-
   it('ends a transformend with no target or transformer nodes without throwing', async () => {
     const store = shapeStore();
     const stage = await renderCanvas(store);
@@ -550,6 +570,7 @@ describe('DesignerCanvas gesture wiring', () => {
     });
     // Spy after beginGesture: beginGesture replaces the store state object.
     const endGesture = vi.spyOn(store.getState(), 'endGesture');
+    const updateElement = vi.spyOn(store.getState(), 'updateElement');
     const doc = store.getState().doc;
     const historyDepth = store.getState().history.length;
     const unhandled = captureUnhandledRejections();
@@ -576,6 +597,7 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(endGesture).toHaveBeenCalledTimes(1);
     expect(store.getState().doc).toBe(doc);
     expect(store.getState().history).toHaveLength(historyDepth);
+    expect(updateElement).not.toHaveBeenCalled();
     expect(store.getState().gestureDepth).toBe(0);
   });
 
@@ -644,6 +666,21 @@ describe('DesignerCanvas gesture wiring', () => {
     expect(outlines[0].x()).toBeCloseTo(20 - 4 / zoom);
     expect(outlines[0].y()).toBeCloseTo(30 - 4 / zoom);
     expect(store.getState().doc).toBe(before);
+  });
+
+  it('does not bind Transformer handles to members of a locked group', async () => {
+    const store = groupedStore();
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { locked: true });
+    const stage = await renderCanvas(store);
+    const transformer = stage.findOne('Transformer') as Konva.Transformer;
+    expect(transformer.nodes()).toEqual([]);
+
+    // Unlocking the parent restores the normal leaf binding.
+    await act(async () => {
+      store.getState().updateElement(group.id, { locked: false });
+    });
+    expect(transformer.nodes().map((node) => node.id())).toEqual(['moving', 'sibling']);
   });
 
   it('does not snap a selected group to its own members or containers', async () => {

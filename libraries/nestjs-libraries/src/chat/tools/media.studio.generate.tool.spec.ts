@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { MediaStudioGenerateTool } from './media.studio.generate.tool';
 import { executeTool, makeOrganization, makeUser } from './__tests__/tool-test.harness';
 
@@ -238,6 +239,42 @@ describe('MediaStudioGenerateTool', () => {
 
     expect(mediaStudio.generate).toHaveBeenCalled();
     expect(result).toMatchObject({ jobId: 'job-456', status: 'submitted' });
+  });
+
+  it('surfaces a storage-cap refusal from the studio as a model-readable error', async () => {
+    const mediaStudio = {
+      generate: vi.fn().mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        )
+      ),
+    };
+    const providerSettings = {
+      getConfigForProvider: vi.fn().mockResolvedValue({
+        credentials: { apiKey: 'secret' },
+      }),
+    };
+    const tool = new MediaStudioGenerateTool(
+      mediaStudio as any,
+      providerSettings as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: { provider: 'runway', operation: 'video', input: { prompt: 'a cat' } },
+      organization: org,
+      user,
+      access: { mode: 'mcp', scopes: ['mcp:posts:write'] },
+      ui: false,
+    });
+
+    // The studio service refuses before dispatch; the tool reports the same
+    // storage reason the REST route's 402 carries, and starts no job.
+    expect(result).toEqual({
+      error:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+    expect(mediaStudio.generate).toHaveBeenCalledTimes(1);
   });
 
   it('denies write without access context', async () => {
