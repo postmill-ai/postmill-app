@@ -11,9 +11,11 @@ import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integration
 import {
   normalizeMetric,
   METRIC_REGISTRY,
+  type MetricFormat,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import utc from 'dayjs/plugin/utc';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { decryptIntegrationTokens, decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
@@ -22,19 +24,25 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
+import {
+  computePercentageChange,
+  getRetentionDays,
+} from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
-import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
-import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
+dayjs.extend(utc);
 
-// I-02: the fields required by the per-integration fan-out event and by
-// collectChannelSnapshotForIntegration. Matches the 'analytics/sync-integration'
-// Inngest event payload so the handler can pass event.data through directly.
 // A `type` (not an `interface`) because Inngest v4's `staticSchema<T>` requires
 // `T extends Record<string, unknown>`, which interfaces don't satisfy.
 export type ChannelSnapshotIntegrationRef = {
+  id: string;
+  organizationId: string;
+};
+
+// Pre-deploy events and memoized steps can still replay this full-row shape.
+export type LegacyChannelSnapshotIntegration = {
   id: string;
   type: string;
   disabled: boolean;
@@ -50,7 +58,7 @@ export type ChannelSnapshotIntegrationRef = {
   rootInternalId: string;
   organizationId: string;
   providerConfigId?: string | null;
-}
+};
 
 const CHANNEL_DAYS_BACK = 7;
 const POST_SNAPSHOT_BATCH_SIZE = 500;
@@ -70,6 +78,9 @@ export interface WeeklyAnalyticsSummary {
   metrics: {
     metric: string;
     label: string;
+    // The metric's display format drives the change calculation: percentages
+    // compare as point differences, everything else as relative change.
+    format: MetricFormat;
     thisWeek: number;
     lastWeek: number;
     changePct: number | null;
@@ -98,27 +109,18 @@ export class AnalyticsActivity {
     private readonly _resolution: ProviderResolutionService,
     private readonly _emailLogService: EmailLogService,
     private readonly _notificationService: NotificationService,
-    private readonly _orgVpnConfigService: OrgVpnConfigService,
+    private readonly _channelEgressService?: ChannelEgressService,
   ) {}
 
-  // Scheduled analytics and connect-time backfill run outside publish; scope the
-  // provider fetch to the channel's VPN exit when one is selected. An undefined
-  // dispatcher keeps direct egress (or inherits an ambient dispatcher).
-  private async _withChannelVpn<T>(
-    integration: {
-      organizationId: string;
-      providerConfigId?: string | null;
-      providerIdentifier: string;
-    },
-    fn: () => Promise<T>
-  ): Promise<T> {
-    const dispatcher =
-      await this._orgVpnConfigService.resolveDispatcherForIntegration(
-        integration.organizationId,
-        integration.providerConfigId,
-        integration.providerIdentifier
-      );
-    return runWithVpnDispatcher(dispatcher, fn);
+  // Analytics cron fetches (and the refresh they can trigger) are channel
+  // egress, so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: LegacyChannelSnapshotIntegration | Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration as Integration, operation)
+      : operation();
   }
 
   async getAllOrganizationIds(): Promise<string[]> {
@@ -134,9 +136,9 @@ export class AnalyticsActivity {
     const integrations = await this._integrationService.getIntegrationsList(
       orgId
     );
-    return integrations.filter(
-      (i) => i.type === 'social' && !i.disabled && !i.deletedAt
-    ) as ChannelSnapshotIntegrationRef[];
+    return integrations
+      .filter((i) => i.type === 'social' && !i.disabled && !i.deletedAt)
+      .map(({ id, organizationId }) => ({ id, organizationId }));
   }
 
   async collectChannelSnapshots(
@@ -163,9 +165,20 @@ export class AnalyticsActivity {
 
   async collectChannelSnapshotForIntegration(
     orgId: string,
-    integration: ChannelSnapshotIntegrationRef,
+    integrationRef: ChannelSnapshotIntegrationRef | LegacyChannelSnapshotIntegration,
     daysBack: number = CHANNEL_DAYS_BACK
   ): Promise<void> {
+    const integration =
+      'type' in integrationRef
+        ? integrationRef
+        : decryptIntegrationTokens(
+            await this._analyticsService.findIntegrationByIdRaw(
+              integrationRef.id,
+              orgId
+            )
+          );
+    if (!integration) return;
+
     await this._orgProviderConfigManager.ensureFresh(orgId);
 
     if (
@@ -187,8 +200,8 @@ export class AnalyticsActivity {
       integration.tokenExpiration &&
       dayjs(integration.tokenExpiration).isBefore(dayjs())
     ) {
-      const refreshed = await this._refreshIntegrationService.refresh(
-        integration as Integration
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration as Integration)
       );
       if (!refreshed || !refreshed.accessToken) return;
       token = refreshed.accessToken;
@@ -215,7 +228,7 @@ export class AnalyticsActivity {
         ).catch(() => undefined)
       );
 
-      const data = await this._withChannelVpn(integration, () =>
+      const data = await this._runWithChannelEgress(integration, () =>
         provider.analytics(
           integration.internalId,
           token,
@@ -240,7 +253,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }
@@ -304,8 +317,9 @@ export class AnalyticsActivity {
           post.integration.tokenExpiration &&
           dayjs(post.integration.tokenExpiration).isBefore(dayjs())
         ) {
-          const refreshed = await this._refreshIntegrationService.refresh(
-            post.integration
+          const refreshed = await this._runWithChannelEgress(
+            post.integration,
+            () => this._refreshIntegrationService.refresh(post.integration)
           );
           if (!refreshed || !refreshed.accessToken) continue;
           token = refreshed.accessToken;
@@ -323,14 +337,16 @@ export class AnalyticsActivity {
           ).catch(() => undefined)
         );
 
-        const data = await this._withChannelVpn(post.integration, () =>
-          provider.postAnalytics(
-            post.integration.internalId,
-            token,
-            post.releaseId,
-            2,
-            clientInformation
-          )
+        const data = await this._runWithChannelEgress(
+          post.integration,
+          () =>
+            provider.postAnalytics(
+              post.integration.internalId,
+              token,
+              post.releaseId,
+              2,
+              clientInformation
+            )
         );
 
         for (const entry of data) {
@@ -350,7 +366,7 @@ export class AnalyticsActivity {
               integrationId: post.integrationId,
               metric: canonical,
               value: val,
-              date: dayjs(point.date).startOf('day').toDate(),
+              date: dayjs.utc(point.date).startOf('day').toDate(),
             });
           }
         }
@@ -472,10 +488,11 @@ export class AnalyticsActivity {
       // window at `endOf('day')` today would compare that partial day against a
       // full prior weekday and can fabricate a week-over-week decline even when
       // completed-day activity is flat. Yesterday is the newest complete day.
-      const thisFrom = dayjs().subtract(7, 'day').startOf('day').toDate();
-      const thisTo = dayjs().subtract(1, 'day').endOf('day').toDate();
-      const lastFrom = dayjs().subtract(14, 'day').startOf('day').toDate();
-      const lastTo = dayjs().subtract(8, 'day').endOf('day').toDate();
+      // Snapshot rows are UTC days, so bound the windows on UTC days too.
+      const thisFrom = dayjs.utc().subtract(7, 'day').startOf('day').toDate();
+      const thisTo = dayjs.utc().subtract(1, 'day').endOf('day').toDate();
+      const lastFrom = dayjs.utc().subtract(14, 'day').startOf('day').toDate();
+      const lastTo = dayjs.utc().subtract(8, 'day').endOf('day').toDate();
 
       const [thisWeekRows, lastWeekRows] = await Promise.all([
         this._analyticsService.getSnapshots(
@@ -527,13 +544,18 @@ export class AnalyticsActivity {
       const metrics = Array.from(thisByMetric.entries())
         .map(([metric, thisWeek]) => {
           const lastWeek = lastByMetric.get(metric) || 0;
-          const changePct =
-            lastWeek > 0
-              ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
-              : null;
+          const format = METRIC_REGISTRY[metric]?.format ?? 'count';
+          // Share the KPI's classification: percent metrics compare as point
+          // differences (50% → 60% is +10), count metrics as relative change.
+          const changePct = computePercentageChange(
+            thisWeek,
+            lastWeek,
+            format
+          );
           return {
             metric,
             label: METRIC_REGISTRY[metric]?.label || metric,
+            format,
             thisWeek,
             lastWeek,
             changePct,
@@ -562,18 +584,21 @@ export class AnalyticsActivity {
         }
       }
 
-      // Top post on the headline metric (largest this-week total).
+      // Top post by its contribution to the headline metric during this week.
+      // Post snapshots are cumulative lifetime levels, so rank by the week's
+      // delta (pre-window level as baseline) rather than the raw lifetime value.
       let topPost: WeeklyAnalyticsSummary['topPost'] = null;
       const headline = metrics[0]?.metric;
       if (headline) {
         try {
           const topPosts =
-            await this._analyticsService.getMetricDetailTopPosts(
+            await this._analyticsService.getTopPostContributions(
               orgId,
               integrationIds,
               headline,
               thisFrom,
-              thisTo
+              thisTo,
+              1
             );
           const top = topPosts[0];
           if (top) {
@@ -629,6 +654,7 @@ export class AnalyticsActivity {
             orgId,
             metrics: metrics.slice(0, 3).map((m) => ({
               label: m.label,
+              format: m.format,
               thisWeek: m.thisWeek,
               changePct: m.changePct,
             })),
@@ -679,8 +705,8 @@ export class AnalyticsActivity {
       integration.tokenExpiration &&
       dayjs(integration.tokenExpiration).isBefore(dayjs())
     ) {
-      const refreshed = await this._refreshIntegrationService.refresh(
-        integration
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration)
       );
       if (!refreshed || !refreshed.accessToken) return;
       token = refreshed.accessToken;
@@ -707,7 +733,7 @@ export class AnalyticsActivity {
         ).catch(() => undefined)
       );
 
-      const data = await this._withChannelVpn(integration, () =>
+      const data = await this._runWithChannelEgress(integration, () =>
         provider.analytics(integration.internalId, token, 90, clientInformation)
       );
 
@@ -727,7 +753,7 @@ export class AnalyticsActivity {
             integrationId: integration.id,
             metric: canonical,
             value: val,
-            date: dayjs(point.date).startOf('day').toDate(),
+            date: dayjs.utc(point.date).startOf('day').toDate(),
           });
         }
       }
@@ -821,7 +847,7 @@ export class AnalyticsActivity {
     }
 
     const batchSize = 20;
-    const today = dayjs().startOf('day').toDate();
+    const today = dayjs.utc().startOf('day').toDate();
 
     for (const [key, providerLinks] of linksByKey) {
       const config = configByKey.get(key);
@@ -912,18 +938,15 @@ export class AnalyticsActivity {
   async pruneShortLinkSnapshots(orgId: string): Promise<void> {
     const retentionDays = getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90);
 
-    const before = dayjs().subtract(retentionDays, 'day').startOf('day').toDate();
+    const before = dayjs()
+      .subtract(retentionDays * 24, 'hour')
+      .startOf('day')
+      .toDate();
     await this._shortLinkSettingsService.pruneSnapshots(orgId, before);
   }
 
   async pruneEmailLogs(): Promise<void> {
-    const days = (() => {
-      const raw = process.env.EMAIL_LOG_RETENTION_DAYS;
-      if (raw === undefined || raw === '') return 90;
-      const parsed = Number(raw);
-      if (!Number.isFinite(parsed) || parsed <= 0) return 90;
-      return Math.floor(parsed);
-    })();
+    const days = getRetentionDays('EMAIL_LOG_RETENTION_DAYS', 90);
     await this._emailLogService.prune(days);
   }
 }

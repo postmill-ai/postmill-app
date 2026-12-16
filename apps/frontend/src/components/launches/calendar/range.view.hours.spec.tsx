@@ -97,13 +97,16 @@ describe('RangeView hours', () => {
 
     const rows = capturedRows;
 
-    // The repeated 01:00 hour stays covered: the first occurrence is the tail of
-    // the 00:00 row, the second is the 01:00 row, so 01:30 PST still shows.
+    // The 01:00 row starts at the first occurrence (08:00 UTC), so both 01:xx
+    // occurrences are covered there instead of the first one trailing the 00:00
+    // row under the 12:00 AM label.
     expect(rows[0].start.toISOString()).toBe('2026-11-01T07:00:00.000Z');
-    expect(rows[0].end.toISOString()).toBe('2026-11-01T09:00:00.000Z');
-    expect(rows[1].start.toISOString()).toBe('2026-11-01T09:00:00.000Z');
+    expect(rows[0].end.toISOString()).toBe('2026-11-01T08:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe('2026-11-01T08:00:00.000Z');
     expect(rows[1].end.toISOString()).toBe('2026-11-01T10:00:00.000Z');
 
+    expect(rowsContaining('2026-11-01T08:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-11-01T08:30:00.000Z', rows[1])).toBe(true);
     expect(rowsContaining('2026-11-01T09:30:00.000Z', rows)).toBe(1);
     expect(isInHourRange('2026-11-01T09:30:00.000Z', rows[1])).toBe(true);
 

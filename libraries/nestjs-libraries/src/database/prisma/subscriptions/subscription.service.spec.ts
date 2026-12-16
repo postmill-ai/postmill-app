@@ -1,9 +1,25 @@
 import 'reflect-metadata';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { expectTypeOf } from 'vitest';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { sign } from 'jsonwebtoken';
 import { SubscriptionService, type BillingTier } from './subscription.service';
 import { pricing } from './pricing';
+
+const JWT_SECRET = 'subscription-service-session-secret-for-tests';
+const PROVISIONING_SECRET =
+  'subscription-service-provisioning-secret-for-tests';
+
+function provisioningToken(
+  claims: Record<string, unknown>,
+  options: { secret?: string; expiresIn?: number } = {}
+) {
+  return sign(
+    { purpose: 'enterprise-provision', ...claims },
+    options.secret ?? PROVISIONING_SECRET,
+    { algorithm: 'HS256', expiresIn: options.expiresIn ?? 300 }
+  );
+}
 
 describe('SubscriptionService', () => {
   const orgId = 'org-1';
@@ -61,6 +77,32 @@ describe('SubscriptionService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  describe('recordCredit', () => {
+    it('passes the job id through for idempotent job-scoped metering', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.recordCredit({ id: orgId } as any, 'video_export', 'job-1');
+
+      expect(subscriptionRepository.recordCredit).toHaveBeenCalledWith(
+        orgId,
+        'video_export',
+        'job-1'
+      );
+    });
+
+    it('accepts an organization id string (reconciliation sweep path)', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.recordCredit(orgId, 'video_export', 'job-2');
+
+      expect(subscriptionRepository.recordCredit).toHaveBeenCalledWith(
+        orgId,
+        'video_export',
+        'job-2'
+      );
+    });
   });
 
   describe('BillingTier type', () => {
@@ -141,6 +183,108 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('modifyFromJwtToken', () => {
+    beforeEach(() => {
+      vi.stubEnv('JWT_SECRET', JWT_SECRET);
+      vi.stubEnv('ENTERPRISE_PROVISIONING_SECRET', PROVISIONING_SECRET);
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('rejects a JWT_SECRET-signed payload without a purpose claim', async () => {
+      const {
+        service,
+        subscriptionRepository,
+        integrationService,
+        organizationService,
+      } = buildService();
+      const modifySpy = vi.spyOn(service, 'modifySubscriptionByOrg');
+      const token = sign(
+        { orgId, billing: 'PRO' },
+        JWT_SECRET,
+        { algorithm: 'HS256', expiresIn: 300 }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(modifySpy).not.toHaveBeenCalled();
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(
+        organizationService.disableExcessNonOwnerUsers
+      ).not.toHaveBeenCalled();
+    });
+
+    it('rejects an enterprise-purpose token signed with the session secret', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken(
+        { orgId, billing: 'PRO' },
+        { secret: JWT_SECRET }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('applies the tier for a dedicated provisioning-secret token', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO' });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: true,
+      });
+      expect(subscriptionRepository.applyTier).toHaveBeenCalledWith(
+        orgId,
+        'PRO',
+        pricing.PRO.channel
+      );
+    });
+
+    it.each([
+      ['missing purpose', { purpose: undefined }],
+      ['wrong purpose', { purpose: 'password_reset' }],
+      ['missing orgId', { orgId: undefined }],
+      ['unknown billing tier', { billing: 'ENTERPRISE' }],
+    ])('rejects a provisioning token with %s', async (_name, claims) => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO', ...claims });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('rejects an expired provisioning token', async () => {
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken(
+        { orgId, billing: 'PRO' },
+        { expiresIn: -1 }
+      );
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the provisioning secret is not configured', async () => {
+      vi.stubEnv('ENTERPRISE_PROVISIONING_SECRET', '');
+      const { service, subscriptionRepository } = buildService();
+      const token = provisioningToken({ orgId, billing: 'PRO' });
+
+      expect(await service.modifyFromJwtToken(token)).toEqual({
+        success: false,
+      });
+      expect(subscriptionRepository.applyTier).not.toHaveBeenCalled();
+    });
+  });
+
   describe('addSubscription', () => {
     function setupAddSubscriptionMocks(repo: any) {
       repo.setCustomerId.mockResolvedValue(undefined);
@@ -190,6 +334,113 @@ describe('SubscriptionService', () => {
         expect(call[3]).toBe(pricing[tier].channel);
       }
     );
+  });
+
+  describe('createOrUpdateSubscription', () => {
+    function setupModifyMocks(repo: any) {
+      repo.getOrganizationByCustomerId.mockResolvedValue({ id: orgId });
+      repo.getSubscriptionByCustomerId.mockResolvedValue(null);
+      repo.getSubscription.mockResolvedValue(null);
+    }
+
+    const upsert = (
+      service: SubscriptionService,
+      code?: string
+    ) =>
+      service.createOrUpdateSubscription(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        code,
+        orgId,
+        'stripe'
+      );
+
+    it('prunes to the new plan and then upserts on a successful activation', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+
+      await upsert(service);
+
+      expect(integrationService.getIntegrationsList).toHaveBeenCalledWith(orgId);
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'u1',
+        'cus_1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'MONTHLY',
+        null,
+        undefined,
+        { id: orgId },
+        'stripe'
+      );
+    });
+
+    it('propagates a channel-pruning failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      integrationService.getIntegrationsList.mockRejectedValue(new Error('db down'));
+
+      await expect(upsert(service)).rejects.toThrow('db down');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('propagates a member-pruning failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository, organizationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      organizationService.disableExcessNonOwnerUsers.mockRejectedValue(
+        new Error('member prune failed')
+      );
+
+      await expect(upsert(service)).rejects.toThrow('member prune failed');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('propagates a subscription-lookup failure instead of acking the webhook', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getOrganizationByCustomerId.mockRejectedValue(
+        new Error('lookup failed')
+      );
+
+      await expect(upsert(service)).rejects.toThrow('lookup failed');
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('still returns {} without upserting for a lifetime subscription (deliberate no-op)', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getSubscriptionByCustomerId.mockResolvedValue({
+        isLifetime: true,
+      });
+
+      expect(await upsert(service)).toEqual({});
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('still returns {} without upserting when the customer ref resolves no org', async () => {
+      const { service, subscriptionRepository } = buildService();
+      setupModifyMocks(subscriptionRepository);
+      subscriptionRepository.getOrganizationByCustomerId.mockResolvedValue(null);
+
+      expect(await upsert(service)).toEqual({});
+      expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
+    });
+
+    it('skips pruning entirely for a lifetime code grant', async () => {
+      const { service, subscriptionRepository, integrationService } = buildService();
+      setupModifyMocks(subscriptionRepository);
+
+      await upsert(service, 'LIFETIME-CODE');
+
+      expect(integrationService.getIntegrationsList).not.toHaveBeenCalled();
+      expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalled();
+    });
   });
 
   describe('pending tier helpers', () => {

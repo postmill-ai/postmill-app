@@ -4,6 +4,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher, runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const mockAuthTokenDetails = {
@@ -33,7 +34,8 @@ const mockIntegration = {
 let mockRefreshToken: ReturnType<typeof vi.fn>;
 let mockIntegrationManager: any;
 let mockIntegrationService: any;
-let mockVpnConfigService: any;
+let mockEgressConfig: { getVpnSelectionForIntegration: ReturnType<typeof vi.fn> };
+let egressDispatcher: any;
 
 vi.mock('./integration.manager', () => ({
   IntegrationManager: vi.fn(() => mockIntegrationManager),
@@ -75,24 +77,36 @@ describe('RefreshIntegrationService', () => {
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(mockProvider),
       requireClientInformation: vi.fn().mockResolvedValue({ client_id: 'mock-id', client_secret: 'mock-secret', instanceUrl: '' }),
     };
-    mockVpnConfigService = {
-      resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
+    mockEgressConfig = {
+      // Default: no VPN selection, so every existing test keeps direct egress.
+      getVpnSelectionForIntegration: vi.fn().mockResolvedValue(null),
     };
+    egressDispatcher = { tag: 'vpn' };
+    const channelEgressService = new ChannelEgressService(
+      mockEgressConfig as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(egressDispatcher) } as any,
+    );
     vi.mocked(inngest.send).mockResolvedValue(undefined);
     service = new RefreshIntegrationService(
       mockIntegrationManager as any,
       mockIntegrationService as any,
-      mockVpnConfigService as any,
+      channelEgressService,
     );
   });
 
   describe('refresh', () => {
     it('runs the provider token refresh through the channel VPN dispatcher', async () => {
-      const dispatcher = { tag: 'vpn' } as any;
       let seen: unknown;
-      mockVpnConfigService.resolveDispatcherForIntegration.mockResolvedValue(
-        dispatcher,
-      );
+      mockEgressConfig.getVpnSelectionForIntegration.mockResolvedValue({
+        identifier: 'custom-proxy',
+        regionId: 'region-1',
+        vpnVersion: 'v1',
+      });
       mockRefreshToken.mockImplementation(async () => {
         seen = getVpnDispatcher();
         return mockAuthTokenDetails;
@@ -100,23 +114,33 @@ describe('RefreshIntegrationService', () => {
 
       await service.refresh(mockIntegration as any);
 
-      expect(seen).toBe(dispatcher);
+      expect(seen).toBe(egressDispatcher);
       expect(
-        mockVpnConfigService.resolveDispatcherForIntegration,
+        mockEgressConfig.getVpnSelectionForIntegration,
       ).toHaveBeenCalledWith('org-1', undefined, 'x');
     });
 
+    it('keeps direct egress when no channel VPN selection resolves', async () => {
+      let seen: unknown = 'unset';
+      mockRefreshToken.mockImplementation(async () => {
+        seen = getVpnDispatcher();
+        return mockAuthTokenDetails;
+      });
+
+      await service.refresh(mockIntegration as any);
+
+      expect(seen).toBeUndefined();
+    });
+
     it('keeps an already-active channel dispatcher when re-resolution finds none', async () => {
-      // Release remote-delete resolves the channel dispatcher and calls the
-      // token refresh inside it. If the refresh's own resolution returns
-      // undefined (selection cleared mid-request, transient config read
+      // Channel-scoped remote deletion resolves the channel dispatcher and
+      // calls the token refresh inside it. If the refresh's own resolution
+      // returns undefined (selection cleared mid-request, transient config read
       // failure), it must inherit the ambient dispatcher instead of opening an
       // empty context that would leak the server IP.
       const ambient = { tag: 'ambient-vpn' } as any;
       let seen: unknown;
-      mockVpnConfigService.resolveDispatcherForIntegration.mockResolvedValue(
-        undefined,
-      );
+      mockEgressConfig.getVpnSelectionForIntegration.mockResolvedValue(null);
       mockRefreshToken.mockImplementation(async () => {
         seen = getVpnDispatcher();
         return mockAuthTokenDetails;

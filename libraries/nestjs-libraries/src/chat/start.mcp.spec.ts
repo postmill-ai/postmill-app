@@ -8,6 +8,7 @@ const mcpServerConfigs = vi.hoisted(() => ({
   executions: 0,
   statuses: [] as number[],
 }));
+const mediaMcpMock = vi.hoisted(() => ({ startHTTP: vi.fn(async () => undefined) }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -22,6 +23,25 @@ vi.mock('@mastra/mcp', () => ({
       res.end(JSON.stringify({ execution: mcpServerConfigs.executions }));
     }
   },
+}));
+
+// The media surface is mounted only when the optional packages resolve. Keep
+// the test on the Postmill-side guards (scope + RBAC), not the third-party API.
+vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
+  MCPServer: class MockMediaMCPServer {
+    startHTTP = mediaMcpMock.startHTTP;
+  },
+  ProviderRegistry: class MockMediaProviderRegistry {},
+  loadConfig: () => ({}),
+}));
+
+vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
+  createRBACMiddleware: () => ({
+    hasPermission: (context: any, permission: string) =>
+      context.permissions.includes(permission),
+  }),
+  createRateLimiter: () => ({ checkLimit: () => ({ allowed: true, remaining: 30 }) }),
+  createAuditLogger: () => ({ log: vi.fn() }),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
@@ -93,6 +113,8 @@ import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { requireWrite } from './tools/tool.helpers';
 import * as startMcpHelpers from './start.mcp';
 
@@ -292,6 +314,111 @@ describe('startMcp feature-flag scoping', () => {
 
     expect(mounts).toEqual([]);
     expect(mcpServerConfigs.captured).toEqual([]);
+  });
+});
+
+describe('startMcp /media-mcp scope gate', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    mediaMcpMock.startHTTP.mockClear();
+  });
+
+  const makeMediaApp = (scope: string, role = 'admin') => {
+    const handlers = new Map<string, any>();
+    const oauthAuthorization = {
+      organization: { id: 'org-1' },
+      user: {
+        id: 'user-1',
+        organizations: [{ organizationId: 'org-1', roleRef: { key: role } }],
+      },
+      scope,
+    };
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
+          };
+        }
+        if (token === AiSettingsManager) {
+          return {
+            getSettings: async () => ({
+              mcpSettings: { enabled: true, mediaEnabled: true },
+            }),
+          };
+        }
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === IdempotencyFactory) return { getMiddleware: () => null };
+        if (token === OAuthService) {
+          return { getOrgByOAuthToken: async () => oauthAuthorization };
+        }
+        return {};
+      },
+      use: (path: string, handler: any) => {
+        if (typeof path === 'string') handlers.set(path, handler);
+      },
+    } as any;
+    return { app, handlers };
+  };
+
+  const invokeMedia = async (handler: any) => {
+    const res = {
+      statusCode: 200,
+      body: undefined as any,
+      setHeader: vi.fn(),
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json(body: any) {
+        this.body = body;
+        return this;
+      },
+      send(body: any) {
+        this.body = body;
+        return this;
+      },
+      sendStatus(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+    };
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer pos_token' },
+        path: '/',
+        originalUrl: '/media-mcp',
+      },
+      res,
+    );
+    return res;
+  };
+
+  it('rejects an admin OAuth token whose consent is read-only', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    expect(handler).toBeTruthy();
+    const res = await invokeMedia(handler);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toMatchObject({ error: 'insufficient_scope' });
+    expect(mediaMcpMock.startHTTP).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin OAuth token with mcp:posts:write reach the RBAC check', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp('mcp:read mcp:posts:write');
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    await invokeMedia(handler);
+
+    expect(mediaMcpMock.startHTTP).toHaveBeenCalledTimes(1);
   });
 });
 

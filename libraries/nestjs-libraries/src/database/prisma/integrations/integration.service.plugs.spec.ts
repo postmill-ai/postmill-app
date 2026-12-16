@@ -121,9 +121,6 @@ describe('IntegrationService — plug credential cache warming (v3.7.1 §4.6)', 
       {} as any, // RefreshIntegrationService (unused here)
       {} as any, // StorageService (unused here)
       {} as any, // AuditService (unused here)
-      {
-        resolveDispatcherForIntegration: vi.fn().mockResolvedValue(undefined),
-      } as any,
       channelEgressService as any,
     );
   });
