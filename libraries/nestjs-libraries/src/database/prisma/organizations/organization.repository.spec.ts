@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
 const mockExecuteRaw = vi.fn();
@@ -1100,13 +1100,21 @@ describe('OrganizationRepository', () => {
   });
 
   describe('disableExcessNonOwnerUsers', () => {
+    const members = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: `member-${index + 1}` }));
+
     beforeEach(() => {
       appRoleModel.findMany.mockResolvedValue([{ id: 'role-owner' }]);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
     });
 
     it('considers only enabled non-owner memberships for retention', async () => {
       // An already-disabled row is not returned by the query, so it cannot
       // consume the first retention slot and push active members out.
+      userOrgModel.count.mockResolvedValue(1);
       userOrgModel.findMany.mockResolvedValue([
         { id: 'active-a' },
         { id: 'active-b' },
@@ -1131,6 +1139,7 @@ describe('OrganizationRepository', () => {
     });
 
     it('disables nothing when enabled memberships fit the allowance', async () => {
+      userOrgModel.count.mockResolvedValue(1);
       userOrgModel.findMany.mockResolvedValue([
         { id: 'active-a' },
         { id: 'active-b' },
@@ -1142,12 +1151,93 @@ describe('OrganizationRepository', () => {
     });
 
     it('disables every enabled non-owner membership when only the owner is kept', async () => {
+      userOrgModel.count.mockResolvedValue(1);
       userOrgModel.findMany.mockResolvedValue([{ id: 'active-a' }]);
 
       await repository.disableExcessNonOwnerUsers('org-1', 1);
 
       expect(userOrgModel.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['active-a'] } },
+        data: { disabled: true },
+      });
+    });
+
+    it('counts enabled owners against the cap and disables every non-owner when owners fill it', async () => {
+      const sevenMembers = members(7);
+      userOrgModel.count.mockResolvedValue(3);
+      userOrgModel.findMany.mockResolvedValue(sevenMembers);
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          roleId: { in: ['role-owner'] },
+          disabled: false,
+        },
+      });
+      expect(userOrgModel.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: sevenMembers.map((member) => member.id) } },
+        data: { disabled: true },
+      });
+    });
+
+    it('keeps the seats remaining after a single owner', async () => {
+      const sevenMembers = members(7);
+      userOrgModel.count.mockResolvedValue(1);
+      userOrgModel.findMany.mockResolvedValue(sevenMembers);
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: sevenMembers.slice(2).map((member) => member.id) } },
+        data: { disabled: true },
+      });
+    });
+
+    it('keeps all owners and warns when owners alone exceed the cap', async () => {
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+      userOrgModel.count.mockResolvedValue(5);
+      userOrgModel.findMany.mockResolvedValue(members(2));
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['member-1', 'member-2'] } },
+        data: { disabled: true },
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('5 enabled owners'),
+        OrganizationRepository.name
+      );
+    });
+
+    it('does nothing when enabled non-owners fit the remaining seats', async () => {
+      userOrgModel.count.mockResolvedValue(2);
+      userOrgModel.findMany.mockResolvedValue(members(1));
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('disables every non-owner when keep leaves no non-owner seats', async () => {
+      userOrgModel.count.mockResolvedValue(1);
+      userOrgModel.findMany.mockResolvedValue(members(2));
+
+      await repository.disableExcessNonOwnerUsers('org-1', 1);
+
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['member-1', 'member-2'] } },
         data: { disabled: true },
       });
     });
