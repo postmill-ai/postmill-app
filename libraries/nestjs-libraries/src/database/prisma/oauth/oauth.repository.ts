@@ -169,6 +169,9 @@ export class OAuthRepository {
         codeChallenge: data.codeChallenge,
         codeChallengeMethod: data.codeChallengeMethod,
         scope: data.scope,
+        // A fresh authorization starts with no credentials. Clearing the
+        // refresh token here (not just accessToken/revokedAt) guarantees a
+        // re-authorization can never revive a token from a revoked grant.
         accessToken: null,
         tokenExpiresAt: null,
         refreshToken: null,
@@ -179,19 +182,35 @@ export class OAuthRepository {
     });
   }
 
-  findByCode(encryptedCode: string) {
-    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+  async findByCode(encryptedCode: string) {
+    const authorization = await this._oauthAuth.model.oAuthAuthorization.findFirst({
       where: {
         authorizationCode: encryptedCode,
         revokedAt: null,
+        user: { is: { activated: true } },
+      },
+      include: {
+        user: {
+          include: {
+            organizations: true,
+          },
+        },
+        organization: {
+          select: {
+            paymentId: true,
+          },
+        },
       },
     });
+
+    return this.hasEnabledMembership(authorization) ? authorization : null;
   }
 
   exchangeCodeForToken(
     id: string,
     organizationId: string,
     userId: string,
+    encryptedCode: string,
     encryptedToken: string,
     options?: {
       refreshToken?: string;
@@ -200,15 +219,16 @@ export class OAuthRepository {
       scope?: string;
     }
   ) {
-    return this._oauthAuth.model.oAuthAuthorization.update({
-      where: { id, organizationId, userId },
-      select: {
-        organizationId: true,
-        organization: {
-          select: {
-            paymentId: true,
-          }
-        }
+    // Consumption is the write that decides the winner: the code hash must
+    // still be on the row, so concurrent exchanges race on one UPDATE and only
+    // the first can clear it. A loser gets count 0 and must not return tokens.
+    return this._oauthAuth.model.oAuthAuthorization.updateMany({
+      where: {
+        id,
+        organizationId,
+        userId,
+        authorizationCode: encryptedCode,
+        revokedAt: null,
       },
       data: {
         accessToken: encryptedToken,
@@ -222,11 +242,12 @@ export class OAuthRepository {
     });
   }
 
-  findByAccessToken(encryptedToken: string) {
-    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+  async findByAccessToken(encryptedToken: string) {
+    const authorization = await this._oauthAuth.model.oAuthAuthorization.findFirst({
       where: {
         accessToken: encryptedToken,
         revokedAt: null,
+        user: { is: { activated: true } },
         // Fail closed on expiry: a null tokenExpiresAt is a pre-v1.0.0 legacy
         // row and is treated as expired — an expired-or-undated-but-unrevoked
         // pos_ token must not authenticate forever.
@@ -264,15 +285,48 @@ export class OAuthRepository {
         },
       },
     });
+
+    return this.hasEnabledMembership(authorization) ? authorization : null;
   }
 
-  findByRefreshToken(encryptedRefreshToken: string) {
-    return this._oauthAuth.model.oAuthAuthorization.findFirst({
+  async findByRefreshToken(encryptedRefreshToken: string) {
+    const authorization = await this._oauthAuth.model.oAuthAuthorization.findFirst({
       where: {
         refreshToken: encryptedRefreshToken,
         revokedAt: null,
+        user: { is: { activated: true } },
+      },
+      include: {
+        user: {
+          include: {
+            organizations: true,
+          },
+        },
       },
     });
+
+    return this.hasEnabledMembership(authorization) ? authorization : null;
+  }
+
+  private hasEnabledMembership(
+    authorization:
+      | {
+          organizationId: string;
+          user: {
+            activated: boolean;
+            organizations: Array<{ organizationId: string; disabled: boolean }>;
+          };
+        }
+      | null,
+  ) {
+    return (
+      authorization?.user.activated &&
+      authorization.user.organizations.some(
+        (membership) =>
+          membership.organizationId === authorization.organizationId &&
+          !membership.disabled,
+      )
+    );
   }
 
   findByPreviousRefreshToken(encryptedRefreshToken: string) {
@@ -341,7 +395,15 @@ export class OAuthRepository {
         userId,
       },
       data: {
+        // Revocation is permanent: destroy the credentials rather than only
+        // flagging the row, so a later re-authorization cannot resurrect a
+        // token that was issued before the revoke.
         revokedAt: new Date(),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
       },
     });
   }
@@ -354,6 +416,11 @@ export class OAuthRepository {
       },
       data: {
         revokedAt: new Date(),
+        accessToken: null,
+        tokenExpiresAt: null,
+        refreshToken: null,
+        previousRefreshToken: null,
+        refreshTokenExpiresAt: null,
       },
     });
   }

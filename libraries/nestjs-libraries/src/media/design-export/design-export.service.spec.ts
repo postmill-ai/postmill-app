@@ -147,6 +147,7 @@ const makeService = (over: {
       extension: 'jpg',
     })),
   };
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
 
   const service = new DesignExportService(
     lifecycle as any,
@@ -157,10 +158,11 @@ const makeService = (over: {
     storageService as any,
     brandsService as any,
     designRenderService as any,
-    designPreviewService as any
+    designPreviewService as any,
+    notificationService as any
   );
 
-  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService, jobState };
+  return { service, lifecycle, aiSettings, designService, fileService, assetAdapter, localAdapter, brandsService, storageService, designRenderService, designPreviewService, notificationService, jobState };
 };
 
 const pendingExportJob = {
@@ -429,6 +431,98 @@ describe('DesignExportService.processExport', () => {
       0,
       'jpeg',
     );
+  });
+
+  it('notifies the initiating member when the export completes', async () => {
+    const { service, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design file ready',
+        message: expect.stringContaining('Hero.pdesign'),
+        link: '/files',
+        // One member's job must not fan out to the whole org.
+        targetUserIds: ['user-1'],
+        channels: { email: false, push: false, inApp: true },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
+      })
+    );
+  });
+
+  it('notifies the initiator when the export fails', async () => {
+    const { service, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Huge', doc: docWithMedia() },
+      files: {
+        'file-1': {
+          id: 'file-1',
+          folderId: null,
+          path: 'p',
+          originalName: 'big.mp4',
+          name: 'big.mp4',
+          fileSize: DESIGN_EXPORT_MAX_ASSET_BYTES + 1,
+        },
+      },
+    });
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringMatching(/over the 1 GB export ceiling/),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ exportOutcome: 'failed' }),
+      })
+    );
+  });
+
+  it('never fails a completed export when the notification throws', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    notificationService.notify.mockRejectedValueOnce(new Error('notifications offline'));
+    primePayload({ organizationId: 'org-1', userId: 'user-1', kind: 'design', sourceId: 'd1' });
+
+    await expect(service.processExport('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      ['processing'],
+      'completed',
+      expect.objectContaining({ error: null })
+    );
+    expect(notificationService.notify).toHaveBeenCalled();
+  });
+
+  it('skips the notification when the job has no initiating user', async () => {
+    const { service, notificationService } = makeService({
+      job: pendingExportJob,
+      design: { id: 'd1', name: 'Hero', doc: docWithMedia() },
+      files: {},
+      customFonts: [],
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+
+    await service.processExport('job-1');
+
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('fails the job with a clear message when assets exceed the 1 GB ceiling', async () => {

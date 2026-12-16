@@ -46,6 +46,15 @@ function makeActivity(opts: {
         return 1;
       }
     ),
+    getUnmeteredCompletedRenderJobs: vi.fn().mockResolvedValue([]),
+    markMediaJobCreditDue: vi.fn(async (id: string) => {
+      const job = opts.jobsById?.[id];
+      if (job?.status === 'pending') job.creditDueAt = new Date();
+    }),
+    clearMediaJobCreditDue: vi.fn(async (_orgId: string, id: string) => {
+      const job = opts.jobsById?.[id];
+      if (job) job.creditDueAt = null;
+    }),
   };
   const videoRender = {
     // A successful render transitions the job pending→completed (so the after-read passes).
@@ -58,7 +67,7 @@ function makeActivity(opts: {
     }),
   };
   const subscriptionService = {
-    recordCredit: vi.fn(async (_org: unknown, _type: string) => undefined),
+    recordCredit: vi.fn(async (_org: unknown, _type: string, _jobId?: string) => undefined),
   };
   const organizationService = {
     getOrgById: vi.fn(async (_orgId: string) => ({ id: _orgId, name: 'Test Org' })),
@@ -68,6 +77,7 @@ function makeActivity(opts: {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
     discardArtifact: vi.fn(async () => undefined),
+    notifyExportFailed: vi.fn(async () => undefined),
   };
   const activity = new MediaJobsActivity(
     lifecycle as any,
@@ -242,7 +252,7 @@ describe('MediaJobsActivity', () => {
     expect(result.processed).toBe(1);
   });
 
-  it('fails a design-export job stuck in processing past the export budget and discards its artifact', async () => {
+  it('fails a design-export job stuck in processing past the export budget, discards its artifact, and notifies', async () => {
     const { activity, aiSettings, designExport } = makeActivity({
       pending: [
         {
@@ -251,6 +261,7 @@ describe('MediaJobsActivity', () => {
           model: null,
           status: 'processing',
           organizationId: 'org-1',
+          userId: 'user-1',
           updatedAt: new Date(Date.now() - 20 * 60 * 1000),
         },
       ],
@@ -269,6 +280,11 @@ describe('MediaJobsActivity', () => {
       }
     );
     expect(designExport.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
+    // The initiator's poll is long gone; the sweep must deliver the notice.
+    expect(designExport.notifyExportFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'x1', organizationId: 'org-1', userId: 'user-1' }),
+      'Export exceeded its wall-clock budget with no live runner'
+    );
     expect(result.failed).toBe(1);
   });
 
@@ -292,6 +308,7 @@ describe('MediaJobsActivity', () => {
     const result = await activity.processPendingMediaJobs();
 
     expect(designExport.discardArtifact).not.toHaveBeenCalled();
+    expect(designExport.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(0);
   });
 
@@ -316,6 +333,7 @@ describe('MediaJobsActivity', () => {
     // processing (no deletion, next sweep retries), while a committed-then-threw
     // failure is cleaned in this pass.
     expect(designExport.discardArtifact).toHaveBeenCalledWith('org-1', 'x1');
+    expect(designExport.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(0);
   });
 
@@ -327,7 +345,7 @@ describe('MediaJobsActivity', () => {
   });
 
   it('processRenderJob dispatches design vs merge by job shape and charges one video_export credit', async () => {
-    const { activity, videoRender, subscriptionService } = makeActivity({
+    const { activity, videoRender, subscriptionService, aiSettings } = makeActivity({
       jobsById: {
         d1: { id: 'd1', provider: 'chromium-ffmpeg', model: null, organizationId: 'org-1', status: 'pending' },
         m1: { id: 'm1', provider: 'replicate', model: 'local/ffmpeg-merge', organizationId: 'org-1', status: 'pending' },
@@ -339,11 +357,35 @@ describe('MediaJobsActivity', () => {
 
     expect(videoRender.processVideoRender).toHaveBeenCalledWith('d1');
     expect(videoRender.processMergeRender).toHaveBeenCalledWith('m1');
+    expect(aiSettings.markMediaJobCreditDue).toHaveBeenCalledWith('d1');
+    expect(aiSettings.markMediaJobCreditDue).toHaveBeenCalledWith('m1');
     expect(subscriptionService.recordCredit).toHaveBeenCalledTimes(2);
     expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'org-1' }),
       'video_export',
+      'd1',
     );
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'org-1' }),
+      'video_export',
+      'm1',
+    );
+  });
+
+  it('reconciles completed renders whose credit insert never committed', async () => {
+    const { activity, aiSettings, subscriptionService } = makeActivity({});
+    aiSettings.getUnmeteredCompletedRenderJobs.mockResolvedValue([
+      { id: 'lost', organizationId: 'org-1', creditDueAt: new Date() },
+    ]);
+
+    await activity.processPendingMediaJobs();
+
+    expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
+      'org-1',
+      'video_export',
+      'lost',
+    );
+    expect(aiSettings.clearMediaJobCreditDue).toHaveBeenCalledWith('org-1', 'lost');
   });
 
   it('charges once when the same completed render job is processed again', async () => {
@@ -361,6 +403,7 @@ describe('MediaJobsActivity', () => {
     expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'org-1' }),
       'video_export',
+      'd1',
     );
   });
 
