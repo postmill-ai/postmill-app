@@ -828,11 +828,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   way to acquire a foreign path. Fixing import acceptance fixes the later unlink too.
 - A refused `/files/save-media` must not leave untracked bytes or delete bytes any `File` row still
   owns (any org, live or trashed, path or thumbnail). Cleanup checks persisted canonical storage
-  identities (`File.storageIdentityKeys`, GIN-indexed, backfilled and maintained on writes) plus
-  raw path/thumbnail equality in one bounded query, fails closed on uncanonicalizable rows
-  (org-scoped unresolved marker) rather than paging the whole `File` table, and fails closed
-  (partial-indexed guard) while any legacy row still has an empty identity-key set until the
-  reconciliation backfill heals it.
+  identities (`File.storageIdentityKeys`, GIN-indexed, backfilled and maintained on writes,
+  including TIFF conversions) plus raw path/thumbnail equality in one bounded query, fails closed
+  on uncanonicalizable rows (global unresolved marker because shared storage spans orgs) rather
+  than paging the whole `File` table, and fails closed (partial-indexed guard) while any legacy row
+  still has an empty identity-key set until the reconciliation backfill heals it (per-row outside
+  the boot transaction so it resumes across boots).
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
 

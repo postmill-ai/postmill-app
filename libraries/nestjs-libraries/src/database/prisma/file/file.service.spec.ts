@@ -5,7 +5,9 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 import { S3StorageBase } from '@postmill-ai/provider-kernel';
+import sharp from 'sharp';
 import { LocalStorage } from '../../../../../providers/local/src/v1/storage.adapter';
+import { BackfillService } from '../../seeds/backfill.service';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -1792,7 +1794,7 @@ describe('FileService — discarding a refused import', () => {
     expect(candidate.identityKeys).toEqual(expect.arrayContaining([
       `path:${filePath}`,
       'key:export.png',
-      'unresolved:org-1',
+      'unresolved',
     ]));
     expect(repository.findAnyByPath).not.toHaveBeenCalled();
     expect(findStoragePaths).not.toHaveBeenCalled();
@@ -2151,6 +2153,86 @@ describe('FileService — discarding a refused import', () => {
       const command = s3Send.mock.calls[0][0] as { config: { Key: string } };
       expect(command.config.Key).toBe('abcdef1234567890.png');
     });
+
+    it("keeps a shared-storage object when another organization's row has an unresolved stored path", async () => {
+      s3Send.mockReset();
+      s3Send.mockResolvedValue({});
+      const adapter = new S3StorageBase(
+        logger,
+        async () => new Response(),
+        'S3',
+        'us-east-1',
+        { accessKeyId: 'key', secretAccessKey: 'secret' },
+        'bucket',
+        undefined,
+        'https://cdn.example.com',
+      );
+      const foreignPath = 'https://cdn.example.com/../abcdef1234567890.png';
+      const foreignKeys = storedFileStorageIdentityKeys(
+        'org-b',
+        foreignPath,
+        null,
+      );
+      expect(foreignKeys).toEqual(['unresolved']);
+      const rows = [
+        {
+          id: 'org-b-file',
+          organizationId: 'org-b',
+          path: foreignPath,
+          thumbnail: null,
+          storageIdentityKeys: foreignKeys,
+        },
+      ];
+      const file = {
+        findFirst: vi.fn(async (args: any) => {
+          if (args.where?.storageIdentityKeys?.isEmpty) {
+            return rows.find((row) => row.storageIdentityKeys.length === 0) ?? null;
+          }
+          if (Array.isArray(args.where?.OR)) {
+            return (
+              rows.find((row) =>
+                args.where.OR.some((clause: any) => {
+                  if (clause.storageIdentityKeys?.hasSome) {
+                    return clause.storageIdentityKeys.hasSome.some((key: string) =>
+                      row.storageIdentityKeys.includes(key),
+                    );
+                  }
+                  if (clause.path?.in) return clause.path.in.includes(row.path);
+                  if (clause.thumbnail?.in) {
+                    return (
+                      row.thumbnail !== null &&
+                      clause.thumbnail.in.includes(row.thumbnail)
+                    );
+                  }
+                  return false;
+                }),
+              ) ?? null
+            );
+          }
+          return null;
+        }),
+      };
+      const repository = new FileRepository(
+        { model: { file } } as any,
+        { model: { file } } as any,
+      );
+      const storage = {
+        getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([
+          'https://app.example.com/uploads/org-a/',
+          'https://cdn.example.com/',
+        ]),
+        resolveAdapterForFolderWithConfigId: vi
+          .fn()
+          .mockResolvedValue({ adapter, configId: 's3-config-1' }),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      };
+      const service = new FileService(repository as any, storage as any);
+
+      await expect(
+        service.discardUntrackedStorageObject('org-a', requestPath, 'folder-s3'),
+      ).resolves.toBe(false);
+      expect(s3Send).not.toHaveBeenCalled();
+    });
   });
 
   describe('with persisted repository identities and the real local adapter', () => {
@@ -2163,6 +2245,12 @@ describe('FileService — discarding a refused import', () => {
       thumbnail: string | null;
       storageIdentityKeys: string[];
       alt?: string;
+      name?: string;
+      originalName?: string | null;
+      type?: string;
+      metadata?: Record<string, unknown> | null;
+      folderId?: string | null;
+      fileSize?: number;
     };
 
     function makePersistentService(rows: StoredFileRecord[], adapter: LocalStorage) {
@@ -2367,6 +2455,195 @@ describe('FileService — discarding a refused import', () => {
           service.discardUntrackedStorageObject('org-a', directAlias)
         ).resolves.toBe(false);
         expect(existsSync(tracked.file)).toBe(true);
+      });
+    });
+
+    it('refreshes storage identities after legacy TIFF conversion so aliased cleanup keeps the PNG', async () => {
+      await withLocalWorkspace(async (adapter, root) => {
+        const tiffBytes = await sharp({
+          create: {
+            width: 8,
+            height: 8,
+            channels: 3,
+            background: { r: 255, g: 0, b: 0 },
+          },
+        })
+          .tiff()
+          .toBuffer();
+        const dir = path.join(root, 'org-a', '2026', '01', '14');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'legacy.tif'), tiffBytes);
+        const tiffUrl =
+          'http://localhost:4200/uploads/org-a/2026/01/14/legacy.tif';
+        const rows: StoredFileRecord[] = [
+          {
+            id: 'file-tiff',
+            organizationId: 'org-a',
+            path: tiffUrl,
+            thumbnail: null,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              'org-a',
+              tiffUrl,
+              null,
+            ),
+            name: 'legacy.tif',
+            originalName: 'legacy.tif',
+            type: 'document',
+            metadata: null,
+            folderId: null,
+            fileSize: tiffBytes.length,
+          },
+        ];
+        const file = {
+          findMany: vi.fn(async (args: any) =>
+            rows
+              .filter(
+                (row) =>
+                  row.type === args.where?.type &&
+                  row.path.toLowerCase().includes('.tif') &&
+                  (!args.where?.id?.gt || row.id > args.where.id.gt),
+              )
+              .slice(0, args.take)
+              .map((row) => ({ ...row })),
+          ),
+          updateMany: vi.fn(async (args: any) => {
+            const row = rows.find(
+              (candidate) =>
+                candidate.id === args.where?.id &&
+                candidate.type === args.where?.type &&
+                candidate.path === args.where?.path,
+            );
+            if (!row) return { count: 0 };
+            Object.assign(row, args.data);
+            return { count: 1 };
+          }),
+        };
+        const backfill = new BackfillService(
+          { file } as never,
+          undefined,
+          undefined,
+          { resolveAdapterForFolder: vi.fn(async () => adapter) } as never,
+        );
+        await (backfill as any).backfillTiffMediaTypes({
+          file,
+          post: { findFirst: vi.fn(async () => null) },
+        });
+
+        expect(rows[0].path).toMatch(/\.png$/);
+        const relativePng = new URL(rows[0].path).pathname.replace(
+          /^\/uploads\//,
+          '',
+        );
+        const pngFile = path.join(root, relativePng);
+        expect(existsSync(pngFile)).toBe(true);
+
+        const { service } = makePersistentService(rows, adapter);
+        await expect(
+          service.discardUntrackedStorageObject(
+            'org-a',
+            `https://cdn.example.com/${relativePng}`,
+          ),
+        ).resolves.toBe(false);
+        expect(existsSync(pngFile)).toBe(true);
+      });
+    });
+
+    it('refreshes storage identities after inline TIFF conversion so aliased cleanup keeps the PNG', async () => {
+      await withLocalWorkspace(async (adapter, root) => {
+        const tiffBytes = await sharp({
+          create: {
+            width: 8,
+            height: 8,
+            channels: 3,
+            background: { r: 0, g: 128, b: 255 },
+          },
+        })
+          .tiff()
+          .toBuffer();
+        const dir = path.join(root, 'org-a', '2026', '01', '13');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'design-asset.tif'), tiffBytes);
+        const tiffUrl =
+          'http://localhost:4200/uploads/org-a/2026/01/13/design-asset.tif';
+        const rows: StoredFileRecord[] = [
+          {
+            id: 'file-inline-tiff',
+            organizationId: 'org-a',
+            path: tiffUrl,
+            thumbnail: null,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              'org-a',
+              tiffUrl,
+              null,
+            ),
+            name: 'designer-inline-asset.tiff',
+            originalName: null,
+            type: 'image',
+            metadata: {
+              internal: 'design-asset',
+              source: 'designer-inline',
+              designerInlineSha256: 'old-tiff-hash',
+              mime: 'image/tiff',
+            },
+            folderId: null,
+            fileSize: tiffBytes.length,
+          },
+        ];
+        const file = {
+          findMany: vi.fn(async (args: any) =>
+            rows
+              .filter(
+                (row) =>
+                  row.type === args.where?.type &&
+                  row.path.toLowerCase().includes('.tif') &&
+                  (!args.where?.id?.gt || row.id > args.where.id.gt),
+              )
+              .slice(0, args.take)
+              .map((row) => ({
+                ...row,
+                metadata: row.metadata && { ...row.metadata },
+              })),
+          ),
+          updateMany: vi.fn(async (args: any) => {
+            const row = rows.find(
+              (candidate) =>
+                candidate.id === args.where?.id &&
+                candidate.type === args.where?.type &&
+                candidate.path === args.where?.path,
+            );
+            if (!row) return { count: 0 };
+            Object.assign(row, args.data);
+            return { count: 1 };
+          }),
+        };
+        const db = {
+          file,
+          $queryRaw: vi.fn(async () => []),
+        };
+        const backfill = new BackfillService(
+          { file } as never,
+          undefined,
+          undefined,
+          { resolveAdapterForFolder: vi.fn(async () => adapter) } as never,
+        );
+        await (backfill as any).backfillInlineTiffAssets(db);
+
+        expect(rows[0].path).toMatch(/\.png$/);
+        const relativePng = new URL(rows[0].path).pathname.replace(
+          /^\/uploads\//,
+          '',
+        );
+        const pngFile = path.join(root, relativePng);
+        expect(existsSync(pngFile)).toBe(true);
+
+        const { service } = makePersistentService(rows, adapter);
+        await expect(
+          service.discardUntrackedStorageObject(
+            'org-a',
+            `https://cdn.example.com/${relativePng}`,
+          ),
+        ).resolves.toBe(false);
+        expect(existsSync(pngFile)).toBe(true);
       });
     });
   });

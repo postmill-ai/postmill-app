@@ -1095,9 +1095,9 @@ export class FileService {
       const identityKeys = [
         ...new Set([
           ...requestIdentities,
-          // Fail closed when a stored row for this org could not be
-          // canonicalized (unresolvedStorageIdentityKey).
-          unresolvedStorageIdentityKey(orgId),
+          // Fail closed when any stored row could not be canonicalized. The
+          // marker is global because custom storage can be shared across orgs.
+          unresolvedStorageIdentityKey(),
         ]),
       ];
       // Check both the raw request path and its canonical identity so a row

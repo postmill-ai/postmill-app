@@ -272,8 +272,11 @@ export function storageObjectIdentityKeys(
   return identities;
 }
 
-export function unresolvedStorageIdentityKey(orgId: string): string {
-  return `unresolved:${orgId}`;
+export function unresolvedStorageIdentityKey(): string {
+  // Global on purpose: custom storage providers can be shared across
+  // organizations, so an uncanonicalizable stored row in one organization must
+  // keep refused-import cleanup in every organization from deleting its bytes.
+  return 'unresolved';
 }
 
 /**
@@ -296,10 +299,10 @@ export function storedStorageIdentityKeys(
   });
   if (keys.size === 0) {
     // Conservatively fail closed: a stored path that cannot be canonicalized
-    // (for example an encoded slash) may still alias a storage object, so any
-    // cleanup in this org must treat the unresolved row as a potential
-    // reference instead of deleting its bytes.
-    return [unresolvedStorageIdentityKey(orgId)];
+    // (for example an encoded slash) may still alias a shared storage object,
+    // so any cleanup must treat the unresolved row as a potential reference
+    // instead of deleting its bytes.
+    return [unresolvedStorageIdentityKey()];
   }
   return [...keys];
 }

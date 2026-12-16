@@ -147,7 +147,7 @@ const makeTx = (): Tx => ({
   },
 });
 
-const makeService = (tx: Tx) => {
+const makeService = (tx: Tx, fileDelegate?: unknown) => {
   // One-time steps that do slow per-row work run on the client directly (no
   // interactive transaction); the others still receive `tx` as their callback
   // argument. Give the client its own empty delegates so per-test fixtures on
@@ -168,7 +168,7 @@ const makeService = (tx: Tx) => {
     contentPackConfig: emptyDelegate(),
     orgVpnConfig: emptyDelegate(),
     authProviderConfig: emptyDelegate(),
-    file: emptyDelegate(),
+    file: fileDelegate ?? emptyDelegate(),
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
   return new BackfillService(prisma as never);
@@ -1051,11 +1051,23 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
         where: expect.objectContaining({ fileSize: 0, deletedAt: null }),
       }),
     );
+    // The storage-identity reconciliation writes per row and must also use the
+    // client delegate, not the boot transaction.
+    expect(clientFile.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { storageIdentityKeys: { isEmpty: true } },
+      }),
+    );
     // Other one-time steps still read `tx.file` (e.g. agent design previews);
-    // the zero-size file-size scan must read the client delegate instead.
+    // the zero-size file-size and identity scans must read the client instead.
     expect(tx.file.findMany).not.toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ fileSize: 0 }),
+      }),
+    );
+    expect(tx.file.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { storageIdentityKeys: { isEmpty: true } },
       }),
     );
     expect(clientIntegration.findMany).toHaveBeenCalled();
@@ -1234,6 +1246,7 @@ describe('BackfillService — TIFF media rows', () => {
   type Row = {
     id: string;
     path: string;
+    thumbnail: string | null;
     name: string;
     originalName: string | null;
     type: string;
@@ -1241,6 +1254,7 @@ describe('BackfillService — TIFF media rows', () => {
     organizationId: string;
     folderId: string | null;
     fileSize: number;
+    storageIdentityKeys?: string[];
   };
 
   type PostRow = { id: string; image: string; deletedAt: Date | null };
@@ -1252,6 +1266,7 @@ describe('BackfillService — TIFF media rows', () => {
     organizationId: 'org-1',
     folderId: null,
     fileSize: 0,
+    thumbnail: null,
     ...overrides,
   });
 
@@ -1315,6 +1330,7 @@ describe('BackfillService — TIFF media rows', () => {
       return matching.slice(0, args.take).map((row) => ({
         id: row.id,
         path: row.path,
+        thumbnail: row.thumbnail,
         name: row.name,
         originalName: row.originalName,
         metadata: row.metadata,
@@ -1422,6 +1438,11 @@ describe('BackfillService — TIFF media rows', () => {
     expect(data[0]).toEqual({
       id: 'file-1',
       path: written[0].path,
+      thumbnail: null,
+      storageIdentityKeys: expect.arrayContaining([
+        `path:${written[0].path}`,
+        `flat:${written[0].path.split('/').pop()}`,
+      ]),
       name: 'scan.png',
       originalName: 'Scan.png',
       type: 'image',
@@ -1438,6 +1459,33 @@ describe('BackfillService — TIFF media rows', () => {
     expect(removed).toEqual(['/uploads/scan.tif']);
     expect(objects.has('/uploads/scan.tif')).toBe(false);
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('refreshes storage identities for the converted PNG while preserving the thumbnail', async () => {
+    const tiff = await makeTiff();
+    const oldPath = 'https://cdn.example.com/scan.tif';
+    const thumbnail = 'https://cdn.example.com/thumb.png';
+    const objects = new Map([[oldPath, tiff]]);
+    const { storage, written } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: oldPath,
+        type: 'document',
+        thumbnail,
+        storageIdentityKeys: ['path:' + oldPath, 'flat:scan.tif'],
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    const keys = data[0].storageIdentityKeys ?? [];
+    expect(keys).toEqual(expect.arrayContaining([
+      `path:${written[0].path}`,
+      `flat:${written[0].path.split('/').pop()}`,
+      'flat:thumb.png',
+    ]));
+    expect(keys).not.toContain('flat:scan.tif');
   });
 
   it('matches .tiff, upper-case extensions and query strings on remote paths', async () => {
@@ -1711,6 +1759,7 @@ describe('BackfillService — inline TIFF design assets', () => {
   type Row = {
     id: string;
     path: string;
+    thumbnail: string | null;
     name: string;
     originalName: string | null;
     type: string;
@@ -1718,6 +1767,7 @@ describe('BackfillService — inline TIFF design assets', () => {
     organizationId: string;
     folderId: string | null;
     fileSize: number;
+    storageIdentityKeys?: string[];
   };
   type DocRow = { id: string; doc: Record<string, unknown> };
   type DocKind = 'design' | 'designVersion' | 'designTemplate';
@@ -1735,6 +1785,7 @@ describe('BackfillService — inline TIFF design assets', () => {
     organizationId: 'org-1',
     folderId: null,
     fileSize: 0,
+    thumbnail: null,
     ...overrides,
   });
 
@@ -1982,6 +2033,36 @@ describe('BackfillService — inline TIFF design assets', () => {
     expect(removed).toEqual([]);
     expect(objects.has(oldPath)).toBe(true);
     expect(objects.has(newPath)).toBe(true);
+  });
+
+  it('refreshes storage identities for the converted inline PNG while preserving the thumbnail', async () => {
+    const tiff = await makeTiff();
+    const oldPath = '/uploads/2026/01/01/design-asset.tif';
+    const thumbnail = '/uploads/2026/01/01/thumb.png';
+    const objects = new Map([[oldPath, tiff]]);
+    const { storage, written } = makeStorage(objects);
+    const { db, data } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          fileSize: tiff.length,
+          thumbnail,
+          storageIdentityKeys: ['path:' + oldPath, 'flat:design-asset.tif'],
+        }),
+      ],
+      { design: [], designVersion: [], designTemplate: [] },
+    );
+
+    await runStep(db, storage);
+
+    const keys = data[0].storageIdentityKeys ?? [];
+    expect(keys).toEqual(expect.arrayContaining([
+      `path:${written[0].path}`,
+      `flat:${written[0].path.split('/').pop()}`,
+      'flat:thumb.png',
+    ]));
+    expect(keys).not.toContain('flat:design-asset.tif');
   });
 
   it('retries a compare-and-set miss when another worker repoints the same design', async () => {
@@ -2262,7 +2343,7 @@ describe('BackfillService — file storage identity keys', () => {
         : []
     );
 
-    await makeService(tx).backfill();
+    await makeService(tx, tx.file).backfill();
 
     expect(tx.file.updateMany).toHaveBeenCalledWith({
       where: { id: 'file-1', storageIdentityKeys: { isEmpty: true } },
@@ -2277,7 +2358,7 @@ describe('BackfillService — file storage identity keys', () => {
     });
   });
 
-  it('writes an org-scoped unresolved marker for an uncanonicalizable stored path', async () => {
+  it('writes a global unresolved marker for an uncanonicalizable stored path', async () => {
     const tx = makeTx();
     const rows = [
       {
@@ -2293,11 +2374,11 @@ describe('BackfillService — file storage identity keys', () => {
         : []
     );
 
-    await makeService(tx).backfill();
+    await makeService(tx, tx.file).backfill();
 
     expect(tx.file.updateMany).toHaveBeenCalledWith({
       where: { id: 'file-bad', storageIdentityKeys: { isEmpty: true } },
-      data: { storageIdentityKeys: ['unresolved:org-1'] },
+      data: { storageIdentityKeys: ['unresolved'] },
     });
   });
 
@@ -2326,7 +2407,7 @@ describe('BackfillService — file storage identity keys', () => {
       .mockResolvedValueOnce({ count: 0 })
       .mockResolvedValueOnce({ count: 1 });
 
-    await expect(makeService(tx).backfill()).resolves.toBeUndefined();
+    await expect(makeService(tx, tx.file).backfill()).resolves.toBeUndefined();
 
     expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
     expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
@@ -2370,5 +2451,76 @@ describe('BackfillService — file storage identity keys', () => {
         storageIdentityKeys: expect.arrayContaining(['flat:legacy.png']),
       },
     });
+  });
+
+  it('runs outside the interactive transaction and resumes from rows left empty after a failure', async () => {
+    const rows = [
+      {
+        id: 'file-1',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/one.png',
+        thumbnail: null,
+        storageIdentityKeys: [] as string[],
+      },
+      {
+        id: 'file-2',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/two.png',
+        thumbnail: null,
+        storageIdentityKeys: [] as string[],
+      },
+      {
+        id: 'file-3',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/org-1/three.png',
+        thumbnail: null,
+        storageIdentityKeys: [] as string[],
+      },
+    ];
+    let failOnSecondRow = true;
+    const file = {
+      findMany: vi.fn(async (args: any) => {
+        const matching = rows
+          .filter(
+            (row) =>
+              row.storageIdentityKeys.length === 0 &&
+              (!args.where?.id?.gt || row.id > args.where.id.gt)
+          )
+          .slice(0, args.take ?? 500);
+        return matching;
+      }),
+      updateMany: vi.fn(async (args: any) => {
+        if (failOnSecondRow && args.where.id === 'file-2') {
+          throw new Error('simulated interactive transaction timeout');
+        }
+        const row = rows.find((candidate) => candidate.id === args.where.id);
+        if (!row || row.storageIdentityKeys.length > 0) return { count: 0 };
+        row.storageIdentityKeys = args.data.storageIdentityKeys;
+        return { count: 1 };
+      }),
+    };
+    const prisma = { file, $transaction: vi.fn() };
+    const service = new BackfillService(prisma as never);
+
+    await expect(
+      (service as any).backfillFileStorageIdentityKeys(),
+    ).rejects.toThrow('simulated interactive transaction timeout');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    // The first row's short statement already committed before the failure.
+    expect(rows[0].storageIdentityKeys).toEqual(
+      expect.arrayContaining(['flat:one.png']),
+    );
+    expect(rows[1].storageIdentityKeys).toEqual([]);
+
+    failOnSecondRow = false;
+    await (service as any).backfillFileStorageIdentityKeys();
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(rows[1].storageIdentityKeys).toEqual(
+      expect.arrayContaining(['flat:two.png']),
+    );
+    expect(rows[2].storageIdentityKeys).toEqual(
+      expect.arrayContaining(['flat:three.png']),
+    );
   });
 });

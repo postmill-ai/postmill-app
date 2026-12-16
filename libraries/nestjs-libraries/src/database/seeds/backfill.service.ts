@@ -34,6 +34,7 @@ const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 type TiffBackfillRow = {
   id: string;
   path: string;
+  thumbnail: string | null;
   name: string;
   originalName: string | null;
   metadata: Prisma.JsonValue | null;
@@ -236,9 +237,11 @@ export class BackfillService {
     // from the additive column migration, and rows written by older replicas
     // during a rolling deploy can also leave it empty. Re-scan every boot so
     // those rows are healed; the cleanup reference guard fails closed until
-    // then.
-    await this._runStep('file storage identity keys', (tx) =>
-      this.backfillFileStorageIdentityKeys(tx),
+    // then. Runs outside the boot transaction: each row write is its own short
+    // updateMany so a large table cannot hit Prisma's 5 s interactive timeout.
+    await this._runReconciliationStepOutsideTransaction(
+      'file storage identity keys',
+      () => this.backfillFileStorageIdentityKeys(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -503,6 +506,22 @@ export class BackfillService {
     try {
       await fn();
       await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  /**
+   * Reconciliation steps that run on every boot and write per-row short
+   * statements outside an interactive transaction, so partial progress commits
+   * and a crash/timeout resumes from the rows that still need healing.
+   */
+  private async _runReconciliationStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
     } catch (e) {
       this._logSkipped(label, e);
     }
@@ -953,6 +972,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1056,6 +1076,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
@@ -1222,6 +1247,7 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
@@ -1369,6 +1395,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
@@ -1659,14 +1690,20 @@ export class BackfillService {
    * Persist canonical storage-object identity keys for every existing File row
    * (path + thumbnail) so refused save-media cleanup can use the bounded,
    * indexed reference lookup. New rows are populated by FileRepository.
-   * Processes empty arrays only; a canonicalization failure writes an
-   * org-scoped unresolved marker so cleanup fails closed for that org.
+   * Processes empty arrays only; a canonicalization failure writes a global
+   * unresolved marker so cleanup fails closed across shared storage.
+   *
+   * Runs outside an interactive transaction: each page read and per-row
+   * compare-and-set updateMany is its own short statement, so partial progress
+   * commits and the next boot resumes from the rows still empty.
    */
-  private async backfillFileStorageIdentityKeys(tx: Prisma.TransactionClient) {
+  private async backfillFileStorageIdentityKeys(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
     const BATCH_SIZE = 500;
     let cursor: string | undefined;
     for (;;) {
-      const rows = await tx.file.findMany({
+      const rows = await db.file.findMany({
         where: {
           storageIdentityKeys: { isEmpty: true },
           ...(cursor ? { id: { gt: cursor } } : {}),
@@ -1678,8 +1715,8 @@ export class BackfillService {
       if (!rows.length) break;
       for (const row of rows) {
         // updateMany: a row deleted between the read and the write must not
-        // throw P2025 and roll the whole one-time step back on every boot.
-        await tx.file.updateMany({
+        // throw P2025 and roll the whole step back on every boot.
+        await db.file.updateMany({
           where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
           data: {
             storageIdentityKeys: storedFileStorageIdentityKeys(

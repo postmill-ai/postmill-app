@@ -56,13 +56,20 @@ describe('storage-object-path — canonical identities', () => {
     expect([...request].some((key) => stored.has(key))).toBe(true);
   });
 
-  it('marks uncanonicalizable stored paths unresolved', () => {
+  it('marks uncanonicalizable stored paths with a global unresolved marker', () => {
     expect(
       storedFileStorageIdentityKeys(
         'org-1',
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['unresolved:org-1']);
+    ).toEqual(['unresolved']);
+    expect(
+      storedFileStorageIdentityKeys(
+        'org-2',
+        'https://cdn.example.com/../export.png',
+        null,
+      ),
+    ).toEqual(['unresolved']);
   });
 });
