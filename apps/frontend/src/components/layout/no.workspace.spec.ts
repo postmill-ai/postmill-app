@@ -12,6 +12,7 @@ import {
   isNoWorkspaceBatchActive,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
+  navigateToNoWorkspace,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
   stashNoWorkspaceSavedMedia,
@@ -337,6 +338,51 @@ describe('NO_WORKSPACE batch deferral deadline', () => {
     } finally {
       window.history.pushState({}, '', '/');
     }
+  });
+
+  it('reports an expired save batch when a live save batch performs the redirect', () => {
+    vi.useFakeTimers();
+    window.sessionStorage.clear();
+
+    // KAN-1881: two overlapping save batches. The first registers a notice
+    // flusher and starts first, so it outlives its bound while the second is
+    // still live. A status read retires and parks the first batch's flusher.
+    const expiredFlushNotice = vi.fn(() => stashNoWorkspaceSavedMedia(2));
+    beginNoWorkspaceBatch(
+      NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+      expiredFlushNotice,
+    );
+    vi.advanceTimersByTime(1_000);
+    const liveBatch = beginNoWorkspaceBatch(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS);
+    vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS - 1_000);
+
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    expect(expiredFlushNotice).not.toHaveBeenCalled();
+
+    // The live save batch loses the workspace, records its own row, settles
+    // last, and owns the deferred redirect.
+    markNoWorkspaceRedirectPending();
+    stashNoWorkspaceSavedMedia(1);
+    endNoWorkspaceBatch(undefined, liveBatch);
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+
+    // The settling batch's redirect must run the expired batch's parked
+    // notice first, otherwise its already-saved rows are never reported.
+    const location = { pathname: '/files', href: '' };
+    vi.stubGlobal('window', {
+      location,
+      sessionStorage: window.sessionStorage,
+    });
+    try {
+      navigateToNoWorkspace();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(location.href).toBe('/no-workspace');
+    expect(expiredFlushNotice).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(3);
+
+    window.sessionStorage.clear();
   });
 
   it('does not flush an expired notice while another batch is still in flight', () => {
