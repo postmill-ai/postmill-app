@@ -294,6 +294,10 @@ export function useUppyUploader(props: {
   const limitsRef = useRef<UploadLimits>(DEFAULT_LIMITS);
   const allowedFileTypesRef = useRef(allowedFileTypes);
   const folderIdRef = useRef(folderId);
+  // Destination folder for the batch currently uploading. Snapshotted when the
+  // upload starts so navigating to another folder mid-upload cannot move the
+  // finished results out from under the view that hosts them.
+  const batchFolderIdRef = useRef<string>(folderId ?? '');
   const callbacksRef = useRef({
     onUploadSuccess,
     onFileUploadSuccess,
@@ -634,7 +638,7 @@ export function useUppyUploader(props: {
     const saveTransloaditMedia = async (results: Record<string, any[]>) => {
       const toSave = collectTransloaditSaves(
         results,
-        folderIdRef.current || undefined
+        batchFolderIdRef.current || undefined
       );
 
       // Each result is saved on its own. A handled refusal (a 402 whose
@@ -1121,6 +1125,7 @@ export function useUppyUploader(props: {
     uppy.on('upload-start', () => {
       if (disposedRef.current) return;
       beginLocalBatch();
+      batchFolderIdRef.current = folderIdRef.current ?? '';
       callbacksRef.current.onStart();
     });
     uppy.on('upload-error', (_file, _error, response) => {
