@@ -207,6 +207,19 @@ describe('WordpressProvider.post (media filename)', () => {
   });
 });
 
+describe('WordpressProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new WordpressProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
 describe('WordpressProvider.fetchComments', () => {
   it('converts rendered HTML comment bodies to readable plain text', async () => {
     const provider = new WordpressProvider();

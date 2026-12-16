@@ -1624,3 +1624,17 @@ describe('TelegramProvider.post — media groups', () => {
     expect(error).toBeInstanceOf(NonRetriableBadBodyError);
   });
 });
+
+describe('TelegramProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new TelegramProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+      reconcileDeletions: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});

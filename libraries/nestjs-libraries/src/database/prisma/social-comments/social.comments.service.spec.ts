@@ -99,6 +99,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
     });
 
+    it('marks an inbox comment unlikeable when its pinned provider cannot like comments', async () => {
+      repository.getInbox.mockResolvedValue({
+        comments: [
+          {
+            id: 'comment-1',
+            post: {
+              id: 'post-1',
+              integration: {
+                name: 'Hashnode',
+                providerIdentifier: 'hashnode',
+                providerVersion: 'v1',
+              },
+            },
+          },
+        ],
+        nextCursor: undefined,
+      });
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+      });
+
+      const result = await service.getInbox('org-1', 'user-1', {});
+
+      expect(result.comments[0].canLike).toBe(false);
+      expect(integrationManager.getSocialIntegrationUnchecked).toHaveBeenCalledWith(
+        'hashnode',
+        'v1',
+      );
+    });
+
     it('omits handledBy email for callers without team-read permission', async () => {
       repository.getInbox.mockResolvedValue({
         comments: [
@@ -144,6 +174,99 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(repository.getInbox).toHaveBeenCalledWith('org-1', 'user-1', {}, true);
       expect(result.comments[0].handledBy).toHaveProperty('email', 'team@example.com');
+    });
+  });
+
+  describe('comment likes capability', () => {
+    const post = {
+      id: 'post-1',
+      organizationId: 'org-1',
+      integrationId: 'integration-1',
+      releaseId: 'release-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'tiktok',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    beforeEach(() => {
+      postsService.getPostById = vi.fn().mockResolvedValue(post);
+      repository.getComments = vi.fn().mockResolvedValue([]);
+      repository.getUnreadCount = vi.fn().mockResolvedValue(0);
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'platform-1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        likeCount: 0,
+        platformCreatedAt: new Date(),
+      });
+      repository.upsertComment = vi.fn();
+    });
+
+    it('tells the post-detail UI when the provider cannot like comments', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+      });
+
+      await expect(
+        service.getComments('org-1', 'user-1', 'post-1'),
+      ).resolves.toMatchObject({ canLike: false });
+    });
+
+    it('keeps likes enabled when the provider supports them', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: true },
+      });
+
+      await expect(
+        service.getComments('org-1', 'user-1', 'post-1'),
+      ).resolves.toMatchObject({ canLike: true });
+    });
+
+    it('keeps likes disabled when the provider is missing a like capability', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        likeComment: vi.fn(),
+      });
+
+      await expect(
+        service.getComments('org-1', 'user-1', 'post-1'),
+      ).resolves.toMatchObject({ canLike: false });
+    });
+
+    it('rejects an unsupported like without calling the adapter or persisting state', async () => {
+      const likeComment = vi.fn();
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+        likeComment,
+      });
+
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Liking comments is not supported for this channel');
+
+      expect(likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
+    it('rejects a provider that cannot like comments and exposes no adapter method', async () => {
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
+        commentsCapabilities: { read: true, reply: true, like: false },
+      });
+
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Liking comments is not supported for this channel');
+
+      expect(repository.upsertComment).not.toHaveBeenCalled();
     });
   });
 
@@ -246,7 +369,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
         }),
       };
       const localIntegrationManager = {
-        getSocialIntegrationUnchecked: vi.fn(),
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+          commentsCapabilities: { read: true, reply: true, like: true },
+        }),
       };
       const localService = new SocialCommentsService(
         repository,
@@ -305,7 +430,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     const buildLikeService = (provider: any) => {
       const localIntegrationManager = {
-        getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+        getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
+          commentsCapabilities: { read: true, reply: true, like: true },
+          ...provider,
+        }),
         requireClientInformation: vi.fn().mockResolvedValue(undefined),
       };
       const localService = new SocialCommentsService(
@@ -927,6 +1055,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     beforeEach(() => {
       refreshProvider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
         replyToComment: vi.fn(),
         likeComment: vi.fn(),
       };
@@ -1327,6 +1456,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
     it('action-driven reply and like upserts do not opt in to restoring a pruned row', async () => {
       const provider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
         replyToComment: vi.fn().mockResolvedValue({
           platformCommentId: 'new-comment',
           parentPlatformCommentId: 'pc1',
@@ -3128,7 +3258,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
-  describe('comment likes capability', () => {
+  describe('comment reply capability', () => {
     const post = {
       id: 'post-1',
       organizationId: 'org-1',
@@ -3150,26 +3280,6 @@ describe('SocialCommentsService — controller-moved logic', () => {
       postsService.getPostById = vi.fn().mockResolvedValue(post);
       repository.getComments = vi.fn().mockResolvedValue([]);
       repository.getUnreadCount = vi.fn().mockResolvedValue(0);
-    });
-
-    it('tells the UI when the provider cannot like comments', async () => {
-      integrationManager.getSocialIntegrationUnchecked = vi
-        .fn()
-        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: false } });
-
-      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
-        canLike: false,
-      });
-    });
-
-    it('keeps likes enabled when the provider supports them', async () => {
-      integrationManager.getSocialIntegrationUnchecked = vi
-        .fn()
-        .mockReturnValue({ commentsCapabilities: { read: true, reply: true, like: true } });
-
-      await expect(service.getComments('org-1', 'user-1', 'post-1')).resolves.toMatchObject({
-        canLike: true,
-      });
     });
 
     it('tells the UI when the provider cannot reply to comments', async () => {
@@ -3213,29 +3323,6 @@ describe('SocialCommentsService — controller-moved logic', () => {
         service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'Hello'),
       ).rejects.toThrow('Replying to comments is not supported for this channel');
       expect(replyToComment).not.toHaveBeenCalled();
-    });
-
-    it('rejects a like request when the provider turns likes off', async () => {
-      const likeComment = vi.fn();
-      repository.getCommentById = vi.fn().mockResolvedValue({
-        id: 'comment-1',
-        postId: 'post-1',
-        integrationId: 'integration-1',
-        platformCommentId: 'platform-1',
-        authorId: 'author-1',
-        authorName: 'Author',
-        likeCount: 0,
-        platformCreatedAt: new Date(),
-      });
-      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue({
-        commentsCapabilities: { read: true, reply: true, like: false },
-        likeComment,
-      });
-
-      await expect(
-        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
-      ).rejects.toThrow('Liking comments is not supported for this channel');
-      expect(likeComment).not.toHaveBeenCalled();
     });
   });
 
@@ -3461,6 +3548,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         tokenExpiration: new Date(Date.now() - 60_000),
       };
       const provider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
         refreshWait: false,
         replyToComment: vi.fn(async () => {
           seen.reply = getVpnDispatcher();
@@ -3859,6 +3947,7 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
         tokenExpiration: new Date(Date.now() - 60_000),
       };
       const provider = {
+        commentsCapabilities: { read: true, reply: true, like: true },
         refreshWait: false,
         replyToComment: vi.fn(async () => {
           seen.reply = getVpnDispatcher();

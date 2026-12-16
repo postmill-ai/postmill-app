@@ -340,3 +340,16 @@ describe('HashnodeProvider reply and root comments', () => {
     expect(result.createdAt).toBe('2026-12-12T09:00:00.000Z');
   });
 });
+
+describe('HashnodeProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new HashnodeProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
