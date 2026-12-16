@@ -337,6 +337,10 @@ super-admin branch to the billing path.
   `SentryReportFilter` treat it as an unexpected error (500 + Sentry issue). Any new media
   tool route on that controller inherits the mapping; do not wrap the admission call in the
   per-adapter `try` — it must fail the whole request, not fall through to the next provider.
+- **Synchronous media results survive a job-history write failure.** Once a synchronous
+  adapter returns and `_persistJob` has charged, a failed `AIMediaJob` row write is logged
+  and the result is returned. It must not fall through to the next provider — that would
+  discard the result and charge the org again for the same request.
 - **Media async jobs are charged only after the provider accepts the submission.**
   `AiMediaService._startAsyncJob` creates the pending job, submits to the provider, and
   only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
