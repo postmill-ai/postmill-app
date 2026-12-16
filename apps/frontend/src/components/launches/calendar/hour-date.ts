@@ -72,15 +72,17 @@ const zonedInstant = (instant: number, timezone: string) => {
 // dayjs.tz seeds its offset guess from the current instant, so an ambiguous
 // wall time (the repeated fall-back hour) resolves to the first occurrence when
 // the zone is in daylight time and the second when it is in standard time.
-// Probe the shift sizes a DST transition can use and prefer the later
-// occurrence, so a row means the same instant all year.
-const laterOccurrence = (
+// A row labelled 01:00 must start when 01:00 first occurs: otherwise the 00:00
+// row stays two wall hours wide and the first occurrence's posts render under
+// the 12:00 AM label. Probe the whole- and half-hour DST shifts backwards and
+// keep the earliest instant that still reads as the same wall time.
+const firstOccurrence = (
   date: dayjs.Dayjs,
   wall: string,
   timezone: string
 ) => {
-  for (const minutes of [30, 60, 120]) {
-    const candidate = date.valueOf() + minutes * 60_000;
+  for (const minutes of [60, 30]) {
+    const candidate = date.valueOf() - minutes * 60_000;
     if (zonedParts(candidate, timezone).wall === wall) {
       return zonedInstant(candidate, timezone);
     }
@@ -108,7 +110,7 @@ export const wallTimeDate = (
   // Return the zoned object as-is: re-wrapping an already-zoned dayjs through
   // newDayjs re-applies the offset and lands an hour late for the repeated hour
   // when the runtime zone matches the calendar zone.
-  return laterOccurrence(dayjs.tz(wall, timezone), wall, timezone);
+  return firstOccurrence(dayjs.tz(wall, timezone), wall, timezone);
 };
 
 // Build the instant for an hour row in the calendar's zone. `hour` may roll

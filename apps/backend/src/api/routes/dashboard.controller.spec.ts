@@ -303,6 +303,52 @@ describe('DashboardController', () => {
     );
   });
 
+  it('GET /attention forwards the configured timezone from the client', async () => {
+    await controller.getAttention(org, user, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('prefers a valid query zone over the profile zone', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('falls back to the profile zone when the query zone is invalid', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Not/AZone');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'America/Los_Angeles',
+    );
+  });
+
   it('GET /brief returns the cached brief response', async () => {
     briefService.getCachedBrief.mockResolvedValue({
       brief: 'Already cached',
@@ -311,11 +357,30 @@ describe('DashboardController', () => {
 
     const result = await controller.getBrief(org, user);
 
-    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, {
-      permittedKinds: expect.arrayContaining(allAttentionKinds),
-      canReadPosts: true,
-    });
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      undefined,
+    );
     expect(result).toEqual({ brief: 'Already cached', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('GET /brief forwards the configured timezone from the client', async () => {
+    await controller.getBrief(org, user, 'Pacific/Auckland');
+
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      'Pacific/Auckland',
+    );
   });
 
   it('POST /brief delegates to brief service with permitted kinds and plan usage', async () => {
@@ -329,8 +394,24 @@ describe('DashboardController', () => {
         canReadPosts: true,
       },
       expect.any(Object),
+      undefined,
     );
     expect(result).toEqual({ brief: 'Brief text', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('POST /brief forwards the configured timezone from the client', async () => {
+    await controller.generateBrief(org, user, 'Pacific/Auckland');
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
   });
 
   it('uses restricted access for cached and generated briefs without post or billing permissions', async () => {
@@ -343,8 +424,14 @@ describe('DashboardController', () => {
     await controller.getBrief(org, user);
     await controller.generateBrief(org, user);
 
-    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, access);
-    expect(briefService.generateBrief).toHaveBeenCalledWith(org, user, access, undefined);
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, access, undefined);
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      access,
+      undefined,
+      undefined,
+    );
     expect(permissionsService.getPackageOptions).not.toHaveBeenCalled();
   });
 
@@ -364,6 +451,7 @@ describe('DashboardController', () => {
         canReadPosts: true,
       },
       expect.any(Object),
+      undefined,
     );
   });
 
@@ -381,6 +469,7 @@ describe('DashboardController', () => {
         canReadPosts: true,
       },
       expect.any(Object),
+      undefined,
     );
   });
 
