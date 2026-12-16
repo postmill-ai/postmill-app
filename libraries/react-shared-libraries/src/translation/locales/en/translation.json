@@ -9036,5 +9036,6 @@
   "no_workspace_pending_media_title": "Some uploads were still saving",
   "no_workspace_pending_media_description_one": "{{count}} file was still saving when your workspace access changed. It may finish saving to the Files library; check there if your access is restored.",
   "no_workspace_pending_media_description_other": "{{count}} files were still saving when your workspace access changed. They may finish saving to the Files library; check there if your access is restored.",
-  "open_files": "Open Files"
+  "open_files": "Open Files",
+  "upload_folder_fallback": "The selected folder is no longer available, so these files were saved to All Files: {{files}}"
 }

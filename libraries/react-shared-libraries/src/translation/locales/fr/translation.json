@@ -9044,5 +9044,6 @@
   "no_workspace_pending_media_title": "Certains imports étaient encore en cours d’enregistrement",
   "no_workspace_pending_media_description_one": "{{count}} fichier était encore en cours d’enregistrement lorsque votre accès à l’espace de travail a changé. Il peut finir d’être enregistré dans la bibliothèque de fichiers ; vérifiez-la si votre accès est rétabli.",
   "no_workspace_pending_media_description_other": "{{count}} fichiers étaient encore en cours d’enregistrement lorsque votre accès à l’espace de travail a changé. Ils peuvent finir d’être enregistrés dans la bibliothèque de fichiers ; vérifiez-la si votre accès est rétabli.",
-  "open_files": "Ouvrir les fichiers"
+  "open_files": "Ouvrir les fichiers",
+  "upload_folder_fallback": "Le dossier sélectionné n'est plus disponible ; ces fichiers ont été enregistrés dans Tous les fichiers : {{files}}"
 }

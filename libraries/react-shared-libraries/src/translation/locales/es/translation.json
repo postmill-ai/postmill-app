@@ -9044,5 +9044,6 @@
   "no_workspace_pending_media_title": "Algunas subidas seguían guardándose",
   "no_workspace_pending_media_description_one": "{{count}} archivo seguía guardándose cuando cambió tu acceso al espacio de trabajo. Puede terminar de guardarse en la biblioteca de archivos; compruébala si se restaura tu acceso.",
   "no_workspace_pending_media_description_other": "{{count}} archivos seguían guardándose cuando cambió tu acceso al espacio de trabajo. Pueden terminar de guardarse en la biblioteca de archivos; compruébala si se restaura tu acceso.",
-  "open_files": "Abrir archivos"
+  "open_files": "Abrir archivos",
+  "upload_folder_fallback": "La carpeta seleccionada ya no está disponible, así que estos archivos se guardaron en Todos los archivos: {{files}}"
 }

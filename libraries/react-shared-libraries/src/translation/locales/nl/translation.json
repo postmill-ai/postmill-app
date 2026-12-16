@@ -9036,5 +9036,6 @@
   "no_workspace_pending_media_title": "Sommige uploads werden nog opgeslagen",
   "no_workspace_pending_media_description_one": "{{count}} bestand werd nog opgeslagen toen je toegang tot de werkruimte veranderde. Het wordt mogelijk nog in de bestandenbibliotheek opgeslagen; kijk daar als je toegang wordt hersteld.",
   "no_workspace_pending_media_description_other": "{{count}} bestanden werden nog opgeslagen toen je toegang tot de werkruimte veranderde. Ze worden mogelijk nog in de bestandenbibliotheek opgeslagen; kijk daar als je toegang wordt hersteld.",
-  "open_files": "Bestanden openen"
+  "open_files": "Bestanden openen",
+  "upload_folder_fallback": "De geselecteerde map is niet meer beschikbaar, dus deze bestanden zijn opgeslagen in Alle bestanden: {{files}}"
 }

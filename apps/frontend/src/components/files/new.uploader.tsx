@@ -209,6 +209,29 @@ const readXhrErrorMessage = async (
   );
 };
 
+type SavedMediaRow = {
+  id?: string;
+  name?: string;
+  folderId?: string | null;
+};
+
+/**
+ * Rows the server accepted but filed at the library root even though the upload
+ * targeted a folder — the folder was deleted or no longer belonged to the org
+ * when the save ran. Those rows are valid and belong in the batch, but the user
+ * must be told where they actually landed.
+ */
+function rootFallbackNames(
+  rows: { file: SavedMediaRow | null | undefined; requestedFolderId?: string | null }[]
+): string[] {
+  return rows
+    .filter(
+      ({ file, requestedFolderId }) =>
+        Boolean(requestedFolderId) && Boolean(file?.id) && !file?.folderId
+    )
+    .map(({ file }) => file?.name || 'file');
+}
+
 /**
  * Whether a local upload response is the backend's `403 NO_WORKSPACE`.
  *
@@ -499,6 +522,27 @@ export function useUppyUploader(props: {
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
       releaseLockIfIdle();
+    };
+
+    const showRootFallbackNotice = (names: string[]) => {
+      if (!names.length) {
+        return;
+      }
+      const visibleNames = names.slice(0, 3).join(', ');
+      const files =
+        names.length > 3
+          ? `${visibleNames} +${names.length - 3}`
+          : visibleNames;
+      toastRef.current.show(
+        tRef.current(
+          'upload_folder_fallback',
+          'The selected folder is no longer available, so these files were saved to All Files: {{files}}',
+          { files }
+        ),
+        'warning',
+        '/files',
+        tRef.current('all_files', 'All Files')
+      );
     };
 
     const uppy = new Uppy({
@@ -886,7 +930,7 @@ export function useUppyUploader(props: {
                 }
               }
               if (noWorkspace) {
-                return { status: 'noWorkspace' as const, name: label, order };
+                return { status: 'noWorkspace' as const, name: label, order, requestedFolderId: folderId };
               }
               return {
                 status: 'refused' as const,
@@ -894,6 +938,7 @@ export function useUppyUploader(props: {
                 path,
                 order,
                 response,
+                requestedFolderId: folderId,
               };
             }
 
@@ -907,12 +952,13 @@ export function useUppyUploader(props: {
                 name: label,
                 path,
                 order,
+                requestedFolderId: folderId,
               };
             }
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { status: 'refused' as const, name: label, order };
+              return { status: 'refused' as const, name: label, order, requestedFolderId: folderId };
             }
             // The server falls back to the owning provider's root when it
             // cannot copy an export into the selected folder; surface its
@@ -921,7 +967,12 @@ export function useUppyUploader(props: {
               toastRef.current.show(file.notice, 'warning');
             }
 
-            return { status: 'saved' as const, file, order };
+            return {
+              status: 'saved' as const,
+              file,
+              order,
+              requestedFolderId: folderId,
+            };
           } catch {
             // The request may have committed before the connection failed.
             return {
@@ -929,6 +980,7 @@ export function useUppyUploader(props: {
               name: label,
               path,
               order,
+              requestedFolderId: folderId,
             };
           } finally {
             settledCount += 1;
@@ -947,6 +999,7 @@ export function useUppyUploader(props: {
                 toSave[index].path,
               path: toSave[index].path,
               order: toSave[index].order,
+              requestedFolderId: toSave[index].folderId,
             }
       );
 
@@ -969,7 +1022,12 @@ export function useUppyUploader(props: {
             if (!hasUnconfirmed && outcome.path) {
               const file = await findSavedMedia(outcome.name, outcome.path);
               if (file) {
-                return { status: 'saved' as const, file, order: outcome.order };
+                return {
+                  status: 'saved' as const,
+                  file,
+                  order: outcome.order,
+                  requestedFolderId: (outcome as any).requestedFolderId,
+                };
               }
             }
             return outcome;
@@ -982,7 +1040,12 @@ export function useUppyUploader(props: {
           }
           const file = await findSavedMedia(outcome.name, outcome.path);
           if (file) {
-            return { status: 'saved' as const, file, order: outcome.order };
+            return {
+              status: 'saved' as const,
+              file,
+              order: outcome.order,
+              requestedFolderId: (outcome as any).requestedFolderId,
+            };
           }
           return outcome.status === 'uncertain'
             ? { status: 'refused' as const, name: outcome.name, order: outcome.order }
@@ -1020,6 +1083,18 @@ export function useUppyUploader(props: {
       const unconfirmedNames = confirmed.flatMap((outcome) =>
         outcome.status === 'unconfirmed' ? [outcome.name] : []
       );
+      const unfiled = rootFallbackNames(
+        confirmed.flatMap((outcome) =>
+          outcome.status === 'saved'
+            ? [
+                {
+                  file: outcome.file as SavedMediaRow,
+                  requestedFolderId: (outcome as any).requestedFolderId,
+                },
+              ]
+            : []
+        )
+      );
 
       const lostWorkspace =
         isNoWorkspaceRedirectPending() ||
@@ -1036,6 +1111,7 @@ export function useUppyUploader(props: {
         savedRows,
         refused,
         unconfirmedNames,
+        unfiled,
         total: toSave.length,
         lostWorkspace,
       };
@@ -1610,8 +1686,14 @@ export function useUppyUploader(props: {
             return;
           }
           if (assemblyId) persistedAssemblyIds.add(assemblyId);
-          const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
-            await saveTransloaditMedia(allRes);
+          const {
+            savedRows,
+            refused,
+            unconfirmedNames,
+            unfiled,
+            total,
+            lostWorkspace,
+          } = await saveTransloaditMedia(allRes);
 
           if (disposedRef.current) return;
 
@@ -1681,6 +1763,7 @@ export function useUppyUploader(props: {
           } else if (refused.length === 0 && unconfirmedNames.length === 0) {
             reportBatchOutcome(0, failed.length);
           }
+          showRootFallbackNotice(unfiled);
           if (lostWorkspace) {
             // The layout skipped its redirect for this batch (and every other
             // request that lost the workspace meanwhile). Route only once no
@@ -1728,6 +1811,16 @@ export function useUppyUploader(props: {
         reportBatchOutcome(
           savedCount,
           failed.length + (sortedSuccessful.length - savedCount)
+        );
+        showRootFallbackNotice(
+          rootFallbackNames(
+            sortedSuccessful
+              .filter((p) => p.response?.body)
+              .map((p) => ({
+                file: p.response.body as SavedMediaRow,
+                requestedFolderId: (p.meta as any)?.folderId ?? '',
+              }))
+          )
         );
         if (!hasActiveUploads()) {
           releaseLocalBatch();
@@ -1787,8 +1880,14 @@ export function useUppyUploader(props: {
 
       let retryWarning: (() => Promise<void> | void) | null = null;
       try {
-        const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
-          await saveTransloaditMedia(assembly.results ?? {});
+        const {
+          savedRows,
+          refused,
+          unconfirmedNames,
+          unfiled,
+          total,
+          lostWorkspace,
+        } = await saveTransloaditMedia(assembly.results ?? {});
         if (disposedRef.current) return;
         retryWarning = () =>
           warnSaveOutcomes(
@@ -1800,6 +1899,7 @@ export function useUppyUploader(props: {
         for (const savedFile of savedRows) {
           callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
         }
+        showRootFallbackNotice(unfiled);
         if (lostWorkspace) {
           markNoWorkspaceRedirectPending();
           if (consumeNoWorkspaceRedirectPending()) {

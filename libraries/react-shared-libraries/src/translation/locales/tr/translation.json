@@ -9036,5 +9036,6 @@
   "no_workspace_pending_media_title": "Bazı yüklemeler hâlâ kaydediliyordu",
   "no_workspace_pending_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kaydı tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
   "no_workspace_pending_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kayıtları tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
-  "open_files": "Dosyaları aç"
+  "open_files": "Dosyaları aç",
+  "upload_folder_fallback": "Seçilen klasör artık kullanılamıyor, bu nedenle bu dosyalar Tüm Dosyalar'a kaydedildi: {{files}}"
 }

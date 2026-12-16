@@ -9036,5 +9036,6 @@
   "no_workspace_pending_media_title": "Một số tệp tải lên vẫn đang được lưu",
   "no_workspace_pending_media_description_one": "{{count}} tệp vẫn đang được lưu khi quyền truy cập không gian làm việc của bạn thay đổi. Tệp có thể tiếp tục được lưu vào thư viện tệp; hãy kiểm tra tại đó nếu quyền truy cập được khôi phục.",
   "no_workspace_pending_media_description_other": "{{count}} tệp vẫn đang được lưu khi quyền truy cập không gian làm việc của bạn thay đổi. Tệp có thể tiếp tục được lưu vào thư viện tệp; hãy kiểm tra tại đó nếu quyền truy cập được khôi phục.",
-  "open_files": "Mở tệp"
+  "open_files": "Mở tệp",
+  "upload_folder_fallback": "Thư mục đã chọn không còn khả dụng nên các tệp này đã được lưu vào Tất cả tệp: {{files}}"
 }

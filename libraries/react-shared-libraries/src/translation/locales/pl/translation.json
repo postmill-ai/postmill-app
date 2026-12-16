@@ -9216,5 +9216,6 @@
   "no_workspace_pending_media_description_few": "{{count}} pliki były jeszcze zapisywane, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
   "no_workspace_pending_media_description_many": "{{count}} plików było jeszcze zapisywanych, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
   "no_workspace_pending_media_description_other": "{{count}} plików było jeszcze zapisywanych, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
-  "open_files": "Otwórz pliki"
+  "open_files": "Otwórz pliki",
+  "upload_folder_fallback": "Wybrany folder nie jest już dostępny, więc te pliki zapisano w Wszystkich plikach: {{files}}"
 }

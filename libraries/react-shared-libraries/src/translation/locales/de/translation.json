@@ -9036,5 +9036,6 @@
   "no_workspace_pending_media_title": "Einige Uploads wurden noch gespeichert",
   "no_workspace_pending_media_description_one": "{{count}} Datei wurde noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie wird möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
   "no_workspace_pending_media_description_other": "{{count}} Dateien wurden noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie werden möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
-  "open_files": "Dateien öffnen"
+  "open_files": "Dateien öffnen",
+  "upload_folder_fallback": "Der ausgewählte Ordner ist nicht mehr verfügbar, daher wurden diese Dateien in „Alle Dateien“ gespeichert: {{files}}"
 }
