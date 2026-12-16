@@ -383,6 +383,39 @@ describe('useUppyUploader', () => {
     expect(uppy.getFiles()).toHaveLength(0);
   });
 
+  it('keeps a failed retry retained while still delivering the new batch', async () => {
+    const { uppy, onUploadSuccess, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      folderId: 'folder-1',
+    });
+
+    const retriedId = uppy.addFile(makeFile('retried.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalledTimes(1));
+
+    uppy.addFile(makeFile('next.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png', 1)).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png', 1).fail(400, { message: 'Still failing' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(requestNamed('next.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('next.png').succeed(savedFile('saved-next', 'next.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'saved-next' }),
+    ]);
+    expect(uppy.getFile(retriedId).error).toBe('Still failing');
+    expect(uppy.getFiles()).toHaveLength(1);
+  });
+
   it('keeps successful files available to thumbnail generation until the batch completes', async () => {
     const { uppy, onFileUploadSuccess } = setup({
       validateBeforeAdd: true,
