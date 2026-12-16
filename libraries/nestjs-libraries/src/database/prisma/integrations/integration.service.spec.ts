@@ -7,7 +7,10 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
-import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const redis = vi.hoisted(() => {
   const store = new Map<string, string>();
@@ -45,7 +48,7 @@ describe('IntegrationService.getIntegrationsHealth', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      {} as any
     );
 
     await expect(service.getIntegrationsHealth('org-1')).resolves.toBe(rows);
@@ -65,7 +68,7 @@ describe('IntegrationService.hasActiveIntegration', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      {} as any
     );
 
     await expect(service.hasActiveIntegration('org-1')).resolves.toBe(false);
@@ -86,7 +89,7 @@ describe('IntegrationService.existsByInternalId', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      {} as any
     );
 
     await expect(
@@ -113,7 +116,7 @@ describe('IntegrationService.findFreeDateTime', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      {} as any
     );
 
     expect(await service.findFreeDateTime('org-1', ['int-1'])).toEqual([
@@ -280,7 +283,8 @@ describe('IntegrationService.refreshTokens', () => {
       notificationService,
       {} as any,
       {} as any,
-      {} as any
+      {} as any,
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any
     );
     const upsert = vi
       .spyOn(service, 'createOrUpdateIntegration')
@@ -344,6 +348,7 @@ describe('IntegrationService.refreshTokens', () => {
       {} as any,
       {} as any,
       {} as any,
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any
     );
     const upsert = vi
       .spyOn(service, 'createOrUpdateIntegration')
@@ -397,7 +402,8 @@ describe('IntegrationService.refreshTokens', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any
+      {} as any,
+      { resolve: vi.fn().mockResolvedValue(undefined) } as any
     );
     vi.spyOn(service, 'createOrUpdateIntegration').mockResolvedValue({} as any);
 
@@ -633,6 +639,136 @@ describe('IntegrationService.checkAnalytics', () => {
   });
 });
 
+describe('IntegrationService.refreshTokens VPN egress', () => {
+  const integration = {
+    id: 'i-ok',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerConfigId: 'cfg-1',
+    providerVersion: 'v1',
+    refreshToken: 'old-x',
+    name: 'X',
+    internalId: 'x-1',
+  };
+
+  const build = (dispatcher: unknown) => {
+    let seen: unknown;
+    const provider = {
+      identifier: 'x',
+      oneTimeToken: false,
+      refreshToken: vi.fn(async () => {
+        seen = getVpnDispatcher();
+        return { refreshToken: 'new-r', accessToken: 'new-a', expiresIn: 3600 };
+      }),
+    };
+    const repository = {
+      needsToBeRefreshed: vi.fn().mockResolvedValue([integration]),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const channelEgressService = {
+      resolve: vi.fn().mockResolvedValue(dispatcher),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      channelEgressService
+    );
+    vi.spyOn(service, 'createOrUpdateIntegration').mockResolvedValue({} as any);
+    return { service, channelEgressService, seen: () => seen };
+  };
+
+  it('runs each channel token refresh inside its VPN dispatcher', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    const { service, channelEgressService, seen } = build(dispatcher);
+
+    await service.refreshTokens();
+
+    expect(seen()).toBe(dispatcher);
+    expect(channelEgressService.resolve).toHaveBeenCalledWith(integration);
+  });
+
+  it('resolves a dispatcher per channel across a multi-channel sweep', async () => {
+    const integrations = ['i-a', 'i-b', 'i-c'].map((id) => ({
+      ...integration,
+      id,
+      internalId: `${id}-internal`,
+      providerConfigId: `cfg-${id}`,
+    }));
+    const seen: Record<string, unknown> = {};
+    const providers = integrations.map((channel) => ({
+      identifier: 'x',
+      oneTimeToken: false,
+      refreshToken: vi.fn(async () => {
+        seen[channel.id] = getVpnDispatcher();
+        return { refreshToken: `r-${channel.id}`, accessToken: `a-${channel.id}`, expiresIn: 3600 };
+      }),
+    }));
+    const repository = {
+      needsToBeRefreshed: vi.fn().mockResolvedValue(integrations),
+    } as any;
+    const manager = {
+      getSocialIntegrationUnchecked: vi
+        .fn()
+        .mockReturnValueOnce(providers[0])
+        .mockReturnValueOnce(providers[1])
+        .mockReturnValueOnce(providers[2]),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    const channelEgressService = {
+      resolve: vi.fn(async (channel: any) =>
+        channel.id === 'i-c' ? undefined : { tag: channel.id }
+      ),
+    } as any;
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      manager,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      channelEgressService
+    );
+    vi.spyOn(service, 'createOrUpdateIntegration').mockResolvedValue({} as any);
+
+    await service.refreshTokens();
+
+    expect(seen['i-a']).toEqual({ tag: 'i-a' });
+    expect(seen['i-b']).toEqual({ tag: 'i-b' });
+    expect(seen['i-c']).toBeUndefined();
+    expect(channelEgressService.resolve.mock.calls.map(([c]: any[]) => c.id)).toEqual([
+      'i-a',
+      'i-b',
+      'i-c',
+    ]);
+  });
+
+  it('refreshes directly when the channel has no VPN selection', async () => {
+    const { service, seen } = build(undefined);
+
+    await service.refreshTokens();
+
+    expect(seen()).toBeUndefined();
+  });
+
+  it('keeps an ambient dispatcher when re-resolution returns undefined', async () => {
+    const ambient = { tag: 'ambient' } as any;
+    const { service, seen } = build(undefined);
+
+    await runWithVpnDispatcher(ambient, () => service.refreshTokens());
+
+    expect(seen()).toBe(ambient);
+  });
+});
+
 describe('IntegrationService.deleteChannel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -706,7 +842,7 @@ describe('IntegrationService published-post import enqueue', () => {
       {} as any,
       {} as any,
       {} as any,
-      { create: vi.fn().mockResolvedValue(undefined) } as any,
+      { create: vi.fn().mockResolvedValue(undefined) } as any
     );
     return { service, repository };
   };
@@ -864,7 +1000,7 @@ describe('IntegrationService.processPlugs', () => {
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      {} as any
     );
 
     await expect(

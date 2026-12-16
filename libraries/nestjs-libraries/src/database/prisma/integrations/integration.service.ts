@@ -31,6 +31,11 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(utc);
@@ -466,11 +471,21 @@ export class IntegrationService {
         continue;
       }
 
-      const data = await this.refreshToken(
-        provider,
-        integration.refreshToken!,
-        integration.organizationId,
-        integration.providerConfigId
+      // The provider's refreshToken() is an outbound API call. This manual sweep
+      // runs outside publish, so enter the channel's VPN dispatcher here or the
+      // refresh egresses from the server IP. An existing ambient dispatcher is
+      // preserved when this channel has no (resolvable) selection; resolution is
+      // non-fatal and a VPN misconfig never blocks the sweep.
+      const vpnDispatcher = await this._channelEgressService?.resolve(integration);
+      const data = await runWithVpnDispatcher(
+        vpnDispatcher ?? getVpnDispatcher(),
+        () =>
+          this.refreshToken(
+            provider,
+            integration.refreshToken!,
+            integration.organizationId,
+            integration.providerConfigId
+          )
       );
 
       if (!data) {
