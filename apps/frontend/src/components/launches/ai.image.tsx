@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useId, useState } from 'react';
+import { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -8,6 +8,7 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 const list = [
   'Realistic',
   'Cartoon',
@@ -38,7 +39,12 @@ const AiImageModal: FC<{
     (p) => p.beginPendingOperation
   );
   const endPendingOperation = useLaunchStore((p) => p.endPendingOperation);
-  const operationId = useId();
+  // A fresh operation key per mount: useId is derived from the tree position
+  // and can be reused by a replacement modal while the previous request is
+  // still settling, letting the old finally release the new operation's lock.
+  const operationIdRef = useRef('');
+  if (!operationIdRef.current) operationIdRef.current = makeId(12);
+  const operationId = operationIdRef.current;
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
 
