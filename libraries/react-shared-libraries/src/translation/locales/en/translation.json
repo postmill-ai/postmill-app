@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "Saved {{saved}} of {{total}} files. {{refusal}} Could not confirm: {{files}}. Check your Files library before uploading them again — they may already be there.",
   "no_workspace_saved_media_title": "Your upload reached the Files library",
   "no_workspace_saved_media_description_one": "{{count}} file finished saving just before your workspace access changed. If your access is restored, you will find it in the Files library.",
-  "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library."
+  "no_workspace_saved_media_description_other": "{{count}} files finished saving just before your workspace access changed. If your access is restored, you will find them in the Files library.",
+  "autopost_save_failed": "Could not save the autopost rule",
+  "invite_link_unavailable": "Invitation created, but the link could not be copied",
+  "webhook_save_failed": "Could not save the webhook"
 }

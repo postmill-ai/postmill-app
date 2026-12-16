@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "Đã lưu {{saved}} trên {{total}} tệp. {{refusal}} Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó.",
   "no_workspace_saved_media_title": "Tệp tải lên của bạn đã được lưu vào thư viện tệp",
   "no_workspace_saved_media_description_one": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy nó trong thư viện tệp.",
-  "no_workspace_saved_media_description_other": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện tệp."
+  "no_workspace_saved_media_description_other": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện tệp.",
+  "autopost_save_failed": "Không lưu được quy tắc đăng tự động",
+  "invite_link_unavailable": "Đã tạo lời mời nhưng không thể sao chép liên kết",
+  "webhook_save_failed": "Không lưu được webhook"
 }

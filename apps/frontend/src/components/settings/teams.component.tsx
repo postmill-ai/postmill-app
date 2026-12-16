@@ -26,6 +26,7 @@ import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const PAGE_SIZE = 25;
 
@@ -132,9 +133,15 @@ export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
     const { url } = await res.json();
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
-    } else {
+    } else if (typeof url === 'string' && url) {
       copy(url);
       toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'), 'success');
+    } else {
+      // Never report "copied" for a link the server did not return.
+      toast.show(
+        t('invite_link_unavailable', 'Invitation created, but the link could not be copied'),
+        'warning'
+      );
     }
     onDone();
   }, [fetch, toast, t, onDone]);
@@ -196,7 +203,21 @@ export const TeamsComponent = () => {
   );
 
   const loadTeam = useCallback(async () => {
-    return (await (await fetch('/settings/team')).json()).users as Array<{
+    const res = await fetch('/settings/team');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // Reading `.users` off a refusal envelope (402 team-seat cap, 403 RBAC)
+    // yielded `undefined`, which rendered "No team members yet". Throw so SWR
+    // lands in its error state and the list shows the failure with a retry.
+    if (!res.ok) {
+      // Tag the status so the hook's shouldRetryOnError can skip the retry: a
+      // 402 was already handled by the payment dialog, and re-requesting a final
+      // refusal would re-open that dismissed dialog on every backoff.
+      throw Object.assign(
+        new Error(t('failed_loading_team', 'Failed to load team')),
+        { status: res.status }
+      );
+    }
+    return ((await res.json()).users || []) as Array<{
       roleId: string | null;
       disabled?: boolean;
       user: {
@@ -206,10 +227,13 @@ export const TeamsComponent = () => {
         profile?: { name?: string | null; pictureId?: string | null } | null;
       };
     }>;
-  }, [fetch]);
+  }, [fetch, t]);
 
   const { data, mutate, isLoading, error } = useSWR('/api/teams', loadTeam, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
+    // The app-wide budget retries three times; skip it for final 4xx refusals
+    // (the handled 402 paywall must not re-open) while keeping 5xx retries.
+    shouldRetryOnError: shouldRetryReadError,
   });
 
   const { members, totalMembers, currentPage } = useMemo(() => {

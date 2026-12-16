@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "{{total}} 件中 {{saved}} 件を保存しました。{{refusal}} 確認できませんでした: {{files}}。再アップロードする前に Files ライブラリを確認してください — 既に保存されている可能性があります。",
   "no_workspace_saved_media_title": "アップロードはファイルライブラリに保存されました",
   "no_workspace_saved_media_description_one": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。",
-  "no_workspace_saved_media_description_other": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。"
+  "no_workspace_saved_media_description_other": "ワークスペースへのアクセスが変わる直前に、{{count}} 個のファイルの保存が完了しました。アクセスが復元された場合は、ファイルライブラリで確認できます。",
+  "autopost_save_failed": "自動投稿ルールを保存できませんでした",
+  "invite_link_unavailable": "招待は作成されましたが、リンクをコピーできませんでした",
+  "webhook_save_failed": "ウェブフックを保存できませんでした"
 }

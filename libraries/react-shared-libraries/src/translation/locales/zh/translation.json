@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "已保存 {{saved}}/{{total}} 个文件。{{refusal}} 无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
   "no_workspace_saved_media_title": "你的上传已保存到文件库",
   "no_workspace_saved_media_description_one": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
-  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。"
+  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
+  "autopost_save_failed": "无法保存自动发布规则",
+  "invite_link_unavailable": "邀请已创建，但无法复制链接",
+  "webhook_save_failed": "无法保存 Webhook"
 }

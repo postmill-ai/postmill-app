@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "{{total}} dosyadan {{saved}} tanesi kaydedildi. {{refusal}} Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
   "no_workspace_saved_media_title": "Yüklemeniz dosya kitaplığına ulaştı",
   "no_workspace_saved_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse onu dosya kitaplığında bulacaksınız.",
-  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız."
+  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız.",
+  "autopost_save_failed": "Otomatik gönderi kuralı kaydedilemedi",
+  "invite_link_unavailable": "Davet oluşturuldu ancak bağlantı kopyalanamadı",
+  "webhook_save_failed": "Webhook kaydedilemedi"
 }

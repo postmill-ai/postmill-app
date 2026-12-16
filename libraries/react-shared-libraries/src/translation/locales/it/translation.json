@@ -9015,5 +9015,8 @@
   "upload_save_partial_refused": "Salvati {{saved}} file su {{total}}. {{refusal}} Impossibile confermare: {{files}}. Controlla la tua libreria File prima di caricarli di nuovo: potrebbero essere già lì.",
   "no_workspace_saved_media_title": "Il tuo caricamento è arrivato nella libreria dei file",
   "no_workspace_saved_media_description_one": "{{count}} file ha terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, lo troverai nella libreria dei file.",
-  "no_workspace_saved_media_description_other": "{{count}} file hanno terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, li troverai nella libreria dei file."
+  "no_workspace_saved_media_description_other": "{{count}} file hanno terminato il salvataggio poco prima che cambiasse il tuo accesso all’area di lavoro. Se il tuo accesso verrà ripristinato, li troverai nella libreria dei file.",
+  "autopost_save_failed": "Impossibile salvare la regola di autopost",
+  "invite_link_unavailable": "Invito creato, ma non è stato possibile copiare il link",
+  "webhook_save_failed": "Impossibile salvare il webhook"
 }

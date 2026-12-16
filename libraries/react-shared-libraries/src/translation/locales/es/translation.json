@@ -9015,5 +9015,8 @@
   "upload_save_partial_refused": "Se guardaron {{saved}} de {{total}} archivos. {{refusal}} No se pudo confirmar: {{files}}. Comprueba tu biblioteca de archivos antes de volver a subirlos; es posible que ya estén allí.",
   "no_workspace_saved_media_title": "Tu subida llegó a la biblioteca de archivos",
   "no_workspace_saved_media_description_one": "{{count}} archivo terminó de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, lo encontrarás en la biblioteca de archivos.",
-  "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos."
+  "no_workspace_saved_media_description_other": "{{count}} archivos terminaron de guardarse justo antes de que cambiara tu acceso al espacio de trabajo. Si se restaura tu acceso, los encontrarás en la biblioteca de archivos.",
+  "autopost_save_failed": "No se pudo guardar la regla de autopublicación",
+  "invite_link_unavailable": "Invitación creada, pero no se pudo copiar el enlace",
+  "webhook_save_failed": "No se pudo guardar el webhook"
 }

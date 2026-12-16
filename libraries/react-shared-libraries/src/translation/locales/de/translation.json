@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "{{saved}} von {{total}} Dateien gespeichert. {{refusal}} Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
   "no_workspace_saved_media_title": "Dein Upload hat die Dateibibliothek erreicht",
   "no_workspace_saved_media_description_one": "{{count}} Datei wurde gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
-  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek."
+  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
+  "autopost_save_failed": "Autopost-Regel konnte nicht gespeichert werden",
+  "invite_link_unavailable": "Einladung erstellt, aber der Link konnte nicht kopiert werden",
+  "webhook_save_failed": "Webhook konnte nicht gespeichert werden"
 }

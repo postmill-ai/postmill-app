@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "Tersimpan {{saved}} dari {{total}} file. {{refusal}} Tidak dapat memastikan: {{files}}. Periksa pustaka Files Anda sebelum mengunggahnya lagi — mungkin file sudah ada di sana.",
   "no_workspace_saved_media_title": "Unggahan Anda tersimpan di pustaka file",
   "no_workspace_saved_media_description_one": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file.",
-  "no_workspace_saved_media_description_other": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file."
+  "no_workspace_saved_media_description_other": "{{count}} file selesai disimpan tepat sebelum akses ruang kerja Anda berubah. Jika akses Anda dipulihkan, file tersebut akan ada di pustaka file.",
+  "autopost_save_failed": "Gagal menyimpan aturan autopost",
+  "invite_link_unavailable": "Undangan dibuat, tetapi tautan tidak dapat disalin",
+  "webhook_save_failed": "Gagal menyimpan webhook"
 }

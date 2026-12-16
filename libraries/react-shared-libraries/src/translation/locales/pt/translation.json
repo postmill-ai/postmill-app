@@ -9015,5 +9015,8 @@
   "upload_save_partial_refused": "Salvos {{saved}} de {{total}} arquivos. {{refusal}} Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
   "no_workspace_saved_media_title": "O teu carregamento chegou à biblioteca de ficheiros",
   "no_workspace_saved_media_description_one": "{{count}} ficheiro terminou de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-lo na biblioteca de ficheiros.",
-  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros."
+  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros.",
+  "autopost_save_failed": "Não foi possível salvar a regra de autopost",
+  "invite_link_unavailable": "Convite criado, mas não foi possível copiar o link",
+  "webhook_save_failed": "Não foi possível salvar o webhook"
 }

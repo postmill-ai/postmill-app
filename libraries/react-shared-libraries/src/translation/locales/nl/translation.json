@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "{{saved}} van {{total}} bestanden opgeslagen. {{refusal}} Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al.",
   "no_workspace_saved_media_title": "Je upload is aangekomen in de bestandenbibliotheek",
   "no_workspace_saved_media_description_one": "{{count}} bestand is net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je het terug in de bestandenbibliotheek.",
-  "no_workspace_saved_media_description_other": "{{count}} bestanden zijn net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je ze terug in de bestandenbibliotheek."
+  "no_workspace_saved_media_description_other": "{{count}} bestanden zijn net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je ze terug in de bestandenbibliotheek.",
+  "autopost_save_failed": "Autopost-regel opslaan mislukt",
+  "invite_link_unavailable": "Uitnodiging aangemaakt, maar de link kon niet worden gekopieerd",
+  "webhook_save_failed": "Webhook opslaan mislukt"
 }

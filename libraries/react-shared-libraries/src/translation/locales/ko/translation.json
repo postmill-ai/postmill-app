@@ -9007,5 +9007,8 @@
   "upload_save_partial_refused": "{{total}}개 중 {{saved}}개 저장됨. {{refusal}} 확인할 수 없음: {{files}}. 다시 업로드하기 전에 Files 라이브러리를 확인하세요. 이미 저장되어 있을 수 있습니다.",
   "no_workspace_saved_media_title": "업로드가 파일 라이브러리에 저장되었습니다",
   "no_workspace_saved_media_description_one": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다.",
-  "no_workspace_saved_media_description_other": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다."
+  "no_workspace_saved_media_description_other": "워크스페이스 접근 권한이 변경되기 직전에 파일 {{count}}개 저장이 완료되었습니다. 접근 권한이 복구되면 파일 라이브러리에서 확인할 수 있습니다.",
+  "autopost_save_failed": "자동 게시 규칙을 저장하지 못했습니다",
+  "invite_link_unavailable": "초대는 생성되었지만 링크를 복사하지 못했습니다",
+  "webhook_save_failed": "웹훅을 저장하지 못했습니다"
 }

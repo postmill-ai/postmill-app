@@ -9185,5 +9185,8 @@
   "no_workspace_saved_media_description_one": "{{count}} plik zakończył zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz go w bibliotece plików.",
   "no_workspace_saved_media_description_few": "{{count}} pliki zakończyły zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
   "no_workspace_saved_media_description_many": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
-  "no_workspace_saved_media_description_other": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików."
+  "no_workspace_saved_media_description_other": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
+  "autopost_save_failed": "Nie udało się zapisać reguły autopost",
+  "invite_link_unavailable": "Zaproszenie utworzone, ale nie udało się skopiować linku",
+  "webhook_save_failed": "Nie udało się zapisać webhooka"
 }

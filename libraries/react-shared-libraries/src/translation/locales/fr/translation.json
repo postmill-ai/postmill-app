@@ -9015,5 +9015,8 @@
   "upload_save_partial_refused": "{{saved}} fichiers sur {{total}} enregistrés. {{refusal}} Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà.",
   "no_workspace_saved_media_title": "Votre import a atteint la bibliothèque de fichiers",
   "no_workspace_saved_media_description_one": "{{count}} fichier a fini d’être enregistré juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous le retrouverez dans la bibliothèque de fichiers.",
-  "no_workspace_saved_media_description_other": "{{count}} fichiers ont fini d’être enregistrés juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous les retrouverez dans la bibliothèque de fichiers."
+  "no_workspace_saved_media_description_other": "{{count}} fichiers ont fini d’être enregistrés juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous les retrouverez dans la bibliothèque de fichiers.",
+  "autopost_save_failed": "Impossible d'enregistrer la règle de publication automatique",
+  "invite_link_unavailable": "Invitation créée, mais le lien n'a pas pu être copié",
+  "webhook_save_failed": "Impossible d'enregistrer le webhook"
 }

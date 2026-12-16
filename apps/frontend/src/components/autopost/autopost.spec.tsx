@@ -70,6 +70,21 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
+// The app-wide SWRConfig uses errorRetryCount: 3; a handled 402 must not be
+// retried, or the dismissed payment dialog re-opens on every backoff.
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig
+    value={{
+      provider: () => new Map(),
+      dedupingInterval: 0,
+      errorRetryCount: 3,
+      errorRetryInterval: 1,
+    }}
+  >
+    {children}
+  </SWRConfig>
+);
+
 let listRequests = 0;
 let saveResponse: () => Promise<Response>;
 
@@ -206,5 +221,46 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
     );
     expect(mocks.closeAll).toHaveBeenCalled();
     await waitFor(() => expect(listRequests).toBe(2));
+  });
+});
+
+
+describe('Autopost list — a failed read renders the error state', () => {
+  it('shows "Failed to load auto post rules" instead of crashing on the envelope', async () => {
+    mocks.fetchFn.mockResolvedValue(
+      response(500, {
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'boom',
+      })
+    );
+
+    render(<Autopost />, { wrapper });
+
+    expect(await screen.findByText('Failed to load auto post rules')).toBeTruthy();
+    expect(screen.queryByText('No auto post rules yet')).toBeNull();
+  });
+
+  it('does not re-request a handled 402 under the app-wide retry budget', async () => {
+    let requests = 0;
+    mocks.fetchFn.mockImplementation((url: string) => {
+      if (url === '/autopost') {
+        requests += 1;
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: WEBHOOK_CAP_MESSAGE,
+          })
+        );
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    render(<Autopost />, { wrapper: retryWrapper });
+
+    expect(await screen.findByText('Failed to load auto post rules')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(requests).toBe(1);
   });
 });
