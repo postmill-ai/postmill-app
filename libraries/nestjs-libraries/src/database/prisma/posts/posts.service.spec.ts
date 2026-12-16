@@ -1269,6 +1269,55 @@ describe('connected channel provider resolution', () => {
       { postId: 'post-b', integration: 'int-2' },
     ]);
   });
+
+  it('logs and resolves when starting the workflow fails after create', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockResolvedValue(provider());
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'post-1',
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('provider down')
+    );
+
+    await expect(
+      service.createPost(
+        'org-1',
+        {
+          type: 'schedule',
+          date: '2099-01-01T10:00:00',
+          shortLink: false,
+          tags: [],
+          posts: [
+            {
+              integration: { id: 'int-1' },
+              settings: { __type: 'x' },
+              value: [{ content: 'Scheduled text', image: [] }],
+            },
+          ],
+        } as any,
+        'WEB'
+      )
+    ).resolves.toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to start publishing workflow for post post-1'
+        )
+      );
+    });
+    errorSpy.mockRestore();
+  });
 });
 
 describe('post relation ownership', () => {
