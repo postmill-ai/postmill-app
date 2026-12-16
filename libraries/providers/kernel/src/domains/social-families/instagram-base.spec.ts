@@ -373,7 +373,9 @@ describe('InstagramProvider', () => {
       const insightCalls = undiciFetch.mock.calls.filter(([url]) =>
         (url as string).includes('/insights')
       );
-      expect(insightCalls.length).toBe(2);
+      // One follower_count/reach series request plus one total_value request
+      // per day in the 30-day window (today inclusive).
+      expect(insightCalls.length).toBe(32);
       expect(insightCalls.every(([url]) => (url as string).startsWith('https://'))).toBe(true);
     });
 
@@ -457,6 +459,148 @@ describe('InstagramProvider', () => {
         '/COMMENT_1/replies?message='
       );
       expect(response.postId).toBe('COMMENT_2');
+    });
+  });
+
+  describe('KAN-1465 — Instagram comment field selection', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    it('requests the IG Comment field list, not the Facebook Comment fields', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ data: [], paging: {} }));
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'tok',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain(
+        'fields=id,text,timestamp,like_count,replies,from{id,username}&limit=50'
+      );
+      expect(url).not.toContain('message');
+      expect(url).not.toContain('created_time');
+      expect(url).not.toContain('reply_count');
+      expect(url).not.toContain('user_likes');
+    });
+
+    it('maps a documented IG Comment response to the comment model', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({
+          data: [
+            {
+              id: 'ig-comment-1',
+              text: 'Nice shot!',
+              timestamp: '2024-01-01T00:00:00+0000',
+              like_count: 7,
+              from: { id: 'ig-user-1', username: 'jane.doe' },
+              replies: { data: [{ id: 'reply-1' }, { id: 'reply-2' }] },
+            },
+          ],
+          paging: { cursors: { after: 'next-cursor' } },
+        })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.fetchComments(
+        'ig-1',
+        'tok',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      expect(result.comments).toHaveLength(1);
+      expect(result.comments[0]).toMatchObject({
+        platformCommentId: 'ig-comment-1',
+        author: {
+          id: 'ig-user-1',
+          name: 'jane.doe',
+          username: 'jane.doe',
+          profileUrl: 'https://www.instagram.com/jane.doe',
+        },
+        content: 'Nice shot!',
+        createdAt: '2024-01-01T00:00:00+0000',
+        likeCount: 7,
+        replyCount: 2,
+      });
+      expect(result.nextCursor).toBe('next-cursor');
+    });
+  });
+
+  describe('KAN-1215 — Facebook-login composite access tokens', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    it('fetchComments sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=page-token');
+      expect(url).not.toContain('user-token');
+      expect(url).not.toContain('___');
+    });
+
+    it('fetchComments leaves a standalone (uncomposited) token unchanged', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse({ data: [], paging: {} })
+      );
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.fetchComments(
+        'ig-1',
+        'standalone-token',
+        'media-1',
+        undefined,
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toContain('access_token=standalone-token');
+    });
+
+    it('replyToComment sends only the page-token component', async () => {
+      const undiciFetch = vi.fn(async () => jsonResponse({ id: 'reply-1' }));
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.replyToComment(
+        'ig-1',
+        'page-token___user-token',
+        'media-1',
+        'parent-1',
+        'Thanks!',
+        integration
+      );
+
+      const [url] = undiciFetch.mock.calls[0] as [string];
+      expect(url).toBe(
+        'https://graph.facebook.com/v20.0/parent-1/replies?access_token=page-token'
+      );
+      expect(url).not.toContain('___');
+      expect(url).not.toContain('user-token');
     });
   });
 
@@ -854,6 +998,45 @@ describe('InstagramProvider', () => {
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0].platformCommentId).toBe('comment-1');
       expect(result.nextCursor).toBe('cursor-2');
+    });
+  });
+
+  describe('createComment', () => {
+    it('posts a root comment on the media object, not the replies endpoint', async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ id: 'comment-1' }));
+      (provider as any).fetch = fetchMock;
+
+      const result = await provider.createComment(
+        'id',
+        'token',
+        'media-1',
+        'hello',
+        { internalId: 'i', name: 'N', profile: 'p' } as Integration,
+      );
+
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain('/media-1/comments?');
+      expect(url).not.toContain('/replies');
+      expect(url).toContain('message=hello');
+      expect(result.platformCommentId).toBe('comment-1');
+    });
+
+    it('sends the page token, not the composite Facebook-login token', async () => {
+      const fetchMock = vi.fn(async () => jsonResponse({ id: 'comment-1' }));
+      (provider as any).fetch = fetchMock;
+
+      await provider.createComment(
+        'id',
+        'page-token___user-token',
+        'media-1',
+        'hello',
+        { internalId: 'i', name: 'N', profile: 'p' } as Integration,
+      );
+
+      const url = fetchMock.mock.calls[0][0] as string;
+      expect(url).toContain('access_token=page-token');
+      expect(url).not.toContain('___');
+      expect(url).not.toContain('user-token');
     });
   });
 });

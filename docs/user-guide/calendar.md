@@ -181,10 +181,11 @@ needs it.
 For a draft the modal replaces analytics and replies with a **Schedule** panel: the draft's date (or
 "No date yet · pick a date and time"), a date picker, and **Best time**, which loads suggested times
 for the channel on request. A campaign draft also shows an **Approval** panel with **Approve** and
-**Reject**; a draft that still needs approval must be approved before it can be scheduled. The
-footer has **Edit draft** and **Schedule**. Changing the date, approving, and scheduling require
-`posts:update`. The post ID and group are available from **Copy post ID (for support)** in the
-**⋮** menu.
+**Reject**; a draft that still needs approval must be approved before it can be scheduled.
+**Schedule** is disabled while the selected date is in the past; pick a future date first. If the
+channel's checks fail, the draft stays a draft and the error is shown. The footer has **Edit draft**
+and **Schedule**. Changing the date, approving, and scheduling require `posts:update`. The post ID and
+group are available from **Copy post ID (for support)** in the **⋮** menu.
 
 ### Imported Posts
 
@@ -214,7 +215,9 @@ lists each channel of the group as **Supported** or **Unavailable**. **Delete ev
 the post on every platform and then removes it from Postmill. If some platforms fail, the post stays
 in Postmill and **Retry failed deletions** tries the failed channels again; successful deletions
 cannot be undone. When a channel does not support deletion, use **Remove from Postmill only**.
-Analytics and comments already collected are kept.
+A Telegram album published before Postmill recorded every message ID is deleted partially: the
+stored message is removed and Postmill asks you to remove the remaining photos or videos in
+Telegram. Analytics and comments already collected are kept.
 
 Deletion is supported for X, LinkedIn, LinkedIn Page, Facebook, Threads, Reddit, YouTube, Google
 My Business, Pinterest, Mastodon, GoToSocial, Akkoma, Friendica, Misskey, Sharkey, Bluesky, Lemmy,

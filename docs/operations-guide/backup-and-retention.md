@@ -62,11 +62,12 @@ Postmill prunes and rolls up data through Inngest scheduled functions. You do no
 | Incomplete multipart uploads | 7 days | Hard-deleted by the retention-purge function | `MULTIPART_UPLOAD_RETENTION_DAYS` |
 | Mastra traces/scorers | 30 days | Hard-deleted by the retention-purge function | `MASTRA_TRACE_RETENTION_DAYS` |
 | `FileUsageEvent` rows (File Library usage idempotency ledger) | 30 days | Hard-deleted by the retention-purge function; usage counters on `File` are unaffected | `FILE_USAGE_EVENT_RETENTION_DAYS` |
-| Soft-deleted posts/files/design versions | 30 days | Hard-purged by the retention-purge function | `SOFT_DELETE_RETENTION_DAYS` |
+| Soft-deleted posts/files/design versions | 30 days | Hard-purged by the retention-purge function; a trashed file's storage object is deleted before its row, and a failed object delete keeps the row for the next sweep | `SOFT_DELETE_RETENTION_DAYS` |
 | AI Designer chat sessions | 90 days | Hard-deleted by the retention-purge function (which also soft-deletes the session's intermediate asset/reference files not referenced by a delivered design) | `AI_DESIGNER_SESSION_RETENTION_DAYS` |
 | Blank canvases | 1 day | Soft-deleted by the retention-purge function: content-free designs that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows), with their preview files | `BLANK_DESIGN_RETENTION_DAYS` |
 | Designer version history | Newest 10 automatic + 20 named snapshots per design | Older snapshots trimmed when a new one is saved | `DESIGN_VERSIONS_KEEP_AUTO` / `DESIGN_VERSIONS_KEEP_NAMED` |
 | User/Session IP and agent | 90 days | Nulled by the retention-purge function | `IP_RETENTION_DAYS` |
+| Storage objects left behind by organization/account erasure | Retried until removed; exponential backoff capped at 7 days | `StorageCleanupTask` rows retried by the retention-purge function (up to 10 batches of 50 per run) | — (fixed) |
 | Organization export/import archives | 24 hours after a completed export finishes; running jobs after 24 hours with no progress | Job marked `expired` and spooled archive deleted by the hourly `org-portability-expiry` function, which also sweeps unreferenced spool files older than 24 hours. Deleting the organization or job owner removes its archives immediately | — (fixed) |
 
 See [Inngest & Cron](./inngest-and-cron.md) for how the functions operate.

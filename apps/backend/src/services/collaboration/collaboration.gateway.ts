@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as http from 'http';
 import type { Duplex } from 'stream';
-import { WebSocket, WebSocketServer } from 'ws';
+import { RawData, WebSocket, WebSocketServer } from 'ws';
 import * as Y from 'yjs';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
@@ -29,6 +29,18 @@ interface RoomClients {
 // its membership and design access on this interval so a demoted member or a
 // design deleted elsewhere stops participating within a minute, not on reconnect.
 const REAUTHZ_INTERVAL_MS = 60_000;
+
+// A client may push its full document while authentication is still running.
+// Cap that pre-auth buffer so an unauthenticated peer cannot make the server
+// hold an unbounded amount of memory; crossing the cap closes the socket.
+const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+
+const rawDataBytes = (data: RawData): number => {
+  if (Array.isArray(data)) {
+    return data.reduce((total, chunk) => total + chunk.length, 0);
+  }
+  return Buffer.isBuffer(data) ? data.length : data.byteLength;
+};
 
 export interface CollaborationIdentity {
   userId: string;
@@ -67,12 +79,7 @@ export class CollaborationGateway {
 
     this.upgradeServer = server;
     this.upgradeHandler = (req, socket, head) => {
-      let pathname: string;
-      try {
-        pathname = new URL(req.url || '/', `http://${req.headers.host}`).pathname;
-      } catch {
-        return;
-      }
+      const pathname = this._parseHandshakeUrl(req).pathname;
       if (pathname !== '/collaboration') return;
       wss.handleUpgrade(req, socket, head, (client) => {
         wss.emit('connection', client, req);
@@ -80,17 +87,29 @@ export class CollaborationGateway {
     };
     server.on('upgrade', this.upgradeHandler);
 
-    const allowedOrigins = [process.env.FRONTEND_URL, process.env.MAIN_URL].filter(
-      (origin): origin is string => Boolean(origin)
-    );
+    const allowedOrigins = this._allowedOrigins();
+    if (!allowedOrigins.size) {
+      this.logger.warn(
+        'Both FRONTEND_URL and MAIN_URL are unset: every /collaboration handshake will be rejected.'
+      );
+    }
 
     wss.on('connection', (socket, req) => {
-      if (!req.headers.origin || !allowedOrigins.includes(req.headers.origin)) {
+      // Attach the error listener before any branch can close the socket.
+      // `ws` re-emits receiver errors (such as WS_ERR_EXPECTED_MASK from an
+      // unmasked client frame) on the WebSocket, and an EventEmitter 'error'
+      // with no listener is rethrown as an uncaught exception. A rejected
+      // socket can still receive a frame while its close handshake is in
+      // flight, so this must cover the origin, token, auth, and design-access
+      // rejection paths too.
+      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
+
+      if (!this._isAllowedOrigin(req.headers.origin, allowedOrigins)) {
         socket.close(4003, 'Invalid origin');
         return;
       }
 
-      const url = new URL(req.url || '/', `http://${req.headers.host}`);
+      const url = this._parseHandshakeUrl(req);
       const cookies = this._parseCookies(req);
       const token = url.searchParams.get('token') || cookies.auth;
 
@@ -99,25 +118,82 @@ export class CollaborationGateway {
         return;
       }
 
-      this._authenticate(token, req, cookies).then(async (identity) => {
-        if (!identity) {
-          socket.close(4002, 'Invalid token');
+      // Frames can arrive while authentication and room authorization run. The
+      // client pushes its full Yjs state immediately on connect, so dropping
+      // them loses offline edits. Keep them in arrival order and replay them
+      // through the permission-checked handler once access is granted.
+      const pendingMessages: RawData[] = [];
+      let pendingBytes = 0;
+
+      const discardBuffer = () => {
+        pendingMessages.length = 0;
+        pendingBytes = 0;
+      };
+
+      function onPendingClose() {
+        stopBuffering();
+        discardBuffer();
+      }
+
+      function bufferMessage(data: RawData) {
+        pendingBytes += rawDataBytes(data);
+        if (pendingBytes > MAX_PENDING_BYTES) {
+          stopBuffering();
+          discardBuffer();
+          socket.close(1009, 'Message too big');
           return;
         }
-        const rawRoom = url.searchParams.get('room') || 'default';
-        const access = await this._authorizeRoom(rawRoom, identity);
-        if (!access) {
-          socket.close(4003, 'Design access denied');
-          return;
-        }
-        // The client may have disconnected while the authorization lookups ran.
-        // Its `close` event has already fired, so joining now would leak a room
-        // member (and its re-authorization timer) that is never cleaned up.
-        if (socket.readyState !== WebSocket.OPEN) return;
-        this._handleConnection(socket, url, identity, access.canWrite);
-      }).catch(() => {
-        socket.close(4002, 'Invalid token');
-      });
+        pendingMessages.push(data);
+      }
+
+      function stopBuffering() {
+        socket.off('message', bufferMessage);
+        socket.off('close', onPendingClose);
+      }
+
+      socket.on('message', bufferMessage);
+      socket.on('close', onPendingClose);
+
+      this._authenticate(token, req, cookies)
+        .then(async (identity) => {
+          if (!identity) {
+            stopBuffering();
+            discardBuffer();
+            socket.close(4002, 'Invalid token');
+            return;
+          }
+          const rawRoom = url.searchParams.get('room') || 'default';
+          const access = await this._authorizeRoom(rawRoom, identity);
+          if (!access) {
+            stopBuffering();
+            discardBuffer();
+            socket.close(4003, 'Design access denied');
+            return;
+          }
+          stopBuffering();
+          // The client may have disconnected while the authorization lookups ran.
+          // Its `close` event has already fired, so joining now would leak a room
+          // member (and its re-authorization timer) that is never cleaned up.
+          // Drop the buffered frames in that case too.
+          const replay = pendingMessages.slice();
+          discardBuffer();
+          if (socket.readyState !== WebSocket.OPEN) return;
+          this._handleConnection(
+            socket,
+            url,
+            identity,
+            access.canWrite,
+            replay
+          );
+        })
+        .catch(() => {
+          stopBuffering();
+          discardBuffer();
+          // A lookup can fail transiently (connection pool timeout, database
+          // restart). That is not a credential refusal: close with a retryable
+          // code so the client backs off instead of disabling collaboration.
+          socket.close(1011, 'Collaboration temporarily unavailable');
+        });
     });
   }
 
@@ -195,12 +271,31 @@ export class CollaborationGateway {
     await new Promise<void>((resolve) => wss.close(() => resolve()));
   }
 
+  private _allowedOrigins(): Set<string> {
+    return new Set(
+      [process.env.FRONTEND_URL, process.env.MAIN_URL]
+        .filter((origin): origin is string => Boolean(origin && origin.trim()))
+        .map((origin) => origin.trim().replace(/\/+$/, ''))
+    );
+  }
+
+  private _isAllowedOrigin(origin: string | undefined, allowed: Set<string>): boolean {
+    if (!origin) return false;
+    return allowed.has(origin.replace(/\/+$/, ''));
+  }
+
   private _handleConnection(
     socket: WebSocket,
     url: URL,
     identity: CollaborationIdentity,
-    initialCanWrite: boolean
+    initialCanWrite: boolean,
+    pendingMessages: RawData[]
   ) {
+      // Defensive: a socket that is already closing/closed must not create or join a
+      // room. Callers also check before invoking this, but keeping the guard here
+      // makes the join path safe for any future caller.
+      if (socket.readyState !== WebSocket.OPEN) return;
+
       const rawRoom = url.searchParams.get('room') || 'default';
       const roomName = `${identity.orgId}:${rawRoom}`;
       let canWrite = initialCanWrite;
@@ -240,6 +335,10 @@ export class CollaborationGateway {
           this._authorizeRoom(rawRoom, identity)
             .then((access) => {
               if (!access) {
+                // Revoke write access before starting the close handshake so
+                // frames the peer sends while the socket is CLOSING are dropped
+                // rather than applied to the room.
+                canWrite = false;
                 socket.close(4003, 'Design access denied');
                 return;
               }
@@ -255,7 +354,7 @@ export class CollaborationGateway {
       const initialState = Y.encodeStateAsUpdate(room.ydoc);
       socket.send(initialState);
 
-      socket.on('message', (data) => {
+      const handleMessage = (data: RawData) => {
         if (!canWrite) return;
         try {
           const update = new Uint8Array(data as ArrayBuffer);
@@ -308,7 +407,12 @@ export class CollaborationGateway {
         } catch (err) {
           this.logger.warn(`Failed to apply Yjs update: ${(err as Error).message}`);
         }
-      });
+      };
+      socket.on('message', handleMessage);
+      for (const data of pendingMessages) {
+        handleMessage(data);
+        if (socket.readyState !== WebSocket.OPEN) break;
+      }
 
       socket.on('close', () => {
         if (reauthzTimer) {
@@ -334,7 +438,6 @@ export class CollaborationGateway {
         }
       });
 
-      socket.on('error', (err) => this.logger.warn(`Socket error: ${err.message}`));
   }
 
   private _evictEmptyRoom(orgId: string): boolean {
@@ -368,6 +471,22 @@ export class CollaborationGateway {
     return Array.from(room.clients).filter(
       (c) => c.readyState === WebSocket.OPEN
     ).length;
+  }
+
+  private _parseHandshakeUrl(req: http.IncomingMessage): URL {
+    // Only the path/query string of the handshake request matters here
+    // (routing, room, and token). Resolve it against a constant origin: the
+    // Host header is client-controlled and may be malformed or empty, and
+    // interpolating it into `new URL` threw an uncaught ERR_INVALID_URL after
+    // the 101 upgrade (KAN-1702). `req.url` is client input too, so a failed
+    // parse falls back to `/` with an empty query instead of escaping the
+    // upgrade/connection listeners.
+    try {
+      return new URL(req.url || '/', 'http://localhost');
+    } catch {
+      this.logger.warn('Collaboration: malformed handshake URL; ignoring query string');
+      return new URL('http://localhost/');
+    }
   }
 
   private _parseCookies(req: http.IncomingMessage): Record<string, string> {

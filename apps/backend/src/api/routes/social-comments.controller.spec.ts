@@ -131,7 +131,8 @@ describe('SocialCommentsController', () => {
       expect(service.getInbox).toHaveBeenCalledWith(
         'org-1',
         'user-1',
-        filters
+        filters,
+        false
       );
       expect(result).toEqual(mockResult);
     });

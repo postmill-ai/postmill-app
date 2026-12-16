@@ -101,4 +101,85 @@ describe('PostsRepository metadata (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('clears stale campaign approval state when detaching a campaign draft', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const approvedAt = new Date('2026-02-01T10:00:00.000Z');
+    const clientApprovedAt = new Date('2026-02-02T10:00:00.000Z');
+    const clientChangesRequestedAt = new Date('2026-02-03T10:00:00.000Z');
+
+    try {
+      await prisma.organization.create({
+        data: { id: 'metadata-detach-org', name: 'Metadata detach test org' },
+      });
+      await prisma.campaign.create({
+        data: {
+          id: 'metadata-detach-campaign',
+          organizationId: 'metadata-detach-org',
+          name: 'Launch',
+        },
+      });
+      await prisma.post.create({
+        data: {
+          id: 'metadata-detach-draft',
+          organizationId: 'metadata-detach-org',
+          campaignId: 'metadata-detach-campaign',
+          group: 'metadata-detach-group',
+          content: 'Draft content',
+          state: 'DRAFT',
+          approvalStatus: 'pending',
+          approvedById: 'user-1',
+          approvedAt,
+          clientApprovedBy: 'Client One',
+          clientApprovedAt,
+          clientChangesRequestedBy: 'Client Two',
+          clientChangesRequestedAt,
+          clientChangeNote: 'Please revise',
+        },
+      });
+
+      await repository.updatePostMetadata(
+        'metadata-detach-org',
+        'metadata-detach-draft',
+        null
+      );
+
+      const detached = await prisma.post.findUniqueOrThrow({
+        where: { id: 'metadata-detach-draft' },
+      });
+      expect(detached).toMatchObject({
+        campaignId: null,
+        approvalStatus: null,
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      });
+    } finally {
+      await prisma.post.deleteMany({
+        where: { organizationId: 'metadata-detach-org' },
+      });
+      await prisma.campaign.deleteMany({
+        where: { organizationId: 'metadata-detach-org' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: 'metadata-detach-org' },
+      });
+      await prisma.$disconnect();
+    }
+  });
 });
