@@ -481,7 +481,7 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
   });
 
-  it('retains the existing clear-on-error behavior by default', async () => {
+  it('removes only the failed file and unlocks by default', async () => {
     const { uppy } = setup({ validateBeforeAdd: true });
     uppy.addFile(makeFile('first.png', 'image/png'));
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
