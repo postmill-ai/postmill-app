@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
   locked: false,
+  lockOwners: [] as string[],
   toast: vi.fn(),
 }));
 
@@ -57,7 +58,13 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files };
+      return { files: this.files, info: [], currentUploads: {} };
+    }
+
+    setState() {}
+
+    getPlugin() {
+      return undefined;
     }
 
     addFile(file: any) {
@@ -120,8 +127,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      acquireLock: (owner: string) => {
+        if (!h.lockOwners.includes(owner)) h.lockOwners.push(owner);
+        h.locked = true;
+      },
+      releaseLock: (owner: string) => {
+        h.lockOwners = h.lockOwners.filter((id) => id !== owner);
+        h.locked = h.lockOwners.length > 0;
       },
     }),
 }));
@@ -227,6 +239,7 @@ beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
   h.locked = false;
+  h.lockOwners = [];
   h.toast.mockReset();
   useSaveMedia(async ({ name }) => response(savedMedia(name)));
 });
@@ -321,8 +334,10 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
       expect.objectContaining({ id: 'media-b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: a.png',
-      'warning'
+      'Saved 1 of 2 files. Could not confirm: a.png. Check your Files library before uploading them again — they may already be there.',
+      'warning',
+      '/files',
+      'Files'
     );
     expect(h.locked).toBe(false);
   });
