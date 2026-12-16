@@ -1459,6 +1459,21 @@ describe('FileService — discarding a refused save-media export', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
+  it('removes an org-owned object when the custom storage public URL is a domain root', async () => {
+    const rootPath = 'https://cdn.example.com/export.png';
+    const { service, repository, storage, adapter } = makeDiscardService({
+      prefixes: ['https://cdn.example.com/'],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', rootPath),
+    ).resolves.toBe(true);
+
+    expect(storage.getOrgStoragePublicPrefixes).toHaveBeenCalledWith('org-1');
+    expect(repository.findAnyByPath).toHaveBeenCalledWith([rootPath]);
+    expect(adapter.removeFile).toHaveBeenCalledWith(rootPath);
+  });
+
   it('does nothing for a path outside the org storage prefixes', async () => {
     const { service, adapter } = makeDiscardService();
 

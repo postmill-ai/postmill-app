@@ -95,7 +95,15 @@ function normalizeStoragePath(
   }
 
   const decodedPath = normalizeStoragePathSegments(pathname, allowTrailingSlash);
-  if (decodedPath === null || decodedPath === '' || decodedPath === '/') {
+  // A storage prefix can legitimately be a domain root (for example a custom
+  // domain / R2 public URL configured as https://cdn.example.com/). Keep that
+  // prefix usable so discardUntrackedStorageObject recognizes objects under
+  // the same origin. Object references themselves still reject the bare root.
+  if (
+    decodedPath === null ||
+    decodedPath === '' ||
+    (decodedPath === '/' && !allowTrailingSlash)
+  ) {
     return null;
   }
 
