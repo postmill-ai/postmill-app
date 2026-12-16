@@ -452,7 +452,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: 'all',
       ...(expand.length ? { expand } : {}),
     });
-    return list.data;
+    // One Stripe account/customer can carry another application's subscriptions.
+    // Only Postmill-tagged ones may be selected as this org's base or add-on
+    // subscription — the same ownership check the webhook path applies.
+    return list.data.filter((f) => f.metadata?.service === SERVICE_TAG);
   }
 
   private async _activeSubscriptions(customer: string, expandPrice = false, expandDiscounts = false) {
@@ -484,6 +487,19 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   private async _getAddonSubscriptions(customer: string) {
     return (await this._activeSubscriptions(customer)).filter((s) => s.metadata?.addon);
+  }
+
+  // A subscription still exists at Stripe unless it was canceled or its
+  // incomplete checkout expired. Teardown paths must reach these rows too:
+  // past_due/unpaid add-ons are not "active", but they still exist and can
+  // bill again once paid.
+  private _isCancelable(sub: Stripe.Subscription) {
+    return sub.status !== 'canceled' && sub.status !== 'incomplete_expired';
+  }
+
+  private async _getAddonSubscriptionsForCancellation(customer: string) {
+    const list = await this.stripe.subscriptions.list({ customer, status: 'all' });
+    return list.data.filter((s) => s.metadata?.addon && this._isCancelable(s));
   }
 
   // ---------------------------------------------------------------- checkout
@@ -627,6 +643,33 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
     }
 
+    if (request.direction === 'undo') {
+      // Cancelling a scheduled downgrade: the earlier downgrade swapped the
+      // renewal price immediately with no proration, so restore the current
+      // tier's price with no proration too. Unset `pendingTier` (an empty string
+      // deletes the key) so a later snapshot cannot resurrect the downgrade.
+      const baseSub = await this._getBaseSubscription(customer);
+      if (!baseSub) {
+        throw new Error('No active base subscription to undo');
+      }
+      const period: PaymentsPeriod =
+        baseSub.items.data[0]?.price?.recurring?.interval === 'year' ? 'YEARLY' : 'MONTHLY';
+      const currentPrice = await this._getOrCreatePrice(request.plan, period);
+      await this.stripe.subscriptions.update(baseSub.id, {
+        proration_behavior: 'none',
+        items: [{ id: baseSub.items.data[0].id, price: currentPrice.id, quantity: 1 }],
+        metadata: {
+          ...(baseSub.metadata || {}),
+          service: SERVICE_TAG,
+          billing: request.plan.tier,
+          period,
+          uniqueId: baseSub.metadata?.uniqueId || request.identifier,
+          pendingTier: '',
+        },
+      });
+      return { kind: 'applied' };
+    }
+
     // Downgrade: swap the price now (no proration) and tag the pending tier so
     // the next `customer.subscription.updated` keeps the current entitlements
     // until the renewal invoice applies the lower tier.
@@ -699,7 +742,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {
     const baseSub = await this._getCancellableBaseSubscription(customerRef);
-    const addonSubs = await this._getAddonSubscriptions(customerRef);
+    const addonSubs = await this._getAddonSubscriptionsForCancellation(customerRef);
     if (!baseSub) {
       throw new Error('No active subscription found');
     }
@@ -725,11 +768,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
 
     // A failed latest payment means there is nothing to keep alive — cancel now.
-    const latestInvoice = baseSub.latest_invoice as Stripe.Invoice | null;
+    // A failed renewal already makes the subscription `past_due`. On an active
+    // subscription an `open` latest invoice is a payment still processing
+    // (SEPA, ACH), so only a written-off (`uncollectible`) one counts. The list
+    // returns `latest_invoice` as an id, so fetch it only when it can matter.
+    const latestInvoice =
+      baseSub.status !== 'past_due' && typeof baseSub.latest_invoice === 'string'
+        ? await this.stripe.invoices.retrieve(baseSub.latest_invoice)
+        : null;
     const hasFailedPayment =
-      baseSub.status === 'past_due' ||
-      latestInvoice?.status === 'open' ||
-      latestInvoice?.status === 'uncollectible';
+      baseSub.status === 'past_due' || latestInvoice?.status === 'uncollectible';
     if (hasFailedPayment) {
       await this.stripe.subscriptions.cancel(baseSub.id);
       await Promise.all(addonSubs.map((s) => this.stripe.subscriptions.cancel(s.id)));
@@ -741,7 +789,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       metadata: { service: SERVICE_TAG },
     });
     await Promise.all(
-      addonSubs.map((s) => this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true })),
+      addonSubs.map((s) =>
+        // `incomplete` subscriptions only accept metadata/default_source updates,
+        // so cancel_at_period_end is rejected. They also have no paid period to
+        // run out; cancel instead so a pending first payment can't start a
+        // subscription that outlives the base.
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, { cancel_at_period_end: true }),
+      ),
     );
     return {
       cancelAt: cancel_at ? new Date(cancel_at * 1000) : null,
@@ -753,7 +809,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   async cancelNow(customerRef: string): Promise<void> {
     const subscriptions = (
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
-    ).data.filter((f) => f.status !== 'canceled' && f.status !== 'incomplete_expired');
+    ).data.filter(
+      (f) =>
+        f.status !== 'canceled' &&
+        f.status !== 'incomplete_expired' &&
+        f.metadata?.service === SERVICE_TAG,
+    );
     if (!subscriptions.length) {
       throw new Error('No active subscription found');
     }
@@ -761,13 +822,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async finishTrial(customerRef: string): Promise<void> {
-    const baseSub = (
-      await this.stripe.subscriptions.list({ customer: customerRef })
-    ).data.find((f) => f.status === 'trialing' && !f.metadata?.addon);
-    if (!baseSub) {
+    const trialing = (await this._activeSubscriptions(customerRef)).filter(
+      (f) => f.status === 'trialing' && !f.metadata?.addon,
+    );
+    if (!trialing.length) {
       throw new Error('No trialing base subscription found');
     }
-    await this.stripe.subscriptions.update(baseSub.id, { trial_end: 'now' });
+    await this.stripe.subscriptions.update(trialing[0].id, { trial_end: 'now' });
   }
 
   async checkDiscount(customerRef: string): Promise<boolean> {
@@ -815,6 +876,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
     const quantity = Math.max(1, Math.floor(packs));
+    // KAN-1530: never resume or start an add-on while the base is scheduled to
+    // cancel. Postmill's `cancelAt` can lag Stripe (a portal cancel whose webhook
+    // has not been applied yet), so check the vendor state too.
+    const base = await this._getBaseSubscription(customerRef);
+    if (base?.cancel_at_period_end || base?.cancel_at) {
+      throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
+    }
     const existing = (await this._getAddonSubscriptions(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
@@ -852,6 +920,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       await this.stripe.subscriptions.list({ customer: customerRef, status: 'all' })
     ).data.filter(
       (s) =>
+        s.metadata?.service === SERVICE_TAG &&
         !!s.metadata?.addon &&
         s.status !== 'canceled' &&
         s.status !== 'incomplete_expired',
@@ -881,31 +950,65 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
     const succeeded = charges.filter((f) => f.status === 'succeeded');
 
+    // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
+    // resolved from the payment intent through the Invoice Payments API.
+    const paymentIntentId = (charge: Stripe.Charge) =>
+      typeof charge.payment_intent === 'string'
+        ? charge.payment_intent
+        : charge.payment_intent?.id;
     const invoicePdfMap: Record<string, string> = {};
+    const lookedUp = new Set<string>();
     for (const charge of succeeded) {
-      const invoiceId = (charge as any).invoice;
-      if (!invoiceId || typeof invoiceId !== 'string') continue;
-      try {
-        const inv = await this.stripe.invoices.retrieve(invoiceId);
-        if (inv.invoice_pdf) {
-          invoicePdfMap[invoiceId] = inv.invoice_pdf;
-        }
-      } catch {
-        // ignore if invoice can't be fetched
+      const intentId = paymentIntentId(charge);
+      if (!intentId || lookedUp.has(intentId)) continue;
+      lookedUp.add(intentId);
+      const invoicePdf = await this._invoicePdfForPaymentIntent(intentId);
+      if (invoicePdf) {
+        invoicePdfMap[intentId] = invoicePdf;
       }
     }
 
-    return succeeded.map((charge) => ({
-      id: charge.id,
-      amountCents: charge.amount,
-      currency: charge.currency,
-      createdAt: new Date(charge.created * 1000),
-      refunded: charge.refunded,
-      amountRefundedCents: charge.amount_refunded,
-      description: charge.description,
-      receiptUrl: charge.receipt_url || null,
-      invoicePdfUrl: invoicePdfMap[(charge as any).invoice as string] || null,
-    }));
+    return succeeded.map((charge) => {
+      const intentId = paymentIntentId(charge);
+      return {
+        id: charge.id,
+        amountCents: charge.amount,
+        currency: charge.currency,
+        createdAt: new Date(charge.created * 1000),
+        refunded: charge.refunded,
+        amountRefundedCents: charge.amount_refunded,
+        description: charge.description,
+        receiptUrl: charge.receipt_url || null,
+        invoicePdfUrl: (intentId && invoicePdfMap[intentId]) || null,
+      };
+    });
+  }
+
+  /**
+   * Resolve the PDF for the invoice paid by a payment intent. `Charge.invoice`
+   * no longer exists (removed in API 2025-03-31.basil), and an invoice's
+   * payment intent can only be read from the invoice-payments side.
+   */
+  private async _invoicePdfForPaymentIntent(paymentIntentId: string): Promise<string | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = invoicePayment.invoice;
+        if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
+          const pdf = invoice.invoice_pdf;
+          if (pdf) {
+            return pdf;
+          }
+        }
+      }
+    } catch {
+      // Invoice lookup is decoration: a vendor error must not hide the charge.
+    }
+    return null;
   }
 
   async refund(customerRef: string, chargeIds: string[]) {

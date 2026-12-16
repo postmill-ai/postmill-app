@@ -16,6 +16,7 @@ import {
   navigateAfterAuth,
   SSO_CLOSE_FALLBACK_MS,
 } from '@postmill-ai/frontend/components/auth/sso-popup';
+import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 import { isPaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 export default function LayoutContext(params: { children: ReactNode }) {
   if (params?.children) {
@@ -208,7 +209,19 @@ function LayoutContextInner(params: { children: ReactNode }) {
           return true;
         }
         markPaymentPrompted(endpoint);
-        const paymentMessage = (await response.clone().json()).message;
+        // Clone before reading so the caller can still report the server's
+        // reason after the dialog is dismissed.
+        const paymentMessage =
+          (await response
+            .clone()
+            .json()
+            .then((body) =>
+              typeof body?.message === 'string' && body.message
+                ? body.message
+                : null
+            )
+            .catch(() => null)) ||
+          t('upgrade_required', 'You need to upgrade to use this feature');
         const moveToBilling = await sharePaymentDialog(async () => {
           const approved = await deleteDialog(
             t('payment_required_message', '{{message}}', {
@@ -232,6 +245,18 @@ function LayoutContextInner(params: { children: ReactNode }) {
       // background poll is not a reason to move someone off the page they're on.
       if (response.status === 429) {
         if ((options as FetchRequestInit).suppressRateLimitToast) {
+          return true;
+        }
+        // An exhausted AI budget is also a 429, but it is an organization-state
+        // refusal with its own message — the calling panel renders it. Toasting
+        // "too many requests" here would contradict that and imply the user is
+        // being throttled for making requests too quickly.
+        const budgetRefusal = await response
+          .clone()
+          .json()
+          .then((body) => isBudgetRefusal(body))
+          .catch(() => false);
+        if (budgetRefusal) {
           return true;
         }
         const now = Date.now();

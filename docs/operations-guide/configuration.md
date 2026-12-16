@@ -52,7 +52,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_API_KEY` | — | API key for Resend, SendGrid, Mailgun, or Postmark |
 | `EMAIL_FROM_ADDRESS` | — | Sender email address |
 | `EMAIL_FROM_NAME` | — | Sender display name |
-| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset |
+| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset. For SES, the SNS TopicArn (required — webhooks fail closed when unset) |
 | `EMAIL_MAILGUN_DOMAIN` | — | Mailgun sending domain (required for `mailgun`) |
 | `EMAIL_REGION` | `us` | API region for Mailgun (`us`/`eu`) and SES region |
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
@@ -67,7 +67,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, `GENERIC` OIDC sign-ins still provision, and a valid unused invite still admits the invitee to the inviting org |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
-The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
+The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification and requires `EMAIL_WEBHOOK_SECRET` to hold the expected SNS TopicArn; SES webhooks fail closed (reject every request) when it is unset. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
 
 ### Provider credential setup
 
@@ -77,7 +77,7 @@ The webhook endpoint is at `POST /webhooks/email`, signature-verified, and regis
 | **SendGrid** | Create a "Full Access" API key at sendgrid.com/settings/api_keys | Enable Event Webhook and copy the Verification Key |
 | **Mailgun** | Use SMTP credentials or create a Mailgun API key | HTTP webhook signing key under Settings → API Security. This is not `EMAIL_API_KEY`. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
 | **Postmark** | Create a server API token at postmarkapp.com | Generated when creating a webhook in the server settings |
-| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` can pin the TopicArn |
+| **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` must be set to the topic's TopicArn (required — webhooks fail closed when unset) |
 | **SMTP** | No API key — set host/port/secure/user/pass | Webhooks are not supported |
 
 ## Newsletter signups
@@ -155,11 +155,11 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ENCRYPTION_KEY` | (derived from `JWT_SECRET`) | 32-byte base64 or hex key for AES-256-GCM encryption at rest. Falls back to SHA-256 of `JWT_SECRET` if unset. See [Security](./security.md). **Warning:** introducing `ENCRYPTION_KEY` on a deployment that previously derived the key from `JWT_SECRET` makes all existing `v2:`-prefixed secrets undecryptable (single-key model) — set it from the first deploy, or plan a re-encryption of stored secrets |
-| `ENTERPRISE_PROVISIONING_SECRET` | — | Separate 32+ character HS256 secret for the optional external `POST /enterprise/create-user` flow. Unset, shorter than 32 characters, or identical to `JWT_SECRET` = provisioning disabled. Tokens must carry `purpose: 'enterprise-provision'`, `iat`, and `exp`, with a positive lifetime of at most five minutes. The payload requires a non-empty `id`, a valid `email`, and a 1–64 character `saasName` containing only letters, digits, `_`, and `-`, starting and ending with a letter or digit; the literal `undefined` is rejected |
+| `ENTERPRISE_PROVISIONING_SECRET` | — | Separate 32+ character HS256 secret for the optional external provisioning flows (`POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and `POST /public/modify-subscription`). Unset, shorter than 32 characters, or identical to `JWT_SECRET` = provisioning disabled. Tokens must carry `purpose: 'enterprise-provision'`, `iat`, and `exp`, with a positive lifetime of at most five minutes. The `create-user` payload requires a non-empty `id`, a valid `email`, and a 1–64 character `saasName` containing only letters, digits, `_`, and `-`, starting and ending with a letter or digit; the literal `undefined` is rejected. The `modify-subscription` payload requires a non-empty `orgId` and a valid `billing` tier |
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
-| `RESTRICT_UPLOAD_DOMAINS` | — | When set, media attached to a post must contain this domain in its path; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
-| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies; it also suppresses the production fail-fast config exit. Never set in production |
+| `RESTRICT_UPLOAD_DOMAINS` | — | Comma-separated hostnames (optional `host:port`) allowed as the origin of media attached to a post. When set, the URL host must match an entry exactly; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
+| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies. It never suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
 
@@ -363,13 +363,14 @@ Three opt-in flags add the platform channel apps as **login providers** (the log
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool) |
+| `EXTENSION_ID` | — | Chrome extension ID for cookie-based platform integrations (Skool). Its `chrome-extension://` origin is also added to the backend CORS allowlist so the extension can refresh cookies |
 
 ## Monitoring
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `NEXT_PUBLIC_SENTRY_DSN` | — | Sentry DSN for error tracking (frontend browser/server **and** backend — one variable). Unset = Sentry off. The frontend value is baked in at build time |
+| `SENTRY_RELEASE` | — | Sentry release tag, normally the deployed git SHA (or a tag such as `v2.0.0`). It must change on every deploy. Sentry attaches it to every event so fixes and regressions can be tied to a deploy. Read at backend startup; restart after changing it. For a source build it also names the frontend's Sentry release: the frontend is built with the shared `.env`, and `@sentry/nextjs` falls back to this value when CI does not supply a commit SHA |
 | `EPURE_DSN` | — | Optional Epure DSN for the NestJS error-event mirror (exceptions and `captureMessage`). Read at runtime. It is a mirror, so it also needs `NEXT_PUBLIC_SENTRY_DSN`: with no Sentry DSN, nothing is sent. Unset or invalid = Sentry only |
 | `NEXT_PUBLIC_EPURE_DSN` | — | Optional Epure DSN for Next.js client/server/edge error-event mirroring. Also needs `NEXT_PUBLIC_SENTRY_DSN`. It is baked in at build time, along with the Epure origin in the CSP `connect-src`. Rebuild after changing it. The published image is built without it (`build-containers.yml` passes only `NEXT_PUBLIC_VERSION`), so the frontend mirror needs a [self-built image](./upgrading.md#building-from-source). With this set, client source maps remain in the build and are publicly served under `/_next/static` (expected for the open-source frontend); run `pnpm run sourcemaps:upload-epure -- <release-sha>` after the build to upload eligible maps to Epure under `~/_next/...` |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.2` (production) | Backend trace sample rate, `0`–`1`. Development always samples at `1.0`; an unset, non-numeric or out-of-range value falls back to the default |

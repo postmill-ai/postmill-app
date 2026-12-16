@@ -18,7 +18,7 @@ export class UsersRepository {
     return this._userOrganization.model.userOrganization.findMany({
       where: {
         disabled: false,
-        roleRef: { key: 'owner' },
+        roleRef: { key: 'owner', isSystem: true },
         user: { activated: true },
       },
       select: {
@@ -34,27 +34,26 @@ export class UsersRepository {
     });
   }
 
-  async getNamesByIds(ids: string[]): Promise<Map<string, string>> {
+  async getNamesByIds(ids: string[]): Promise<Map<string, string | null>> {
     const rows = await this._user.model.user.findMany({
       where: { id: { in: ids } },
-      select: { id: true, email: true, profile: { select: { name: true } } },
+      select: { id: true, profile: { select: { name: true } } },
     });
-    return new Map(
-      rows.map((r) => [r.id, r.profile?.name || r.email || r.id])
-    );
+    return new Map(rows.map((r) => [r.id, r.profile?.name || null]));
   }
 
   // NOTE: not org-scoped — resolves users by id alone. Only call with ids already
   // obtained from an org-scoped row (e.g. a campaign's createdById). Do not pass
   // client-supplied ids, or it becomes a cross-org profile lookup.
   async getPublicProfilesByIds(
-    ids: string[]
-  ): Promise<Map<string, { id: string; name: string; email: string; avatarUrl: string | null }>> {
+    ids: string[],
+    includeEmail = false
+  ): Promise<Map<string, { id: string; name: string | null; email?: string; avatarUrl: string | null }>> {
     const rows = await this._user.model.user.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
-        email: true,
+        email: includeEmail,
         profile: {
           select: {
             name: true,
@@ -75,8 +74,8 @@ export class UsersRepository {
           r.id,
           {
             id: r.id,
-            name: fullName || r.email,
-            email: r.email,
+            name: fullName || null,
+            ...(includeEmail ? { email: r.email } : {}),
             avatarUrl: r.profile?.avatarUrl || r.profile?.picture?.path || null,
           },
         ];
@@ -144,6 +143,10 @@ export class UsersRepository {
   }
 
   async getUserByEmail(email: string) {
+    if (!email) {
+      return null;
+    }
+
     const include = {
       profile: {
         select: {
@@ -185,15 +188,17 @@ export class UsersRepository {
     });
   }
 
-  activateUser(id: string) {
-    return this._user.model.user.update({
+  async activateUser(id: string) {
+    const { count } = await this._user.model.user.updateMany({
       where: {
         id,
+        activated: false,
       },
       data: {
         activated: true,
       },
     });
+    return count === 1;
   }
 
   getUserByProvider(providerId: string, provider: Provider) {
@@ -351,11 +356,11 @@ export class UsersRepository {
     });
   }
 
-  async revokeAllSessionsExcept(userId: string, currentTokenHash: string) {
+  async revokeAllSessionsExcept(userId: string, currentSessionId: string) {
     return this._session.model.session.updateMany({
       where: {
         userId,
-        tokenHash: { not: currentTokenHash },
+        id: { not: currentSessionId },
         revokedAt: null,
       },
       data: { revokedAt: new Date() },

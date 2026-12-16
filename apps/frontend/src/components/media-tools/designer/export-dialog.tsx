@@ -10,7 +10,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import type { SelectedIntegrations } from '@postmill-ai/frontend/components/composer/store';
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
@@ -606,7 +606,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [videoCanvasHeight]
   );
 
-  const user = useUser();
+  const permissions = usePermissions();
   const brandColors = useBrandColors();
   const brandFonts = useBrandFonts();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
@@ -621,7 +621,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       }),
     [doc, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
   const isBrandCompliant = brandViolations.length === 0 || brandAdminOverride;
 
   const selectedOutputs = useMemo(() => {
@@ -1062,14 +1062,15 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               idempotencyKey,
             }),
           });
-          if (res.status === 402) {
+          if (res.status === 402 && outputsToRender.length > 1) {
             // The org is at its video-export cap. LayoutContext.afterRequest has
             // already shown the payment dialog and offered /billing; every
             // remaining output would hit the same cap and (now that a handled 402
             // settles) re-open the dialog per output. Stop the batch instead.
             // Outputs already enqueued keep rendering; when nothing was enqueued
             // stay on this step so the user can resume from Start Render after
-            // upgrading.
+            // upgrading. A single-output export keeps the existing failed-render
+            // recovery below (server reason toast + Retry).
             if (jobs.length > 0) {
               setRenderJobs([...keptJobs, ...jobs]);
               setStep('video-rendering');

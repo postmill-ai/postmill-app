@@ -41,6 +41,7 @@ import SetTimezone from '@postmill-ai/frontend/components/layout/set.timezone';
 import Script from 'next/script';
 import { ChangeDirClient } from '@postmill-ai/frontend/components/new-layout/change.dir.client';
 import { ChunkErrorRecovery } from '@postmill-ai/frontend/components/layout/chunk-error-recovery';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 
 // Default document title for every route (a11y: `document-title` was empty on ~89 routes —
 // the app has no root metadata). `default` fills routes that don't set their own title;
@@ -68,6 +69,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN ||
     (paymentsVars.billingEnabled ? 'postmill.ai' : '');
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
+  // A stray production NOT_SECURED must not make browser requests omit the auth
+  // cookie; only the documented development relaxation may do that.
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   return (
     <html lang={language} dir={getLanguageDirection(language)}>
       <head>
@@ -105,7 +112,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
-          isSecured={!process.env.NOT_SECURED}
+          isSecured={!notSecuredDev}
           disableImageCompression={!!process.env.DISABLE_IMAGE_COMPRESSION}
           disableXAnalytics={!!process.env.DISABLE_X_ANALYTICS}
           sentryDsn={process.env.NEXT_PUBLIC_SENTRY_DSN!}

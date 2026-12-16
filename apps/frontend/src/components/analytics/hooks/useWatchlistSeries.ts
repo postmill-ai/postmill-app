@@ -10,10 +10,21 @@ export interface WatchlistSeriesPoint {
   value: number;
 }
 
+// The watched-account summary GET /public/v1/analytics/watchlist/:id/series
+// returns alongside its metric points (points live under `series`).
+export interface WatchedAccountSeries {
+  id: string;
+  provider: string;
+  handle: string;
+  displayName: string | null;
+  metric: string;
+  series: WatchlistSeriesPoint[];
+}
+
 // GET /public/v1/analytics/watchlist/:id/series (6.3) — the watched competitor's metric
 // series alongside your own channels' same metric, for the overlay chart.
 export interface WatchlistSeriesResponse {
-  watched: WatchlistSeriesPoint[];
+  watched: WatchedAccountSeries;
   own: WatchlistSeriesPoint[];
 }
 
