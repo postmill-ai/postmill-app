@@ -115,35 +115,69 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('upscale-video delegates (org, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.upscaleVideo(org, { videoUrl: 'https://x/v.mp4' } as any);
-      expect(aiDefaults.videoUpscale).toHaveBeenCalledWith('org-1', 'https://x/v.mp4');
+      const res = await controller.upscaleVideo(org, user, { videoUrl: 'https://x/v.mp4' } as any);
+      expect(aiDefaults.videoUpscale).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-up', status: 'pending' });
     });
 
     it('remove-video-background delegates (org, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.removeVideoBackground(org, { videoUrl: 'https://x/v.mp4' } as any);
-      expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', { model: undefined });
+      const res = await controller.removeVideoBackground(org, user, {
+        videoUrl: 'https://x/v.mp4',
+      } as any);
+      expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
+        model: undefined,
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-bg', status: 'pending' });
     });
 
     it('remove-video-background forwards an explicit model choice', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.removeVideoBackground(org, {
+      const res = await controller.removeVideoBackground(org, user, {
         videoUrl: 'https://x/v.mp4',
         model: 'lucataco/rembg-video',
       } as any);
       expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
         model: 'lucataco/rembg-video',
+        userId: 'user-1',
       });
       expect(res).toEqual({ id: 'job-bg', status: 'pending' });
     });
 
     it('video-to-video delegates (org, prompt, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.videoToVideo(org, { videoUrl: 'https://x/v.mp4', prompt: 'noir' } as any);
-      expect(aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'noir', 'https://x/v.mp4');
+      const res = await controller.videoToVideo(
+        org,
+        user,
+        { videoUrl: 'https://x/v.mp4', prompt: 'noir' } as any,
+      );
+      expect(aiDefaults.videoToVideo).toHaveBeenCalledWith(
+        'org-1',
+        'noir',
+        'https://x/v.mp4',
+        { userId: 'user-1' },
+      );
       expect(res).toEqual({ id: 'job-v2v', status: 'pending' });
+    });
+
+    it('video-segment-transform records the authenticated initiator', async () => {
+      const { controller } = build();
+      const transformSegment = vi.fn().mockResolvedValue('job-segment');
+      (controller as any)._videoSegmentTransform = { transformSegment };
+      const body = {
+        videoUrl: 'https://x/v.mp4',
+        prompt: 'noir',
+        trimStartMs: 0,
+        trimEndMs: 1000,
+      };
+
+      const res = await controller.videoSegmentTransform(org, user, body as any);
+
+      expect(transformSegment).toHaveBeenCalledWith('org-1', { ...body, userId: 'user-1' });
+      expect(res).toEqual({ id: 'job-segment', status: 'pending' });
     });
 
     it('maps DefaultNotConfiguredError to HTTP 409 CONFLICT', async () => {
@@ -151,7 +185,7 @@ describe('MediaController — Designer AI-media routes', () => {
         videoUpscale: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('video-upscale')),
       });
       await expect(
-        controller.upscaleVideo(org, { videoUrl: 'https://x/v.mp4' } as any)
+        controller.upscaleVideo(org, user, { videoUrl: 'https://x/v.mp4' } as any)
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
   });
@@ -177,12 +211,14 @@ describe('MediaController — Designer AI-media routes', () => {
   describe('generative family', () => {
     it('generate-video passes the original prompt unchanged when output is present', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateVideo(org, {
+      const res = await controller.generateVideo(org, user, {
         prompt: 'a rocket launch',
         output: 'vertical',
       } as any);
 
-      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch');
+      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-t2v', status: 'pending' });
     });
 
@@ -194,7 +230,7 @@ describe('MediaController — Designer AI-media routes', () => {
         trackId: 'track-1',
         clipId: 'clip-1',
       };
-      await controller.generateVideo(org, {
+      await controller.generateVideo(org, user, {
         prompt: 'a rocket launch',
         designId: 'design-1',
         designTarget,
@@ -203,12 +239,13 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch', {
         designId: 'design-1',
         designTarget,
+        userId: 'user-1',
       });
     });
 
     it('generate-video does not pad an image-to-video prompt with output aspect prose', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateVideo(org, {
+      const res = await controller.generateVideo(org, user, {
         prompt: 'animate this scene',
         output: 'horizontal',
         imageUrl: 'https://x/first.png',
@@ -217,29 +254,42 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
         'org-1',
         'animate this scene',
-        'https://x/first.png'
+        'https://x/first.png',
+        { userId: 'user-1' }
       );
       expect(res).toEqual({ id: 'job-i2v', status: 'pending' });
     });
 
     it('generate-music delegates (org, prompt) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateMusic(org, { prompt: 'lofi beat' } as any);
-      expect(aiDefaults.textToMusic).toHaveBeenCalledWith('org-1', 'lofi beat');
+      const res = await controller.generateMusic(org, user, { prompt: 'lofi beat' } as any);
+      expect(aiDefaults.textToMusic).toHaveBeenCalledWith('org-1', 'lofi beat', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-music', status: 'pending' });
     });
 
     it('generate-avatar delegates (org, script, { imageUrl }) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateAvatar(org, { script: 'hi there', imageUrl: 'https://x/p.png' } as any);
-      expect(aiDefaults.videoAvatar).toHaveBeenCalledWith('org-1', 'hi there', { imageUrl: 'https://x/p.png' });
+      const res = await controller.generateAvatar(org, user, {
+        script: 'hi there',
+        imageUrl: 'https://x/p.png',
+      } as any);
+      expect(aiDefaults.videoAvatar).toHaveBeenCalledWith('org-1', 'hi there', {
+        imageUrl: 'https://x/p.png',
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-avatar', status: 'pending' });
     });
 
     it('generate-slide delegates (org, prompt, imageUrls) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, { prompt: 'trip', imageUrls: ['https://x/1.png'] } as any);
+      const res = await controller.generateSlide(org, user, {
+        prompt: 'trip',
+        imageUrls: ['https://x/1.png'],
+      } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith('org-1', 'trip', ['https://x/1.png'], {
+        userId: 'user-1',
         fitMode: undefined,
         aspect: undefined,
         width: undefined,
@@ -250,7 +300,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('generate-slide forwards the fit/aspect/canvas fields', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, {
+      const res = await controller.generateSlide(org, user, {
         prompt: 'trip',
         fitMode: 'contain',
         aspect: 'wide',
@@ -258,6 +308,7 @@ describe('MediaController — Designer AI-media routes', () => {
         height: 1080,
       } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith('org-1', 'trip', undefined, {
+        userId: 'user-1',
         fitMode: 'contain',
         aspect: 'wide',
         width: 1920,
@@ -268,19 +319,29 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('generate-slide substitutes a default topic for an images-only slideshow', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, { imageUrls: ['https://x/1.png'] } as any);
+      const res = await controller.generateSlide(org, user, {
+        imageUrls: ['https://x/1.png'],
+      } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith(
         'org-1',
         'A short slideshow showcasing the provided images.',
         ['https://x/1.png'],
-        { fitMode: undefined, aspect: undefined, width: undefined, height: undefined },
+        {
+          userId: 'user-1',
+          fitMode: undefined,
+          aspect: undefined,
+          width: undefined,
+          height: undefined,
+        },
       );
       expect(res).toEqual({ id: 'https://cdn/slide.mp4', status: 'pending' });
     });
 
     it('generate-slide 400s when neither prompt nor images are given', async () => {
       const { controller, aiDefaults } = build();
-      await expect(controller.generateSlide(org, {} as any)).rejects.toThrow(BadRequestException);
+      await expect(controller.generateSlide(org, user, {} as any)).rejects.toThrow(
+        BadRequestException,
+      );
       expect(aiDefaults.imageSlide).not.toHaveBeenCalled();
     });
 
@@ -289,7 +350,7 @@ describe('MediaController — Designer AI-media routes', () => {
         imageSlide: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('image-slide')),
       });
       await expect(
-        controller.generateSlide(org, { prompt: 'x' } as any)
+        controller.generateSlide(org, user, { prompt: 'x' } as any)
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
 

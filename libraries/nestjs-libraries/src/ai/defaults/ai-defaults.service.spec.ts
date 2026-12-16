@@ -262,13 +262,25 @@ describe('AiDefaultsService', () => {
       });
     });
 
+    it('textToVideo records the initiator', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: null,
+      });
+      await service.textToVideo('org-1', 'prompt', { userId: 'user-1' });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
+    });
+
     it.each(['vertical', 'horizontal'] as const)(
       'textToVideo forwards the %s orientation',
       async (orientation) => {
         vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
-        artifact: 'id',
-        orientationApplied: true,
-      });
+          artifact: 'id',
+          orientationApplied: true,
+        });
         await service.textToVideo('org-1', 'prompt', { orientation });
         expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
           orgId: 'org-1',
@@ -285,6 +297,19 @@ describe('AiDefaultsService', () => {
       await service.imageToVideo('org-1', 'prompt', 'https://img');
       expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
         orgId: 'org-1',
+        sourceUrl: 'https://img',
+      });
+    });
+
+    it('imageToVideo records the initiator', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.imageToVideo('org-1', 'prompt', 'https://img', { userId: 'user-1' });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        userId: 'user-1',
         sourceUrl: 'https://img',
       });
     });
@@ -317,6 +342,20 @@ describe('AiDefaultsService', () => {
       });
     });
 
+    it('videoToVideo records the initiator', async () => {
+      vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
+        artifact: 'id',
+        orientationApplied: true,
+      });
+      await service.videoToVideo('org-1', 'prompt', 'https://video', { userId: 'user-1' });
+      expect(mockMediaService.generateVideoResult).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        sourceUrl: 'https://video',
+        category: 'video-to-video',
+      });
+    });
+
     it('videoToVideo forwards the requested orientation', async () => {
       vi.mocked(mockMediaService.generateVideoResult).mockResolvedValue({
         artifact: 'id',
@@ -342,10 +381,13 @@ describe('AiDefaultsService', () => {
       });
     });
 
-    it('textToMusic delegates to generateAudio', async () => {
+    it('textToMusic delegates to generateAudio and records the initiator', async () => {
       vi.mocked(mockMediaService.generateAudio).mockResolvedValue('id');
-      await service.textToMusic('org-1', 'prompt');
-      expect(mockMediaService.generateAudio).toHaveBeenCalledWith('prompt', { orgId: 'org-1' });
+      await service.textToMusic('org-1', 'prompt', { userId: 'user-1' });
+      expect(mockMediaService.generateAudio).toHaveBeenCalledWith('prompt', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
     });
 
     it('imageUpscale delegates with imageUrl', async () => {
@@ -393,15 +435,17 @@ describe('AiDefaultsService', () => {
       ], undefined);
     });
 
-    it('imageSlide forwards the fit/aspect/canvas options', async () => {
+    it('imageSlide forwards the fit/aspect/canvas options and the initiator', async () => {
       vi.mocked(mockMediaService.generateSlide).mockResolvedValue('id');
       await service.imageSlide('org-1', 'prompt', undefined, {
+        userId: 'user-1',
         fitMode: 'contain',
         aspect: 'tall',
         width: 1080,
         height: 1920,
       });
       expect(mockMediaService.generateSlide).toHaveBeenCalledWith('org-1', 'prompt', undefined, {
+        userId: 'user-1',
         fitMode: 'contain',
         aspect: 'tall',
         width: 1080,
@@ -409,11 +453,15 @@ describe('AiDefaultsService', () => {
       });
     });
 
-    it('videoAvatar delegates to generateAvatar with opts', async () => {
+    it('videoAvatar delegates to generateAvatar with opts and the initiator', async () => {
       vi.mocked(mockMediaService.generateAvatar).mockResolvedValue('id');
-      await service.videoAvatar('org-1', 'script', { imageUrl: 'https://img' });
+      await service.videoAvatar('org-1', 'script', {
+        imageUrl: 'https://img',
+        userId: 'user-1',
+      });
       expect(mockMediaService.generateAvatar).toHaveBeenCalledWith('script', {
         orgId: 'org-1',
+        userId: 'user-1',
         sourceUrl: 'https://img',
       });
     });
@@ -424,31 +472,35 @@ describe('AiDefaultsService', () => {
       expect(mockMediaService.captionVideo).toHaveBeenCalledWith('org-1', 'https://video');
     });
 
-    it('videoBackground delegates to removeVideoBackground', async () => {
+    it('videoBackground delegates to removeVideoBackground and records the initiator', async () => {
       vi.mocked(mockMediaService.removeVideoBackground).mockResolvedValue('url');
-      await service.videoBackground('org-1', 'https://video');
+      await service.videoBackground('org-1', 'https://video', { userId: 'user-1' });
       expect(mockMediaService.removeVideoBackground).toHaveBeenCalledWith('https://video', {
         orgId: 'org-1',
+        userId: 'user-1',
         model: undefined,
       });
     });
 
-    it('videoBackground forwards an explicit model choice to removeVideoBackground', async () => {
+    it('videoBackground forwards an explicit model choice and the initiator', async () => {
       vi.mocked(mockMediaService.removeVideoBackground).mockResolvedValue('url');
       await service.videoBackground('org-1', 'https://video', {
         model: 'arielreplicate/robust_video_matting',
+        userId: 'user-1',
       });
       expect(mockMediaService.removeVideoBackground).toHaveBeenCalledWith('https://video', {
         orgId: 'org-1',
+        userId: 'user-1',
         model: 'arielreplicate/robust_video_matting',
       });
     });
 
-    it('videoUpscale delegates to upscaleVideo', async () => {
+    it('videoUpscale delegates to upscaleVideo and records the initiator', async () => {
       vi.mocked(mockMediaService.upscaleVideo).mockResolvedValue('url');
-      await service.videoUpscale('org-1', 'https://video');
+      await service.videoUpscale('org-1', 'https://video', { userId: 'user-1' });
       expect(mockMediaService.upscaleVideo).toHaveBeenCalledWith('https://video', {
         orgId: 'org-1',
+        userId: 'user-1',
       });
     });
 

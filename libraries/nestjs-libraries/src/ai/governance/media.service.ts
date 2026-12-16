@@ -2459,7 +2459,7 @@ export class AiMediaService {
 
   async upscaleVideo(
     videoUrl: string,
-    options?: { orgId?: string; scale?: number } & TimelineMediaContext,
+    options?: { orgId?: string; userId?: string; scale?: number } & TimelineMediaContext,
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'video-upscale');
 
@@ -2479,6 +2479,7 @@ export class AiMediaService {
         if (orgId && lifecycle) {
           job = await lifecycle.createPendingJob({
             organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-upscale',
             creditType: OPERATION_CREDIT_TYPE['video-upscale'],
@@ -2548,7 +2549,7 @@ export class AiMediaService {
 
   async removeVideoBackground(
     videoUrl: string,
-    options?: { orgId?: string; model?: string } & TimelineMediaContext,
+    options?: { orgId?: string; userId?: string; model?: string } & TimelineMediaContext,
   ): Promise<string> {
     // A caller-pinned model (the Designer's White/Green-screen choice) must be
     // on the curated 'video-background' allowlist — the client sends a raw
@@ -2577,6 +2578,7 @@ export class AiMediaService {
         if (orgId && lifecycle) {
           job = await lifecycle.createPendingJob({
             organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-bg',
             creditType: OPERATION_CREDIT_TYPE['video-bg'],

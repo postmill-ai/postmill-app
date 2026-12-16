@@ -116,25 +116,22 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateVideoDto
   ) {
     try {
       let artifact: string;
       const prompt = body.prompt || '';
-      const context = timelineContext(body);
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
       if (body.imageUrl) {
         artifact = await this._aiDefaults.imageToVideo(
           org.id,
           prompt,
           body.imageUrl,
-          ...(context ? [context] : []),
+          context,
         );
       } else {
-        artifact = await this._aiDefaults.textToVideo(
-          org.id,
-          prompt,
-          ...(context ? [context] : []),
-        );
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, context);
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -548,15 +545,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async upscaleVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: UpscaleVideoDto
   ) {
     try {
-      const context = timelineContext(body);
-      const result = await this._aiDefaults.videoUpscale(
-        org.id,
-        body.videoUrl,
-        ...(context ? [context] : []),
-      );
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -571,12 +565,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async removeVideoBackground(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RemoveVideoBackgroundDto
   ) {
     try {
       const context = timelineContext(body);
       const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, {
         model: body.model,
+        userId: user.id,
         ...(context ?? {}),
       });
       return { id: result, status: 'pending' };
@@ -593,16 +589,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoToVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoToVideoDto
   ) {
     try {
-      const context = timelineContext(body);
-      const result = await this._aiDefaults.videoToVideo(
-        org.id,
-        body.prompt,
-        body.videoUrl,
-        ...(context ? [context] : []),
-      );
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -624,10 +616,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoSegmentTransform(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoSegmentTransformDto
   ) {
     try {
-      const result = await this._videoSegmentTransform.transformSegment(org.id, body);
+      const result = await this._videoSegmentTransform.transformSegment(org.id, {
+        ...body,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -642,15 +638,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateMusic(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateMusicDto
   ) {
     try {
-      const context = timelineContext(body);
-      const result = await this._aiDefaults.textToMusic(
-        org.id,
-        body.prompt,
-        ...(context ? [context] : []),
-      );
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.textToMusic(org.id, body.prompt, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -665,12 +658,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateAvatar(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateAvatarDto
   ) {
     try {
       const context = timelineContext(body);
       const result = await this._aiDefaults.videoAvatar(org.id, body.script, {
         imageUrl: body.imageUrl,
+        userId: user.id,
         ...(context ?? {}),
       });
       return { id: result, status: 'pending' };
@@ -687,6 +682,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateSlide(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateSlideDto
   ) {
     try {
@@ -703,6 +699,7 @@ export class MediaController {
       }
       const context = timelineContext(body);
       const result = await this._aiDefaults.imageSlide(org.id, prompt, body.imageUrls, {
+        userId: user.id,
         fitMode: body.fitMode,
         aspect: body.aspect,
         width: body.width,

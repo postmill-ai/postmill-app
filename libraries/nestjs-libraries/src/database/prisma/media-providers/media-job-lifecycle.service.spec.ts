@@ -459,9 +459,18 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           category: 'media',
           title: expect.stringContaining('failed'),
           message: expect.stringContaining('failed'),
+          targetUserIds: ['user-1'],
           channels: { email: false, push: false, inApp: true },
         })
       );
+    });
+
+    it('does not fan a failure notice out to the org when the job has no initiating user', async () => {
+      const { service, notificationService } = makeService();
+
+      await service.failJob(makeJob({ userId: null }), 'provider down');
+
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('stores the structured envelope (kind + settingsUrl) for a provider-attributed poll failure', async () => {
@@ -542,6 +551,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           category: 'media',
           title: expect.stringContaining('ready'),
           message: expect.stringContaining('ready'),
+          targetUserIds: ['user-1'],
           channels: { email: false, push: false, inApp: true },
         })
       );
@@ -1571,6 +1581,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         title: 'AI audio batch ready',
         message: '1 extra file from this audio batch was saved to the media library.',
         metadata: { mediaJobId: 'job-1', operation: 'audio' },
+        targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
       });
     });
@@ -1635,6 +1646,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         title: 'AI image batch ready',
         message: '1 extra file from this image batch was saved to the media library.',
         metadata: { mediaJobId: 'job-1', operation: 'image' },
+        targetUserIds: ['user-1'],
         channels: { email: false, push: false, inApp: true },
       });
     });

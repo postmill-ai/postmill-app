@@ -137,12 +137,10 @@ export class VideoSegmentTransformService {
         // The window covers the whole source — the trim would be a wasteful
         // re-encode; run the whole-clip flow on the original URL.
         if (trimStartMs === 0 && trimEndMs >= durationMs) {
-          return this._aiDefaults.videoToVideo(
-            orgId,
-            prompt,
-            videoUrl,
-            ...(designId || designTarget ? [{ designId, designTarget }] : []),
-          );
+          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl, {
+            userId,
+            ...(designId || designTarget ? { designId, designTarget } : {}),
+          });
         }
       }
 
@@ -156,12 +154,10 @@ export class VideoSegmentTransformService {
         baseName: `segment-${Date.now()}`,
       });
 
-      return await this._aiDefaults.videoToVideo(
-        orgId,
-        prompt,
-        stored.path,
-        ...(designId || designTarget ? [{ designId, designTarget }] : []),
-      );
+      return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
+        userId,
+        ...(designId || designTarget ? { designId, designTarget } : {}),
+      });
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

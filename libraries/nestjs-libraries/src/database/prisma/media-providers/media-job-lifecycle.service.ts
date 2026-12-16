@@ -1752,6 +1752,11 @@ export class MediaJobLifecycleService {
     subject: string,
     message: string,
   ): Promise<void> {
+    // The ready/failure notice belongs to the member who started the job (and,
+    // for failures, can name the operation, provider and provider error). A job
+    // with no initiating user — e.g. a system-triggered render — has no safe
+    // recipient, so never fall back to an org-wide fan-out.
+    if (!job.userId) return;
     try {
       await this._notificationService.notify({
         orgId: job.organizationId,
@@ -1759,6 +1764,7 @@ export class MediaJobLifecycleService {
         title: subject,
         message,
         metadata: { mediaJobId: job.id, operation: job.operation },
+        targetUserIds: [job.userId],
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

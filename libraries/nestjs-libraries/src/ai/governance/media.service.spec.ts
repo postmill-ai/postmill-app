@@ -1798,6 +1798,51 @@ describe('AiMediaService', () => {
     });
   });
 
+  describe('async video edit initiator', () => {
+    it('records the initiator on a video-upscale job', async () => {
+      const adapter = makeAdapter('replicate', { videoUpscale: true }, {
+        upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'rep-upscale-1' }),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.upscaleVideo('https://x/clip.mp4', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        scale: 2,
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'video-upscale',
+        }),
+      );
+    });
+
+    it('records the initiator on a video-background job', async () => {
+      const adapter = makeAdapter('replicate', { videoBg: true }, {
+        removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'rep-bg-1' }),
+      });
+      const { service, lifecycle } = setup([adapter]);
+
+      const result = await service.removeVideoBackground('https://x/clip.mp4', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'video-bg',
+        }),
+      );
+    });
+  });
+
   describe('saveUrlToFile image validation', () => {
     const configureStorage = (service: AiMediaService) => {
       const writeBuffer = vi.fn().mockResolvedValue('/uploads/org/image.png');
