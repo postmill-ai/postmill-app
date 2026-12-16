@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import dayjs from 'dayjs';
 import {
   CalendarPost,
+  calendarApprovalStatus,
   calendarPostStatus,
   clusterCalendarCards,
   createCalendarCard,
@@ -19,7 +20,8 @@ const post = (
   group: string,
   publishDate: string,
   state: CalendarPost['state'] = 'QUEUE',
-  approvalStatus?: string | null
+  approvalStatus?: string | null,
+  campaignId: string | null = null
 ) =>
   ({
     id,
@@ -27,6 +29,7 @@ const post = (
     publishDate: new Date(publishDate),
     state,
     approvalStatus,
+    campaignId,
     integration: { id: `integration-${id}`, providerIdentifier: 'instagram' },
     tags: [],
   } as CalendarPost);
@@ -125,5 +128,42 @@ describe('calendar card model', () => {
 
     expect(calendarPostStatus(future, now)).toBe('SCHEDULED');
     expect(calendarPostStatus(original, now)).toBe('PUBLISHED');
+  });
+
+  it('treats a campaign draft without a stored approval status as in review', () => {
+    expect(
+      calendarPostStatus(
+        post('legacy-campaign', 'g', '2030-01-01T10:00:00Z', 'DRAFT', null, 'campaign-1')
+      )
+    ).toBe('IN_REVIEW');
+  });
+
+  it('keeps a standalone draft without a stored approval status as draft', () => {
+    expect(
+      calendarPostStatus(post('legacy-standalone', 'g', '2030-01-01T10:00:00Z', 'DRAFT'))
+    ).toBe('DRAFT');
+  });
+
+  it('only infers pending approval for null-status campaign drafts', () => {
+    expect(
+      calendarApprovalStatus(
+        post('legacy-campaign', 'g', '2030-01-01T10:00:00Z', 'DRAFT', null, 'campaign-1')
+      )
+    ).toBe('pending');
+    expect(
+      calendarApprovalStatus(
+        post('scheduled-campaign', 'g', '2030-01-01T10:00:00Z', 'QUEUE', null, 'campaign-1')
+      )
+    ).toBeNull();
+    expect(
+      calendarApprovalStatus(
+        post('published-campaign', 'g', '2030-01-01T10:00:00Z', 'PUBLISHED', null, 'campaign-1')
+      )
+    ).toBeNull();
+    expect(
+      calendarApprovalStatus(
+        post('legacy-standalone', 'g', '2030-01-01T10:00:00Z', 'DRAFT')
+      )
+    ).toBeNull();
   });
 });

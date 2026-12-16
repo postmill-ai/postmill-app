@@ -181,6 +181,20 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
   });
 });
 
+const ApprovalFilterProbe = () => {
+  const { posts, setApprovalFilter } = useCalendar();
+  return (
+    <>
+      <button type="button" onClick={() => setApprovalFilter(['pending'])}>
+        Pending approval
+      </button>
+      <div data-testid="approval-filter-posts">
+        {posts.map((post) => post.id).join(',')}
+      </div>
+    </>
+  );
+};
+
 describe('CalendarWeekProvider undated draft failures', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -325,6 +339,89 @@ describe('CalendarWeekProvider undated draft failures', () => {
     );
     expect(undatedRequests).toBe(2);
     expect(screen.getByTestId('week-view')).toBeTruthy();
+  });
+
+  it('keeps a null-status campaign draft in the pending approval filter', async () => {
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, {
+          p: [
+            {
+              i: 'legacy-campaign',
+              c: 'Campaign draft without a status',
+              d: '2030-01-01T09:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-1',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'standalone-draft',
+              c: 'Standalone draft without a status',
+              d: '2030-01-01T10:00:00.000Z',
+              s: 'DRAFT',
+              g: 'group-2',
+              n: null,
+              tg: [],
+              ci: null,
+            },
+            {
+              i: 'scheduled-campaign',
+              c: 'Scheduled campaign post without a status',
+              d: '2030-01-01T11:00:00.000Z',
+              s: 'QUEUE',
+              g: 'group-3',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+            {
+              i: 'published-campaign',
+              c: 'Published campaign post without a status',
+              d: '2030-01-01T12:00:00.000Z',
+              s: 'PUBLISHED',
+              g: 'group-4',
+              n: null,
+              tg: [],
+              ci: 'campaign-1',
+            },
+          ],
+          comments: [],
+        });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <ApprovalFilterProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign,standalone-draft,scheduled-campaign,published-campaign'
+      )
+    );
+    fireEvent.click(screen.getByText('Pending approval'));
+    await waitFor(() =>
+      expect(screen.getByTestId('approval-filter-posts').textContent).toBe(
+        'legacy-campaign'
+      )
+    );
   });
 });
 

@@ -16,7 +16,11 @@ import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams } from 'next/navigation';
-import { CalendarPost, matchesCampaignFilter } from './calendar/model';
+import {
+  CalendarPost,
+  calendarApprovalStatus,
+  matchesCampaignFilter,
+} from './calendar/model';
 import { useProviderCatalog } from '@postmill-ai/frontend/components/settings/shared/use-provider-catalog';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
@@ -672,7 +676,10 @@ export const CalendarWeekProvider: FC<{
     // Draft approval status.
     if (approvalFilter.length) {
       const set = new Set(approvalFilter);
-      base = base.filter((post: any) => set.has(post.approvalStatus));
+      base = base.filter((post: any) => {
+        const status = calendarApprovalStatus(post);
+        return !!status && set.has(status);
+      });
     }
 
     // Media type.
