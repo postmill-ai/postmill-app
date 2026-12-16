@@ -14,12 +14,16 @@ import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/dat
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
   DigestFrequency,
   NotificationCategory,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 export interface NotifyOptions {
   orgId: string;
@@ -95,9 +99,8 @@ export class NotificationService {
   }
 
   getNotificationsPaginatedForOrg(organizationId: string, page: number) {
-    return this._notificationRepository.getNotificationsPaginated(
+    return this._notificationRepository.getNotificationsPaginatedForOrg(
       organizationId,
-      '',
       page
     );
   }
@@ -203,7 +206,10 @@ export class NotificationService {
       }
     }
 
-    // NOTIF-12: only create the shared in-app notification row if recipients exist.
+    // NOTIF-12: only create the shared in-app notification row if recipients
+    // exist. The recipient rows are the delivery boundary: every in-app list,
+    // unread count, read and delete operation is scoped to them, so targeted
+    // and preference-gated deliveries never leak to other org members.
     let notification: { id: string } | undefined;
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
@@ -214,6 +220,7 @@ export class NotificationService {
         content: message,
         link,
         metadata,
+        recipientUserIds: inAppUserIds,
       });
     }
 
@@ -223,7 +230,7 @@ export class NotificationService {
         await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
       } else {
         for (const recipient of emailRecipients) {
-          await this.sendEmail(recipient.email, title, message);
+          await this._sendNotificationEmail(recipient.email, title, message, html);
         }
       }
     }
@@ -333,7 +340,7 @@ export class NotificationService {
     }
 
     for (const to of instantRecipients) {
-      await this.sendEmail(to, title, message);
+      await this._sendNotificationEmail(to, title, message, html);
     }
 
     if (queuedRecipients.length > 0) {
@@ -355,6 +362,22 @@ export class NotificationService {
 
   async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
     await this._emailService.sendEmail(to, subject, html, 'top', replyTo);
+  }
+
+  // NOTIF-01 / KAN-1401: `message` is plain text that becomes the email's HTML
+  // body, so escape it at this single choke point — every notification sender
+  // funnels through here. A caller-built `html` payload is trusted markup and
+  // already escaped by its builder, so it is used verbatim. The title stays raw:
+  // EmailService escapes it where it becomes the `<h1>` heading and uses it
+  // verbatim as the plain-text subject/header. In-app, push, and comms get the
+  // raw title/message and are not escaped here.
+  private async _sendNotificationEmail(
+    to: string,
+    title: string,
+    message: string,
+    html?: string
+  ) {
+    await this.sendEmail(to, title, html ?? escapeHtml(message));
   }
 
   async sendCampaignEmail(
@@ -431,21 +454,28 @@ export class NotificationService {
     postId: string
   ) {
     const title = `Your post has been published on ${integrationName}`;
-    // Some providers cannot resolve a permalink after a successful publish
-    // (e.g. Reddit's websocket timeout), so releaseURL may be empty. Never
-    // render a dangling "at " or link to an empty URL.
-    const hasReleaseURL =
-      typeof releaseURL === 'string' && releaseURL.trim().length > 0;
-    const message = hasReleaseURL
-      ? `Your post has been published on ${integrationName} at ${releaseURL}`
+    // Multi-destination providers (Reddit, Lemmy, Farcaster) store one
+    // comma-joined releaseURL. The in-app link must be a single URL, so point
+    // it at the first destination while the message lists all of them.
+    // splitReleaseUrls also drops empty/non-http(s) values (e.g. Reddit's
+    // websocket timeout), so never render a dangling "at " or link to an empty
+    // URL.
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const message = releaseUrls.length
+      ? `Your post has been published on ${integrationName} at ${releaseUrls.join(', ')}`
       : `Your post has been published on ${integrationName}`;
     await this.notify({
       orgId,
       category: 'post_published',
       title,
       message,
-      link: hasReleaseURL ? releaseURL : undefined,
-      metadata: { postId, integrationName, releaseURL },
+      link: releaseUrls[0],
+      metadata: {
+        postId,
+        integrationName,
+        releaseURL,
+        releaseURLs: releaseUrls,
+      },
       channels: { email: true, push: false, inApp: true },
       digest: true,
     });
@@ -516,6 +546,7 @@ export class NotificationService {
     const owners = (team?.users ?? []).filter(
       (member) =>
         member.roleRef?.key === 'owner' &&
+        member.roleRef.isSystem &&
         !member.disabled &&
         member.user.activated !== false
     );
@@ -547,7 +578,10 @@ export class NotificationService {
           orgId,
           category: 'budget',
           title: email.subject,
-          message: email.html,
+          // `message` is the plain-text fallback; `html` is the trusted,
+          // already-escaped transactional body used for the email itself.
+          message: htmlToText(email.html),
+          html: email.html,
           link: `${frontendUrl}/settings/subscription`,
           targetUserIds: [owner.user.id],
           channels: { email: true, push: false, inApp: false, comms: false },
@@ -557,12 +591,37 @@ export class NotificationService {
     );
   }
 
+  /**
+   * A synchronous generation endpoint saved its output to Files. The caller's
+   * request may already be gone (the panel unmounted or the tab navigated
+   * away), so the in-app row is the only durable proof the paid image landed.
+   * Links straight to the file so `/files` deep-links open its preview.
+   */
+  async notifyGeneratedImageSaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name: string }
+  ) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Your generated image is ready',
+      message: `${file.name} was saved to Files.`,
+      link: `/files?fileId=${encodeURIComponent(file.id)}`,
+      metadata: { fileId: file.id, name: file.name, source: 'generated-image' },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])
       .filter(
         (member) =>
           member.roleRef?.key === 'owner' &&
+          member.roleRef.isSystem &&
           !member.disabled &&
           member.user.activated !== false
       )
@@ -704,7 +763,14 @@ export class NotificationService {
   // be re-batched. Deep-links to /analytics. Modeled on notifyAnalyticsAnomaly.
   async notifyWeeklyAnalyticsSummary(params: {
     orgId: string;
-    metrics: { label: string; thisWeek: number; changePct: number | null }[];
+    // `format` mirrors the Analytics UI: percent metrics render as `60%` and
+    // their change as percentage points (`+10 pp`); counts render `+20%`.
+    metrics: {
+      label: string;
+      thisWeek: number;
+      changePct: number | null;
+      format?: MetricFormat;
+    }[];
     topPostTitle?: string;
     bestChannelName?: string;
     anomalyRecap?: string;
@@ -715,11 +781,15 @@ export class NotificationService {
     const title = 'Your week in numbers';
 
     const metricParts = metrics.map((m) => {
+      const format = m.format ?? 'count';
       const change =
         m.changePct === null
           ? ''
-          : ` (${m.changePct >= 0 ? '+' : ''}${m.changePct}%)`;
-      return `${m.label} ${m.thisWeek.toLocaleString()}${change}`;
+          : ` (${this._formatWeeklyMetricChange(m.changePct, format)})`;
+      return `${m.label} ${this._formatWeeklyMetricValue(
+        m.thisWeek,
+        format
+      )}${change}`;
     });
 
     let message = metricParts.length
@@ -739,6 +809,7 @@ export class NotificationService {
         metrics: metrics.map((m) => ({
           label: m.label,
           value: m.thisWeek,
+          format: m.format ?? 'count',
           changePct: m.changePct,
         })),
         bestChannel: bestChannelName,
@@ -812,6 +883,44 @@ export class NotificationService {
     });
   }
 
+  // Weekly digest formatting stays consistent with the Analytics UI: percent
+  // values keep their `%` suffix and percent changes are point differences (`pp`).
+  private _formatWeeklyMetricValue(
+    value: number,
+    format: MetricFormat
+  ): string {
+    if (format === 'percent') {
+      return `${value.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    if (format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(value);
+    }
+    return value.toLocaleString();
+  }
+
+  private _formatWeeklyMetricChange(
+    change: number,
+    format: MetricFormat
+  ): string {
+    const sign = change >= 0 ? '+' : '';
+    if (format === 'percent') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })} pp`;
+    }
+    if (format === 'currency') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    return `${sign}${Math.round(change)}%`;
+  }
+
   hasEmailProvider() {
     return this._emailService.hasProvider();
   }
@@ -822,11 +931,6 @@ export class NotificationService {
 
   // NOTIF-01: escape user-controlled strings before interpolating into email HTML.
   private _escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return escapeHtml(text);
   }
 }

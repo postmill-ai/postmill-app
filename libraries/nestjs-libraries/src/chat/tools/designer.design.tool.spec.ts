@@ -4,6 +4,7 @@ import { HttpException } from '@nestjs/common';
 import { DesignerDesignTool } from './designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
+import { FULL_PERMISSIONS } from './__tests__/tool-test.harness';
 
 const makeImageDoc = () => ({
   mode: 'image' as const,
@@ -52,12 +53,19 @@ const makeVideoDoc = () => ({
   ],
 });
 
+function withTestPermissions(access: Record<string, any>) {
+  if (access?.mode === 'user' || access?.mode === 'comms') {
+    return { permissions: FULL_PERMISSIONS, ...access };
+  }
+  return access;
+}
+
 const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
   requestContext: {
     get: (key: string) => {
       if (key === 'organization') return JSON.stringify({ id: 'org-1' });
       if (key === 'user') return JSON.stringify({ id: 'user-1' });
-      if (key === 'access') return JSON.stringify(access);
+      if (key === 'access') return JSON.stringify(withTestPermissions(access));
       return undefined;
     },
   },
@@ -349,7 +357,7 @@ describe('DesignerDesignTool', () => {
         requestContext: {
           get: (key: string) => {
             if (key === 'organization') return JSON.stringify({ id: 'org-1' });
-            if (key === 'access') return JSON.stringify({ mode: 'user' });
+            if (key === 'access') return JSON.stringify({ mode: 'user', permissions: FULL_PERMISSIONS });
             return undefined;
           },
         },

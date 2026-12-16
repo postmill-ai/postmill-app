@@ -350,6 +350,33 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('updatePost', () => {
+    it('stores provider-returned settings with the release id', async () => {
+      const update = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      const settings = { __type: 'slack', channel: 'C_STORED' };
+
+      await repository.updatePost(
+        'post-1',
+        '1700000000.000100',
+        'https://example.com/post',
+        'org-1',
+        settings,
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          state: 'PUBLISHED',
+          releaseURL: 'https://example.com/post',
+          releaseId: '1700000000.000100',
+          settings: JSON.stringify(settings),
+        },
+      });
+    });
+  });
+
   describe('deletePost', () => {
     it('soft-deletes the whole group and returns every parent post id', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }, { id: 'post-2' }]);
@@ -1345,6 +1372,26 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     });
   });
 
+  describe('getRecurringPublishedPosts (KAN-635)', () => {
+    it('selects only published rows with a positive interval', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany } } };
+
+      await repository.getRecurringPublishedPosts('org-1');
+
+      expect(findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            state: 'PUBLISHED',
+            intervalInDays: { gt: 0 },
+          }),
+        })
+      );
+    });
+  });
+
   describe('updateReleaseId', () => {
     it('returns a 400 when the release id is already linked to another post', async () => {
       const duplicateError = new Prisma.PrismaClientKnownRequestError(
@@ -1557,7 +1604,7 @@ describe('getRecurringPublishedPosts', () => {
       where: {
         organizationId: 'org-1',
         state: 'PUBLISHED',
-        intervalInDays: { not: null },
+        intervalInDays: { gt: 0 },
         deletedAt: null,
         parentPostId: null,
       },

@@ -1,0 +1,159 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { VkProvider } from './social.adapter';
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: BodyInit,
+    message = '',
+    public status?: number,
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
+
+const jsonResponse = (body: any, status = 200) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    headers: { get: () => null },
+    arrayBuffer: async () => new ArrayBuffer(8),
+  }) as any;
+
+let vkFetch: ReturnType<typeof vi.fn>;
+let mediaFetch: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  vkFetch = vi.fn();
+  mediaFetch = vi.fn().mockResolvedValue(jsonResponse({}));
+
+  setSocialFetchPorts({
+    getVpnDispatcher: () => undefined,
+    ssrfSafeDispatcher: {},
+    isSafePublicHttpsUrl: async () => true,
+    undiciFetch: vkFetch as any,
+    RefreshTokenError: class extends Error {},
+    BadBodyError: TestBadBodyError,
+    timer: async () => undefined,
+    sharp: vi.fn(),
+    readOrFetch: async () => Buffer.from(''),
+    safeFetch: mediaFetch as any,
+  } as any);
+});
+
+const postDetails = (media: { path: string }[] = []) =>
+  [
+    {
+      id: 'p1',
+      message: 'Hello VK!',
+      settings: {},
+      media,
+    },
+  ] as any;
+
+describe('VkProvider API errors returned in a 200 body', () => {
+  it('fails the post instead of reporting an undefined id', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({
+        error: {
+          error_code: 15,
+          error_msg: 'Access denied: no permission to post on wall',
+        },
+      }),
+    );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails())
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Access denied');
+    expect(vkFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps flood control retriable', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({ error: { error_code: 9, error_msg: 'Flood control' } }),
+    );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails())
+      .catch((err) => err);
+
+    // A plain Error is retried by Inngest; BadBodyError would stop the job.
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Flood control');
+  });
+
+  it('fails the post when VK returns no post id', async () => {
+    vkFetch.mockResolvedValueOnce(jsonResponse({ response: {} }));
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails())
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('post id');
+  });
+
+  it('fails the comment when VK returns an error body', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({
+        error: {
+          error_code: 214,
+          error_msg: 'Access to adding comment denied',
+        },
+      }),
+    );
+
+    const error = await new VkProvider()
+      .comment('123', 'post-456', undefined, 'tok', postDetails(), {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Access to adding comment denied');
+  });
+
+  it('fails the post when the upload-server lookup returns an error body', async () => {
+    vkFetch.mockResolvedValueOnce(
+      jsonResponse({ error: { error_code: 15, error_msg: 'Access denied' } }),
+    );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails([{ path: 'https://ex.com/img.jpg' }]))
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Access denied');
+    expect(vkFetch).toHaveBeenCalledTimes(1);
+    expect(mediaFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a flood-control failure on the upload retriable', async () => {
+    vkFetch
+      .mockResolvedValueOnce(
+        jsonResponse({
+          response: { upload_url: 'https://upload.vk.com/photo' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          error: { error_code: 6, error_msg: 'Too many requests' },
+        }),
+      );
+
+    const error = await new VkProvider()
+      .post('123', 'tok', postDetails([{ path: 'https://ex.com/img.jpg' }]))
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Too many requests');
+  });
+});

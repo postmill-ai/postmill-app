@@ -524,6 +524,56 @@ describe('BlueskyProvider remediation', () => {
     expect(h.getJobStatusMock).toHaveBeenLastCalledWith({ jobId: 'job-1' });
   });
 
+  it('strips the query string from the video upload name', async () => {
+    const videoUrl = 'https://cdn.example.com/video.mp4?x=1';
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url.includes('app.bsky.video.uploadVideo')) {
+          return new Response(JSON.stringify({ jobId: 'job-1' }), {
+            status: 200,
+          });
+        }
+        return new Response('media-bytes', { status: 200 });
+      });
+
+    h.getJobStatusMock.mockResolvedValue({
+      data: {
+        jobStatus: {
+          state: 'JOB_STATE_COMPLETED',
+          blob: { $link: 'vid-blob' },
+        },
+      },
+    });
+
+    await provider.post(
+      'me.bsky.social',
+      'unused-access-token',
+      [
+        {
+          id: 'p1',
+          message: 'video post',
+          media: [{ path: videoUrl }],
+          settings: {},
+        } as any,
+      ],
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    const uploadCall = transport.mock.calls.find(([url]) =>
+      String(url).includes('app.bsky.video.uploadVideo')
+    );
+    expect(new URL(String(uploadCall![0])).searchParams.get('name')).toBe(
+      'video.mp4'
+    );
+    expect(transport).toHaveBeenCalledWith(
+      videoUrl,
+      { validateRedirects: true },
+      'bluesky'
+    );
+  });
+
   it('resolves the service-auth audience from the account PDS DID doc', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
     const provider = new BlueskyProvider();
@@ -629,6 +679,85 @@ describe('BlueskyProvider remediation', () => {
   });
 });
 
+
+describe('BlueskyProvider.fetchComments', () => {
+  it('marks the connected account own replies as own and leaves third-party replies unchanged', async () => {
+    const root = 'at://did:plc:abc/app.bsky.feed.post/root';
+    const customer = `${root}/customer`;
+    h.getPostThreadMock.mockResolvedValue({
+      data: {
+        thread: {
+          replies: [
+            {
+              post: {
+                uri: `${root}/own-follow-up`,
+                author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                record: {
+                  text: 'Part 2 of the thread',
+                  createdAt: '2026-12-12T10:00:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:00:01.000Z',
+              },
+            },
+            {
+              post: {
+                uri: customer,
+                author: { did: 'did:plc:customer', handle: 'customer.bsky.social' },
+                record: {
+                  text: 'A customer question',
+                  createdAt: '2026-12-12T10:01:00.000Z',
+                  reply: { parent: { uri: root } },
+                },
+                indexedAt: '2026-12-12T10:01:01.000Z',
+              },
+              replies: [
+                {
+                  post: {
+                    uri: `${root}/own-answer`,
+                    author: { did: 'did:plc:abc', handle: 'me.bsky.social' },
+                    record: {
+                      text: 'Our answer',
+                      createdAt: '2026-12-12T10:02:00.000Z',
+                      reply: { parent: { uri: customer } },
+                    },
+                    indexedAt: '2026-12-12T10:02:01.000Z',
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.fetchComments(
+      'did:plc:abc',
+      'token',
+      root,
+      undefined,
+      { internalId: 'did:plc:abc', customInstanceDetails: 'encrypted' } as any,
+    );
+
+    expect(result.comments).toHaveLength(3);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: `${root}/own-follow-up`,
+      content: 'Part 2 of the thread',
+      isOwn: true,
+    });
+    expect(result.comments[1]).toMatchObject({
+      platformCommentId: customer,
+      content: 'A customer question',
+    });
+    expect(result.comments[1].isOwn).toBeUndefined();
+    expect(result.comments[2]).toMatchObject({
+      platformCommentId: `${root}/own-answer`,
+      content: 'Our answer',
+      isOwn: true,
+    });
+  });
+});
 
 describe('BlueskyProvider.deletePost', () => {
   it('deletes the stored AT URI through the authenticated agent', async () => {
@@ -914,5 +1043,26 @@ describe('BlueskyProvider plug metadata', () => {
     expect(
       plug.fields.find((field: any) => field.name === 'likesAmount').description
     ).toBe('The amount of likes to trigger the plug');
+  });
+});
+
+describe('BlueskyProvider custom fields', () => {
+  const parseValidation = (validation: string) => {
+    const match = validation.match(/^\/(.*)\/([a-z]*)$/);
+    if (!match) throw new Error(`Unparseable validation: ${validation}`);
+    return new RegExp(match[1], match[2]);
+  };
+
+  it('accepts service URLs with top-level domains longer than six characters', async () => {
+    const fields = await new BlueskyProvider().customFields();
+    const service = fields.find((field) => field.key === 'service')!;
+    const regex = parseValidation(service.validation);
+
+    expect(regex.test('https://bsky.social')).toBe(true);
+    expect(regex.test('https://pds.technology')).toBe(true);
+    expect(regex.test('https://pds.example.software')).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(63)}`)).toBe(true);
+    expect(regex.test(`https://pds.${'a'.repeat(64)}`)).toBe(false);
+    expect(regex.test('not a url')).toBe(false);
   });
 });

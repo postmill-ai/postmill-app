@@ -5,6 +5,7 @@ import { NotificationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { Integration, Post, State } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -32,6 +33,7 @@ import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governan
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import dayjs from 'dayjs';
+import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -302,8 +304,8 @@ export class PostActivity {
     }
   }
 
-  async updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
-    await this._postService.updatePost(id, postId, releaseURL, orgId);
+  async updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
+    await this._postService.updatePost(id, postId, releaseURL, orgId, settings);
   }
 
   async getPost(orgId: string, postId: string) {
@@ -455,14 +457,16 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      lastPostId,
-      integration.token,
-      commentPayload,
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        lastPostId,
+        integration.token,
+        commentPayload,
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -512,31 +516,33 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return getIntegration.comment(
-      integration.internalId,
-      postId,
-      undefined,
-      integration.token,
-      [
-        {
-          id: makeId(10),
-          message: stripHtmlValidation(
-            getIntegration.editor,
-            firstComment,
-            true,
-            false,
-            !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-            getIntegration.mentionFormat
-          ),
-          // Providers whose comments need the original post's targeting (e.g.
-          // Discord's settings.channel for the thread's parent channel) must
-          // see it — an empty settings object 404s the thread creation.
-          settings: originalSettings || {},
-          media: [],
-        },
-      ],
-      integration,
-      clientInformation
+    return this._channelEgressService.run(integration, () =>
+      getIntegration.comment(
+        integration.internalId,
+        postId,
+        undefined,
+        integration.token,
+        [
+          {
+            id: makeId(10),
+            message: stripHtmlValidation(
+              getIntegration.editor,
+              firstComment,
+              true,
+              false,
+              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+              getIntegration.mentionFormat
+            ),
+            // Providers whose comments need the original post's targeting (e.g.
+            // Discord's settings.channel for the thread's parent channel) must
+            // see it — an empty settings object 404s the thread creation.
+            settings: originalSettings || {},
+            media: [],
+          },
+        ],
+        integration,
+        clientInformation
+      )
     );
   }
 
@@ -548,11 +554,9 @@ export class PostActivity {
     const slug = encodeURIComponent(campaign.name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''));
     const utm = `utm_campaign=${slug}&utm_source=${encodeURIComponent(providerIdentifier)}&utm_medium=social`;
 
-    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) => {
-      if (url.includes('utm_campaign')) return url;
-      const sep = url.includes('?') ? '&' : '?';
-      return `${url}${sep}${utm}`;
-    });
+    return content.replace(/(https?:\/\/[^\s<"']+)/g, (url) =>
+      appendUtmToUrl(url, utm)
+    );
   }
 
   // 2.2: capability guard. If any payload item carries a poll but the provider's
@@ -861,6 +865,9 @@ export class PostActivity {
 
     const post = await this._postService.getPostByForWebhookId(postId, orgId);
     const root = Array.isArray(post) ? post[0] : post;
+    // Multi-destination posts store a comma-joined releaseURL; keep `url` a
+    // usable single URL and expose every permalink in `urls`.
+    const releaseUrls = splitReleaseUrls(root?.releaseURL);
 
     // D4: stable, documented minimal subset — never ship the raw Prisma row.
     const envelope = {
@@ -872,7 +879,8 @@ export class PostActivity {
         providerIdentifier: root?.integration?.providerIdentifier ?? null,
         integrationName: root?.integration?.name ?? null,
         content: root?.content ?? null,
-        url: root?.releaseURL ?? null,
+        url: releaseUrls[0] ?? null,
+        urls: releaseUrls,
         state: root?.state ?? null,
         publishDate: root?.publishDate
           ? new Date(root.publishDate).toISOString()
@@ -980,9 +988,8 @@ export class PostActivity {
     );
 
     try {
-      const refresh = await this._refreshIntegrationService.refresh(
-        integration,
-        cause
+      const refresh = await this._channelEgressService.run(integration, () =>
+        this._refreshIntegrationService.refresh(integration, cause)
       );
       if (!refresh) {
         return false;

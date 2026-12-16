@@ -11,6 +11,10 @@ import { Button } from '@postmill-ai/react/form/button';
 import copy from 'copy-to-clipboard';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+export const TELEGRAM_WEBHOOK_CONFLICT_CODE = 'telegram_webhook_conflict';
+
+class TelegramWebhookConflictError extends Error {}
+
 export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
   const { onComplete, nonce } = props;
   const fetch = useFetch();
@@ -21,16 +25,26 @@ export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
   // getMe via the resolved org/env bot token) — names the bot in the copy.
   const [botUsername, setBotUsername] = useState('');
   const toaster = useToaster();
+  // Telegram's connect poll returns a 409 with this code when the bot already
+  // has a webhook (another workspace/deployment's chat bot, or a BYO app).
+  // Adding the chat route would break that webhook, so stop polling and show it.
   async function* load() {
     let id = '';
     while (true) {
-      const data = await (
-        await fetch(
-          `/integrations/telegram/updates?word=${word.current}${
-            id ? `&id=${id}` : ''
-          }`
-        )
-      ).json();
+      const res = await fetch(
+        `/integrations/telegram/updates?word=${word.current}${
+          id ? `&id=${id}` : ''
+        }`
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        if (body?.code === TELEGRAM_WEBHOOK_CONFLICT_CODE) {
+          throw new TelegramWebhookConflictError();
+        }
+        yield {};
+        continue;
+      }
+      const data = await res.json();
       if (data?.bot?.username) {
         setBotUsername(data.bot.username);
       }
@@ -45,16 +59,34 @@ export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
   const loadAll = async () => {
     stop.current = false;
     setStep(true);
-    const generator = load();
-    for await (const data of generator) {
-      if (stop.current) {
+    try {
+      const generator = load();
+      for await (const data of generator) {
+        if (stop.current) {
+          return;
+        }
+        if (data.chatId) {
+          onComplete(data.chatId, nonce);
+          return;
+        }
+        await timer(2000);
+      }
+    } catch (err) {
+      if (err instanceof TelegramWebhookConflictError) {
+        // The bot already has a webhook elsewhere; polling again cannot help.
+        // Return to the start of the dialog and explain the conflict.
+        stop.current = true;
+        setStep(false);
+        toaster.show(
+          t(
+            'telegram_bot_webhook_conflict',
+            'This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.'
+          ),
+          'warning'
+        );
         return;
       }
-      if (data.chatId) {
-        onComplete(data.chatId, nonce);
-        return;
-      }
-      await timer(2000);
+      throw err;
     }
   };
   const copyText = useCallback(() => {
