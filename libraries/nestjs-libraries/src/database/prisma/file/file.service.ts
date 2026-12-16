@@ -45,6 +45,37 @@ const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
 const TRACKED_PATH_PAGE_SIZE = 500;
 
+// Retention hard-purge: bounded pages so a backlog cannot hold the sweep or
+// blow the Inngest step timeout (the next cron tick continues from the tail).
+const FILE_PURGE_BATCH = 500;
+const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
+
+/**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
+ * and must stay retryable.
+ */
+export function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  return (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
+  );
+}
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -134,6 +165,11 @@ export class FileService {
   /**
    * Permanently delete a file: remove the underlying storage object, then
    * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   *
+   * The row is only dropped once the object is confirmed gone (deleted now or
+   * already absent). A provider outage, auth denial, or unknown failure must
+   * leave the row in place so the user can retry — deleting it would strand
+   * the object with no path left to reach it.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -149,15 +185,107 @@ export class FileService {
     try {
       await adapter.removeFile(file.path);
     } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
+      if (!isStorageObjectAlreadyAbsent(err)) {
+        this._logger?.error?.(
+          `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not delete the stored file. Please try again later.',
+          502
+        );
+      }
       this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        `Storage object for file ${id} was already absent; removing the database record`
       );
     }
 
     return this._fileRepository.hardDelete(org, id);
+  }
+
+  /**
+   * Hard-purge files trashed before `cutoff` together with their storage
+   * objects. The purge follows the same rule as `deleteFile`: only a
+   * confirmed-absent object lets the row go; any other object-delete failure
+   * keeps the row (and its path/folder/org) so the next sweep can retry rather
+   * than leaking an unreferenced object.
+   *
+   * Returns the number of rows actually hard-deleted.
+   */
+  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
+    let total = 0;
+    let afterId: string | undefined;
+    // Folder → adapter resolution is stable for the whole sweep; cache it so a
+    // library with many files in one folder does not re-walk the folder chain
+    // (and re-query storage configs) for every row.
+    const adapters = new Map<string, Promise<IStorageAdapter>>();
+    const adapterFor = (file: {
+      organizationId: string;
+      folderId: string | null;
+    }) => {
+      const key = `${file.organizationId}\0${file.folderId ?? ''}`;
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = this._storageService.resolveAdapterForFolder(
+          file.folderId,
+          file.organizationId
+        );
+        adapters.set(key, adapter);
+      }
+      return adapter;
+    };
+
+    for (let i = 0; i < FILE_PURGE_MAX_BATCHES; i++) {
+      const rows = await this._fileRepository.findExpiredTrashedFiles(
+        cutoff,
+        afterId,
+        FILE_PURGE_BATCH
+      );
+      if (!rows.length) break;
+      afterId = rows[rows.length - 1].id;
+
+      for (const file of rows) {
+        try {
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
+          const adapter = await adapterFor(file);
+          try {
+            await adapter.removeFile(file.path);
+          } catch (err) {
+            if (!isStorageObjectAlreadyAbsent(err)) throw err;
+            this._logger.warn(
+              `Retention: storage object for file ${file.id} is already gone; removing the row.`
+            );
+          }
+          total += await this._fileRepository.deleteExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+        } catch (err) {
+          this._logger.warn(
+            `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
+          );
+        }
+      }
+
+      if (rows.length < FILE_PURGE_BATCH) break;
+    }
+
+    if (total > 0) {
+      this._logger.log(
+        `Retention: purged ${total} expired trashed file(s) with their storage objects.`
+      );
+    }
+    return total;
   }
 
   getFileById(org: string, id: string) {
@@ -304,6 +432,7 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      mimeType?: string;
     }
   ) {
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
@@ -591,8 +720,9 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only because the row already
+   * points at the destination — the stale source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,
@@ -632,7 +762,24 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -643,6 +790,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {
@@ -805,16 +971,19 @@ export class FileService {
       folderId,
       orgId,
     );
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await adapter.readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
     }
+    // Quota failures (402) are real billing responses, not missing objects — let
+    // them through unchanged instead of collapsing them into a 404.
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
+    return { buffer, fileSize: buffer.length };
   }
 
   /**
