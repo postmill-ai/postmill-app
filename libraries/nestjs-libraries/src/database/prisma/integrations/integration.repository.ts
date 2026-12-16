@@ -10,6 +10,9 @@ import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrati
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
 
 @Injectable()
 export class IntegrationRepository {
@@ -651,15 +654,48 @@ export class IntegrationRepository {
     });
   }
 
-  async enableChannel(org: string, id: string) {
-    await this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        disabled: false,
-      },
+  /**
+   * Enable one channel without ever exceeding the effective channel cap.
+   *
+   * The caller passes the merged plan limit (plan + add-ons + overrides). The
+   * enabled-channel count is re-read inside a per-org advisory lock, so two
+   * concurrent enables for the last free slot cannot both commit. Re-enabling
+   * an already-enabled channel stays idempotent and does not need a slot.
+   */
+  async enableChannel(org: string, id: string, limit?: number) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const enforceCap = billingEnabled() && typeof limit === 'number';
+      if (enforceCap) {
+        await acquireQuotaLock(tx, org, 'channels');
+      }
+
+      const current = await tx.integration.findFirst({
+        where: { id, organizationId: org },
+        select: { disabled: true },
+      });
+
+      if (enforceCap && typeof limit === 'number' && current?.disabled) {
+        const enabledChannels = await tx.integration.count({
+          where: {
+            organizationId: org,
+            deletedAt: null,
+            disabled: false,
+          },
+        });
+        if (enabledChannels >= limit) {
+          throw new QuotaExceededException('channel');
+        }
+      }
+
+      return tx.integration.update({
+        where: {
+          id,
+          organizationId: org,
+        },
+        data: {
+          disabled: false,
+        },
+      });
     });
   }
 

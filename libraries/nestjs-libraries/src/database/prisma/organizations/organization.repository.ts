@@ -16,6 +16,7 @@ import {
   TEAM_SEAT_LIMIT_MESSAGE,
   TeamSeatSubscriptionColumns,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -832,22 +833,36 @@ export class OrganizationRepository {
       );
     }
 
-    let createdUserId: string | undefined;
     try {
-      const user = await this._user.model.user.create({
-        data: {
-          email: normalizedEmail,
-          password: AuthService.hashPassword(password),
-          providerName: Provider.LOCAL,
-          activated: true,
-        },
-      });
-      createdUserId = user.id;
-
-      // Hold the same per-organization lock as invite acceptance so an admin
-      // cannot add a member while account deletion is erasing the organization.
-      await this._transaction.model.$transaction(async (tx) => {
+      // The enabled-seat count, the seat admission decision, and the user +
+      // membership writes must share one transaction: the entitlement guard ran
+      // before this request reached the repository, so only a lock held across
+      // the re-check can stop two concurrent creates from both taking the last
+      // seat. Reuse the invite-redemption admission (KAN-1035) so direct
+      // creation cannot race an invite acceptance for the same key.
+      return await this._transaction.model.$transaction(async (tx) => {
+        // Hold the per-organization lock even when billing is disabled so
+        // account deletion cannot erase this org while a member is added.
         await lockOrganizationForMembership(tx, orgId);
+        if (billingEnabled()) {
+          const organization = await tx.organization.findFirst({
+            where: { id: orgId },
+            select: { subscription: true },
+          });
+          if (!(await this._seatAvailable(tx, orgId, organization?.subscription))) {
+            throw new QuotaExceededException('team_members');
+          }
+        }
+
+        const user = await tx.user.create({
+          data: {
+            email: normalizedEmail,
+            password: AuthService.hashPassword(password),
+            providerName: Provider.LOCAL,
+            activated: true,
+          },
+        });
+
         await tx.userOrganization.create({
           data: {
             userId: user.id,
@@ -855,17 +870,13 @@ export class OrganizationRepository {
             roleId: appRole?.id,
           },
         });
-      });
 
-      return { id: user.id, email: user.email, role: appRole?.key ?? roleKey };
+        return { id: user.id, email: user.email, role: appRole?.key ?? roleKey };
+      });
     } catch (err: any) {
-      // Never leave an orphaned user row when the membership write fails.
-      if (createdUserId) {
-        await this._user.model.user
-          .delete({ where: { id: createdUserId } })
-          .catch(() => {});
-      }
-      // A duplicate that raced the pre-check gets the same clean 409.
+      // A duplicate that raced the pre-check gets the same clean 409. Anything
+      // else (including the quota rejection) propagates after rollback, so a
+      // rejected admission leaves neither an orphan user nor a membership.
       if (err?.code === 'P2002') {
         throw new HttpException(
           'A user with this email already exists — use "Invite member" to add them to this team',

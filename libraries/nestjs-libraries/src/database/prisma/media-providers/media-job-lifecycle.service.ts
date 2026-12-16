@@ -272,6 +272,14 @@ export class MediaJobLifecycleService {
       inputJson: params.inputJson,
       idempotencyKey: params.idempotencyKey,
     };
+
+    // Charged video exports are admitted atomically with their quota check. The
+    // controller's entitlement gate is only a pre-check; the pending row created
+    // here is the reservation that concurrent requests contend for.
+    if (params.creditType === 'video_export') {
+      return this._aiSettings.createMediaJobWithinVideoExportLimit(data);
+    }
+
     return params.idempotencyKey
       ? this._aiSettings.createMediaJobIdempotently({ ...data, idempotencyKey: params.idempotencyKey })
       : this._aiSettings.createMediaJob(data);

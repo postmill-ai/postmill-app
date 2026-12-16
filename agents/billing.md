@@ -118,6 +118,26 @@ Per-section enforcement inside `check()`:
   Legacy jobs completed by an earlier build never carry the flag, so they are not
   charged retroactively.
 
+**Admission is atomic, not just gated.** `@CheckPolicies` is a cheap pre-check that runs
+before the controller. The authoritative re-check + write must share one transaction under
+a per-org Postgres advisory lock (`acquireQuotaLock` in
+`subscriptions/quota.lock.ts`), because two requests can both pass the guard for the last
+slot:
+
+- Direct `POST /settings/team/create-user` takes the organization membership lock
+  (`organization.repository.ts` `createTeamUser` → `lockOrganizationForMembership`) and
+  reuses `_seatAvailable` to recount enabled seats before inserting the user + membership,
+  so a direct create and an invite acceptance cannot both take the last seat (KAN-1035).
+- `POST /integrations/enable` takes the **channels** lock and recounts enabled, non-deleted
+  channels before flipping `disabled` (`integration.repository.ts` `enableChannel`).
+- Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
+  `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
+  before inserting the pending `AIMediaJob`. That pending row is the reservation.
+
+All three throw the shared `QuotaExceededException` (HTTP 402, body `{section, action}`)
+when the re-check loses, so the client contract matches the guard. Billing-disabled
+self-host deployments skip the lock and the cap.
+
 **Dunning/grace:** a past-due base subscription gets `Subscription.gracePeriodEnd` instead of an
 immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
 window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
