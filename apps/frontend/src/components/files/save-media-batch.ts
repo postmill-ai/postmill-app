@@ -117,6 +117,36 @@ export async function saveMediaBatch(
  * reload or another toast. Best-effort: a failure to report must never turn a
  * completed upload into an unhandled rejection.
  */
+/**
+ * Record that a partially failed Transloadit batch did persist media. The
+ * uploader's toast is transient, so this durable in-app notice is what keeps
+ * the saved rows discoverable after a reload or another toast.
+ *
+ * Best effort: a notification failure must never change the save outcome or
+ * hold the composer lock.
+ */
+export async function reportSavedMedia(
+  fetcher: FetchLike,
+  files: string[],
+  total?: number
+): Promise<void> {
+  if (files.length === 0) return;
+  try {
+    await fetcher('/notifications/media-saved', {
+      method: 'POST',
+      body: JSON.stringify({
+        files: files.slice(0, 50),
+        ...(total !== undefined ? { total } : {}),
+      }),
+      // Keep the report alive if the uploader's host unmounts right after the
+      // batch settles.
+      keepalive: true,
+    });
+  } catch {
+    // The durable notice is best effort; the uploader still delivers the rows.
+  }
+}
+
 export async function reportSaveMediaFailures(
   fetchImpl: FetchLike,
   failures: SaveMediaFailure[],

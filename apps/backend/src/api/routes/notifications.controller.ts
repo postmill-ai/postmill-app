@@ -28,6 +28,7 @@ import { UploadCompleteNotificationDto } from '@postmill-ai/nestjs-libraries/dto
 import { GetNotificationsDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { DesignerExportCompleteDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/designer-export-complete.dto';
 import { ReportSaveMediaFailureDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/report-save-media-failure.dto';
+import { ReportMediaSavedDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/report-media-saved.dto';
 import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 
@@ -77,6 +78,27 @@ export class NotificationsController {
       organization.id,
       user.id
     );
+  }
+
+  /**
+   * Record rows that a partially failed save-media batch did persist. The notice
+   * is private to the uploader (`Notifications.targetUserId`), not an org event, so
+   * it never lands in another member's list.
+   */
+  @Post('/media-saved')
+  @Throttle({ default: { limit: 120, ttl: 3600000 } })
+  async mediaSaved(
+    @GetUserFromRequest() user: User,
+    @GetOrgFromRequest() organization: Organization,
+    @Body() body: ReportMediaSavedDto
+  ) {
+    await this._notificationsService.notifyMediaSaved({
+      orgId: organization.id,
+      userId: user.id,
+      files: body.files,
+      total: body.total,
+    });
+    return { success: true };
   }
 
   // The uploader reports save-media refusals the server never saw (a billing

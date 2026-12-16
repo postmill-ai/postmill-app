@@ -12,7 +12,7 @@ import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { collectTransloaditSaves } from './transloadit-results';
-import { reportSaveMediaFailures } from './save-media-batch';
+import { reportSaveMediaFailures, reportSavedMedia } from './save-media-batch';
 import type { UploadedFile } from './upload.types';
 import {
   checkUploadLimit,
@@ -1143,6 +1143,16 @@ export function useUppyUploader(props: {
           failedForReport,
           toSave.length
         );
+        if (savedRows.length > 0) {
+          // The saved rows are billed storage. Leave a durable notice naming
+          // them too, because the warning toast above is transient and the
+          // composer may already have closed.
+          void reportSavedMedia(
+            fetchRef.current,
+            savedNames,
+            savedRows.length
+          );
+        }
       }
 
       const lostWorkspace =

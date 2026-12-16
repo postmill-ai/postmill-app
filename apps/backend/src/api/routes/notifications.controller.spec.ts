@@ -82,6 +82,32 @@ describe('NotificationsController upload completion', () => {
   });
 });
 
+describe('NotificationsController media-saved', () => {
+  it('records the saved rows for the uploading user and their organization', async () => {
+    const notifyMediaSaved = vi.fn().mockResolvedValue(undefined);
+    const controller = new NotificationsController(
+      { notifyMediaSaved } as never,
+      {} as never,
+      {} as never,
+      {} as never
+    );
+
+    const result = await controller.mediaSaved(
+      { id: 'user-1' } as never,
+      { id: 'org-1' } as never,
+      { files: ['a.png', 'b.png'], total: 3 } as never
+    );
+
+    expect(result).toEqual({ success: true });
+    expect(notifyMediaSaved).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      userId: 'user-1',
+      files: ['a.png', 'b.png'],
+      total: 3,
+    });
+  });
+});
+
 describe('NotificationsController delete', () => {
   it('passes the caller to the repository visibility check', async () => {
     await controller.deleteNotification(
