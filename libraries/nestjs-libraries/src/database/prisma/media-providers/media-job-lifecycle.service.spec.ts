@@ -2231,6 +2231,47 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
     });
 
+    it('reuses a stored File on a stale landing sibling instead of re-downloading it', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+        }),
+      });
+      const sibling = makeJob({
+        id: 'job-1-x0',
+        provider: 'ideogram',
+        operation: 'image',
+        status: 'landing',
+        artifactUrl: null,
+      });
+      ctx.jobs.set(sibling.id, sibling);
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockResolvedValue({
+        id: 'media-existing',
+        path: '/uploads/org-1/image-job-1-x0.png',
+        type: 'image',
+        metadata: { source: 'ai-media', mediaJobId: 'job-1-x0' },
+      });
+      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([sibling]);
+
+      await ctx.service.processPendingJobs();
+
+      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
+      expect(ctx.jobs.get('job-1-x0')!.artifactUrl).toBe('/uploads/org-1/image-job-1-x0.png');
+      expect(ctx.mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'AI image batch ready',
+          message:
+            '1 extra image file from this batch was saved to the media library, alongside the first.',
+        }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+    });
+
     it('falls back to generic recovery for a sibling id with no outstanding plan', async () => {
       const { ctx } = batchPrimary({
         extraArtifactsJson: null,

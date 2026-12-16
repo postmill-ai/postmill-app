@@ -189,7 +189,9 @@ prevents a live fan-out racing the sweep from sending duplicate notices. A sibli
 flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never reported as
 lost. The stale-`landing` reclaim resets a sibling still referenced by an outstanding plan back to
 `pending` (no failure, spend reversal, or per-sibling notice) so the batch resume re-downloads it
-from the plan URL. A thrown sibling read/create/claim is an unknown state, not a confirmed loss:
+from the plan URL — or, if the crashed completion had already stored its File, completes the
+sibling from that File without re-downloading, duplicating it, or sending a per-sibling notice.
+A thrown sibling read/create/claim is an unknown state, not a confirmed loss:
 the plan stays outstanding and the next sweep retries that sibling. Retries are bounded
 (`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS` resume passes), after which the unknown state is reported in the
 batch notice and the plan is released, so a permanently failing batch cannot occupy the sweep
