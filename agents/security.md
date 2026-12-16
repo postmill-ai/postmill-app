@@ -295,6 +295,8 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   resolves the session owner *before* rotating and rejects `activated === false`, so a
   deactivated account gets no login success, no JWT and no fresh refresh token. The
   pre-activation session is deliberately left intact so email activation can still use it.
+  The collaboration socket handshake resolves through the same `AuthContextResolver` as
+  HTTP, which rejects a deactivated user (and disabled org memberships) before joining a room.
 
 ## Collaboration rooms, permissions, and resource limits
 
