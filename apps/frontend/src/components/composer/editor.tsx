@@ -533,7 +533,7 @@ export const EditorWrapper: FC<{
                 chars={chars}
                 firstCommentTargets={firstCommentTargets}
                 moveDisabledReason={moveDisabledReason}
-                postId={g.id}
+                postId={g.key}
                 draftIntegrationId={internal ? current : undefined}
                 childButton={
                   <>

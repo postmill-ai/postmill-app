@@ -136,7 +136,7 @@ const editorElement = ({
 const seedGlobalDraft = (postId = 'post-1') => {
   useLaunchStore.setState({
     current: 'global',
-    global: [{ id: postId, content: '', delay: 0, media: [] }],
+    global: [{ id: postId, key: postId, content: '', delay: 0, media: [] }],
     internal: [],
   });
 };
@@ -203,7 +203,7 @@ describe('composer upload completion after leaving the composer', () => {
       internal: [
         {
           integration: { id: 'integration-1' } as any,
-          integrationValue: [{ id: 'post-1', content: '', delay: 0, media: [] }],
+          integrationValue: [{ id: 'post-1', key: 'post-1', content: '', delay: 0, media: [] }],
         },
       ],
     });
@@ -267,7 +267,10 @@ describe('composer upload completion after leaving the composer', () => {
     });
 
     expect(appendImages).not.toHaveBeenCalled();
-    expect(h.toaster.show).not.toHaveBeenCalled();
+    expect(h.toaster.show).toHaveBeenCalledWith(
+      expect.stringContaining('post this upload belonged to was removed'),
+      'warning'
+    );
     expect(h.fetch).not.toHaveBeenCalled();
   });
 
