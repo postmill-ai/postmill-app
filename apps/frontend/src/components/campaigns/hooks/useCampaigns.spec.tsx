@@ -34,22 +34,24 @@ beforeEach(() => {
 describe('useCampaigns (KAN-1708)', () => {
   it('treats a readable 402 envelope as an error, never as the campaign list', async () => {
     const { useCampaigns } = await import('./campaign.hooks');
-    mockFetch.mockResolvedValueOnce(
-      jsonResponse(
-        {
-          statusCode: 402,
-          error: 'Payment Required',
-          message: 'You have reached your monthly posts limit',
-        },
-        402
-      )
-    );
+    const parseEnvelope = vi.fn(async () => ({
+      statusCode: 402,
+      error: 'Payment Required',
+      message: 'You have reached your monthly posts limit',
+    }));
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 402,
+      json: parseEnvelope,
+    } as unknown as Response);
 
     const { result } = renderHook(() => useCampaigns(), { wrapper });
 
     await waitFor(() => expect(result.current.error).toBeDefined());
-    // The envelope object must not leak through as SWR data — callers map over
+    // The failed status must be rejected before the body is parsed, so the
+    // readable envelope can never leak through as SWR data — callers map over
     // `data` and an object has no `.map`.
+    expect(parseEnvelope).not.toHaveBeenCalled();
     expect(result.current.data).toBeUndefined();
     expect((result.current.error as Error).message).toBe(
       'Failed to load campaigns'
