@@ -124,6 +124,9 @@ What the fetch wrapper does automatically:
   SWR loader must throw `PaymentRequiredError` from `components/layout/payment-required.ts` for a
   402 (not a plain `Error`): the app-wide `shouldRetryOnError` skips retries for it. Do not display
   that error's message — the dialog already explained the paywall.
+  The Designer video-export loop stops the batch on 402, records the refused outputs as skipped so
+  the dialog reports a partial batch, and keeps already-enqueued renders polling — Retry re-enqueues
+  only the skipped outputs.
 - The `NO_WORKSPACE` redirect goes through `navigateToNoWorkspace()` in
   `components/layout/no.workspace.ts`; never assign `window.location` directly for it. That helper
   flushes any unfinished `/files/save-media` batch into a sessionStorage handoff, and
