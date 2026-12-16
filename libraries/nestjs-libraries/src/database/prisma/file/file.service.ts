@@ -201,7 +201,10 @@ export class FileService {
 
   /**
    * Hard-purge files trashed before `cutoff` together with their storage
-   * objects. The purge follows the same rule as `deleteFile`: only a
+   * objects owned by the row (primary path, separately stored thumbnail, and
+   * generated poster). Objects still referenced as path or thumbnail by another
+   * File row in the organization — including trashed rows that can be restored
+   * — are preserved. The purge follows the same rule as `deleteFile`: only a
    * confirmed-absent object lets the row go; any other object-delete failure
    * keeps the row (and its path/folder/org) so the next sweep can retry rather
    * than leaking an unreferenced object.
@@ -253,14 +256,36 @@ export class FileService {
           ) {
             continue;
           }
+          const storagePaths = new Set<string>([file.path]);
+          if (file.thumbnail) {
+            storagePaths.add(file.thumbnail);
+          }
+          const metadata =
+            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+              ? file.metadata as Record<string, unknown>
+              : null;
+          const generatedPosterUrl = metadata?.generatedPosterUrl;
+          if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+            storagePaths.add(generatedPosterUrl);
+          }
+
+          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+            file.organizationId,
+            file.id,
+            [...storagePaths]
+          );
+
           const adapter = await adapterFor(file);
-          try {
-            await adapter.removeFile(file.path);
-          } catch (err) {
-            if (!isStorageObjectAlreadyAbsent(err)) throw err;
-            this._logger.warn(
-              `Retention: storage object for file ${file.id} is already gone; removing the row.`
-            );
+          for (const storagePath of storagePaths) {
+            if (referencedPaths.has(storagePath)) continue;
+            try {
+              await adapter.removeFile(storagePath);
+            } catch (err) {
+              if (!isStorageObjectAlreadyAbsent(err)) throw err;
+              this._logger.warn(
+                `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
+              );
+            }
           }
           total += await this._fileRepository.deleteExpiredTrashedFile(
             file.organizationId,

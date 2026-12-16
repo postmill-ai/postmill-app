@@ -521,10 +521,44 @@ export class FileRepository {
         organizationId: true,
         folderId: true,
         path: true,
+        thumbnail: true,
+        metadata: true,
       },
       orderBy: { id: 'asc' },
       take,
     });
+  }
+
+  /**
+   * Of `storagePaths`, return the ones still referenced as the primary path or
+   * thumbnail of another File row in the organization. Trashed rows are
+   * included because they can still be restored; only `excludeFileId` is
+   * excluded.
+   */
+  async findReferencedStoragePaths(
+    org: string,
+    excludeFileId: string,
+    storagePaths: string[]
+  ): Promise<Set<string>> {
+    if (!storagePaths.length) return new Set();
+    const rows = await this._file.model.file.findMany({
+      where: {
+        organizationId: org,
+        id: { not: excludeFileId },
+        OR: [
+          { path: { in: storagePaths } },
+          { thumbnail: { in: storagePaths } },
+        ],
+      },
+      select: { path: true, thumbnail: true },
+    });
+    const candidates = new Set(storagePaths);
+    const referenced = new Set<string>();
+    for (const row of rows) {
+      if (candidates.has(row.path)) referenced.add(row.path);
+      if (row.thumbnail && candidates.has(row.thumbnail)) referenced.add(row.thumbnail);
+    }
+    return referenced;
   }
 
   /**

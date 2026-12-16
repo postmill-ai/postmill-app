@@ -339,6 +339,115 @@ describe('FileService — retention hard-purge', () => {
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
   });
 
+  it('removes a separately stored thumbnail and generated poster during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(3);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves objects referenced as path or thumbnail by another File row during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) {
+        const pageCalls = model.file.findMany.mock.calls.filter(
+          (call: any[]) => call[0]?.where?.deletedAt
+        );
+        if (pageCalls.length > 1) return [];
+        return [
+          {
+            id: 'f1',
+            organizationId: 'org-1',
+            folderId: null,
+            path: '/uploads/org/image.png',
+            thumbnail: '/uploads/org/thumb.jpg',
+            metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+          },
+        ];
+      }
+      return [
+        { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/image.png' },
+        { path: '/uploads/org/thumb.jpg', thumbnail: null },
+      ];
+    });
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(1);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row when thumbnail removal fails during retention purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw new Error('storage down');
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('treats an already-absent thumbnail as a successful purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
   it('advances the id cursor past a full page that failed to purge', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const removeFile = vi.fn().mockRejectedValue(new Error('storage down'));
@@ -349,15 +458,22 @@ describe('FileService — retention hard-purge', () => {
       folderId: null,
       path: `p-${i}.png`,
     }));
-    model.file.findMany
-      .mockResolvedValueOnce(fullPage)
-      .mockResolvedValueOnce([]);
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (!args?.where?.deletedAt) return [];
+      const pageCalls = model.file.findMany.mock.calls.filter(
+        (call: any[]) => call[0]?.where?.deletedAt
+      );
+      return pageCalls.length === 1 ? fullPage : [];
+    });
     model.file.deleteMany.mockResolvedValue({ count: 0 });
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
 
-    expect(model.file.findMany).toHaveBeenCalledTimes(2);
-    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+    const pageCalls = model.file.findMany.mock.calls.filter(
+      (call: any[]) => call[0]?.where?.deletedAt
+    );
+    expect(pageCalls).toHaveLength(2);
+    expect(pageCalls[1][0]).toEqual(
       expect.objectContaining({
         where: {
           deletedAt: { not: null, lt: cutoff },
