@@ -179,6 +179,28 @@ describe('composer upload completion with a second batch in flight', () => {
     expect([...h.queue]).toEqual(['batch-a', 'batch-b']);
   });
 
+  it('keeps the queued batch when media is disabled mid-flight', () => {
+    render(
+      <Editor
+        comments
+        totalPosts={1}
+        value=""
+        onChange={vi.fn()}
+        selectedIntegration={[]}
+        dummy={false}
+        chars={{}}
+        disableMedia={true}
+      />
+    );
+    h.uploading = true;
+
+    expect(() =>
+      h.uploaderOptions!.onUploadSuccess([{ id: 'media-a', name: 'a.png' }])
+    ).not.toThrow();
+    expect(fakeUppy.clear).not.toHaveBeenCalled();
+    expect([...h.queue]).toEqual(['batch-a', 'batch-b']);
+  });
+
   it('delivers the second batch when it completes after the first', () => {
     const { appendImages } = renderEditor();
 

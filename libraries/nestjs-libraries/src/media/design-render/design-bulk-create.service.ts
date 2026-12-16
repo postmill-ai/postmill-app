@@ -1187,7 +1187,10 @@ export class DesignBulkCreateService extends DesignBulkService {
       // The dialog only polls while it is open. Persist a notice for the
       // initiator so a batch that finishes after the dialog (or tab) is closed
       // still points at the finished artifacts.
-      await this.notifyBulkCreateCompleted(job, payload, designIds.length);
+      await this.notifyBulkCreateCompleted(job, payload, designIds.length, {
+        artifactUrl: artifactPath,
+        zipFileId: artifactFile!.id,
+      });
     } catch (error) {
       for (const result of results) {
         delete result.designId;
@@ -1242,6 +1245,7 @@ export class DesignBulkCreateService extends DesignBulkService {
     job: { id: string; organizationId: string; userId?: string | null },
     payload: DesignBulkCreatePayload,
     created: number,
+    zip: { artifactUrl: string; zipFileId: string },
   ): Promise<void> {
     const userId = payload.userId ?? job.userId ?? undefined;
     if (!userId) return;
@@ -1272,6 +1276,8 @@ export class DesignBulkCreateService extends DesignBulkService {
         designCount: created,
         batchId: payload.batchId,
         folderId: payload.folderId,
+        artifactUrl: zip.artifactUrl,
+        zipFileId: zip.zipFileId,
       },
     });
   }

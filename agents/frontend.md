@@ -732,7 +732,9 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
 - **Timeline transport and Inspector essentials.** `timeline-split.ts` is the single split guard for
   the transport, S shortcut, context menu, and store: an unlocked selected clip, a strictly interior
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
-  half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut: it clones
+  half, and Freeze Frame selects the inserted hold so the Inspector and a repeat shortcut act on a
+  live clip rather than the replaced original. Split is a labeled transport action. Freeze Frame
+  inserts a 2 s hold at the cut: it clones
   the original clip's crop/fit/focal/filter/mask/blend state, bakes any keyframed or motion-path
   transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The hold
   freezes the source frame the clip shows at the cut through its speed, reverse and speed-curve
