@@ -1,10 +1,15 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const addChannelMock = vi.fn();
 const openModalMock = vi.fn();
+const { fetchMock, toastShow } = vi.hoisted(() => ({
+  fetchMock: vi.fn(),
+  toastShow: vi.fn(),
+}));
 let permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
+let permissionMap: Record<string, boolean> = {};
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -13,7 +18,11 @@ vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () =
   useAddProvider: () => addChannelMock,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ ...permissions, hasPermission: () => true }),
+  usePermissions: () => ({
+    ...permissions,
+    hasPermission: (resource: string, action: string) =>
+      permissionMap[`${resource}:${action}`] !== false,
+  }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ tier: { current: 'STARTER' } }),
@@ -24,12 +33,21 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
   useOrgEntities: () => ({ data: [], isLoading: false, error: undefined }),
 }));
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
-vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: toastShow }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('swr', () => ({ default: () => ({ data: [] }) }));
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({ Composer: () => null }));
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: Object.assign(
+    (selector: any) => selector({ setCampaignId: vi.fn() }),
+    { getState: () => ({ setCampaignId: vi.fn() }) }
+  ),
+}));
 
 import { CampaignChannelsSection } from './campaign-channels-section';
 import { AddItemsModal, TaggedItemsPanels } from './tagged-items-panels';
+import { CampaignTemplatesSection } from './campaign-templates-section';
 
 const items = {
   brand: [{ id: 'b1', name: 'Brand', entityType: 'brand' as const }],
@@ -41,8 +59,11 @@ const items = {
 
 beforeEach(() => {
   permissions = { isResolved: true, isAdmin: false, isSuperAdmin: false };
+  permissionMap = {};
   addChannelMock.mockClear();
   openModalMock.mockClear();
+  fetchMock.mockReset();
+  toastShow.mockClear();
 });
 afterEach(cleanup);
 
@@ -55,6 +76,34 @@ describe('campaign Settings sections', () => {
     expect(container.querySelector('h3')?.textContent).toBe('Channels');
     fireEvent.click(screen.getByRole('button', { name: 'Add channel' }));
     expect(addChannelMock).toHaveBeenCalled();
+  });
+
+  it('caps the Channels panel at 10 and reveals the rest via +N more', () => {
+    const channels = Array.from({ length: 11 }, (_, index) => ({
+      id: `i${index}`,
+      name: `Channel ${index}`,
+      picture: null,
+      providerIdentifier: 'x',
+      postCount: 0,
+    }));
+    render(
+      <CampaignChannelsSection campaignId="c1" channels={channels} onMutate={vi.fn()} />
+    );
+
+    expect(screen.getByText('Channel 9')).toBeTruthy();
+    expect(screen.queryByText('Channel 10')).toBeNull();
+
+    const moreButton = screen.getByRole('button', { name: '+1 more' });
+    // RTL-safe label alignment: logical text-start, never physical text-left.
+    expect(moreButton.className).toContain('text-start');
+    expect(moreButton.className).not.toContain('text-left');
+
+    fireEvent.click(moreButton);
+
+    expect(screen.getByText('Channel 10')).toBeTruthy();
+    const lessButton = screen.getByRole('button', { name: '- Show less' });
+    expect(lessButton.className).toContain('text-start');
+    expect(lessButton.className).not.toContain('text-left');
   });
 
   it('hides technical tagged-item types from non-admin tabs and the Add modal', () => {
@@ -74,6 +123,79 @@ describe('campaign Settings sections', () => {
     for (const label of ['VPN', 'AI Providers', 'Storage']) {
       expect(screen.getByRole('tab', { name: new RegExp(label) })).toBeTruthy();
     }
+  });
+
+  it('keeps Settings content read-only without the required mutation permissions', () => {
+    permissionMap = {
+      'channels:create': false,
+      'posts:create': false,
+      'posts:update': false,
+    };
+    const templates = [{ id: 'set1', name: 'Launch template', entityType: 'set' as const }];
+    render(
+      <>
+        <CampaignChannelsSection campaignId="c1" channels={[]} onMutate={vi.fn()} />
+        <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+        <TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />
+      </>
+    );
+
+    expect(screen.queryByRole('button', { name: 'Add channel' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Channel actions' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add items' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(screen.getByText('Launch template')).toBeTruthy();
+    expect(screen.getByText('Brand')).toBeTruthy();
+  });
+
+  it('offers Add channel to a role with channels:create but not posts:update', () => {
+    permissionMap = { 'channels:create': true, 'posts:update': false };
+    render(<CampaignChannelsSection campaignId="c1" channels={[]} onMutate={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Add channel' })).toBeTruthy();
+  });
+
+  it('separates template creation from tagged-item update permission', () => {
+    permissionMap = { 'posts:create': true, 'posts:update': false };
+    const templates = [{ id: 'set1', name: 'Launch template', entityType: 'set' as const }];
+    const view = render(
+      <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+    );
+
+    expect(screen.getByRole('button', { name: /Launch template/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Add', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+
+    permissionMap = { 'posts:create': false, 'posts:update': true };
+    view.rerender(
+      <CampaignTemplatesSection campaignId="c1" templates={templates} onMutate={vi.fn()} />
+    );
+
+    expect(screen.queryByRole('button', { name: /Launch template/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add', exact: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
+  });
+
+  it('refreshes the panels when untagging an already-removed item returns 404', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 404 });
+    const onMutate = vi.fn();
+    render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={onMutate} />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]);
+
+    await waitFor(() => expect(onMutate).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('/campaigns/c1/items/brand/b1', {
+      method: 'DELETE',
+    });
+    expect(toastShow).toHaveBeenCalledWith('Failed to remove item', 'warning');
+  });
+
+  it('aligns tagged item labels with logical start-edge utilities', () => {
+    render(<TaggedItemsPanels campaignId="c1" items={items} onMutate={vi.fn()} />);
+    const label = screen.getByText('Brand').parentElement;
+    expect(label?.className).toContain('text-start');
+    expect(label?.className).not.toContain('text-left');
   });
 
   it('uses plain No results wording in empty entity searches', () => {

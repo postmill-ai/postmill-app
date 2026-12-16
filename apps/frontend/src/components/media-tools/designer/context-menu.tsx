@@ -341,16 +341,21 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, targetType, elem
               }]
             : []),
           { label: '-', action: null },
-          ...(el.originId
-            ? [{ label: t('designer_context_unlink', 'Unlink'), action: () => s.unlinkElement(el.id) }]
-            : el.type !== 'icon'
-              ? [{
-                  label: t('designer_context_apply_all_formats', 'Apply to All Formats'),
-                  // Same deterministic group id the Layers footer uses — a
-                  // wall-clock id here trips the render-purity lint.
-                  action: () => s.relinkElement(el.id, `relink-${el.id}`),
-                }]
-              : []),
+          // Format linking is page-1 only: later pages hold their own layers,
+          // and relinkElement resolves against the first page, so offering
+          // Unlink/Apply there would claim an effect it cannot deliver.
+          ...(s.currentPage === 0
+            ? el.originId
+              ? [{ label: t('designer_context_unlink', 'Unlink'), action: () => s.unlinkElement(el.id) }]
+              : el.type !== 'icon'
+                ? [{
+                    label: t('designer_context_apply_all_formats', 'Apply to All Formats'),
+                    // Same deterministic group id the Layers footer uses — a
+                    // wall-clock id here trips the render-purity lint.
+                    action: () => s.relinkElement(el.id, `relink-${el.id}`),
+                  }]
+                : []
+            : []),
           ...(el.type === 'image' ? [{ label: t('designer_context_set_as_background', 'Set as Background'), action: () => { s.setOutputBackground({ type: 'image', src: el.src! }); } }] : []),
           ];
           return elementItems;

@@ -5,6 +5,7 @@ export const createMockStep = () => ({
   sleep: vi.fn().mockResolvedValue(undefined),
   sendEvent: vi.fn().mockResolvedValue(undefined),
   waitForEvent: vi.fn().mockResolvedValue(undefined),
+  invoke: vi.fn().mockResolvedValue(undefined),
 });
 
 export const captureFunctionHandler = (createFunctionMock: ReturnType<typeof vi.fn>) => {

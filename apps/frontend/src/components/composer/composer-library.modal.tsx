@@ -16,11 +16,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Button } from '@postmill-ai/react/form/button';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
-import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import { applyTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import { toPositiveRepeatInterval } from '@postmill-ai/frontend/components/composer/repeat-interval';
 
 type Tab = 'drafts' | 'templates' | 'signatures';
 
@@ -97,21 +98,47 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const {
     integrations,
+    brandId,
+    campaignId,
+    date,
+    tags,
     reset,
+    setAllIntegrations,
+    setBrandId,
+    setCampaignId,
+    setDate,
+    setTags,
     setGlobalValue,
     setGlobalValueText,
     addGlobalValueMedia,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     setCurrent,
+    repeater,
+    setRepeater,
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
+      brandId: state.brandId,
+      campaignId: state.campaignId,
+      date: state.date,
+      tags: state.tags,
       reset: state.reset,
+      setAllIntegrations: state.setAllIntegrations,
+      setBrandId: state.setBrandId,
+      setCampaignId: state.setCampaignId,
+      setDate: state.setDate,
+      setTags: state.setTags,
       setGlobalValue: state.setGlobalValue,
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
+      repeater: state.repeater,
+      setRepeater: state.setRepeater,
     }))
   );
 
@@ -204,54 +231,64 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const applyTemplate = useCallback(
     (template: TemplateItem) => {
-      const parsed = JSON.parse(template.content || '{}');
-      const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
-
-      reset();
-      for (const post of posts) {
-        const integration = integrations.find(
-          (i) => i.id === post?.integration?.id
-        );
-        if (integration) {
-          addOrRemoveSelectedIntegration(integration, post.settings || {});
+      let templateRepeater: number | undefined;
+      try {
+        const parsed = JSON.parse(template.content || '{}');
+        if (!Array.isArray(parsed)) {
+          templateRepeater = toPositiveRepeatInterval(parsed?.inter);
         }
+      } catch {
+        // applyTemplateContent handles malformed template content.
       }
-
-      const values = (posts[0]?.value || []).map((v: any) => ({
-        id: makeId(10),
-        content:
-          (v.content || '').indexOf('<p>') > -1
-            ? v.content
-            : (v.content || '')
-                .split('\n')
-                .map((line: string) => `<p>${line}</p>`)
-                .join(''),
-        delay: v.delay || 0,
-        media: (v.image || v.media || []).map(serializeComposerMedia),
-      }));
-
-      setGlobalValue(
-        values.length
-          ? values
-          : [{ content: '', id: makeId(10), delay: 0, media: [] }]
-      );
-      setCurrent('global');
+      applyTemplateContent(template.content, integrations, {
+        reset,
+        addOrRemoveSelectedIntegration,
+        addRemoveInternal,
+        setGlobalValue,
+        setInternalValue,
+        setCurrent,
+      });
+      // applyTemplateContent resets the store first; restore the composer
+      // session context afterwards. A template's own valid interval wins over
+      // the interval that happened to be open in the composer.
+      if (templateRepeater) setRepeater(templateRepeater);
+      else if (repeater) setRepeater(repeater);
+      setAllIntegrations(integrations);
+      setBrandId(brandId);
+      setCampaignId(campaignId);
+      setDate(date);
+      setTags(tags);
       onClose();
     },
     [
       integrations,
+      brandId,
+      campaignId,
+      date,
+      tags,
       reset,
+      setAllIntegrations,
+      setBrandId,
+      setCampaignId,
+      setDate,
+      setTags,
       addOrRemoveSelectedIntegration,
+      addRemoveInternal,
       setGlobalValue,
+      setInternalValue,
       setCurrent,
       onClose,
+      repeater,
+      setRepeater,
     ]
   );
 
   const insertSignature = useCallback(
     (sig: SignatureItem) => {
       if (!useLaunchStore.getState().global.length) {
-        setGlobalValue([{ content: '', id: makeId(10), delay: 0, media: [] }]);
+        setGlobalValue([
+          { content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] },
+        ]);
       }
       const current = useLaunchStore.getState().global[0];
       const prefix = current?.content ? '\n\n' : '';
@@ -414,7 +451,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
                       </span>
                       <span className="text-[12px] text-newTableText">
                         · {draft.publishDate
-                          ? dayjs(draft.publishDate).format('MMM D, YYYY')
+                          ? formatDateForLanguage(draft.publishDate, 'MMM D, YYYY')
                           : t('no_date', 'No date')}
                       </span>
                     </div>

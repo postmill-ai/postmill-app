@@ -158,4 +158,174 @@ describe('RagController Brand Kit contract', () => {
       pineconeApiKey: 'old-key',
     });
   });
+
+  it('clears only the supplied secret and preserves the rest of the secret blob', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, qdrantApiKey: 'legacy-key' },
+      secretSettings: {
+        qdrantApiKey: 'old-key',
+        pgUrl: 'old-url',
+        pineconeApiKey: 'old-key',
+        otelHeaders: 'Bearer token',
+      },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true, qdrantApiKey: '' });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toEqual({
+      qdrantApiKey: '',
+      pgUrl: 'old-url',
+      pineconeApiKey: 'old-key',
+      otelHeaders: 'Bearer token',
+    });
+    // A clear must not resurrect a secret from the legacy plaintext blob.
+    expect(saved.ragSettings).not.toHaveProperty('qdrantApiKey');
+  });
+
+  it('clears stored secrets supplied as null', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'old-key', pgUrl: 'old-url', pineconeApiKey: 'old-key' },
+    });
+
+    await controller.saveSettings(superAdmin, {
+      enabled: true,
+      qdrantApiKey: null,
+      pgUrl: null,
+      pineconeApiKey: null,
+    });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
+
+  it('tests the connection with explicitly cleared secrets instead of the stored ones', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
+
+  it('falls back to stored secrets when the connection test omits them', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'stored-key',
+      pgUrl: 'postgres://stored',
+      pineconeApiKey: 'stored-pine',
+    });
+  });
+
+  it('treats null connection-test secrets as cleared', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: null,
+      pgUrl: null,
+      pineconeApiKey: null,
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
+
+  it('migrates a legacy plaintext-only secret into the encrypted blob before stripping it', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: {
+        enabled: true,
+        vectorStore: 'qdrant',
+        qdrantUrl: 'https://qdrant.example.test',
+        qdrantApiKey: 'legacy-qdrant-key',
+        pgUrl: 'postgres://user:pass@db.example.test:5432/postmill',
+        pineconeApiKey: 'legacy-pinecone-key',
+      },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toEqual({
+      qdrantApiKey: 'legacy-qdrant-key',
+      pgUrl: 'postgres://user:pass@db.example.test:5432/postmill',
+      pineconeApiKey: 'legacy-pinecone-key',
+    });
+    for (const field of ['qdrantApiKey', 'pgUrl', 'pineconeApiKey']) {
+      expect(saved.ragSettings).not.toHaveProperty(field);
+    }
+  });
+
+  it('keeps the encrypted copy when a legacy plaintext secret also exists', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, qdrantApiKey: 'legacy-key' },
+      secretSettings: { qdrantApiKey: 'encrypted-key' },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings.qdrantApiKey).toBe('encrypted-key');
+    expect(saved.ragSettings).not.toHaveProperty('qdrantApiKey');
+  });
+
+  it('replaces a legacy plaintext secret with a newly supplied one', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, pgUrl: 'postgres://legacy@db.example.test/postmill' },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true, pgUrl: 'postgres://new@db.example.test/postmill' });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings.pgUrl).toBe('postgres://new@db.example.test/postmill');
+    expect(saved.ragSettings).not.toHaveProperty('pgUrl');
+  });
+
+  it('does not resurrect a cleared legacy plaintext secret', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, pineconeApiKey: 'legacy-key' },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true, pineconeApiKey: '' });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings.pineconeApiKey).toBe('');
+    expect(saved.ragSettings).not.toHaveProperty('pineconeApiKey');
+  });
 });

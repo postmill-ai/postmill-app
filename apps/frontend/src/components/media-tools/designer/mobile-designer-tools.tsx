@@ -52,6 +52,11 @@ export const MobileQuickActions: FC<{
   const duplicate = () => {
     const state = store.getState();
     if (docMode === 'video') {
+      if (selectedClips.length > 1) {
+        state.copySelectedClips();
+        store.getState().pasteClips(store.getState().playheadMs);
+        return;
+      }
       if (!selectedClip) return;
       state.duplicateClip(currentOutput, selectedClip.trackId, selectedClip.clipId);
       return;
@@ -162,7 +167,9 @@ export const MobileToolsSheet: FC<MobileToolsSheetProps> = ({ activeTool, lastTo
                         aria-pressed={tool.id === activeTool}
                         onClick={() => onSelect(tool.id)}
                         data-tooltip-id="tooltip"
-                        data-tooltip-content={`${t(tool.labelKey, tool.label)} (${shortcut}) — ${t(tool.hintKey, tool.hint)}`}
+                        data-tooltip-content={tool.pending
+                          ? t(tool.hintKey, tool.hint)
+                          : `${t(tool.labelKey, tool.label)} (${shortcut}) — ${t(tool.hintKey, tool.hint)}`}
                         className={`min-h-[44px] px-2 py-1.5 flex items-center gap-2 rounded-sm text-start text-[12px] disabled:opacity-40 disabled:cursor-not-allowed ${
                           tool.id === activeTool ? 'bg-designerAccent/15 text-btnPrimaryAccent' : 'text-textColor hover:bg-boxHover'
                         }`}

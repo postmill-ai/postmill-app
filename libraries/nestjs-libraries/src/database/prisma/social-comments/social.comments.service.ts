@@ -28,14 +28,21 @@ import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prism
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import dayjs from 'dayjs';
 import { timer } from '@postmill-ai/helpers/utils/timer';
-import { BadBody, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { BadBody, NotEnoughScopes, RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import {
+  ClientInformation,
   SocialProvider,
   SocialCommentDTO,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import { Post, Integration } from '@prisma/client';
+import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import {
+  isLegacyLinkedinCommentId,
+  LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+} from '@postmill-ai/provider-kernel/domains/social-legacy-comments';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 
 const CommentStatus = {
   NEEDS_REPLY: 'needs_reply',
@@ -44,6 +51,11 @@ const CommentStatus = {
 } as const;
 type CommentStatus = (typeof CommentStatus)[keyof typeof CommentStatus];
 export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentStatus);
+
+// Stable machine-readable code for "this channel can't reply to comments".
+// The approval cards in the agent UI map it to a translated message instead of
+// surfacing the server's English text (KAN-925).
+export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
 
 export interface InboxFilterOptions {
   status?: string;
@@ -83,7 +95,22 @@ export class SocialCommentsService {
     private _defaultsResolution?: DefaultsResolutionService,
     @Optional()
     private _aiModelProvider?: AIModelProvider,
+    @Optional()
+    private _channelEgressService?: ChannelEgressService,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
+
+  // Inbox replies (and the token refresh they can trigger) are channel egress,
+  // so they must use the channel VPN exactly like publishing does.
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   // The org's output guardrail is ALWAYS enforced on outward replies — enforcement
   // decided by the caller is not enforcement. It is a no-op for orgs with no output
@@ -107,34 +134,81 @@ export class SocialCommentsService {
     }
   }
 
+  private _tryParseJson(value: string | null | undefined): any {
+    if (!value) return undefined;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Discord is addressed by guild (`internalId`) everywhere else, but its
+  // comment endpoints need a channel id. Prefer the channel the comment itself
+  // lives in (thread comments carry `channel_id`), then the post's target
+  // channel, and only then fall back to the integration id. Every other
+  // provider keeps using `integration.internalId`.
+  private _commentTargetId(
+    post: Post & { integration: Integration },
+    comment?: { raw?: string | null },
+  ): string {
+    if (post.integration.providerIdentifier !== 'discord') {
+      return post.integration.internalId;
+    }
+
+    const rawChannelId = this._tryParseJson(comment?.raw)?.channel_id;
+    if (typeof rawChannelId === 'string' && rawChannelId) {
+      return rawChannelId;
+    }
+
+    const settingsChannel = this._tryParseJson(post.settings)?.channel;
+    if (typeof settingsChannel === 'string' && settingsChannel) {
+      return settingsChannel;
+    }
+
+    return post.integration.internalId;
+  }
+
   // Optional idempotency for the two outward-dispatching reply routes. A client
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch and RELEASED
-  // if the dispatch throws — so a definite failure (provider error) is retryable,
-  // while a *successful* dispatch keeps the key so an ambiguous
-  // client-timeout-after-success still dedups. Guardrail validation runs BEFORE the
-  // claim, so a blocked message never burns a slot. Best-effort throughout: a Redis
-  // outage fails OPEN (proceeds without dedup), matching the shared
-  // IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
+  // Contract: the key is claimed with SET NX right before dispatch. The claim is
+  // RELEASED only if something throws *before* the outward provider write
+  // succeeds, so a definite pre-dispatch failure (provider error, missing post,
+  // failed token refresh) stays retryable. Once the provider write succeeds the
+  // key is kept even if subsequent local persistence throws — the outward reply
+  // already exists, so a same-key retry must replay the stored receipt instead of
+  // publishing a duplicate. The receipt is written right after dispatch and
+  // upgrades the claim marker to the serialized result; if that write itself
+  // fails the `'1'` marker still blocks a second dispatch. Guardrail validation
+  // runs BEFORE the claim, so a blocked message never burns a slot. Best-effort
+  // throughout: a Redis outage fails OPEN (proceeds without dedup), matching the
+  // shared IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
-    dispatch: () => Promise<T>,
+    dispatch: (onOutboundWritten: (result: T) => Promise<void>) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
     if (!(await this._claimIdempotencyKey(orgId, key))) {
-      return { duplicate: true };
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
+      return (await this._readIdempotencyReceipt<T>(orgId, key)) ?? { duplicate: true };
     }
+    let outboundWritten = false;
+    const onOutboundWritten = async (result: T) => {
+      outboundWritten = true;
+      await this._recordIdempotencyReceipt(orgId, key, result);
+    };
     try {
-      return await dispatch();
+      return await dispatch(onOutboundWritten);
     } catch (e) {
-      // Dispatch failed → release the claim so a legitimate same-key retry can
-      // re-attempt instead of getting a false "duplicate" success. (Residual: a DB
-      // write failing right after a successful outward post could let one retry
-      // re-post — inherent to receipt-time dedup; the shared response-replay
-      // IdempotencyFactory is the fuller fix if this ever matters.)
-      await this._releaseIdempotencyKey(orgId, key);
+      // Only failures before the outward write are retryable. Keeping the claim
+      // after a provider success is what prevents a persistence failure from
+      // turning a normal retry into a duplicate public comment.
+      if (!outboundWritten) {
+        await this._releaseIdempotencyKey(orgId, key);
+      }
       throw e;
     }
   }
@@ -171,6 +245,45 @@ export class SocialCommentsService {
     }
   }
 
+  // Persist the original provider response under the idempotency key so a
+  // same-key retry after a post-dispatch persistence failure can be answered
+  // without re-publishing. The claim marker ('1') is replaced string-for-string,
+  // so the key never lapses between the claim and the receipt.
+  private async _recordIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+    result: T,
+  ) {
+    if (!key) return;
+    try {
+      await ioRedis.set(
+        `idem:${orgId}:${key}`,
+        JSON.stringify({ result }),
+        'EX',
+        86400
+      );
+    } catch {
+      // best-effort — the '1' claim still blocks a second dispatch, the retry
+      // just cannot replay the original response.
+    }
+  }
+
+  private async _readIdempotencyReceipt<T>(
+    orgId: string,
+    key: string | undefined,
+  ): Promise<T | undefined> {
+    if (!key) return undefined;
+    try {
+      const stored = await ioRedis.get(`idem:${orgId}:${key}`);
+      // The claim marker is '1'; only a JSON receipt is replayable.
+      if (!stored || !stored.startsWith('{')) return undefined;
+      const parsed = JSON.parse(stored) as { result?: T };
+      return parsed?.result;
+    } catch {
+      return undefined;
+    }
+  }
+
   /**
    * Parse and validate the raw inbox query DTO into the internal filter shape.
    * Moved from the controller so validation lives next to the repository contract.
@@ -185,7 +298,10 @@ export class SocialCommentsService {
       );
     }
 
-    if (query.assigneeId && !isCuid(query.assigneeId)) {
+    // assigneeId is a User.id, and users use Prisma `@default(uuid())` — not a
+    // cuid. Validate it as a UUID so the inbox filter accepts real teammates
+    // while malformed identifiers still get a 400.
+    if (query.assigneeId && !isUUID(query.assigneeId)) {
       throw new BadRequestException('Invalid assigneeId');
     }
 
@@ -258,8 +374,8 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToPost(orgId, userId, postId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToPost(orgId, userId, postId, guarded, false, onOutboundWritten)
     );
   }
 
@@ -274,18 +390,57 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, () =>
-      this.replyToComment(orgId, userId, postId, commentId, guarded)
+    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
+      this.replyToComment(
+        orgId,
+        userId,
+        postId,
+        commentId,
+        guarded,
+        false,
+        onOutboundWritten
+      )
     );
   }
 
+  // `comment.reply` fires for both outward reply paths — a reply to the post
+  // (top-level) and a reply to an existing comment (threaded). Best-effort: a
+  // webhook outage must never fail the already-published reply.
+  private async _dispatchCommentReply(
+    orgId: string,
+    postId: string,
+    result: SocialCommentDTO,
+  ): Promise<void> {
+    try {
+      await this._webhooksService.dispatchEvent(orgId, 'comment.reply', {
+        postId,
+        commentId: result.platformCommentId,
+        content: result.content,
+        authorName: result.author.name,
+      });
+    } catch {
+      // best-effort webhook dispatch
+    }
+  }
+
+  // `forceRefresh` is set by the one-shot retry after a provider rejects a
+  // token whose stored expiry is absent or still in the future: the expiry-only
+  // check would otherwise return the same revoked token and the retry would
+  // fail identically. Forcing the refresh makes the retry use a new access
+  // token, or surface the reconnect requirement when refresh fails.
   private async refreshTokenIfExpired(
     integration: { token: string; tokenExpiration?: Date | null; organizationId: string } & Integration,
-    provider: SocialProvider
+    provider: SocialProvider,
+    forceRefresh = false
   ): Promise<{ token: string; integration: typeof integration }> {
     let token = integration.token;
-    if (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs())) {
-      const refreshed = await this._refreshIntegrationService.refresh(integration);
+    if (
+      forceRefresh ||
+      (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs()))
+    ) {
+      const refreshed = await this._runWithChannelEgress(integration, () =>
+        this._refreshIntegrationService.refresh(integration)
+      );
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
         throw new BadRequestException('Token expired — please reconnect this channel');
@@ -305,7 +460,7 @@ export class SocialCommentsService {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post) throw new BadRequestException('Post not found');
     if (!post.releaseId || post.releaseId === 'missing') {
-      return { comments: [], nextCursor: undefined, unreadCount: 0 };
+      return { comments: [], nextCursor: undefined, unreadCount: 0, canLike: false, canReply: false };
     }
 
     const comments = await this._socialCommentsRepository.getComments(orgId, postId, cursor, 50, cursorId);
@@ -319,10 +474,51 @@ export class SocialCommentsService {
       : undefined;
     const unreadCount = await this._socialCommentsRepository.getUnreadCount(userId, postId, orgId);
 
-    return { comments: items, nextCursor, nextCursorId, unreadCount };
+    return { comments: items, nextCursor, nextCursorId, unreadCount, canLike: this.canLikeComments(post.integration), canReply: this.canReplyToComments(post.integration) };
   }
 
-  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  // Capability check shared by the agent tool (before it drafts) and the two
+  // dispatch paths (before they call the provider). A channel can expose a
+  // replyToComment method yet still advertise `commentsCapabilities.reply: false`
+  // (e.g. Dev.to, whose Forem API has no public write route) — both signals must
+  // agree before a reply is possible.
+  async getCommentReplyCapability(
+    orgId: string,
+    postId: string
+  ): Promise<{ canReply: boolean; channelName: string }> {
+    const post = await this._postsService.getPostById(postId, orgId);
+    if (!post) throw new BadRequestException('Post not found');
+
+    const provider = this._integrationManager.getSocialIntegrationUnchecked(
+      post.integration.providerIdentifier,
+      post.integration.providerVersion ?? undefined
+    );
+
+    return {
+      canReply: this._canReplyWithProvider(provider),
+      channelName: this._integrationManager.getSocialProviderName(
+        post.integration.providerIdentifier,
+        { provider, fallback: post.integration.name ?? undefined }
+      ),
+    };
+  }
+
+  private _canReplyWithProvider(provider?: SocialProvider): boolean {
+    return (
+      !!provider?.replyToComment &&
+      provider.commentsCapabilities?.reply !== false
+    );
+  }
+
+  private _assertReplySupported(provider?: SocialProvider): void {
+    if (this._canReplyWithProvider(provider)) return;
+    throw new BadRequestException({
+      message: 'Replying to comments is not supported for this channel',
+      code: COMMENT_REPLY_UNSUPPORTED_CODE,
+    });
+  }
+
+  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const comment = await this._socialCommentsRepository.getCommentById(commentId, orgId);
     if (!comment || comment.postId !== postId) {
       throw new BadRequestException('Comment not found');
@@ -333,15 +529,19 @@ export class SocialCommentsService {
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
+    }
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -350,14 +550,19 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        message,
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.replyToComment(
+            this._commentTargetId(post, comment),
+            token,
+            post.releaseId,
+            comment.platformCommentId,
+            message,
+            post.integration,
+            clientInformation,
+            JSON.parse(post.settings || '{}'),
+          )
       );
 
       // Providers swallow API errors and return a fabricated DTO with an empty
@@ -366,6 +571,11 @@ export class SocialCommentsService {
       if (!result?.platformCommentId) {
         throw new BadRequestException('Failed to post reply — please try again');
       }
+
+      // The public reply now exists on the provider. Record the receipt before
+      // local persistence so a failure from here on cannot make a same-key retry
+      // publish it again.
+      await onOutboundWritten?.(result);
 
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
@@ -382,14 +592,24 @@ export class SocialCommentsService {
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
+
+      await this._dispatchCommentReply(orgId, postId, result);
 
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToComment(orgId, userId, postId, commentId, message, true);
+        return this.replyToComment(
+          orgId,
+          userId,
+          postId,
+          commentId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }
@@ -406,15 +626,29 @@ export class SocialCommentsService {
       throw new BadRequestException('Post not found or missing release ID');
     }
 
+    const legacyLinkedinComment =
+      (post.integration.providerIdentifier === 'linkedin' ||
+        post.integration.providerIdentifier === 'linkedin-page') &&
+      isLegacyLinkedinCommentId(comment.platformCommentId);
+
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
     if (!provider?.likeComment) {
+      if (legacyLinkedinComment) {
+        throw new BadRequestException({
+          code: 'legacy_linkedin_comment_id',
+          message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+        });
+      }
       throw new BadRequestException('Comments not supported for this channel');
     }
+    if (provider.commentsCapabilities?.like === false) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
+    }
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -423,14 +657,28 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
-      const result = await provider.likeComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        comment.platformCommentId,
-        like,
+      const platformCommentId = legacyLinkedinComment
+        ? await this.resolveLegacyLinkedinCommentId(
+            comment,
+            post.integration,
+            post.releaseId,
+            provider,
+            token,
+            clientInformation
+          )
+        : comment.platformCommentId;
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.likeComment(
+            this._commentTargetId(post, comment),
+            token,
+            post.releaseId,
+            platformCommentId,
+            like,
+            post.integration,
+            clientInformation,
+          )
       );
 
       await this._socialCommentsRepository.upsertComment({
@@ -455,6 +703,72 @@ export class SocialCommentsService {
       }
       throw err;
     }
+  }
+
+  private async resolveLegacyLinkedinCommentId(
+    comment: SocialComment,
+    integration: Integration,
+    postId: string,
+    provider: SocialProvider,
+    token: string,
+    clientInformation: ClientInformation | undefined
+  ): Promise<string> {
+    if (!comment.isOwn || !provider.fetchComments) {
+      throw this.legacyLinkedinLikeRefusal();
+    }
+
+    const authorIds = new Set([
+      comment.authorId,
+      `urn:li:person:${comment.authorId}`,
+      `urn:li:organization:${comment.authorId}`,
+    ]);
+    const matches = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let page = 0; page < 5; page++) {
+      const result = await provider.fetchComments(
+        integration.internalId,
+        token,
+        postId,
+        cursor,
+        integration,
+        clientInformation
+      );
+
+      for (const remote of result.comments ?? []) {
+        const sameAuthor =
+          authorIds.has(remote.author.id) ||
+          remote.author.username === comment.authorId;
+        if (
+          sameAuthor &&
+          remote.content === comment.content &&
+          remote.platformCommentId &&
+          !isLegacyLinkedinCommentId(remote.platformCommentId)
+        ) {
+          matches.add(remote.platformCommentId);
+        }
+      }
+
+      if (!result.nextCursor || seenCursors.has(result.nextCursor)) {
+        break;
+      }
+      seenCursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+
+    if (matches.size !== 1) {
+      throw this.legacyLinkedinLikeRefusal();
+    }
+
+    return matches.values().next().value!;
+  }
+
+  private legacyLinkedinLikeRefusal() {
+    return new BadRequestException({
+      code: 'legacy_linkedin_comment_id',
+      message: LEGACY_LINKEDIN_COMMENT_LIKE_ERROR,
+    });
   }
 
   async markAsRead(orgId: string, userId: string, postId: string) {
@@ -532,32 +846,92 @@ export class SocialCommentsService {
     return this._socialCommentsRepository.assignComment(commentId, orgId, assigneeId);
   }
 
-  async syncComments(orgId: string, post: Post & { integration: Integration }) {
-    if (!post.releaseId || post.releaseId === 'missing') return;
+  // A synced comment authored by the connected account itself must never show
+  // up as unread incoming work. Match the provider's platform author id against
+  // the integration's platform id; LinkedIn reports the author as an actor URN
+  // (`urn:li:person:<id>` / `urn:li:organization:<id>`) while internalId is the
+  // bare id. When a provider can only expose the author's handle (Threads), the
+  // channel profile is the fallback. Providers whose own author id genuinely
+  // differs from internalId (Discord stores the guild id) assert ownership on
+  // the DTO instead — see `SocialCommentDTO.isOwn`.
+  private _isOwnComment(
+    comment: SocialCommentDTO,
+    integration: Integration,
+  ): boolean {
+    const authorId = (comment.author?.id || '').trim();
+    const internalId = (integration.internalId || '').trim();
+
+    if (authorId && internalId) {
+      if (authorId === internalId) return true;
+
+      // Reddit fullnames carry a `t2_` prefix; the integration stores the bare
+      // base-36 account id returned by `/api/v1/me`.
+      if (
+        integration.providerIdentifier === 'reddit' &&
+        authorId === `t2_${internalId}`
+      ) {
+        return true;
+      }
+
+      if (integration.providerIdentifier.startsWith('linkedin')) {
+        const actor = integration.providerIdentifier === 'linkedin-page'
+          ? `urn:li:organization:${internalId}`
+          : `urn:li:person:${internalId}`;
+        if (authorId.toLowerCase() === actor.toLowerCase()) return true;
+      }
+
+      // TikTok's authenticate strips dashes from the open_id it stores.
+      if (integration.providerIdentifier === 'tiktok') {
+        if (authorId.replace(/-/g, '') === internalId.replace(/-/g, '')) return true;
+      }
+    }
+
+    const normalizeHandle = (value?: string) =>
+      (value || '').trim().replace(/^@/, '').toLowerCase();
+    // Only Threads replies expose a handle but no usable author id. WordPress
+    // and Slack also put free text in `username`, so a guest commenter who
+    // types the channel's name must never be marked own (and `isOwn` is
+    // one-way, so a wrong match could not be corrected by a later sync).
+    if (integration.providerIdentifier !== 'threads') return false;
+    const profile = normalizeHandle(integration.profile || undefined);
+    const username = normalizeHandle(comment.author?.username);
+    return !!profile && profile === username;
+  }
+
+  async syncComments(orgId: string, post: Post & { integration: Integration }): Promise<string[]> {
+    if (!post.releaseId || post.releaseId === 'missing') return [];
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return;
+    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return [];
 
+    // Everything this sync knows about the provider is read after this point.
+    // Reconciliation must never delete a row created or updated afterwards, so
+    // a reply posted through the inbox while the fetch is in flight survives.
+    const snapshotAt = new Date();
+    const newCommentIds: string[] = [];
     let token = post.integration.token;
     if (
       post.integration.tokenExpiration &&
       dayjs(post.integration.tokenExpiration).isBefore(dayjs())
     ) {
       try {
-        const refreshed = await this._refreshIntegrationService.refresh(post.integration);
+        const refreshed = await this._runWithChannelEgress(
+          post.integration,
+          () => this._refreshIntegrationService.refresh(post.integration)
+        );
         if (!refreshed || !refreshed.accessToken) {
           await this._integrationService.disconnectChannel(orgId, post.integration);
-          return;
+          return newCommentIds;
         }
         token = refreshed.accessToken;
         if (provider.refreshWait) {
           await timer(10000);
         }
       } catch {
-        return;
+        return newCommentIds;
       }
     }
 
@@ -566,9 +940,28 @@ export class SocialCommentsService {
     let attempts = 0;
     const MAX_PAGES = 5;
     const syncedIds = new Set<string>();
-    // Whether we fetched the post's full comment set. A truncated (MAX_PAGES) or
-    // errored sweep leaves syncedIds partial and must NOT drive deletions.
-    let fullySynced = true;
+
+    // Some providers read comments through a time-bounded API (X's Recent
+    // Search only covers the last seven days). A conversation older than that
+    // window can never be fully enumerated, so a successful — even empty —
+    // response is not proof that stored comments were deleted. Keep the newest
+    // hour of the window out of the destructive path as a safety margin for
+    // clock skew: history is only reconciled when the whole conversation is
+    // verifiably inside the provider's coverage.
+    const readWindowDays = provider.commentsCapabilities?.readWindowDays;
+    const readWindowBoundary =
+      typeof readWindowDays === 'number' && readWindowDays > 0
+        ? dayjs().subtract(readWindowDays, 'day').add(1, 'hour')
+        : undefined;
+    const publishDate = post.publishDate ? dayjs(post.publishDate) : undefined;
+    const outsideReadWindow =
+      !!readWindowBoundary &&
+      (!publishDate || !publishDate.isValid() || publishDate.isBefore(readWindowBoundary));
+
+    // Whether we fetched the post's full comment set. A truncated (MAX_PAGES),
+    // errored, or time-window-limited sweep leaves syncedIds partial and must
+    // NOT drive deletions.
+    let fullySynced = !outsideReadWindow;
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -579,23 +972,59 @@ export class SocialCommentsService {
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
-        const result = await provider.fetchComments(
-          post.integration.internalId,
-          token,
-          post.releaseId,
-          cursor,
+        const result = await this._runWithChannelEgress(
           post.integration,
-          clientInformation,
+          () =>
+            provider.fetchComments(
+              this._commentTargetId(post),
+              token,
+              post.releaseId,
+              cursor,
+              post.integration,
+              clientInformation,
+              JSON.parse(post.settings || '{}'),
+            )
         );
 
+        // A provider may return the comments it could fetch while reporting
+        // that the thread traversal was incomplete (pagination/depth/budget).
+        // Keep those rows, but never reconcile deletions against a partial set.
+        if (result.complete === false) fullySynced = false;
+
         const comments = result.comments ?? [];
+        cursor = result.nextCursor;
 
         if (!comments.length) {
-          hasMore = false;
+          // An empty page is only authoritative when the provider has no next
+          // page; otherwise keep paging instead of ending the listing early
+          // (which would let reconciliation soft-delete unfetched comments).
+          if (!cursor) hasMore = false;
           continue;
         }
 
+        // Novelty is keyed by the row's unique (integrationId, platformCommentId),
+        // not by postId: a thread reply can be fetched by several posts of the
+        // same channel and the row belongs to whichever post synced first. Query
+        // per page so a later page sees ids upserted by an earlier one. The query
+        // intentionally has no deletedAt filter: a soft-deleted row that comes
+        // back is not a new comment either.
+        const knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              post.integrationId,
+              comments.map((comment) => comment.platformCommentId),
+              orgId,
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
+
         for (const comment of comments) {
+          // Adapters that can prove ownership on their own (e.g. a Bluesky
+          // thread follow-up carrying the connected account's DID) mark the
+          // DTO. Own comments are stored but are not incoming work, so they
+          // must not fire `comment.new`.
+          const isOwn =
+            comment.isOwn === true || this._isOwnComment(comment, post.integration);
           syncedIds.add(comment.platformCommentId);
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
@@ -611,27 +1040,45 @@ export class SocialCommentsService {
             likeCount: comment.likeCount,
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : new Date(),
+            isOwn: isOwn || undefined,
+            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           });
 
-          try {
-            await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-              postId: post.id,
-              commentId: comment.platformCommentId,
-              content: comment.content,
-              authorName: comment.author.name,
-              integrationId: post.integrationId,
-            });
-          } catch {
-            // best-effort webhook dispatch
+          // Our own replies are not incoming work: they must not fire the
+          // comment.new webhook (classification already excludes isOwn rows).
+          if (isOwn) continue;
+
+          if (!knownCommentIds.has(comment.platformCommentId)) {
+            newCommentIds.push(comment.platformCommentId);
+            knownCommentIds.add(comment.platformCommentId);
+            try {
+              await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
+                postId: post.id,
+                commentId: comment.platformCommentId,
+                content: comment.content,
+                authorName: comment.author.name,
+                integrationId: post.integrationId,
+              });
+            } catch {
+              // best-effort webhook dispatch
+            }
           }
         }
 
-        cursor = result.nextCursor;
         if (!cursor) hasMore = false;
       } catch (err: unknown) {
         fullySynced = false;
+        if (err instanceof NotEnoughScopes) {
+          // Missing history scopes pause comment sync for this channel only.
+          // Do NOT mark the channel refreshNeeded: that would also stop
+          // scheduled publishing. A reconnect clears this flag.
+          await this._integrationService.commentsRefreshNeeded(
+            orgId,
+            post.integration.id
+          );
+          await this._integrationManager.invalidateIntegrationListCache(orgId);
+        }
         const detail = err instanceof RefreshToken || err instanceof BadBody
           ? err.message
           : undefined;
@@ -656,15 +1103,24 @@ export class SocialCommentsService {
     // Reconcile on-platform deletions only when we have the authoritative full
     // set; otherwise we'd soft-delete comments we simply didn't page to.
     if (fullySynced) {
-      const existing = await this._socialCommentsRepository.getActiveCommentIds(post.id, orgId);
+      const existing = await this._socialCommentsRepository.getActiveCommentIds(
+        post.id,
+        orgId,
+        snapshotAt,
+      );
       const toDelete = existing
         .filter((c) => !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
-      await this._socialCommentsRepository.softDeleteCommentsByIds(toDelete, orgId);
+      await this._socialCommentsRepository.softDeleteCommentsByIds(
+        toDelete,
+        orgId,
+        snapshotAt,
+      );
     }
 
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);
     await this._postsService.updateCommentCount(post.id, count, orgId);
+    return newCommentIds;
   }
 
   private readonly _classificationSchema = z.object({
@@ -864,9 +1320,16 @@ Return valid JSON matching the requested schema.`,
     return { synced: true, timestamp: new Date().toISOString() };
   }
 
-  async getInbox(orgId: string, userId: string, filters: InboxFilterOptions) {
+  async getInbox(
+    orgId: string,
+    userId: string,
+    filters: InboxFilterOptions,
+    isSuperAdmin = false
+  ) {
+    const canReadTeam =
+      (await this._rolesService?.canReadTeam(orgId, userId, isSuperAdmin)) ?? false;
     const [inbox, aiSuggestionsEnabled] = await Promise.all([
-      this._socialCommentsRepository.getInbox(orgId, userId, filters),
+      this._socialCommentsRepository.getInbox(orgId, userId, filters, canReadTeam),
       this.areAiReplySuggestionsAvailable(orgId),
     ]);
     return {
@@ -874,6 +1337,11 @@ Return valid JSON matching the requested schema.`,
       aiSuggestionsEnabled,
       comments: inbox.comments.map((comment) => ({
         ...comment,
+        canLike: this.canLikeComments(comment.post?.integration),
+        canReply: this.canReplyToComments(comment.post?.integration),
+        handledBy: comment.handledBy && !canReadTeam
+          ? { id: comment.handledBy.id, profile: comment.handledBy.profile }
+          : comment.handledBy,
         post: comment.post?.integration
           ? {
               ...comment.post,
@@ -918,14 +1386,6 @@ Return valid JSON matching the requested schema.`,
     );
   }
 
-  getPostsWithRecentComments(orgId: string, since: Date, take = 50) {
-    return this._socialCommentsRepository.getPostsWithRecentComments(
-      orgId,
-      since,
-      take,
-    );
-  }
-
   findCommentsToPrune(orgId: string, cutoff: Date, take = 1000) {
     return this._socialCommentsRepository.findCommentsToPrune(orgId, cutoff, take);
   }
@@ -934,12 +1394,8 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.softDeleteCommentsByIds(ids, orgId);
   }
 
-  getPostsForCommentDigest(orgId: string, cutoff: Date, take = 10) {
-    return this._socialCommentsRepository.getPostsForCommentDigest(
-      orgId,
-      cutoff,
-      take,
-    );
+  getPostsForCommentDigest(orgId: string, cutoff: Date) {
+    return this._socialCommentsRepository.getPostsForCommentDigest(orgId, cutoff);
   }
 
   // Count of synced comments across all posts in a campaign — backs the campaign
@@ -1004,6 +1460,30 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
   }
 
+  private canLikeComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.like !== false;
+  }
+
+  private canReplyToComments(integration?: {
+    providerIdentifier?: string;
+    providerVersion?: string | null;
+  } | null): boolean {
+    if (!integration?.providerIdentifier) return false;
+    const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
+      integration.providerIdentifier,
+      integration.providerVersion ?? undefined,
+    );
+    return provider?.commentsCapabilities?.reply !== false;
+  }
+
   private async _assertBrandInOrg(orgId: string, brandId: string) {
     const brand = await this._brands.getBrand(orgId, brandId);
     if (!brand) throw new BadRequestException('Brand not found');
@@ -1014,21 +1494,25 @@ Return valid JSON matching the requested schema.`,
     return { unreadCount: count };
   }
 
-  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false): Promise<SocialCommentDTO> {
+  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
+    }
+
+    if (post.integration.commentsRefreshNeeded) {
+      throw new NotEnoughScopes(
+        'This channel needs to be reconnected before you can reply to comments.'
+      );
     }
 
     const provider = this._integrationManager.getSocialIntegrationUnchecked(
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.replyToComment) {
-      throw new BadRequestException('Comments not supported for this channel');
-    }
+    this._assertReplySupported(provider);
 
-    const { token } = await this.refreshTokenIfExpired(post.integration, provider);
+    const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       post.integration.providerIdentifier,
@@ -1037,14 +1521,19 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
-      const result = await provider.replyToComment(
-        post.integration.internalId,
-        token,
-        post.releaseId,
-        post.releaseId,
-        message,
+      const result = await this._runWithChannelEgress(
         post.integration,
-        clientInformation,
+        () =>
+          provider.replyToComment(
+            this._commentTargetId(post),
+            token,
+            post.releaseId,
+            post.releaseId,
+            message,
+            post.integration,
+            clientInformation,
+            JSON.parse(post.settings || '{}'),
+          )
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
@@ -1052,6 +1541,10 @@ Return valid JSON matching the requested schema.`,
       if (!result?.platformCommentId) {
         throw new BadRequestException('Failed to post reply — please try again');
       }
+
+      // See replyToComment: the outward write is done, so a same-key retry must
+      // replay this receipt rather than publish a duplicate.
+      await onOutboundWritten?.(result);
 
       await this._socialCommentsRepository.upsertComment({
         organizationId: orgId,
@@ -1068,25 +1561,23 @@ Return valid JSON matching the requested schema.`,
         replyCount: result.replyCount,
         likedByMe: result.likedByMe,
         isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : new Date(),
+        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
         raw: result.raw ? JSON.stringify(result.raw) : undefined,
       });
 
-      try {
-        await this._webhooksService.dispatchEvent(orgId, 'comment.reply', {
-          postId,
-          commentId: result.platformCommentId,
-          content: result.content,
-          authorName: result.author.name,
-        });
-      } catch {
-        // best-effort webhook dispatch
-      }
+      await this._dispatchCommentReply(orgId, postId, result);
 
       return result;
     } catch (err: unknown) {
       if (err instanceof RefreshToken && !retried) {
-        return this.replyToPost(orgId, userId, postId, message, true);
+        return this.replyToPost(
+          orgId,
+          userId,
+          postId,
+          message,
+          true,
+          onOutboundWritten
+        );
       }
       throw err;
     }

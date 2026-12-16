@@ -62,6 +62,54 @@ export const seedCopy = (
   return copy;
 };
 
+export const resizeImageOutput = (
+  output: DesignerOutput,
+  width: number,
+  height: number,
+  formatId?: string,
+  name?: string
+): DesignerOutput => {
+  const resized: DesignerOutput = {
+    ...output,
+    width,
+    height,
+    formatId: formatId ?? output.formatId,
+    name: name ?? output.name,
+  };
+  const groupBoxes = computeGroupBoxes(output.children, output);
+  const stackBoxes = computeTextStackBoxes(output.children, output);
+  const containerBoxes = computeContainerBoxes(output.children);
+  resized.children = output.children.map((el) =>
+    seedCopy(
+      el,
+      output,
+      resized,
+      el.originId || el.id,
+      stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
+      containerBoxes.get(el)
+    )
+  );
+  resized.pages = output.pages?.map((page) => {
+    const pageBoxes = computeGroupBoxes(page.children, output);
+    const pageStacks = computeTextStackBoxes(page.children, output);
+    const pageContainers = computeContainerBoxes(page.children);
+    return {
+      ...page,
+      children: page.children.map((el) =>
+        seedCopy(
+          el,
+          output,
+          resized,
+          el.originId || el.id,
+          pageStacks.get(el) ?? (el.groupId ? pageBoxes.get(el.groupId) : undefined),
+          pageContainers.get(el)
+        )
+      ),
+    };
+  });
+  return resized;
+};
+
 export const seedChildren = (
   elements: DesignerElement[],
   sourceOutput: TypeBasisCanvas,

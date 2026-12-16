@@ -27,7 +27,9 @@ describe('GenerateVideoTool', () => {
       user,
       access: { mode: 'user' },
     });
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a sunset', user.id);
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a sunset', {
+      userId: user.id,
+    });
     expect(res).toEqual({ id: 'artifact-1' });
   });
 

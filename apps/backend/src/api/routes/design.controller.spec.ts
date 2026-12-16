@@ -21,6 +21,10 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
   FileService: class {},
 }));
 
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(),
+}));
+
 vi.mock('@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service', () => ({
   DesignerDocService: class {},
 }));
@@ -51,12 +55,14 @@ vi.mock('@postmill-ai/nestjs-libraries/media/design-render/render-assets', () =>
 import { BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common';
 import {
   DesignController,
+  DesignerProxyController,
   DesignRenderFrameController,
   DesignTemplateController,
 } from './design.controller';
+import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { reportRenderProgress } from '@postmill-ai/nestjs-libraries/media/design-render/render-progress';
 import { resolveRenderAsset } from '@postmill-ai/nestjs-libraries/media/design-render/render-assets';
-import { PassThrough } from 'stream';
+import { PassThrough, Writable } from 'stream';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -1053,6 +1059,33 @@ describe('DesignController', () => {
         ...body,
       });
     });
+
+    it('hands the saved revision to the animated preview render', async () => {
+      const videoRenderService = {
+        enqueueTemplatePreview: vi.fn().mockResolvedValue({ id: 'job-1' }),
+      };
+      const videoController = new DesignTemplateController(
+        designService as any,
+        videoRenderService as any,
+        designExportService as any,
+      );
+      const composition = { id: 'out-1', durationMs: 3000, tracks: [] };
+      const doc = { mode: 'video', outputs: [composition] };
+      designService.createTemplate.mockResolvedValue({
+        id: 't1',
+        doc,
+        previewRevision: 5,
+      });
+
+      await videoController.create(org, { name: 'Reel', category: 'video', doc });
+
+      expect(videoRenderService.enqueueTemplatePreview).toHaveBeenCalledWith(
+        'org-1',
+        't1',
+        composition,
+        5,
+      );
+    });
   });
 
   describe('DELETE /media/design-templates/:id', () => {
@@ -1317,5 +1350,117 @@ describe('DesignRenderFrameController render-asset route', () => {
       'Content-Range',
       `bytes */${fixtureBytes.byteLength}`,
     );
+  });
+});
+
+describe('DesignerProxyController', () => {
+  const makeResponse = (
+    onWrite?: (chunk: any, encoding: BufferEncoding, callback: (error?: Error | null) => void) => void,
+    highWaterMark = 16 * 1024,
+  ) => {
+    const headers = new Map<string, string | number>();
+    const response = new Writable({
+      highWaterMark,
+      write: onWrite || ((_chunk, _encoding, callback) => callback()),
+    }) as any;
+    response.setHeader = vi.fn((name: string, value: string | number) => headers.set(name, value));
+    response.status = vi.fn(() => response);
+    response.json = vi.fn(() => response);
+    return { response, headers };
+  };
+
+  beforeEach(() => {
+    vi.mocked(safeFetch).mockReset();
+  });
+
+  it('cancels and destroys an undeclared response that exceeds 20 MiB', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(new Uint8Array(20 * 1024 * 1024));
+        stream.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse();
+    const controller = new DesignerProxyController({} as any);
+
+    await controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+
+    expect(cancelled).toBe(true);
+    expect(response.destroyed).toBe(true);
+    expect(response.writableEnded).toBe(false);
+  });
+
+  it('streams an image within the limit to completion', async () => {
+    const expected = new Uint8Array([1, 2, 3, 4]);
+    const received: Buffer[] = [];
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(expected);
+        stream.close();
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse((chunk, _encoding, callback) => {
+      received.push(Buffer.from(chunk));
+      callback();
+    });
+    const controller = new DesignerProxyController({} as any);
+
+    await controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+
+    expect(Buffer.concat(received)).toEqual(Buffer.from(expected));
+    expect(response.writableEnded).toBe(true);
+  });
+
+  it('stops reading upstream while downstream is backpressured', async () => {
+    let pulls = 0;
+    let writes = 0;
+    let releaseWrites!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrites = resolve;
+    });
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
+        pulls += 1;
+        if (pulls <= 64) {
+          stream.enqueue(new Uint8Array(16 * 1024));
+        } else {
+          stream.close();
+        }
+      },
+    });
+    vi.mocked(safeFetch).mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body,
+    } as any);
+    const { response } = makeResponse((_chunk, _encoding, callback) => {
+      writes += 1;
+      void writeGate.then(() => callback());
+    }, 1);
+    const controller = new DesignerProxyController({} as any);
+
+    const completion = controller.proxyImage(org, undefined, 'https://example.com/image.png', response);
+    try {
+      await vi.waitFor(() => expect(writes).toBeGreaterThan(0));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(pulls).toBeLessThan(65);
+    } finally {
+      releaseWrites();
+      await completion;
+    }
   });
 });

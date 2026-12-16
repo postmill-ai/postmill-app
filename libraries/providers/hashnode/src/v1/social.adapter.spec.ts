@@ -101,4 +101,127 @@ describe('HashnodeProvider.fetchComments', () => {
       provider.fetchComments('id', 'token', 'post-id', undefined, {} as any),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
+
+  it('selects dateAdded and reply totals, and maps them onto the DTO', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    content: { html: '<p>Hi</p>', markdown: 'Hi' },
+                    author: {
+                      id: 'author-1',
+                      name: 'Author',
+                      username: 'author',
+                      profilePicture: 'https://example.com/a.png',
+                    },
+                    dateAdded: '2026-12-12T09:00:00.000Z',
+                    totalReactions: 3,
+                    replies: { totalDocuments: 2 },
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.fetchComments('id', 'token', 'post-id', undefined, {} as any);
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as any).body);
+    expect(body.query).toContain('dateAdded');
+    expect(body.query).toContain('totalDocuments');
+    expect(body.query).not.toMatch(/\bcreatedAt\b/);
+    expect(body.query).not.toMatch(/\breplyCount\b/);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: 'comment-1',
+      createdAt: '2026-12-12T09:00:00.000Z',
+      likeCount: 3,
+      replyCount: 2,
+    });
+  });
+
+  it('converts HTML comment bodies to readable plain text', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    author: { id: 'u1', name: 'Ada', username: 'ada' },
+                    content: {
+                      html: '<p>Hello <em>there</em></p><p>Line &amp; two</p>',
+                      markdown: 'Hello *there*\n\nLine & two',
+                    },
+                    dateAdded: '2026-01-01T00:00:00Z',
+                    totalReactions: 2,
+                    replies: { totalDocuments: 0 },
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      }),
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Hello there\nLine & two');
+    expect(result.comments[0].content).not.toContain('<');
+  });
+
+  it('falls back to markdown when HTML is absent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          post: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: 'comment-1',
+                    author: { id: 'u1', name: 'Ada' },
+                    content: { markdown: 'Markdown **body**' },
+                    dateAdded: '2026-01-01T00:00:00Z',
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      }),
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe('Markdown **body**');
+  });
 });

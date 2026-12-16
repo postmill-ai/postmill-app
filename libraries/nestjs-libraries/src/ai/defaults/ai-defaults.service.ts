@@ -6,14 +6,17 @@ import {
 } from '@nestjs/common';
 import { DefaultsResolutionService } from './defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
-import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import {
+  AiMediaService,
+  type VideoGenerationResult,
+} from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
 import {
   DefaultNotConfiguredError,
   DefaultOperationNotImplementedError,
 } from './defaults.errors';
 import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
 import { DefaultsSettingsValidator } from './defaults-settings.validator';
-import { AI_MODEL_CATEGORIES } from './default-categories';
+import { AI_MODEL_CATEGORIES, filterModelsByCategory } from './default-categories';
 import { SetDefaultModelDto } from '@postmill-ai/nestjs-libraries/dtos/ai-settings/default-model.dto';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { bustDefaultsCatalogCache, getOrCacheModelList } from './defaults-cache';
@@ -158,9 +161,38 @@ export class AiDefaultsService {
       throw new BadRequestException(`Invalid model category: ${category}`);
     }
     const cleaned = this._sanitizeSettings('ai', safeCategory, body);
+    await this._assertModelSupportsCategory(orgId, safeCategory, body);
     await this._defaultsRepository.upsert(orgId, 'ai', safeCategory, cleaned);
     this.bustDefaultsCatalogCache(orgId);
     return { category: safeCategory, success: true };
+  }
+
+  /**
+   * Reject a stored default the category catalog does not offer. This is the
+   * write-side counterpart to filtering the catalog: a direct API call must not
+   * be able to pin a transcription-only model (Whisper) as a text default.
+   * When the provider's live catalog cannot be enumerated we keep the historical
+   * permissive behavior rather than blocking a valid save on a transient error.
+   */
+  private async _assertModelSupportsCategory(
+    orgId: string,
+    category: string,
+    body: SetDefaultModelDto,
+  ): Promise<void> {
+    if (!body.model) return;
+    const candidates = (await this._resolution.candidates('ai', category, orgId)) ?? [];
+    const candidate = candidates.find(
+      (c) => c.providerId === body.providerId && (!body.version || c.version === body.version),
+    );
+    if (!candidate) return;
+    const catalogModels = await this._listCatalogModelsForCandidate(candidate, orgId);
+    if (catalogModels.length === 0) return;
+    const models = this._filterModelsByCategory(catalogModels, category);
+    if (!models.some((model) => model.id === body.model)) {
+      throw new BadRequestException(
+        `Model "${body.model}" is not available for the "${category}" category on provider "${body.providerId}".`,
+      );
+    }
   }
 
   async clearModelDefault(orgId: string, category: string) {
@@ -247,9 +279,8 @@ export class AiDefaultsService {
       : candidate.providerId;
   }
 
-  private async _listModelsForCandidate(
+  private async _listCatalogModelsForCandidate(
     candidate: { providerId: string; version: string; metadata: any },
-    category: string,
     orgId: string,
   ) {
     try {
@@ -269,23 +300,23 @@ export class AiDefaultsService {
         credentials,
         () => capability.listModels(credentials),
       );
-      return this._filterModelsByCategory(models || [], category);
+      return models || [];
     } catch {
       return [];
     }
   }
 
+  private async _listModelsForCandidate(
+    candidate: { providerId: string; version: string; metadata: any },
+    category: string,
+    orgId: string,
+  ) {
+    const models = await this._listCatalogModelsForCandidate(candidate, orgId);
+    return this._filterModelsByCategory(models, category);
+  }
+
   private _filterModelsByCategory(models: any[], category: string): any[] {
-    switch (category) {
-      case 'vision':
-        return models.filter((m) => m.capabilities?.vision);
-      case 'high-reasoning':
-        return models.filter((m) => m.reasoning || m.capabilities?.text);
-      case 'workflow':
-      case 'low-reasoning':
-      default:
-        return models.filter((m) => m.capabilities?.text);
-    }
+    return filterModelsByCategory(models, category);
   }
 
   // ── Text utilities ─────────────────────────────────────────────────────────
@@ -371,9 +402,25 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
   }
 
-  async textToVideo(orgId: string, prompt: string, userId?: string) {
+  async textToVideoResult(
+    orgId: string,
+    prompt: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'text-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, userId });
+    return this._aiMediaService.generateVideoResult(prompt, {
+      orgId,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
+  }
+
+  async textToVideo(
+    orgId: string,
+    prompt: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<string> {
+    return (await this.textToVideoResult(orgId, prompt, opts)).artifact;
   }
 
   async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
@@ -414,19 +461,53 @@ export class AiDefaultsService {
     return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
   }
 
-  async imageToVideo(orgId: string, prompt: string, imageUrl: string, userId?: string) {
+  async imageToVideoResult(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'image-to-video');
-    return this._aiMediaService.generateVideo(prompt, { orgId, userId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateVideoResult(prompt, {
+      orgId,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
+      sourceUrl: imageUrl,
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
+    });
   }
 
-  async videoToVideo(orgId: string, prompt: string, videoUrl: string, userId?: string) {
+  async imageToVideo(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<string> {
+    return (await this.imageToVideoResult(orgId, prompt, imageUrl, opts)).artifact;
+  }
+
+  async videoToVideoResult(
+    orgId: string,
+    prompt: string,
+    videoUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<VideoGenerationResult> {
     await this._requireMedia(orgId, 'video-to-video');
-    return this._aiMediaService.generateVideo(prompt, {
+    return this._aiMediaService.generateVideoResult(prompt, {
       orgId,
-      userId,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
       sourceUrl: videoUrl,
       category: 'video-to-video',
+      ...(opts?.orientation ? { orientation: opts.orientation } : {}),
     });
+  }
+
+  async videoToVideo(
+    orgId: string,
+    prompt: string,
+    videoUrl: string,
+    opts?: { orientation?: 'vertical' | 'horizontal'; userId?: string },
+  ): Promise<string> {
+    return (await this.videoToVideoResult(orgId, prompt, videoUrl, opts)).artifact;
   }
 
   async imageSlide(

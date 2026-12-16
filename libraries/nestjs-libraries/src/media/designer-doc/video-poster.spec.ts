@@ -296,6 +296,30 @@ describe('videoOutputToPosterOutput', () => {
     expect(poster.children.find((el) => el.id === shape.id)?.fillGradient).toEqual(shape.fillGradient);
   });
 
+  it('carries text orientation so a vertical clip keeps its poster layout', () => {
+    const out = makeVideoOutput();
+    const vertical = out.tracks[1].clips[0];
+    vertical.textOrientation = 'vertical';
+    const horizontal = out.tracks[1].clips[1];
+    horizontal.startMs = 0;
+    horizontal.textOrientation = 'horizontal';
+    const absent = {
+      ...horizontal,
+      id: 'clip-no-orientation',
+      text: 'No orientation',
+    };
+    delete absent.textOrientation;
+    out.tracks[1].clips.push(absent);
+
+    const poster = videoOutputToPosterOutput(out);
+    const byId = new Map(poster.children.map((el) => [el.id, el]));
+
+    expect(byId.get(vertical.id)?.textOrientation).toBe('vertical');
+    expect(byId.get(horizontal.id)?.textOrientation).toBe('horizontal');
+    // An absent field is not invented as horizontal.
+    expect(byId.get(absent.id)?.textOrientation).toBeUndefined();
+  });
+
   it.each([0, 6])('projects shape stroke color and explicit width %s', (strokeWidth) => {
     const out = makeVideoOutput();
     const shape = out.tracks[2].clips[0];

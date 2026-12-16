@@ -19,7 +19,7 @@ export class SettingsController {
   ) {}
 
   @Get('/team')
-  @RequirePermission('settings', 'read')
+  @RequirePermission('members', 'read')
   @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
   async getTeam(@GetOrgFromRequest() org: Organization) {
     return this._organizationService.getTeam(org.id);

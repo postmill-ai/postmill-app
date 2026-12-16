@@ -121,7 +121,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 4. `PostActivity` resolves the provider through `IntegrationManager` and calls `provider.post()`.
 5. After a successful publish:
    - **Internal plugs** (`@PostPlug`) execute (one-shot post-publish actions, e.g. "have another account repost this").
-   - If `settings.firstComment` is set and the provider supports it (gated via `providerCapabilities.firstComment`), the workflow posts a first comment. This is **idempotent** — it records `firstCommentPostedAt` so retries cannot double-post. Failure is **non-fatal** (the post stays published).
+   - If `settings.firstComment` is set and the provider supports it (gated via `providerCapabilities.firstComment`), the workflow posts a first comment. This is **idempotent per occurrence** — it records `firstCommentPostedAt` plus the occurrence in `firstCommentOccurrenceDate`, so retries of the same occurrence cannot double-post while each recurrence still gets its own comment. Failure is **non-fatal** (the post stays published).
 6. Webhooks fire for `post.published` events.
 
 ## How analytics works
@@ -129,7 +129,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 1. An Inngest `analytics-collection` function fans out one `analytics/sync-org` event per org on a daily cron schedule.
 2. Each sweep calls `AnalyticsActivity` which queries channel analytics (7-day lookback for channel metrics, 30-day lookback for per-post metrics).
 3. Results are saved as daily `AnalyticsSnapshot` and `PostAnalyticsSnapshot` rows.
-4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into weekly: flow metrics summed, stock metrics keep the week's latest value.
+4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into complete ISO weeks: count flow metrics summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) averaged over the week's daily rows, and stock metrics keep the week's latest value. The week containing the cutoff stays daily until it is complete.
 5. Per-post snapshots are pruned after 90 days. Both windows are configurable via `ANALYTICS_DAILY_RETENTION_DAYS` and `ANALYTICS_POST_RETENTION_DAYS`.
 6. The unified `/public/v1/analytics/*` endpoints serve the persisted snapshot data to the dashboard (session cookie) and API-key/OAuth clients alike.
 
@@ -147,7 +147,7 @@ All scheduled and async work runs on Inngest. The backend serves the handler at 
 | `digest-email-daily` / `digest-email-weekly` | Cron | Fan out one `digest/send-one` event per target (`digest-send-one` sends a single digest). |
 | `agent-digest` | Cron (Mondays, opt-in via `AGENT_DIGEST_ENABLED`) | Fan out one `agent/digest-org` event per org (`agent-digest-org` runs the headless digest). |
 | `analytics-backfill` | Event `analytics/backfill` | Backfill analytics for a channel or post. |
-| `analytics-collection` | Cron (daily) | Fan out one `analytics/sync-org` event per org; `analytics-sync-org` / `analytics-sync-integration` do the per-org / per-channel snapshot work. |
+| `analytics-collection` | Cron (daily) | Fan out one `analytics/sync-org` event per org; `analytics-sync-org` invokes `analytics-sync-integration` once per channel and joins on all of them before its channel-dependent reads. |
 | `comments-collection` | Cron | Fan out `comments/sync-org`; `comments-sync-org` syncs comments, dispatches webhooks, prunes, notifies. |
 | `media-jobs-poll` | Cron | Poll pending external media jobs; re-enqueue stuck local renders (`media-jobs-poll-job` polls one job). |
 | `media-render` | Event `media/render` | Local video render (Designer timeline + clip merge). |
@@ -176,7 +176,7 @@ The full inventory with schedules is in [Inngest & Cron](../operations-guide/inn
 | **CSRF** | CSRF middleware on cookie-authenticated mutating routes. `NOT_SECURED` relaxes development cookie flags but does not disable HTTP CSRF; header/API-key clients are unaffected. |
 | **Helmet** | HSTS (1 year, includeSubDomains, preload), `noSniff`, `referrerPolicy`, `frameguard: deny`, conservative CSP. Gated by `NOT_SECURED`. |
 | **Throttling** | `ThrottlerBehindProxyGuard` applies default per-route limits. Global default: `API_LIMIT` env var (600/hour). |
-| **Sentry** | `beforeSend`/`beforeBreadcrumb` scrubs auth headers, tokens, PII. OpenAI capture disabled (`recordInputs: false`). Optional Epure mirroring (`EPURE_DSN` / `NEXT_PUBLIC_EPURE_DSN`) rides the Sentry multiplexed transport and receives only scrubbed error events. `SentryReportFilter` (the first `APP_FILTER`, i.e. the last-match catch-all) captures uncaught controller 500s; typed filters win first, so a `ProviderUpstreamError` becomes a structured **502** (`provider`, `kind`, `upstreamStatus`, `retryable`, `settingsUrl`) and only outage-class kinds reach Sentry. |
+| **Sentry** | `beforeSend`/`beforeBreadcrumb` scrubs auth headers, tokens, PII. OpenAI capture disabled (`recordInputs: false`). Optional Epure mirroring (`EPURE_DSN` / `NEXT_PUBLIC_EPURE_DSN`) rides the Sentry multiplexed transport and receives only scrubbed error events. `SentryReportFilter` (the first `APP_FILTER`, i.e. the last-match catch-all) captures uncaught controller 500s; typed filters win first, so a `ProviderUpstreamError` becomes a structured **502** (`provider`, `kind`, `upstreamStatus`, `retryable`, `settingsUrl`) and is not reported to Sentry except an unclassified 4xx (`unknown` with a 4xx `upstreamStatus`), reported as a warning per provider and status. |
 | **JWT** | Algorithm pinned to `HS256`. New tokens carry `exp` with sliding renewal. |
 | **Validation** | Global `ValidationPipe` rejects unknown fields (`whitelist` + `forbidNonWhitelisted`). |
 
@@ -196,7 +196,7 @@ The email layer is a pluggable adapter system:
 The `User` table keeps identity/auth columns only: `email`, `password`, `providerName`, `providerId`, `isSuperAdmin`, `activated`, `lastOnline`, `ip`, `agent`, `lastReadNotifications`. The `@@unique([email, providerName])` key is preserved — the same email may exist once per login provider.
 
 - **`UserProfile`** (1:1, cascade) carries profile fields: `name`, `lastName`, `bio`, `avatarUrl` (external avatar with Gravatar fallback), `pictureId` (user-uploaded image), IANA `timezone`, `preferredLanguage` (the persisted UI language), and notification preferences.
-- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes all sessions. The JWT access token is unchanged (HS256, sliding renewal).
+- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes all sessions. Browser access JWTs (HS256) carry the session id (`sid`) and stop working once that session is revoked or expires; sliding renewal extends the session. Password reset revokes all sessions; password change preserves only the identified current session.
 
 See [Data Model](./data-model.md) for the full schema breakdown.
 

@@ -39,19 +39,43 @@ jobs:
           node-version: '24.19.0'
           cache: 'pnpm'
 
-      # The tag is the release contract; apps/sdk/package.json is the canonical version.
-      # Refuse when they disagree. A version npm already has is an error on a fresh run
-      # (forgot to bump) but expected on a re-run after a partial failure — then the npm
-      # step is skipped so the remaining steps can finish.
+      # The release tag is the publication contract; apps/sdk/package.json is the
+      # canonical version. Every real publication (tag push or manual run) must be
+      # backed by a remote sdk-vX.Y.Z tag, the checked-out commit must be that tag's
+      # commit, and a run started from a tag must use the matching tag. Dry-run
+      # rehearsals may run before the tag exists. A version either registry already
+      # has is an error on a fresh run (forgot to bump) but expected on a re-run after
+      # a partial failure — then that registry's step is skipped so the remaining
+      # steps can finish.
       - name: Resolve and gate the version
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gh-packages.npmrc
         run: |
+          echo "//npm.pkg.github.com/:_authToken=${{ github.token }}" > "$NPM_CONFIG_USERCONFIG"
           VER=$(node -p "require('./apps/sdk/package.json').version")
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME#sdk-v}"
-            if [ "$TAG" != "$VER" ]; then
+          RELEASE_TAG="sdk-v${VER}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "${RELEASE_TAG}" ]; then
               echo "::error::Tag '${GITHUB_REF_NAME}' does not match apps/sdk/package.json ('$VER'). Bump the package version before tagging, or fix the tag."
               exit 1
             fi
+          fi
+          if [ -z "${DRY_RUN}" ]; then
+            if ! git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "::error::Required release tag '${RELEASE_TAG}' does not exist on origin. Push the tag before publishing; a manual run may only rehearse with dry_run enabled."
+              exit 1
+            fi
+            if ! git fetch --force --depth=1 origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "::error::Could not fetch release tag '${RELEASE_TAG}' from origin. Refusing to publish code that is not confirmed to match the tag."
+              exit 1
+            fi
+            TAG_COMMIT=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+            HEAD_COMMIT=$(git rev-parse HEAD)
+            if [ "${TAG_COMMIT}" != "${HEAD_COMMIT}" ]; then
+              echo "::error::Release tag '${RELEASE_TAG}' points at ${TAG_COMMIT}, but this run is publishing ${HEAD_COMMIT}. Start the manual run from the tag (or its commit) so the published code matches the tag."
+              exit 1
+            fi
+            echo "OK: release tag ${RELEASE_TAG} exists on origin and points at the checked-out commit."
           fi
           if [ -n "$(npm view "${PKG}@${VER}" version 2>/dev/null)" ]; then
             if [ "${{ github.run_attempt }}" -gt 1 ]; then
@@ -59,6 +83,15 @@ jobs:
               echo "SKIP_NPM=1" >> "$GITHUB_ENV"
             else
               echo "::error::${PKG}@${VER} is already on npm. Bump apps/sdk/package.json."
+              exit 1
+            fi
+          fi
+          if [ -n "$(npm view "${PKG}@${VER}" version --registry https://npm.pkg.github.com 2>/dev/null)" ]; then
+            if [ "${{ github.run_attempt }}" -gt 1 ]; then
+              echo "::warning::${PKG}@${VER} is already on GitHub Packages (re-run); skipping that publish."
+              echo "SKIP_GITHUB_PACKAGES=1" >> "$GITHUB_ENV"
+            else
+              echo "::error::${PKG}@${VER} is already on GitHub Packages. Bump apps/sdk/package.json."
               exit 1
             fi
           fi
@@ -85,6 +118,7 @@ jobs:
           npm publish --access public --provenance ${DRY_RUN}
 
       - name: Publish to GitHub Packages
+        if: env.SKIP_GITHUB_PACKAGES != '1'
         working-directory: apps/sdk
         env:
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gh-packages.npmrc

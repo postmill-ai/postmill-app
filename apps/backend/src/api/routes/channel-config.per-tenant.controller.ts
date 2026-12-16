@@ -152,7 +152,7 @@ export class ChannelConfigPerTenantController {
       user.id
     );
 
-    this._orgProviderConfigManager.invalidateOrg(org.id);
+    await this._orgProviderConfigManager.invalidateOrg(org.id);
     return result;
   }
 
@@ -182,7 +182,7 @@ export class ChannelConfigPerTenantController {
       user.id
     );
 
-    this._orgProviderConfigManager.invalidateOrg(org.id);
+    await this._orgProviderConfigManager.invalidateOrg(org.id);
     return result;
   }
 
@@ -194,7 +194,7 @@ export class ChannelConfigPerTenantController {
     @Param('id') id: string
   ) {
     await this._orgProviderConfigService.deleteConfig(org.id, id, user.id);
-    this._orgProviderConfigManager.invalidateOrg(org.id);
+    await this._orgProviderConfigManager.invalidateOrg(org.id);
     return { success: true };
   }
 

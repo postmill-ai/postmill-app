@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FC, useCallback, useMemo, useState } from 'react';
 import { DelayIcon } from '@postmill-ai/frontend/components/ui/icons';
 import clsx from 'clsx';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -11,6 +11,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
 import { Select } from '@postmill-ai/react/form/select';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
+import { usePopoverEscape } from '@postmill-ai/frontend/components/ui/use-popover-escape';
 
 const MAX_DELAY_MINUTES = 1440;
 const delayOptions = [0, 5, 15, 30, 60, 120];
@@ -99,19 +100,8 @@ export const DelayComponent: FC<{
   }, [isCustomDelay, currentDelay]);
 
   const ref = useClickOutside(() => setIsOpen(false));
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [isOpen]);
+  const close = useCallback(() => setIsOpen(false), []);
+  usePopoverEscape(isOpen, close);
 
   const setDelay = useCallback(
     (index: number) => (minutes: number) => {
@@ -171,10 +161,10 @@ export const DelayComponent: FC<{
         data-tooltip-id="tooltip"
         data-tooltip-content={tooltip}
         className={clsx(
-          'cursor-pointer flex items-center justify-center gap-[4px] border-0 bg-transparent focus-visible:ring-2 focus-visible:ring-btnPrimary/40 outline-hidden',
+          'cursor-pointer flex items-center justify-center gap-[4px] border-0 focus-visible:ring-2 focus-visible:ring-btnPrimary/40 outline-hidden',
           currentDelay > 0
             ? 'bg-btnPrimary/15 text-btnPrimaryAccent rounded-full px-[8px] py-[4px] text-[11px] font-[600] whitespace-nowrap'
-            : 'p-0 rounded-full',
+            : 'bg-transparent p-0 rounded-full',
         )}
       >
         <DelayIcon />
@@ -284,7 +274,7 @@ export const DelayComponent: FC<{
           {currentDelay > 0 && (
             <p
               role="status"
-              className="mt-[10px] rounded-[6px] bg-positive/10 px-[8px] py-[6px] text-[12px] leading-[18px] text-positive"
+              className="mt-[10px] rounded-[6px] bg-(--positive)/10 px-[8px] py-[6px] text-[12px] leading-[18px] text-(--positive)"
             >
               {t(
                 'comment_estimated_post_time',

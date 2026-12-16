@@ -124,4 +124,24 @@ describe('DefaultsSeedService', () => {
       expect.objectContaining({ providerId: 'deepgram', model: undefined }),
     );
   });
+
+  it('reports a failed category instead of swallowing it, and still seeds the rest', async () => {
+    let upserts = 0;
+    repository.upsert.mockImplementation(() => {
+      upserts += 1;
+      return upserts === 1
+        ? Promise.reject(new Error('deadlock detected'))
+        : Promise.resolve();
+    });
+
+    await expect(service.seedUnset('org-1')).rejects.toThrow(
+      /Failed to seed 1 default\(s\) for org org-1: ai\/low-reasoning/,
+    );
+    // One bad category must not abort the sweep for the rest of the org.
+    expect(upserts).toBeGreaterThan(1);
+  });
+
+  it('resolves seedUnset when every category seeds', async () => {
+    await expect(service.seedUnset('org-1')).resolves.toBeUndefined();
+  });
 });

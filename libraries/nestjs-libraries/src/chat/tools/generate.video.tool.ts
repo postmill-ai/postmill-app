@@ -8,7 +8,7 @@ import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -45,7 +45,7 @@ export class GenerateVideoTool implements AgentToolInterface {
       }),
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireWrite(context as any);
+        requireToolPermission(context as any, 'generateVideoTool', inputData);
         const org = parseOrg(context as any);
         const user = parseUser(context as any);
         const artifact = inputData.imageUrl
@@ -53,9 +53,11 @@ export class GenerateVideoTool implements AgentToolInterface {
               org.id,
               inputData.prompt,
               inputData.imageUrl,
-              user.id,
+              { userId: user.id },
             )
-          : await this._aiDefaults.textToVideo(org.id, inputData.prompt, user.id);
+          : await this._aiDefaults.textToVideo(org.id, inputData.prompt, {
+              userId: user.id,
+            });
         return { id: artifact };
       },
     });

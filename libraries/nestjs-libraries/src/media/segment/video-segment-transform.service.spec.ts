@@ -173,7 +173,7 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'make it anime',
       'https://cdn.example.com/uploads/segment.mp4',
-      'user-1',
+      { userId: 'user-1' },
     );
     expect(mockRmSync).toHaveBeenCalled();
   });
@@ -204,7 +204,7 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'p',
       'https://example.com/v.mp4',
-      'user-1',
+      { userId: 'user-1' },
     );
   });
 

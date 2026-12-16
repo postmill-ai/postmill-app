@@ -14,6 +14,21 @@ export interface MediaProviderCapabilities {
   videoBg?: boolean;
   videoUpscale?: boolean;
   videoToVideo?: boolean;
+
+  /**
+   * Whether video generation can honour a requested output orientation
+   * (`MediaGenerateOptions.aspectRatio` / `aspect`). Omitted means yes.
+   * Source/avatar-driven adapters whose frame is fixed by the input (D-ID,
+   * Tavus, Higgsfield, Stability image-to-video, Reel.Farm) and providers with
+   * no aspect/size request parameter (MiniMax) set this to false so the public
+   * API can report `outputOrientationApplied: false` instead of silently
+   * implying the request changed the output.
+   *
+   * This is the provider-wide default; per-request exceptions (e.g. an
+   * image-to-video model that has no aspect parameter) are decided by
+   * `videoOrientationApplies()`.
+   */
+  videoOrientation?: boolean;
 }
 
 export interface MediaArtifactMetadata {
@@ -109,6 +124,38 @@ export interface MediaGenerateOptions extends MediaCredentialOptions {
   input?: Record<string, MediaInputValue>;
 }
 
+/**
+ * Resolve the request-scoped source media URL for a generation call.
+ *
+ * The media defaults path (`AiDefaultsService.imageToVideo` / `videoToVideo` and the
+ * public API) passes the current request's source as the top-level `sourceUrl`, while
+ * the org's saved default tunables travel separately as `input`. Saved defaults can
+ * never contain the current request's source — the defaults validator strips every
+ * media-input field — so `sourceUrl` MUST win over any `input` value. The studio path
+ * is the reverse: the media picker writes the source directly into a native `input`
+ * field and does not set `sourceUrl`, so `input` is the fallback.
+ *
+ * Adapters use the returned value in their provider-native source field (for example
+ * `img_url`, `image_uri`, `start_image_url`, or `frame_image`). Returning `undefined`
+ * means the request carried no source at all.
+ */
+export function resolveSourceUrl(
+  options: Pick<MediaGenerateOptions, 'sourceUrl' | 'input'> | undefined,
+  nativeFields: readonly string[],
+): string | undefined {
+  const requestSource = options?.sourceUrl;
+  if (typeof requestSource === 'string' && requestSource.trim()) {
+    return requestSource;
+  }
+  for (const field of nativeFields) {
+    const value = options?.input?.[field];
+    if (typeof value === 'string' && value.trim()) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export interface MediaJobSubmission {
   jobId: string;
   artifactUrl?: string;
@@ -186,6 +233,18 @@ export interface MediaCapability {
   generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
   generateAvatar(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission>;
+
+  /**
+   * Whether this adapter can honour a requested output orientation for the
+   * specific model/operation in `options`. Only consulted when the provider's
+   * `capabilities.videoOrientation` is not false. Return false for a request
+   * whose selected model/operation has no aspect/size input (e.g. Kling/fal/
+   * Wan/Qwen image-to-video, a Replicate/ElevenLabs/fal model that does not
+   * declare `aspect_ratio`, or a Replicate image-to-video model that ignores it
+   * once a source image is supplied); the caller then sends no orientation settings and
+   * reports `outputOrientationApplied: false` instead of pretending it applied.
+   */
+  videoOrientationApplies?(options: MediaGenerateOptions): boolean;
 
   pollJob?(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult>;
   listModels?(operation: MediaOperation, options?: MediaCredentialOptions): Promise<MediaModelOption[]>;

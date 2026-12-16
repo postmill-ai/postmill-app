@@ -3,7 +3,7 @@
 import { FC, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
-import dayjs from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -16,6 +16,7 @@ import {
 import { PlatformAvatar } from '@postmill-ai/frontend/components/shared/platform-avatar';
 import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { useCampaignDrafts } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const ListIcon = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -59,6 +60,8 @@ export const PlanningWorkspace: FC<{
   const fetch = useFetch();
   const toast = useToaster();
   const router = useRouter();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const { data, error, mutate } = useCampaignDrafts(campaignId);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -98,12 +101,16 @@ export const PlanningWorkspace: FC<{
   );
 
   const validSelectedIds = useMemo(
-    () => selectedIds.filter((id) => flatPosts.some((post) => post.id === id)),
-    [selectedIds, flatPosts]
+    () =>
+      canUpdate
+        ? selectedIds.filter((id) => flatPosts.some((post) => post.id === id))
+        : [],
+    [canUpdate, selectedIds, flatPosts]
   );
 
   const handleApprove = useCallback(
     async (postId: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/approve`, {
         method: 'POST',
       });
@@ -115,11 +122,12 @@ export const PlanningWorkspace: FC<{
       mutate();
       onMutate();
     },
-    [campaignId, fetch, mutate, onMutate, t, toast]
+    [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
 
   const handleReject = useCallback(
     async (postId: string) => {
+      if (!canUpdate) return;
       const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/reject`, {
         method: 'POST',
       });
@@ -131,11 +139,11 @@ export const PlanningWorkspace: FC<{
       mutate();
       onMutate();
     },
-    [campaignId, fetch, mutate, onMutate, t, toast]
+    [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
 
   const runPromote = useCallback(async (postIds: string[]) => {
-    if (!postIds.length) return;
+    if (!canUpdate || !postIds.length) return;
     setPromoting(true);
     const res = await fetch(`/campaigns/${campaignId}/promote`, {
       method: 'POST',
@@ -167,7 +175,7 @@ export const PlanningWorkspace: FC<{
     setSelectedIds((prev) => prev.filter((id) => !postIds.includes(id)));
     mutate();
     onMutate();
-  }, [campaignId, fetch, mutate, onMutate, t, toast]);
+  }, [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]);
 
   const handlePromote = useCallback(() => runPromote(validSelectedIds), [runPromote, validSelectedIds]);
 
@@ -188,10 +196,12 @@ export const PlanningWorkspace: FC<{
     });
   }, [blockedResults, flatPosts, t]);
 
-  const toggleSelect = (id: string) =>
+  const toggleSelect = (id: string) => {
+    if (!canUpdate) return;
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+  };
 
   // Bulk action shown when drafts are selected. Rendered inline in the header on
   // desktop and on its own row on mobile. (Open-in-composer is per-draft only —
@@ -260,13 +270,15 @@ export const PlanningWorkspace: FC<{
       });
     }
     const approvalItems: KebabMenuItem[] = [];
-    if (status !== 'approved') {
-      approvalItems.push({ label: t('approve', 'Approve'), onClick: () => handleApprove(post.id) });
+    if (canUpdate) {
+      if (status !== 'approved') {
+        approvalItems.push({ label: t('approve', 'Approve'), onClick: () => handleApprove(post.id) });
+      }
+      if (status !== 'rejected') {
+        approvalItems.push({ label: t('reject', 'Reject'), onClick: () => handleReject(post.id), danger: true });
+      }
+      approvalItems.push({ label: t('promote', 'Promote'), onClick: () => runPromote([post.id]) });
     }
-    if (status !== 'rejected') {
-      approvalItems.push({ label: t('reject', 'Reject'), onClick: () => handleReject(post.id), danger: true });
-    }
-    approvalItems.push({ label: t('promote', 'Promote'), onClick: () => runPromote([post.id]) });
     if (items.length && approvalItems.length) items.push({ divider: true });
     items.push(...approvalItems);
     if (!items.length) return null;
@@ -276,7 +288,7 @@ export const PlanningWorkspace: FC<{
   const renderCards = (posts: DraftPost[]) => (
     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-[12px]">
       {posts.map((post) => {
-        const selected = validSelectedIds.includes(post.id);
+        const selected = canUpdate && validSelectedIds.includes(post.id);
         return (
           <div
             key={post.id}
@@ -287,12 +299,14 @@ export const PlanningWorkspace: FC<{
           >
             <div className="flex items-center justify-between gap-[8px]">
               <label className="flex items-center gap-[8px] min-w-0 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={selected}
-                  onChange={() => toggleSelect(post.id)}
-                  className="shrink-0 accent-btnPrimary w-[15px] h-[15px]"
-                />
+                {canUpdate && (
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleSelect(post.id)}
+                    className="shrink-0 accent-btnPrimary w-[15px] h-[15px]"
+                  />
+                )}
                 {post.integration ? (
                   <>
                     <PlatformAvatar
@@ -318,7 +332,7 @@ export const PlanningWorkspace: FC<{
             </div>
             <div className="text-[12px] text-newTableText">
               {post.publishDate
-                ? dayjs(post.publishDate).format(t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))
+                ? formatDateForLanguage(post.publishDate, t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))
                 : t('unscheduled', 'Unscheduled')}
             </div>
           </div>
@@ -370,7 +384,7 @@ export const PlanningWorkspace: FC<{
             render: (post) =>
               post.publishDate ? (
                 <span className="text-[13px] text-newTableText">
-                  {dayjs(post.publishDate).format(t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))}
+                  {formatDateForLanguage(post.publishDate, t('campaign_draft_date_format', 'MMM D, YYYY h:mm A'))}
                 </span>
               ) : (
                 '—'
@@ -391,7 +405,7 @@ export const PlanningWorkspace: FC<{
         data={posts}
         keyExtractor={(post) => post.id}
         selectedIds={validSelectedIds}
-        onSelectionChange={handleGroupSelectionChange}
+        onSelectionChange={canUpdate ? handleGroupSelectionChange : undefined}
         emptyState={{
           title: t('no_drafts_in_group', 'No drafts in {{group}}', { group }),
         }}
@@ -412,7 +426,7 @@ export const PlanningWorkspace: FC<{
         <div className="flex items-center gap-[8px]">
           {/* Desktop: selection actions inline. On mobile they move to their own
               row below (see the mobile bar), so they don't crowd the header. */}
-          {validSelectedIds.length > 0 && (
+          {canUpdate && validSelectedIds.length > 0 && (
             <div className="hidden lg:flex items-center gap-[8px]">
               {renderSelectionActions()}
             </div>
@@ -422,7 +436,7 @@ export const PlanningWorkspace: FC<{
       </div>
 
       {/* Mobile: selection actions on their own row, kept together. */}
-      {validSelectedIds.length > 0 && (
+      {canUpdate && validSelectedIds.length > 0 && (
         <div className="flex lg:hidden items-center gap-[8px] flex-wrap">
           {renderSelectionActions()}
         </div>

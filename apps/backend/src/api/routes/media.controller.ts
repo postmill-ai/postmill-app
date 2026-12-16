@@ -10,11 +10,9 @@ import {
   Param,
   Post,
   Query,
-  Req,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
-import { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
@@ -49,6 +47,7 @@ import { VoiceoverScriptDto } from '@postmill-ai/nestjs-libraries/dtos/ai/voiceo
 import { VideoFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/videos/video.function.dto';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AiDefaultsService, DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
@@ -57,15 +56,30 @@ import {
   GenerationOperation,
 } from '@postmill-ai/nestjs-libraries/ai/governance/media-operation.types';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { UseFilters } from '@nestjs/common';
 import { MediaCapabilityFilter } from '@postmill-ai/backend/api/routes/media-capability.filter';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
 
+// Designer auto-captions send each clip's full source — video included — to
+// speech-to-text-words, so the bound matches the 250 MB transcription source
+// limit in DeepgramService rather than the providers' usual ~25 MB audio cap.
+// Stop reading as soon as the ceiling is crossed, rather than buffering an
+// endless chunked body into heap.
+export const SPEECH_AUDIO_MAX_BYTES = 250 * 1024 * 1024;
+export const SPEECH_AUDIO_TOO_LARGE_MESSAGE = 'Audio file is too large (max 250 MB)';
+
 @ApiTags('Media')
 @Controller('/media')
-@UseFilters(MediaCapabilityFilter)
+// AiMediaService admits a call through the org/provider budget gate *before* its
+// adapter try/catch, so the typed BudgetExceeded escapes the service method.
+// Without this filter it reaches the global SentryReportFilter as an unexpected
+// error: a 500 plus a Sentry issue. Map it to the standard 429 BudgetExceeded
+// envelope the budget-aware AI surfaces use (KAN-1650).
+@UseFilters(MediaCapabilityFilter, MediaBudgetFilter)
 export class MediaController {
   private readonly _logger = new Logger(MediaController.name);
 
@@ -78,7 +92,8 @@ export class MediaController {
     private _stockMediaService: StockMediaService,
     private _brandsService: BrandsService,
     private _videoSegmentTransform: VideoSegmentTransformService,
-    private _designerAssistant: DesignerAssistantService
+    private _designerAssistant: DesignerAssistantService,
+    private _notificationService: NotificationService
   ) {}
 
   @Post('/generate-video')
@@ -93,9 +108,11 @@ export class MediaController {
       let artifact: string;
       const prompt = body.prompt || '';
       if (body.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl, user.id);
+        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl, {
+          userId: user.id,
+        });
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt, user.id);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, { userId: user.id });
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -108,6 +125,7 @@ export class MediaController {
 
   @Get('/jobs/:id')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
   async getMediaJob(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string
@@ -261,7 +279,6 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImage(
     @GetOrgFromRequest() org: Organization,
-    @Req() req: Request,
     @Body('prompt') prompt: string,
     isPicturePrompt = false
   ) {
@@ -302,19 +319,38 @@ export class MediaController {
   }
 
   @Post('/generate-image-with-prompt')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // The route always persists the generated image, so the hosted storage meter
+  // is part of the billing gate: an org with no storage headroom must be
+  // refused here, before the provider call is billed and the artifact is
+  // thrown away by the save-time quota check. MEDIA itself is never paywalled.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   async generateImageFromText(
     @GetOrgFromRequest() org: Organization,
-    @Req() req: Request,
+    @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
   ) {
-    const image = await this.generateImage(org, req, prompt, true);
+    const image = await this.generateImage(org, prompt, true);
     if (!image) {
       return false;
     }
     const output = (image as { output: string }).output;
-    return this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    try {
+      // The caller may have closed the panel or navigated away while this
+      // synchronous request was still running, so leave a durable in-app row
+      // pointing at the paid output. A failed notification must not fail the
+      // save that already happened.
+      await this._notificationService.notifyGeneratedImageSaved(org.id, user.id, saved);
+    } catch (err) {
+      this._logger.warn(
+        `Generated image notification failed: ${(err as Error).message}`
+      );
+    }
+    return saved;
   }
 
   @Post('/remove-background')
@@ -496,7 +532,7 @@ export class MediaController {
         org.id,
         body.prompt,
         body.videoUrl,
-        user.id,
+        { userId: user.id },
       );
       return { id: result, status: 'pending' };
     } catch (err) {
@@ -720,12 +756,13 @@ export class MediaController {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
-    const res = await safeFetch(audioUrl);
-    if (!res.ok) {
-      throw new HttpException('Could not fetch audio for transcription', 400);
-    }
-    const arrayBuffer = await res.arrayBuffer();
-    const text = await this._aiMediaService.speechToText(Buffer.from(arrayBuffer), { orgId: org.id });
+    const audio = await this._downloadSpeechAudio(audioUrl);
+    const text = await this._aiMediaService.speechToText(audio, {
+      orgId: org.id,
+      // An explicit transcribe request also files the transcript under documents/;
+      // storing it emits a persistent "ready in Files" notice (see storeTranscript).
+      persistTranscript: true,
+    });
     return { text };
   }
 
@@ -739,12 +776,41 @@ export class MediaController {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
+    const audio = await this._downloadSpeechAudio(audioUrl);
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+  }
+
+  private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {
     const res = await safeFetch(audioUrl);
     if (!res.ok) {
       throw new HttpException('Could not fetch audio for transcription', 400);
     }
-    const arrayBuffer = await res.arrayBuffer();
-    return this._aiMediaService.speechToTextWords(Buffer.from(arrayBuffer), { orgId: org.id });
+
+    // content-length is advisory (absent on chunked responses, spoofable), but
+    // when present it lets us reject an oversized upload before reading it.
+    const declaredLength = Number(res.headers.get('content-length') || 0);
+    if (declaredLength > SPEECH_AUDIO_MAX_BYTES) {
+      throw new HttpException(
+        SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+        HttpStatus.PAYLOAD_TOO_LARGE,
+      );
+    }
+
+    try {
+      return await readResponseCapped(
+        res,
+        SPEECH_AUDIO_MAX_BYTES,
+        SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+      );
+    } catch (err) {
+      if ((err as Error)?.message === SPEECH_AUDIO_TOO_LARGE_MESSAGE) {
+        throw new HttpException(
+          SPEECH_AUDIO_TOO_LARGE_MESSAGE,
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      throw err;
+    }
   }
 
   @Post('/detect-focal-point')

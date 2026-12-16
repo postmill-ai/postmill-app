@@ -288,6 +288,13 @@ describe('GeneralPreviewComponent header wrapping', () => {
     expect(name.classList.contains('min-h-[22px]')).toBe(true);
     expect(name.classList.contains('h-[22px]')).toBe(false);
     expect(name.classList.contains('wrap-break-word')).toBe(true);
+
+    const badge = screen.getAllByTestId('icon-verified')[0].parentElement!;
+    expect(badge.classList.contains('shrink-0')).toBe(true);
+    const handle = screen.getAllByText('@sunny-bakery.example')[0];
+    expect(handle.classList.contains('min-w-0')).toBe(true);
+    expect(handle.classList.contains('wrap-break-word')).toBe(true);
+
     const preview = container.querySelector('.preview')!;
     expect(
       header.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -360,5 +367,60 @@ describe('GeneralPreviewComponent text styles', () => {
 
     view.rerender(preview('two'));
     expectStyles();
+  });
+
+  it('keeps the text before a styled mention', () => {
+    render(
+      <IntegrationContext.Provider
+        value={{
+          date: newDayjs(),
+          integration: integration('one'),
+          allIntegrations: [integration('one')],
+          value: [
+            {
+              id: 'post-1',
+              content:
+                '<p><span data-text-style="script">Hello </span><span data-mention-id="u-1">@user</span> and welcome</p>',
+              image: [],
+            },
+          ],
+        }}
+      >
+        <GeneralPreviewComponent maximumCharacters={10000} />
+      </IntegrationContext.Provider>
+    );
+
+    const content = document.querySelector('.preview')?.textContent || '';
+    expect(content).toContain('ℋℯ𝓁𝓁ℴ');
+    expect(content).toContain('@user');
+    expect(content).toContain('and welcome');
+  });
+
+  it('shows Script and Small caps as plain text on Markdown channels', () => {
+    render(
+      <IntegrationContext.Provider
+        value={{
+          date: newDayjs(),
+          integration: { ...integration('one'), editor: 'markdown' },
+          allIntegrations: [{ ...integration('one'), editor: 'markdown' }],
+          value: [
+            {
+              id: 'post-1',
+              content:
+                '<p><span data-text-style="script">Script</span> <span data-text-style="small-caps">Small</span> <strong>Bold</strong></p>',
+              image: [],
+            },
+          ],
+        }}
+      >
+        <GeneralPreviewComponent maximumCharacters={10000} />
+      </IntegrationContext.Provider>
+    );
+
+    const content = document.querySelector('.preview')?.textContent || '';
+    expect(content).toContain('Script Small');
+    expect(content).toContain('𝗕𝗼𝗹𝗱');
+    expect(content).not.toContain('𝒮𝒸𝓇𝒾𝓅𝓉');
+    expect(content).not.toContain('Sᴍᴀʟʟ');
   });
 });

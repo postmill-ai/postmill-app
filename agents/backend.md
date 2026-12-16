@@ -47,7 +47,7 @@ Verified sites (grep `layering: sanctioned leaf-read`):
 | `PostsService` — `database/prisma/posts/posts.service.ts` | `AnalyticsRepository`, `CampaignsRepository` | `AnalyticsService` / `CampaignsService` → `PostsService` |
 | `PostActivity` — `inngest/activities/post.activity.ts` | `CampaignsRepository` (UTM flag), `PostsRepository` (atomic publish claim) | `CampaignsService` → `PostsService` |
 | `WebhooksService` — `database/prisma/webhooks/webhooks.service.ts` | `IntegrationRepository` (id-only ownership check) | id-only read, no token decrypt |
-| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight `AIMediaJob` count) | repo has no service back-edge; a service hop adds nothing |
+| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight count + keyed replay lookup) | repo has no service back-edge; a service hop adds nothing |
 | `StorageService` — `database/prisma/storage/storage.service.ts` | `SubscriptionRepository` | cycle: `IntegrationService → StorageService → SubscriptionService → IntegrationService` |
 | `NotificationService` — `database/prisma/notifications/notification.service.ts` | `OrganizationRepository` (`getTeam`) | `OrganizationService` → `NotificationService` |
 | `OrgMediaProviderSettingsService` — `database/prisma/media-providers/org-media-provider-settings.service.ts` | `@Optional() OrgAiSettingsRepository` | `OrgAiSettingsService` imports `ProviderCredentialLinkService` from media-providers |
@@ -125,6 +125,16 @@ plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
 The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
+Before the import transaction may write, it locks the destination `Organization` row, rechecks the
+importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
+ordinary write or membership change that committed during staging fails the import instead of
+merging with it, and writes that arrive after the lock wait until the import commits.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written. Every user reference is remapped to the destination
+organization owner, so `_importModel` deduplicates mapped rows on each model's Prisma unique keys
+before insert (user-keyed rows such as note reactions and recent opens collapse to one).
+`CommsUserLink` is deliberately never imported: per-user external chat identities cannot be safely
+collapsed onto the owner, so members re-link after import.
 
 ---
 
@@ -210,7 +220,14 @@ Invariants:
   read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
   `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
-  explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
+  explicit ids strictly by organization. **Exactly one brand per org is default whenever the org has
+  brands.** Writes that can move the default (create, delete, set-default, `PUT /ai/brand-profile`)
+  run in a `BrandsRepository` transaction that first takes `Organization` `FOR UPDATE`; the earlier
+  clear/set pair and the create-time `countBrands` were separate auto-committed statements and could
+  interleave. `getDefaultBrand` orders by `(createdAt, id)` so a stray duplicate is still
+  deterministic, and a one-time migration collapses pre-existing duplicates / missing defaults.
+  Do not set `isDefault` through a plain `updateBrand` or a raw model write — go through the
+  repository transition methods. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.
   `AIBrandProfile.timezone` is the nullable per-brand calendar zone: the calendar uses it before
   falling back to the user's zone, and updates require `brands:update`.
@@ -220,7 +237,10 @@ Invariants:
   or migration is required, and duplicate palette values retain their indexed roles.
   `/ai/brand-profile` is a compatibility adapter over the same service, not a second schema or
   permission bypass. Editors have brand CRUD; members/viewers read only. Custom fonts and template
-  associations always carry an explicit brand id. Brand `assets` entries may carry optional
+  associations always carry an explicit brand id. `BrandsRepository.addCustomFont`/`removeCustomFont`
+  read and rewrite the brand's `customFonts` JSON inside one transaction that first takes the
+  `Organization` row `FOR UPDATE`, so concurrent font uploads and removals (and a first upload that
+  creates the default brand) serialize per org. Brand `assets` entries may carry optional
   `kind: 'sticker'`; absent kind preserves legacy/reference-image behavior. Saved stickers stay out of
   AI Designer reference attachments and are resolved for Designer reuse through bounded `/files/by-ids`
   lookups, never a limited Files page.
@@ -230,13 +250,19 @@ Invariants:
   `globalEnabled && Organization.ragEnabled !== false`. NULL preserves inheritance. `PUT /rag/enabled`
   changes only the current org and requires `ai-config:update`; deployment vector configuration, its
   secrets, and its read/write/test endpoints are super-admin only.
+- External vector-store resolution probes once per settings signature: a healthy store stays cached,
+  a failed probe is retried after a bounded window, and an admin backfill forces a fresh probe, so a
+  recovered store resumes indexing without a restart or a settings change.
 - `AIContentIndex.brandProfileId` associates brand-owned Knowledge. Indexing, replacement, vector
   and text search, item lists, delete, and backfill all scope by org + requested brand; legacy null
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
   External vector stores persist and filter brand metadata natively. Brand backfills include only
-  posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
+  posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
+  submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
+  version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
+  a slower older batch. Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
   chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
@@ -262,7 +288,14 @@ Invariants:
   3. `HttpExceptionFilter` (`libraries/nestjs-libraries/src/services/exception.filter.ts`) —
      catches **`HttpForbiddenException`** only.
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
-  `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter`.
+  `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
+  `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
+  or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
+  as the Postmill session logout — and never a Sentry capture.
+  `ProviderExceptionFilter` also maps `BadBodyError` (the connected platform rejected the request
+  body — bad content, or a like/reply permission error) to a quiet **422** carrying only the
+  provider's sanitized message, never the raw upstream/request body and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
@@ -282,7 +315,7 @@ Invariants:
 | Rule | Mechanism | Path |
 |---|---|---|
 | All user-influenced outbound HTTP | `safeFetch` (`isSafePublicHttpsUrl` + `ssrfSafeDispatcher` + per-hop redirect re-validation); never bare `fetch(userUrl)` | `libraries/nestjs-libraries/src/dtos/webhooks/safe.fetch.ts` |
-| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts:100` |
+| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts` |
 | User-facing notifications | **Only** `NotificationService.notify` — never `EmailService` directly from feature code | `libraries/nestjs-libraries/src/database/prisma/notifications/notification.service.ts`; `agents/notifications.md` |
 | Redis | Never blocking commands (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client — they stall the per-request throttler. Use `ioRedis.duplicate()` | `libraries/nestjs-libraries/src/redis/redis.service.ts` |
 | Throttling | On by default: `ThrottlerBehindProxyGuard`, 600/h (`API_LIMIT` env) **per (controller, handler, org)** — per client IP only for unauthenticated routes, not one global budget. Sensitive routes add `@Throttle({ default: { limit, ttl } })` (login 10/min, register 5/min); polled job-status endpoints raise the hourly cap | `app.module.ts:58-73`; examples in `auth.controller.ts`, `heygen.controller.ts` |
@@ -319,7 +352,7 @@ Invariants:
 8. `helmet(...)` — skipped under `NOT_SECURED` (+ dev); CSP/HSTS/frameguard/noSniff otherwise.
 9. Global filters (see §6).
 10. `ConfigurationChecker` fail-fast — fatal-missing secrets exit non-zero before `listen` in
-    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses).
+    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses it).
 
 ---
 

@@ -189,6 +189,26 @@ describe('EmailService', () => {
     expect(mockMarkFailed).not.toHaveBeenCalled();
   });
 
+  it('renders a registrant-controlled subject as literal text in the HTML heading', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-abc' });
+
+    await service.sendEmailSync(
+      'a@b.com',
+      'New Postmill signup: "<img src=https://attacker.example/p>"@example.com',
+      '<p>Hi</p>',
+    );
+
+    const sent = mockAdapter.send.mock.calls[0][0];
+    expect(sent.subject).toBe(
+      'New Postmill signup: "<img src=https://attacker.example/p>"@example.com',
+    );
+    expect(sent.html).not.toContain('<img');
+    expect(sent.html).toContain(
+      '&quot;&lt;img src=https://attacker.example/p&gt;&quot;@example.com',
+    );
+  });
+
   it('marks log as sent with "no-id" when result has no providerMessageId', async () => {
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
     mockAdapter.send.mockResolvedValue({});
@@ -196,6 +216,69 @@ describe('EmailService', () => {
     await service.sendEmailSync('a@b.com', 'S', '<p>H</p>');
 
     expect(mockMarkSent).toHaveBeenCalledWith('log-1', 'no-id', null);
+  });
+
+  // --- sendEmailSync: idempotent delivery ---
+
+  it('does not send again when the post-send log update fails', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-acked' });
+    mockMarkSent
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.sendEmailSync('a@b.com', 'S', '<p>H</p>')
+    ).resolves.toEqual({ status: 'sent', logId: 'log-1' });
+
+    expect(mockAdapter.send).toHaveBeenCalledTimes(1);
+    expect(mockMarkFailed).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient log update and still avoids a second provider call', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-acked' });
+    mockMarkSent
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValueOnce(undefined);
+
+    await expect(
+      service.sendEmailSync('a@b.com', 'S', '<p>H</p>')
+    ).resolves.toEqual({ status: 'sent', logId: 'log-1' });
+
+    expect(mockAdapter.send).toHaveBeenCalledTimes(1);
+    expect(mockMarkSent).toHaveBeenCalledTimes(2);
+    expect(timer).toHaveBeenCalledWith(700);
+  });
+
+  it('uses the supplied delivery key as the ordinary-email idempotency key', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-abc' });
+
+    await service.sendEmailSync(
+      'a@b.com',
+      'S',
+      '<p>H</p>',
+      undefined,
+      undefined,
+      'email_abc123_42'
+    );
+
+    expect(mockAdapter.send).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: 'postmill-email_abc123_42' })
+    );
+  });
+
+  it('falls back to the log id as the ordinary-email idempotency key', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-abc' });
+
+    await service.sendEmailSync('a@b.com', 'S', '<p>H</p>');
+
+    expect(mockAdapter.send).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: 'postmill-log-1' })
+    );
   });
 
   // --- sendEmailSync: retry ---

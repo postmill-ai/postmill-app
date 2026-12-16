@@ -32,11 +32,16 @@ import {
   cookieName,
   fallbackLng,
 } from '@postmill-ai/react/translation/i18n.config';
+import {
+  getLanguageDirection,
+  normalizeSupportedLanguage,
+} from '@postmill-ai/helpers/translation/languages';
 import { HtmlComponent } from '@postmill-ai/frontend/components/layout/html.component';
 import SetTimezone from '@postmill-ai/frontend/components/layout/set.timezone';
 import Script from 'next/script';
 import { ChangeDirClient } from '@postmill-ai/frontend/components/new-layout/change.dir.client';
 import { ChunkErrorRecovery } from '@postmill-ai/frontend/components/layout/chunk-error-recovery';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 
 // Default document title for every route (a11y: `document-title` was empty on ~89 routes —
 // the app has no root metadata). `default` fills routes that don't set their own title;
@@ -50,7 +55,11 @@ export const metadata = {
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
-  const language = cookieStore.get(cookieName)?.value || fallbackLng;
+  // Normalize so the document language always names a supported locale (and
+  // matches what i18next actually renders), not a stale/regional cookie value.
+  const language =
+    normalizeSupportedLanguage(cookieStore.get(cookieName)?.value) ||
+    fallbackLng;
   const mode = cookieStore.get('mode')?.value || 'dark';
   // Plausible tracking has its own switch now (NEXT_PUBLIC_PLAUSIBLE_DOMAIN) —
   // it was gated on the billing switch, so analytics went dark on any
@@ -60,8 +69,14 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN ||
     (paymentsVars.billingEnabled ? 'postmill.ai' : '');
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
+  // A stray production NOT_SECURED must not make browser requests omit the auth
+  // cookie; only the documented development relaxation may do that.
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   return (
-    <html lang="en">
+    <html lang={language} dir={getLanguageDirection(language)}>
       <head>
         <link rel="icon" href="/favicon.ico" sizes="any" />
         {!!process.env.DATAFAST_WEBSITE_ID && (
@@ -97,7 +112,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
-          isSecured={!process.env.NOT_SECURED}
+          isSecured={!notSecuredDev}
           disableImageCompression={!!process.env.DISABLE_IMAGE_COMPRESSION}
           disableXAnalytics={!!process.env.DISABLE_X_ANALYTICS}
           sentryDsn={process.env.NEXT_PUBLIC_SENTRY_DSN!}

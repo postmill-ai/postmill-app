@@ -102,13 +102,13 @@ import { RedditProvider } from './reddit.provider';
 import { PinterestProvider } from './pinterest.provider';
 import { ThreadsProvider } from './threads.provider';
 
-function resp(data: any) {
+function resp(data: any, headerId = 'urn:li:post:abc') {
   return {
     status: 200, ok: true,
     json: vi.fn().mockResolvedValue(data),
     text: vi.fn().mockResolvedValue(JSON.stringify(data)),
     blob: vi.fn().mockResolvedValue(new Blob([JSON.stringify(data)])),
-    headers: new Map([['x-restli-id', 'urn:li:post:abc'], ['get', (k: string) => k === 'x-restli-id' ? 'urn:li:post:abc' : undefined]]),
+    headers: new Map([['x-restli-id', headerId], ['get', (k: string) => k === 'x-restli-id' ? headerId : undefined]]),
   };
 }
 
@@ -536,7 +536,14 @@ describe('instagram deep', () => {
     expect(provider.handleErrors('2207042', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('Not enough permissions to post', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('36003', 400)?.type).toBe('bad-body');
-    expect(provider.handleErrors('190,', 400)?.type).toBe('bad-body');
+    // Graph reports dead Instagram tokens as code 190, not as a permissions
+    // problem. The previous substring match classified this as bad-body.
+    expect(
+      provider.handleErrors(
+        '{"error":{"code":190,"type":"OAuthException","message":"Invalid OAuth access token - Cannot parse access token"}}',
+        400
+      )?.type
+    ).toBe('refresh-token');
     expect(provider.handleErrors('36001', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('2207051', 400)?.type).toBe('bad-body');
     expect(provider.handleErrors('2207001', 400)?.type).toBe('bad-body');
@@ -930,7 +937,7 @@ describe('youtube deep', () => {
 
   it('analytics returns metrics', async () => {
     const r = await provider.analytics('ch-123', 'tok', 30);
-    expect(r).toHaveLength(6);
+    expect(r).toHaveLength(7);
     expect(r[0].label).toBe('Estimated Minutes Watched');
   });
 
@@ -1258,7 +1265,7 @@ describe('linkedin deep', () => {
 
   it('comment replies to post', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:comment-123' })));
+      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:abc' }, 'urn:li:post:comment-123')));
     const r = await provider.comment('person-123', 'urn:li:post:abc', undefined, 'tok', [{ id: 'c1', message: 'Nice!', media: [], settings: {} }], {} as any);
     expect(r[0].postId).toBe('urn:li:post:comment-123');
   });
@@ -1321,7 +1328,7 @@ describe('linkedin-page deep', () => {
 
   it('comment delegates to super with company type', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:comment-456' })));
+      .mockImplementationOnce(() => Promise.resolve(resp({ object: 'urn:li:post:abc' }, 'urn:li:post:comment-456')));
     const r = await provider.comment('org-123', 'urn:li:post:abc', undefined, 'tok', [{ id: 'c1', message: 'Nice!', media: [], settings: {} }], {} as any);
     expect(r[0].postId).toBe('urn:li:post:comment-456');
   });
@@ -1613,11 +1620,14 @@ describe('pinterest deep', () => {
 
   it('analytics fetches daily metrics', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(resp({
-      all: { daily_metrics: [{ date: '2024-01-01', metrics: { PIN_CLICK_RATE: 0.5, IMPRESSION: 100, PIN_CLICK: 10, ENGAGEMENT: 20, SAVE: 5 } }] },
+      all: { daily_metrics: [{ date: '2024-01-01', metrics: { PIN_CLICK_RATE: 0.15, IMPRESSION: 100, PIN_CLICK: 10, ENGAGEMENT: 20, SAVE: 5 } }] },
     }));
     const r = await provider.analytics('user123', 'tok', 7);
     expect(r).toHaveLength(5);
     expect(r[0].label).toBe('Pin click rate');
+    // Pinterest reports PIN_CLICK_RATE as a 0–1 fraction (docs example 0.15);
+    // percent metric formatters expect 0–100.
+    expect(r[0].data[0].total).toBe(15);
   });
 
   it('analytics returns empty metrics when no data', async () => {

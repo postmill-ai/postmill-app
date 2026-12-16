@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { ApiProperty, ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
   AuthorizationActions,
@@ -185,6 +185,7 @@ export class BrandsController {
   constructor(private _brandsService: BrandsService) {}
 
   @Get('/')
+  @ApiOkResponse({ schema: { type: 'array', items: { type: 'object' } } })
   @RequirePermission('brands', 'read')
   @CheckPolicies([AuthorizationActions.Read, Sections.BRANDS])
   async list(@GetOrgFromRequest() org: Organization) {

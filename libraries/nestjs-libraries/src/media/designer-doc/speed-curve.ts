@@ -270,6 +270,22 @@ export const averageSpeedForClip = (clip: SpeedClipLike): number => {
   return clampNum(consumed / duration, MIN_SPEED, MAX_SPEED);
 };
 
+export interface ClipSourceSplit {
+  first: { trimInMs: number };
+  second: { trimInMs: number };
+}
+
+export const splitSourceForClip = (
+  clip: SpeedClipLike,
+  splitLocalMs: number
+): ClipSourceSplit => {
+  const trimIn = clip.trimInMs || 0;
+  const cutTrimIn = sourceTimeForClipTime(clip, splitLocalMs);
+  return clip.reverse
+    ? { first: { trimInMs: cutTrimIn }, second: { trimInMs: trimIn } }
+    : { first: { trimInMs: trimIn }, second: { trimInMs: cutTrimIn } };
+};
+
 export interface SpeedCurveSplit {
   /** Fields to merge onto the clip BEFORE the cut (earlier timeline half). */
   first: { speedCurve: SpeedCurvePoint[]; trimInMs: number };
@@ -292,8 +308,8 @@ export interface SpeedCurveSplit {
  * constant-speed curve at the cut's speed rather than falling back to the
  * clip's stale constant `speed`).
  *
- * Returns null when the clip has no effective curve (or is frozen) — the
- * caller then keeps its legacy split math untouched.
+ * Returns null when the clip has no effective curve (or is frozen); callers
+ * still use splitSourceForClip for the constant-speed trim mapping.
  */
 export const splitSpeedCurveForClip = (
   clip: SpeedClipLike,
@@ -304,7 +320,6 @@ export const splitSpeedCurveForClip = (
   if (duration <= 0) return null;
   const curve = normalizeSpeedCurve(clip.speedCurve)!;
   const local = clampNum(splitLocalMs, 0, duration);
-  const trimIn = clip.trimInMs || 0;
 
   // The cut's position in CURVE time: forward runs 0→duration, reverse mirrors.
   const cutAt = clip.reverse ? duration - local : local;
@@ -329,18 +344,16 @@ export const splitSpeedCurveForClip = (
         { atMs: Math.max(1, duration - cutAt), speed: atCut },
       ];
 
-  // Source ms where the cut lands — the trim-in of whichever half plays the
-  // LATER source window (the second half forward, the first half reversed).
-  const laterTrimIn = sourceTimeForClipTime(clip, local);
+  const sourceSplit = splitSourceForClip(clip, local);
 
   return clip.reverse
     ? {
-        first: { speedCurve: tailCurve, trimInMs: laterTrimIn },
-        second: { speedCurve: headCurve, trimInMs: trimIn },
+        first: { speedCurve: tailCurve, trimInMs: sourceSplit.first.trimInMs },
+        second: { speedCurve: headCurve, trimInMs: sourceSplit.second.trimInMs },
       }
     : {
-        first: { speedCurve: headCurve, trimInMs: trimIn },
-        second: { speedCurve: tailCurve, trimInMs: laterTrimIn },
+        first: { speedCurve: headCurve, trimInMs: sourceSplit.first.trimInMs },
+        second: { speedCurve: tailCurve, trimInMs: sourceSplit.second.trimInMs },
       };
 };
 

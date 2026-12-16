@@ -82,6 +82,117 @@ describe('zero legacy support', () => {
 });
 
 
+describe('clamped Freeze Frame holds', () => {
+  const src = 'https://example.com/video.mp4';
+  const holdDoc = (over: { holdSpeed?: number; afterTrimInMs?: number; holdDurationMs?: number } = {}) => ({
+    version: 18,
+    mode: 'video',
+    outputs: [
+      {
+        id: 'o',
+        formatId: 'custom',
+        name: 'Custom',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        durationMs: 6000,
+        tracks: [
+          {
+            id: 'video',
+            type: 'video',
+            clips: [
+              { id: 'before', startMs: 0, endMs: 2000, src, trimInMs: 0, speed: 1 },
+              {
+                id: 'hold',
+                startMs: 2000,
+                endMs: 2000 + (over.holdDurationMs ?? 2000),
+                src,
+                trimInMs: 2000,
+                speed: over.holdSpeed ?? 0.1,
+              },
+              {
+                id: 'after',
+                startMs: 4000,
+                endMs: 6000,
+                src,
+                trimInMs: over.afterTrimInMs ?? 2000,
+                speed: 1,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  it('restores speed 0 on an identifiable hold that an old save clamped to 0.1', () => {
+    const raw = holdDoc();
+    const migrated = migrateDoc(raw);
+    expect((migrated.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    // Input hygiene must not mutate the caller's document.
+    expect((raw.outputs[0] as any).tracks[0].clips[1].speed).toBe(0.1);
+  });
+
+  it('restores a hold split from a 2x, 0.5x or reversed clip', () => {
+    for (const variant of [{ speed: 2 }, { speed: 0.5 }, { speed: 1, reverse: true }]) {
+      const raw = {
+        version: 18,
+        mode: 'video',
+        outputs: [
+          {
+            id: 'o',
+            formatId: 'custom',
+            name: 'Custom',
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            durationMs: 8000,
+            tracks: [
+              {
+                id: 'video',
+                type: 'video',
+                clips: [
+                  { id: 'before', startMs: 0, endMs: 3000, src, trimInMs: 0, ...variant },
+                  {
+                    id: 'hold',
+                    startMs: 3000,
+                    endMs: 5000,
+                    src,
+                    trimInMs: 3000,
+                    speed: 0.1,
+                  },
+                  { id: 'after', startMs: 5000, endMs: 8000, src, trimInMs: 3000, ...variant },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const migrated = migrateDoc(raw);
+      expect((migrated.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    }
+  });
+
+  it('is idempotent once the hold is already frozen', () => {
+    const once = migrateDoc(holdDoc({ holdSpeed: 0 }));
+    expect((once.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    const twice = migrateDoc(once);
+    expect((twice.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+  });
+
+  it('leaves a genuine 0.1x clip alone when the split pattern does not match', () => {
+    // Same timing, but the resumed segment does not start on the held frame —
+    // this is a real slow-motion clip, not a Freeze Frame hold.
+    const migrated = migrateDoc(holdDoc({ afterTrimInMs: 2400 }));
+    expect((migrated.outputs[0] as any).tracks[0].clips[1].speed).toBe(0.1);
+  });
+
+  it('does not touch a different-duration slow-motion clip', () => {
+    const migrated = migrateDoc(holdDoc({ holdDurationMs: 1500 }));
+    expect((migrated.outputs[0] as any).tracks[0].clips[1].speed).toBe(0.1);
+  });
+});
+
 describe('clip speed curves (v7, optional-additive)', () => {
   it('leaves a ramped clip untouched by load normalisation', () => {
     // migrateDoc only re-stamps the root; the outputs pass through by

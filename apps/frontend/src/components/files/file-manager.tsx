@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useDebounce } from 'use-debounce';
@@ -11,21 +11,22 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
+import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { ancestorsOf, childrenOf, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
+import { ancestorsOf, childrenOf, folderPathSegments, resolveFolderPath, useFolderDelete, useFolderDropTarget, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { FolderBreadcrumb } from '@postmill-ai/frontend/components/files/folder-breadcrumb';
 import { ContextMenu, type ContextMenuItem } from '@postmill-ai/frontend/components/ui/context-menu';
 import { useContextMenu } from '@postmill-ai/frontend/components/ui/use-context-menu';
 import { RenameDialog } from '@postmill-ai/frontend/components/files/rename-dialog';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
@@ -179,9 +180,12 @@ export const FileManager: FC<{
   const toaster = useToaster();
   const permissions = usePermissions();
   const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
+  const canUpdateMedia = !permissions.isResolved || permissions.hasPermission('media', 'update');
+  const canDeleteMedia = !permissions.isResolved || permissions.hasPermission('media', 'delete');
   const modals = useModals();
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const mediaDirectory = useMediaDirectory();
   const { openFile: openFileInDesigner, pendingFileId: designerPendingFileId } = useOpenFileInDesigner();
   const [page, setPage] = useState(0);
@@ -199,6 +203,23 @@ export const FileManager: FC<{
   const [detailsFile, setDetailsFile] = useState<FileItem | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
+  // A `?highlight=<fileId>` deep link (agent job cards, post results) names one
+  // file to reveal. The lookup resolves the id to `{ id, folderId }`; the tile
+  // is selected and scrolled to once that folder's listing has painted.
+  const [highlightTarget, setHighlightTarget] = useState<{
+    id: string;
+    folderId: string | null;
+  } | null>(null);
+  const [highlightedFileId, setHighlightedFileId] = useState<string | null>(null);
+  const browseRef = useRef<HTMLDivElement | null>(null);
+  const resolvedHighlightRef = useRef<string | null>(null);
+  const scrolledHighlightRef = useRef<string | null>(null);
+  // Where the last completed upload actually landed, when that was not the
+  // folder on screen. Kept after the batch finishes so the notice stays put
+  // while the user keeps browsing; only an explicit dismiss clears it.
+  const [uploadNotice, setUploadNotice] = useState<{
+    destinations: { folderId: string | null }[];
+  } | null>(null);
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -271,6 +292,14 @@ export const FileManager: FC<{
       : null
     : manualFolderId;
 
+  // Upload callbacks can outlive the render that created them: the empty-state
+  // uploader unmounts when the folder changes, so its completion handler must
+  // compare against the folder that is open now, not the one it mounted under.
+  const selectedFolderIdRef = useRef(selectedFolderId);
+  useEffect(() => {
+    selectedFolderIdRef.current = selectedFolderId;
+  }, [selectedFolderId]);
+
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
   // effect) keeps the request that follows from ever using the old page.
@@ -315,6 +344,24 @@ export const FileManager: FC<{
     { keepPreviousData: true }
   );
 
+  // Reveal a `?highlight=` file once its own folder's listing is on screen:
+  // adjust state during render (the same pattern as the folder-change reset
+  // above) so the selection lands before paint. Match on `folderId` too, so
+  // keepPreviousData's stale rows can't satisfy the reveal, and leave the target
+  // armed when the file is on a later page or filtered out.
+  if (highlightTarget && selectedFolderId === highlightTarget.folderId) {
+    const file = (data?.results || []).find(
+      (item: FileItem) => item.id === highlightTarget.id
+    );
+    if (file && (file.folderId ?? null) === highlightTarget.folderId) {
+      setHighlightTarget(null);
+      setSelectedFiles(prev =>
+        prev.some((item) => item.id === file.id) ? prev : [...prev, file]
+      );
+      setHighlightedFileId(file.id);
+    }
+  }
+
   const toggleFileSelection = useCallback((file: FileItem) => {
     setSelectedFiles(prev => {
       const exists = prev.find(f => f.id === file.id);
@@ -334,7 +381,7 @@ export const FileManager: FC<{
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[820px] text-textColor' },
+        classNames: { modal: 'w-[100%] max-w-[min(820px,calc(100vw-24px))] text-textColor' },
         children: (
           <FilePreviewModal
             file={file}
@@ -351,6 +398,52 @@ export const FileManager: FC<{
     [modals, mutate, mutateFolders]
   );
 
+  // Keep the latest preview handler without making it an effect dependency:
+  // `useModals()` returns a fresh object every render, so `handleFileClick`
+  // changes identity constantly and would tear down an in-flight lookup (and
+  // set its `cancelled` flag) on any ordinary re-render before the response
+  // could open the preview.
+  const handleFileClickRef = useRef(handleFileClick);
+  useEffect(() => {
+    handleFileClickRef.current = handleFileClick;
+  }, [handleFileClick]);
+
+  // `/files?fileId=<id>` is a deep link to one file (notifications about a
+  // generated image link here). The id may not be on the current page of the
+  // grid, so resolve it directly and open its preview. Strip the param once
+  // handled so closing the preview and refreshing does not reopen it.
+  const requestedFileId = urlSync ? searchParams?.get('fileId') : null;
+  const handledFileId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedFileId || handledFileId.current === requestedFileId) return;
+    handledFileId.current = requestedFileId;
+    let cancelled = false;
+    const clearRequestedFileId = () => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('fileId');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    };
+    fetch(`/files/by-ids?ids=${encodeURIComponent(requestedFileId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        const file = body?.results?.[0];
+        if (!cancelled && file) handleFileClickRef.current(file);
+      })
+      .catch(() => {
+        // A deleted file (or a transient read failure) leaves the grid as-is.
+      })
+      .finally(() => {
+        // Consume the one-shot param only after the lookup settles. Removing
+        // it earlier makes the router drop `fileId` mid-flight, and the
+        // resulting re-render would cancel the pending preview open.
+        if (!cancelled) clearRequestedFileId();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedFileId, fetch]);
+
   // With `urlSync` the navigation IS the state change: pushing the path makes
   // `selectedFolderId` above resolve to the new folder on the next render, and
   // Back gets to walk the same trail in reverse.
@@ -360,8 +453,8 @@ export const FileManager: FC<{
         setManualFolderId(folderId);
         return;
       }
-      const segments = ancestorsOf(foldersData || [], folderId).map(f =>
-        encodeURIComponent(f.name)
+      const segments = folderPathSegments(foldersData || [], folderId).map(f =>
+        encodeURIComponent(f)
       );
       window.history.pushState(
         null,
@@ -376,6 +469,123 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
+
+  // Only the /files page owns the address bar; a picker host must ignore the
+  // parameter (and a bare `?highlight=` from a job without a file is not a link).
+  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
+
+  // Resolve the id through the existing org-scoped lookup — a foreign, deleted
+  // or unknown id simply returns nothing and leaves the library at its root.
+  // Resolved once per parameter value: re-renders and SWR revalidations must not
+  // re-issue the lookup or fight the user's later navigation.
+  useEffect(() => {
+    if (!urlSync || !highlightParam || !foldersData) return;
+    if (resolvedHighlightRef.current === highlightParam) return;
+    resolvedHighlightRef.current = highlightParam;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/files/by-ids?ids=${encodeURIComponent(highlightParam)}`
+        );
+        if (!res.ok) return;
+        const body = await res.json();
+        const file = body?.results?.[0];
+        if (cancelled || !file?.id) return;
+        const folderId = file.folderId ?? null;
+        setHighlightTarget({ id: file.id, folderId });
+        if (folderId !== selectedFolderId) {
+          handleFolderSelect(folderId);
+        }
+      } catch {
+        // A malformed id (or a dropped connection) must never block the page.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    urlSync,
+    highlightParam,
+    foldersData,
+    selectedFolderId,
+    handleFolderSelect,
+    fetch,
+  ]);
+
+  // Bring the revealed tile into view (grid or list). Guarded so revalidations
+  // don't yank the page back while the user is browsing.
+  useEffect(() => {
+    if (!highlightedFileId) return;
+    if (scrolledHighlightRef.current === highlightedFileId) return;
+    const tile = Array.from(
+      browseRef.current?.querySelectorAll('[data-file-id]') ?? []
+    ).find((node) => node.getAttribute('data-file-id') === highlightedFileId);
+    if (!tile) return;
+    scrolledHighlightRef.current = highlightedFileId;
+    tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [highlightedFileId, data]);
+
+  /**
+   * Uploads are filed into the folder that was open when each file was added.
+   * A batch can finish after the browser has switched folders, so revalidating
+   * the open folder alone would leave the destination invisible. Keep a notice
+   * naming every destination that is outside the current view until dismissed.
+   */
+  const handleUploadComplete = useCallback(
+    (files?: UploadedFile[]) => {
+      refresh();
+      if (!files?.length) return;
+
+      const destinations = new Set<string | null>();
+      for (const file of files) {
+        // A refused save-media / upload response is not a saved row. Counting it
+        // would announce a destination for a file that never landed.
+        if (!file?.id) continue;
+        const folderId = file.folderId ?? null;
+        // A batch that landed in the open folder is already visible in the grid.
+        if (folderId === selectedFolderIdRef.current) continue;
+        destinations.add(folderId);
+      }
+      if (destinations.size === 0) return;
+
+      setUploadNotice((previous) => {
+        // Merge with any notice still on screen: auto-proceed can finish two
+        // batches back to back, and the second must not erase the first
+        // destination before the user has seen it.
+        const merged = new Set(
+          (previous?.destinations ?? []).map((destination) => destination.folderId)
+        );
+        for (const folderId of destinations) merged.add(folderId);
+        return {
+          destinations: [...merged].map((folderId) => ({ folderId })),
+        };
+      });
+    },
+    [refresh]
+  );
+
+  const openUploadDestination = useCallback(
+    (folderId: string | null) => {
+      handleFolderSelect(folderId);
+      setUploadNotice(null);
+    },
+    [handleFolderSelect]
+  );
+
+  // Names are resolved on render, not when the batch completes: the folder tree
+  // may still be revalidating, and a rename should show up in a live notice.
+  const uploadNoticeDestinations = (uploadNotice?.destinations ?? []).map(
+    (destination) => {
+      const trail = destination.folderId
+        ? ancestorsOf(foldersData || [], destination.folderId)
+        : [];
+      const name = destination.folderId
+        ? trail.map((folder) => folder.name).join(' / ') || null
+        : t('all_files', 'All Files');
+      return { ...destination, name };
+    }
+  );
 
   const moveFileToFolder = useCallback(
     async (fileId: string, folderId: string | null) => {
@@ -527,12 +737,14 @@ export const FileManager: FC<{
             { divider: true },
           ] as ContextMenuItem[])
         : []),
-      { label: t('rename', 'Rename'), onClick: () => renameFile(file) },
+      ...(canUpdateMedia
+        ? [{ label: t('rename', 'Rename'), onClick: () => renameFile(file) }]
+        : []),
       {
         label: t('download', 'Download'),
         onClick: () => window.open(mediaDirectory.set(file.path), '_blank'),
       },
-      ...(!onSelect
+      ...(!onSelect && canDeleteMedia
         ? ([
             { divider: true },
             { label: t('delete', 'Delete'), onClick: () => deleteFile(file), danger: true },
@@ -541,6 +753,8 @@ export const FileManager: FC<{
     ],
     [
       onSelect,
+      canUpdateMedia,
+      canDeleteMedia,
       t,
       handleFileClick,
       openFileInDesigner,
@@ -555,11 +769,17 @@ export const FileManager: FC<{
   const folderMenuItems = useCallback(
     (folder: FolderItem): ContextMenuItem[] => [
       { label: t('open', 'Open'), onClick: () => handleFolderSelect(folder.id) },
-      { label: t('rename', 'Rename'), onClick: () => renameFolder(folder) },
-      { divider: true },
-      { label: t('delete', 'Delete'), onClick: () => deleteFolder(folder), danger: true },
+      ...(canUpdateMedia
+        ? [{ label: t('rename', 'Rename'), onClick: () => renameFolder(folder) }]
+        : []),
+      ...(canDeleteMedia
+        ? ([
+            { divider: true },
+            { label: t('delete', 'Delete'), onClick: () => deleteFolder(folder), danger: true },
+          ] as ContextMenuItem[])
+        : []),
     ],
-    [t, handleFolderSelect, renameFolder, deleteFolder]
+    [t, canUpdateMedia, canDeleteMedia, handleFolderSelect, renameFolder, deleteFolder]
   );
 
   const pages = data?.pages || 0;
@@ -666,13 +886,79 @@ export const FileManager: FC<{
               canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                 />
               ) : undefined
             }
           />
         )}
+
+        {uploadNotice && uploadNoticeDestinations.length > 0 && (
+          // Persistent by design: a toast is gone before a user who switched
+          // folders notices it. This stays until dismissed or opened.
+          <div
+            role="status"
+            className="mb-[15px] flex items-start gap-[10px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[12px]"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+            >
+              <CheckmarkIcon className="h-[10px] w-[10px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-[500] text-textColor">
+                {t('upload_complete', 'Upload complete')}
+              </p>
+              <ul className="mt-[2px] flex flex-col gap-[2px]">
+                {uploadNoticeDestinations.map((destination) => (
+                  <li
+                    key={destination.folderId ?? 'root'}
+                    className="flex flex-wrap items-center gap-x-[6px] gap-y-[2px] text-[13px] text-newTableText"
+                  >
+                    <span>
+                      {destination.name
+                        ? t(
+                            'files_uploaded_to_folder',
+                            'Files uploaded to "{{folder}}"',
+                            {
+                              folder: destination.name,
+                              // The folder name is user content rendered as
+                              // text, not markup; escaping would show
+                              // apostrophes and ampersands as HTML entities.
+                              interpolation: { escapeValue: false },
+                            }
+                          )
+                        : t(
+                            'files_uploaded_to_other_folder',
+                            'Files uploaded to another folder'
+                          )}
+                    </span>
+                    {destination.name && (
+                      <button
+                        type="button"
+                        onClick={() => openUploadDestination(destination.folderId)}
+                        className="text-btnPrimaryAccent hover:underline"
+                      >
+                        {t('open_folder', 'Open folder')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              aria-label={t('dismiss_upload_notice', 'Dismiss upload notice')}
+              onClick={() => setUploadNotice(null)}
+              className="shrink-0 rounded-[6px] p-[4px] text-newTableText transition-colors hover:bg-boxHover hover:text-textColor"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-[12px] mb-[15px]">
           <div className="flex flex-1 items-center gap-[8px] min-w-0 mobile:flex-none mobile:w-full">
             <div className="flex-1 relative min-w-0">
@@ -756,7 +1042,9 @@ export const FileManager: FC<{
                   type="button"
                   onClick={toggleSidebar}
                   aria-expanded={sidebarOpen}
-                  aria-controls="files-folder-sidebar"
+                  aria-controls={
+                    sidebarOpen ? 'files-folder-sidebar' : undefined
+                  }
                   className={clsx(
                     'hidden lg:flex px-[12px] h-[44px] rounded-[8px] border text-[13px] transition-colors items-center gap-[6px]',
                     sidebarOpen
@@ -813,7 +1101,7 @@ export const FileManager: FC<{
           foldersData={foldersData || []}
         />
 
-        <div className="flex-1 relative min-h-0">
+        <div ref={browseRef} className="flex-1 relative min-h-0">
           {isLoading && !data ? (
             <LoadingComponent />
           ) : !data?.results?.length && !visibleFolders.length ? (
@@ -832,7 +1120,7 @@ export const FileManager: FC<{
               ) : standalone && canCreateMedia ? (
                 <FileUploader
                   folderId={selectedFolderId}
-                  onUploadComplete={refresh}
+                  onUploadComplete={handleUploadComplete}
                   variant="header"
                   label={t('upload_your_first_file', 'Upload your first file')}
                 />
