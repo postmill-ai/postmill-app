@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -123,6 +123,32 @@ describe('resolveCampaignAnalyticsRange', () => {
     expect(to).toBe(end);
     expect(capped).toBe(false);
   });
+});
+
+describe('resolveCampaignAnalyticsRange timezone handling', () => {
+  const previousTz = process.env.TZ;
+
+  afterEach(() => {
+    if (previousTz === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTz;
+  });
+
+  it.each(['America/Los_Angeles', 'UTC'])(
+    'parses stored UTC-midnight campaign dates in %s',
+    (tz) => {
+      process.env.TZ = tz;
+      const { from, to, capped } = resolveCampaignAnalyticsRange(
+        '2024-01-01T00:00:00.000Z',
+        '2024-02-01T00:00:00.000Z'
+      );
+      const expectedTo = dayjs.utc('2024-02-01').isAfter(dayjs.utc())
+        ? dayjs.utc().format('YYYY-MM-DD')
+        : '2024-02-01';
+      expect(from).toBe('2024-01-01');
+      expect(to).toBe(expectedTo);
+      expect(capped).toBe(false);
+    }
+  );
 });
 
 describe('useCampaignAnalytics', () => {

@@ -34,6 +34,25 @@ describe('CampaignAnalyticsSection', () => {
     expect(screen.getByText('Post metrics · Jan 1 – Feb 1, 2024')).toBeTruthy();
   });
 
+  it('reads stored UTC-midnight campaign dates in UTC west of UTC', () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      render(
+        <CampaignAnalyticsSection
+          campaignId="c1"
+          startDate="2024-01-01T00:00:00.000Z"
+          endDate="2024-02-01T00:00:00.000Z"
+        />
+      );
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+    expect(analyticsMock).toHaveBeenCalledWith('c1', '2024-01-01', '2024-02-01');
+    expect(screen.getByText('Post metrics · Jan 1 – Feb 1, 2024')).toBeTruthy();
+  });
+
   it('bounds an old campaign and explains the truncated window', () => {
     render(<CampaignAnalyticsSection campaignId="c1" startDate="2020-01-01" endDate={null} />);
     const [, from, to] = analyticsMock.mock.calls[0];

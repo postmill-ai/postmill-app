@@ -14,6 +14,8 @@ import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/
 
 dayjs.extend(utc);
 
+dayjs.extend(utc);
+
 export interface OrgEntityOption {
   id: string;
   name: string;
@@ -121,6 +123,10 @@ export const CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS = 400;
 //   from = max(from, to − 400d)           — bounded to the API's accepted window
 // `capped` is true when the campaign starts before the bounded window, so the
 // UI can explain that it is showing the most recent 400 days rather than failing.
+//
+// Campaign dates are stored as UTC midnight (the create/edit modal sends a
+// YYYY-MM-DD value), so parse and compare them in UTC like the modal. Local-time
+// parsing shifts the window one day back for browsers west of UTC.
 export const resolveCampaignAnalyticsRange = (
   startDate?: string | null,
   endDate?: string | null
