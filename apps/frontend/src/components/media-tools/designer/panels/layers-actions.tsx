@@ -9,7 +9,7 @@ import { descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-librarie
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
 import { ContextMenu } from '@postmill-ai/frontend/components/ui/context-menu';
 import { layerActions } from '../layer-actions';
-import type { DesignerAction } from '../actions';
+import { actionLabel, actionLabelKey, type DesignerAction } from '../actions';
 import { BLEND_LABELS } from './layers-panel';
 import {
   LinkLayersIcon,
@@ -40,6 +40,7 @@ const MenuButton: FC<{
   actions: DesignerAction[];
   disabledReason?: string;
 }> = ({ label, description, icon: Icon, actions, disabledReason }) => {
+  const t = useT();
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const ref = useRef<HTMLButtonElement>(null);
   const enabled = actions.filter((action) => action.enabled ? action.enabled() : true);
@@ -78,7 +79,7 @@ const MenuButton: FC<{
           width={220}
           onClose={() => setPos(null)}
           items={enabled.map((action) => ({
-            label: typeof action.label === 'function' ? action.label() : action.label,
+            label: t(actionLabelKey(action), actionLabel(action)),
             onClick: action.run,
           }))}
         />
