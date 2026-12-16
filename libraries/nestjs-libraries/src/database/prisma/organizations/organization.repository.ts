@@ -1,5 +1,5 @@
 import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType, Prisma } from '@prisma/client';
+import { ShortLinkPreference, Provider, StorageProviderType, Prisma } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
@@ -10,6 +10,11 @@ import {
   getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import {
+  effectiveTeamSeatLimit,
+  TEAM_SEAT_LIMIT_MESSAGE,
+  TeamSeatSubscriptionColumns,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
@@ -403,28 +408,6 @@ export class OrganizationRepository {
       }
     }
 
-    const checkForSubscription =
-      await this._organization.model.organization.findFirst({
-        where: {
-          id: orgId,
-        },
-        select: {
-          subscription: true,
-        },
-      });
-
-    if (
-      billingEnabled() &&
-      checkForSubscription?.subscription?.subscriptionTier ===
-        SubscriptionTier.STARTER
-    ) {
-      Logger.warn(
-        `addUserToOrg: org=${orgId} is on STARTER — seat limit blocks invite join (user=${userId})`,
-        OrganizationRepository.name
-      );
-      return false;
-    }
-
     const appRole = roleId
       ? await this._resolveOrgRole(orgId, roleId)
       : await this._appRole.model.appRole.findFirst({
@@ -433,6 +416,9 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
+        if (billingEnabled()) {
+          await this._lockSeatAdmission(tx, orgId);
+        }
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
         const inviteConsumed = await tx.user.findFirst({
           where: { inviteId: id },
@@ -457,6 +443,24 @@ export class OrganizationRepository {
         });
         if (existingMembership) {
           return existingMembership;
+        }
+
+        const organization = await tx.organization.findFirst({
+          where: {
+            id: orgId,
+          },
+          select: {
+            subscription: true,
+          },
+        });
+        if (
+          !(await this._seatAvailable(
+            tx,
+            orgId,
+            organization?.subscription
+          ))
+        ) {
+          return false;
         }
 
         const membership = await tx.userOrganization.create({
@@ -494,10 +498,47 @@ export class OrganizationRepository {
     }
   }
 
+  private async _lockSeatAdmission(
+    tx: Prisma.TransactionClient,
+    orgId: string
+  ) {
+    // A transaction-scoped advisory lock keeps admission serialised per
+    // organization without a schema change. It is released on commit/rollback.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${orgId}))::text`;
+  }
+
+  private async _seatAvailable(
+    db: Pick<Prisma.TransactionClient, 'userOrganization'>,
+    orgId: string,
+    subscription: TeamSeatSubscriptionColumns | null | undefined
+  ): Promise<boolean> {
+    if (!billingEnabled()) {
+      return true;
+    }
+
+    const limit = effectiveTeamSeatLimit(subscription);
+    const enabledMembers = await db.userOrganization.count({
+      where: {
+        organizationId: orgId,
+        disabled: false,
+      },
+    });
+
+    if (enabledMembers >= limit) {
+      Logger.warn(
+        `_seatAvailable: org=${orgId} has ${enabledMembers}/${limit} enabled seats`,
+        OrganizationRepository.name
+      );
+      return false;
+    }
+
+    return true;
+  }
+
   // Shared by the write path and the read-only pre-check so an existing
   // account and a new one get the same invite errors.
   private async _assertInviteOpen(
-    db: Pick<Prisma.TransactionClient, 'user' | 'organization'>,
+    db: Pick<Prisma.TransactionClient, 'user' | 'organization' | 'userOrganization'>,
     invite: { orgId: string; id: string },
   ) {
     const inviteConsumed = await db.user.findFirst({
@@ -516,10 +557,13 @@ export class OrganizationRepository {
       throw new BadRequestException('Organization not found');
     }
     if (
-      billingEnabled() &&
-      organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
+      !(await this._seatAvailable(
+        db,
+        invite.orgId,
+        organization.subscription
+      ))
     ) {
-      throw new BadRequestException('The organization has no available seats');
+      throw new BadRequestException(TEAM_SEAT_LIMIT_MESSAGE);
     }
   }
 
@@ -539,6 +583,7 @@ export class OrganizationRepository {
       {
         user: this._user.model.user,
         organization: this._organization.model.organization,
+        userOrganization: this._userOrg.model.userOrganization,
       },
       invite,
     );
@@ -567,8 +612,11 @@ export class OrganizationRepository {
     });
 
     if (
-      billingEnabled() &&
-      organization?.subscription?.subscriptionTier === SubscriptionTier.STARTER
+      !(await this._seatAvailable(
+        this._userOrg.model,
+        orgId,
+        organization?.subscription
+      ))
     ) {
       return 'workspace_plan_requires_upgrade';
     }
@@ -590,6 +638,9 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
+      if (billingEnabled()) {
+        await this._lockSeatAdmission(tx, invite.orgId);
+      }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
       await this._assertInviteOpen(tx, invite);
 

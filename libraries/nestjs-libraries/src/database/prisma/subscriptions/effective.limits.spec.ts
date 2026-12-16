@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   effectivePlanLimits,
+  effectiveTeamSeatLimit,
   entitledSubscription,
   resolvePlanOptions,
   type SubscriptionPlanColumns,
@@ -150,5 +151,98 @@ describe('entitledSubscription', () => {
 
     expect(entitledSubscription(lapsed, now)).toBeNull();
     expect(entitledSubscription(live, now)).toBe(live);
+  });
+});
+
+describe('effectiveTeamSeatLimit', () => {
+  const seatNow = new Date('2026-12-12T00:00:00.000Z');
+  const originalStripeKey = process.env.STRIPE_PUBLISHABLE_KEY;
+
+  function seatSubscription(overrides: Record<string, unknown> = {}) {
+    return {
+      subscriptionTier: 'PRO',
+      totalChannels: pricing.PRO.channel,
+      extraStorageGb: 0,
+      extraVideoExports: 0,
+      extraChannels: 0,
+      extraTeamMembers: 0,
+      extraPosts: 0,
+      extraBrandKits: 0,
+      extraWebhooks: 0,
+      extraCompetitors: 0,
+      limitOverrides: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+      deletedAt: null,
+      ...overrides,
+    } as any;
+  }
+
+  beforeEach(() => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+  });
+
+  afterEach(() => {
+    if (originalStripeKey === undefined) {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+    } else {
+      process.env.STRIPE_PUBLISHABLE_KEY = originalStripeKey;
+    }
+  });
+
+  it('uses the STARTER allowance when the organization has no subscription', () => {
+    expect(effectiveTeamSeatLimit(null, seatNow)).toBe(pricing.STARTER.team_members);
+  });
+
+  it('uses the base plan allowance for a live subscription', () => {
+    expect(effectiveTeamSeatLimit(seatSubscription(), seatNow)).toBe(
+      pricing.PRO.team_members
+    );
+  });
+
+  it('adds team-seat add-on packs before applying overrides', () => {
+    expect(
+      effectiveTeamSeatLimit(seatSubscription({ extraTeamMembers: 10 }), seatNow)
+    ).toBe(pricing.PRO.team_members + 10);
+    expect(
+      effectiveTeamSeatLimit(
+        seatSubscription({
+          extraTeamMembers: 10,
+          limitOverrides: { team_members: 4 },
+        }),
+        seatNow
+      )
+    ).toBe(4);
+  });
+
+  it('falls back to STARTER once a dunning grace window lapsed', () => {
+    expect(
+      effectiveTeamSeatLimit(
+        seatSubscription({ gracePeriodEnd: new Date(seatNow.getTime() - 1) }),
+        seatNow
+      )
+    ).toBe(pricing.STARTER.team_members);
+  });
+
+  it('falls back to STARTER for a soft-deleted row or an expired cancellation', () => {
+    expect(
+      effectiveTeamSeatLimit(
+        seatSubscription({ deletedAt: new Date(seatNow.getTime() - 1) }),
+        seatNow
+      )
+    ).toBe(pricing.STARTER.team_members);
+    expect(
+      effectiveTeamSeatLimit(
+        seatSubscription({ cancelAt: new Date(seatNow.getTime() - 2 * 24 * 60 * 60 * 1000) }),
+        seatNow
+      )
+    ).toBe(pricing.STARTER.team_members);
+  });
+
+  it('has no cap on self-hosted deployments without billing', () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    expect(effectiveTeamSeatLimit(seatSubscription(), seatNow)).toBe(
+      Number.POSITIVE_INFINITY
+    );
   });
 });
