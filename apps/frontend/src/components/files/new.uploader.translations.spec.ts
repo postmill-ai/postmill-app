@@ -36,6 +36,7 @@ describe('uploader save-failure translation', () => {
     assertLocalized('upload_save_unconfirmed');
     assertLocalized('upload_save_partial_unconfirmed');
     assertLocalized('upload_save_partial_refused');
+    assertLocalized('upload_complete_failed');
   });
 
   it('keeps the partial-save placeholders in every locale', () => {
