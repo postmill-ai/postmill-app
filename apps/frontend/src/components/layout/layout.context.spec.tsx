@@ -343,6 +343,33 @@ describe('LayoutContext afterRequest — payment required (402)', () => {
       message: 'Your plan has reached its limit.',
     });
   });
+
+  it('opens billing when the user accepts and leaves the body readable for the caller', async () => {
+    mockDeleteDialog.mockResolvedValueOnce(true);
+    vi.spyOn(window, 'open').mockImplementation(() => null);
+    const body = { message: 'Hosted storage limit reached.' };
+    const response = new Response(JSON.stringify(body), {
+      status: 402,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    const result = await capturedAfterRequest(
+      '/files/save-media-accept-test',
+      { method: 'POST' },
+      response
+    );
+
+    expect(mockDeleteDialog).toHaveBeenCalledWith(
+      body.message,
+      'Move to billing',
+      'Payment Required'
+    );
+    expect(window.open).toHaveBeenCalledWith('/billing', '_blank');
+    // `false` tells the wrapper the prompt was handled; the caller still gets
+    // a settled response and the original body must stay readable.
+    expect(result).toBe(false);
+    await expect(response.json()).resolves.toEqual(body);
+  });
 });
 
 describe('LayoutContext afterRequest — no workspace', () => {
