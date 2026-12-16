@@ -9,6 +9,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 vi.mock('swr', () => ({ default: vi.fn() }));
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
 import useSWR from 'swr';
 import { useDailyBrief } from './useDailyBrief';
 
