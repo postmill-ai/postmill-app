@@ -445,7 +445,8 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Wall-clock deadline for a `runContentPipeline` run |
 | `CONTENT_PIPELINE_AGENT_TIMEOUT_MS` | `120000` | Per-agent LLM dispatch deadline inside a `runContentPipeline` run |
 | `BACKEND_URL` | Server-side backend URL used by the MCP surface. Falls back to `NEXT_PUBLIC_BACKEND_URL` |
-| `MEDIA_MCP_AUDIT_LOG_PATH` | `/tmp/media-mcp-audit.log` | File path for the media-MCP audit logger |
+| `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage |
+| `MEDIA_MCP_MAX_BODY_BYTES` | `52428800` | Maximum `/media-mcp` request body size; larger requests get `413` before the pinned server buffers them |
 | `SENTRY_PROFILING` | Set to `1` to enable backend Node profiling in dev (production always profiles) |
 | `SENTRY_TRACES_SAMPLE_RATE` / `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` | Production trace sample rates (see [Monitoring](#monitoring)); ignored in development, which always samples at `1.0` |
 | `FRONTEND_PROFILING` | Set to `1` to enable `Document-Policy: js-profiling` in dev |
