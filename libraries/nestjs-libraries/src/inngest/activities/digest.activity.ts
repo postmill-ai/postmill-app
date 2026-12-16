@@ -1,5 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
+import {
+  formatDigestBody,
+  NotificationDigestService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import {
   NotificationPreferenceData,
   NotificationPreferenceService,
@@ -9,7 +12,6 @@ import {
   DigestFrequency,
   NotificationCategory,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
-import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 
 export type DigestTarget = {
   userId: string;
@@ -96,15 +98,7 @@ export class DigestActivity {
     let enqueued = false;
 
     if (!alreadyEnqueued && deliverable.length > 0) {
-      // KAN-1401: queued titles/messages are stored raw (they are also read back as
-      // plain data); escape them where they become digest HTML.
-      const body = deliverable
-        .map(
-          (item) =>
-            item.html ||
-            `<p><strong>${escapeHtml(item.title)}</strong><br/>${escapeHtml(item.message)}</p>`
-        )
-        .join('');
+      const body = formatDigestBody(deliverable);
       const subject = `[Postmill] ${frequency === 'daily' ? 'Daily' : 'Weekly'} digest`;
 
       const result = await this._emailService.sendEmailSync(

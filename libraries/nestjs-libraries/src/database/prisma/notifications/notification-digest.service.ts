@@ -2,12 +2,30 @@ import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { NotificationCategory } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 
 export interface DigestItem {
   title: string;
   message: string;
   html?: string;
   category: NotificationCategory;
+}
+
+/**
+ * Render queued digest rows into the HTML body of a single digest email.
+ * KAN-1401: queued titles/messages are stored raw (they are also read back as
+ * plain data); escape them where they become digest HTML.
+ */
+export function formatDigestBody(
+  items: Array<{ title: string; message: string; html?: string | null }>
+): string {
+  return items
+    .map(
+      (item) =>
+        item.html ||
+        `<p><strong>${escapeHtml(item.title)}</strong><br/>${escapeHtml(item.message)}</p>`
+    )
+    .join('');
 }
 
 @Injectable()
@@ -89,6 +107,12 @@ export class NotificationDigestService {
   async deleteForUser(userId: string, organizationId: string): Promise<void> {
     await this._digestQueue.model.notificationDigestQueue.deleteMany({
       where: { userId, organizationId },
+    });
+  }
+
+  async deleteForUserAcrossOrganizations(userId: string): Promise<void> {
+    await this._digestQueue.model.notificationDigestQueue.deleteMany({
+      where: { userId },
     });
   }
 
