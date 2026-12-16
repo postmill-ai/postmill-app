@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Logger,
   Param,
   Post,
 } from '@nestjs/common';
@@ -22,18 +23,22 @@ import { ReplicateRunnerService } from '@postmill-ai/nestjs-libraries/media/repl
 import { ReplicateCatalogService } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.service';
 import { ReplicateEnhanceService } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-enhance.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { EstimateDto, RunSyncDto, RunAsyncDto, SaveUrlDto, MergeDto, EnhancePromptDto } from '@postmill-ai/nestjs-libraries/dtos/replicate';
 import { estimate } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
 
 @ApiTags('Replicate Studio')
 @Controller('/media/replicate')
 export class ReplicateStudioController {
+  private readonly _logger = new Logger(ReplicateStudioController.name);
+
   constructor(
     private readonly _runner: ReplicateRunnerService,
     private readonly _catalog: ReplicateCatalogService,
     private readonly _enhance: ReplicateEnhanceService,
     private readonly _fileService: FileService,
     private readonly _permissionsService: PermissionsService,
+    private readonly _notificationService: NotificationService,
   ) {}
 
   // The run routes need operation-aware admission: run/async always persists
@@ -158,7 +163,6 @@ export class ReplicateStudioController {
     if (body.operation === 'video' || body.operation === 'image') {
       return this._runner.runAsync(org.id, user.id, {
         modelId: body.modelId,
-        versionId: body.versionId,
         input: body.input,
         folderId: body.folderId,
         operation: body.operation,
@@ -169,7 +173,6 @@ export class ReplicateStudioController {
     // route-level storage gate above applies.
     return this._runner.runAsync(org.id, user.id, {
       modelId: body.modelId,
-      versionId: body.versionId,
       input: body.input,
       folderId: body.folderId,
       operation: body.operation,
@@ -207,12 +210,53 @@ export class ReplicateStudioController {
   async saveUrl(
     @Body() body: SaveUrlDto,
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
   ) {
-    return this._fileService.importFromUrl(org.id, {
+    const saved = await this._fileService.importFromUrl(org.id, {
       url: body.url,
       name: body.name,
       folderId: body.folderId,
     });
+    await this._notifyReplicateSaved(org.id, user.id, saved);
+    return saved;
+  }
+
+  /**
+   * Sync Replicate runs resolve to a transient provider URL that the client
+   * persists through `/save-url`. The dialog or tab may be gone by the time the
+   * import finishes, so leave a persistent in-app notice for the initiating
+   * member pointing at Files. Best-effort: a failed notice must never discard
+   * the artifact that is already saved.
+   */
+  private async _notifyReplicateSaved(
+    orgId: string,
+    userId: string,
+    saved: { id: string; name: string; path: string; type?: string | null }
+  ): Promise<void> {
+    const operation =
+      saved.type === 'video' || saved.type === 'audio' || saved.type === 'document'
+        ? saved.type
+        : 'image';
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: `Replicate ${operation} ready`,
+        message: `Your Replicate ${operation} "${saved.name}" was generated and saved to Files.`,
+        link: '/files',
+        metadata: {
+          fileId: saved.id,
+          path: saved.path,
+          operation,
+        },
+        targetUserIds: [userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Replicate save notification failed: ${(err as Error).message}`
+      );
+    }
   }
 
   @Post('/merge')

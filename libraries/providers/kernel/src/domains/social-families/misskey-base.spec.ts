@@ -71,6 +71,7 @@ describe('MisskeyProvider.fetchComments', () => {
     await expect(fetchComments(provider)).resolves.toEqual({
       comments: [],
       nextCursor: undefined,
+      complete: true,
     });
   });
 
@@ -85,6 +86,7 @@ describe('MisskeyProvider.fetchComments', () => {
             text: 'Hello',
             createdAt: '2026-12-13T10:00:00.000Z',
             user: { id: 'user-2', name: 'Ada', username: 'ada' },
+            repliesCount: 0,
           },
         ]),
         { status: 200 }
