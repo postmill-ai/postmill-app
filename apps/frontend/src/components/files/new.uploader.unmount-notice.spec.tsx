@@ -144,24 +144,40 @@ const response = (body: unknown) => ({
 const rendered = (active = true, cancelOnUnmount?: boolean) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
+  type HostProps = {
+    active: boolean;
+    folderId: string | null;
+    folderName: string | null;
+    folderHref: string | null;
+  };
+  let hostProps: HostProps = {
+    active,
+    folderId: h.folderId,
+    folderName: h.folderName,
+    folderHref: h.folderHref,
+  };
   const hook = renderHook(
-    ({ active: isActive }: { active: boolean }) =>
+    (props: HostProps) =>
       useUppyUploader({
         onUploadSuccess,
         onFileUploadSuccess,
         onStart: vi.fn(),
         onEnd: vi.fn(),
         allowedFileTypes: 'image/*',
-        folderId: h.folderId,
-        folderName: h.folderName,
-        folderHref: h.folderHref,
-        active: isActive,
+        folderId: props.folderId,
+        folderName: props.folderName,
+        folderHref: props.folderHref,
+        active: props.active,
         ...(cancelOnUnmount === undefined ? {} : { cancelOnUnmount }),
       }),
-    { initialProps: { active } }
+    { initialProps: hostProps }
   );
   return {
     ...hook,
+    rerender: (next: Partial<HostProps>) => {
+      hostProps = { ...hostProps, ...next };
+      return hook.rerender(hostProps);
+    },
     uppy: h.instances[h.instances.length - 1],
     onUploadSuccess,
     onFileUploadSuccess,
@@ -261,6 +277,9 @@ afterEach(cleanup);
 
 describe('useUppyUploader when its host unmounts mid-batch', () => {
   it('hands a completed batch to a mounted host without a notice', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
     const { uppy, onUploadSuccess } = rendered();
     await act(async () => {});
 
@@ -512,5 +531,117 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toasts).toHaveLength(0);
+  });
+});
+
+describe('useUppyUploader when the open folder changes mid-batch', () => {
+  it('shows the sticky destination notice when the saved rows landed off-screen', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({
+      folderId: 'folder-2',
+      folderName: 'Campaigns',
+      folderHref: '/files/Campaigns',
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets”.',
+        'success',
+        '/files/Brand%20assets',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('names All Files when the off-screen rows landed at the root', async () => {
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({
+      folderId: 'folder-2',
+      folderName: 'Campaigns',
+      folderHref: '/files/Campaigns',
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', null));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “All Files”.',
+        'success',
+        '/files',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('delivers normally when the saved rows match the new folder', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    rerender({
+      folderId: 'folder-2',
+      folderName: 'Campaigns',
+      folderHref: '/files/Campaigns',
+    });
+    const id = queue(uppy, 'b.png');
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'b.png', 'folder-2'));
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png' }),
+    ]);
+    expect(h.toasts).toHaveLength(0);
+  });
+
+  it('uses the add-time folder notice for a Transloadit save after switching folders', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const { uppy, onUploadSuccess, rerender } = rendered();
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({
+      folderId: 'folder-2',
+      folderName: 'Campaigns',
+      folderHref: '/files/Campaigns',
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toContainEqual([
+      'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”.',
+      'success',
+      '/files/Brand%20assets/Logos',
+      'Open folder',
+      true,
+    ]);
   });
 });

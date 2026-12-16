@@ -1465,7 +1465,30 @@ export function useUppyUploader(props: {
           file && typeof file === 'object' && Boolean((file as any).id)
       );
       if (saved.length === 0) return 0;
-      if (!hostVisible()) {
+      // A closed Files page or picker is no longer a delivery target, and
+      // neither is a mounted Files page whose user moved to another folder
+      // while the batch ran: the rows were saved to the add-time folder, which
+      // is no longer on screen, so its refresh cannot show them. Record the
+      // destination in a notice that survives either navigation instead.
+      const currentFolderId = folderIdRef.current ?? null;
+      const batchDestinationIds = new Set(
+        completedFiles.map(
+          (file) => fileDestinationsRef.current.get(file.id)?.id ?? null
+        )
+      );
+      const savedInCurrentFolder = saved.every((file) => {
+        // The save response normally carries the row's authoritative folderId.
+        // If a caller's payload omits it, fall back to the add-time destination
+        // snapshotted for the batch so a missing field cannot mask a move.
+        const destinationFolderId =
+          file.folderId !== undefined
+            ? file.folderId ?? null
+            : batchDestinationIds.size === 1
+              ? [...batchDestinationIds][0]
+              : currentFolderId;
+        return destinationFolderId === currentFolderId;
+      });
+      if (!hostVisible() || !savedInCurrentFolder) {
         notifySavedMediaWithoutHost(saved, completedFiles, failedFiles);
         return saved.length;
       }
