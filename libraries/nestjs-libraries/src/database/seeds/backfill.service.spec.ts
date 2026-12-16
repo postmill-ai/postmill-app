@@ -2995,15 +2995,59 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
 
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
-    expect(tx.file.update).toHaveBeenCalledWith({
-      where: { id: 'a' },
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'a', storageProviderId: null },
       data: { storageProviderId: 'r2-1' },
     });
-    expect(tx.file.update).toHaveBeenCalledWith({
-      where: { id: 'b' },
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'b', storageProviderId: 'r2-1' },
       data: { storageProviderId: null },
     });
-    expect(tx.file.update).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('continues past a vanished row when writing provenance', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'a',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/a.png',
+          storageProviderId: null,
+        },
+        {
+          id: 'b',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/b.png',
+          storageProviderId: null,
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+    tx.file.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(
+      (makeService(tx) as any).backfillFileStorageProvenance(tx),
+    ).resolves.toBeUndefined();
+
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'b', storageProviderId: null },
+      data: { storageProviderId: 'r2-1' },
+    });
   });
 
   it('runs the whole-table scan outside $transaction and includes trashed rows', async () => {
@@ -3043,7 +3087,7 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
               ]
             : [];
         }),
-        update: vi.fn().mockResolvedValue({}),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     };
     const ledger = {
@@ -3053,8 +3097,8 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
 
     await new BackfillService(prisma as never, ledger as never).backfill();
 
-    expect(prisma.file.update).toHaveBeenCalledWith({
-      where: { id: 'a' },
+    expect(prisma.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'a', storageProviderId: null },
       data: { storageProviderId: 'r2-1' },
     });
     expect(ledger.markApplied).toHaveBeenCalledWith(

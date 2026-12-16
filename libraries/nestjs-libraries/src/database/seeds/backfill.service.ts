@@ -2239,8 +2239,11 @@ export class BackfillService {
       for (const row of rows) {
         const resolved = resolve(row.organizationId, row.path);
         if (resolved === undefined || resolved === row.storageProviderId) continue;
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the provenance value we read: a row deleted or
+        // moved to another provider since the page was read is skipped, and
+        // updateMany never throws P2025 when the row is gone.
+        await tx.file.updateMany({
+          where: { id: row.id, storageProviderId: row.storageProviderId },
           data: { storageProviderId: resolved },
         });
       }

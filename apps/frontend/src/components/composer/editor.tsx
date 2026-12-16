@@ -803,29 +803,6 @@ export const Editor: FC<{
     },
     [fetch]
   );
-  const notifyMediaSavedWithoutDestination = useCallback(
-    (result: any[]) => {
-      const saved = (Array.isArray(result) ? result : []).filter(
-        (item) => item && typeof item.id === 'string'
-      );
-      if (saved.length) {
-        // A mounted completion on a media-disabled field still needs a durable
-        // target: keep the inline Files notice and uploader-only notification,
-        // matching the append-handler failure path.
-        setSavedNotice({ count: saved.length });
-        void recordLateSavedMediaNotice(saved);
-      }
-      toaster.show(
-        t(
-          'media_uploaded_to_files_not_attached',
-          "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again."
-        ),
-        'warning'
-      );
-    },
-    [recordLateSavedMediaNotice, toaster, t]
-  );
-
   // Some hosts (the thread finisher) intentionally have no media destination
   // and a host's append handler can fail after the upload has already persisted
   // the File row. Surface the media instead of losing it silently: toast +
@@ -966,10 +943,13 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
-        // The uploader has already persisted the file to Files, so the
-        // notice must point there instead of inviting a duplicate upload.
-        notifyMediaSavedWithoutDestination(result);
-        uppy.clear();
+        // The uploader has already persisted the file to Files, so surface it
+        // with the same durable notice as an unattachable append: toast,
+        // inline status, and persistent in-app notification. The uploader
+        // removes only the completed batch's successful files; clearing the
+        // whole queue here would drop a second batch that is still queued or
+        // uploading.
+        void notifySavedToFiles(result);
         return;
       }
       const files = Array.isArray(result) ? result : [];

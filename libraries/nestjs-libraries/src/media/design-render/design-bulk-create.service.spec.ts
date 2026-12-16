@@ -790,6 +790,8 @@ describe('DesignBulkCreateService processing', () => {
         designCount: 2,
         batchId: 'batch-1',
         folderId: 'batch-folder',
+        artifactUrl: '/uploads/org/artifact-9',
+        zipFileId: 'file-9',
       },
       targetUserIds: ['user-1'],
       inAppTargetUserId: 'user-1',
