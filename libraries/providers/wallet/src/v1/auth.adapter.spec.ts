@@ -262,10 +262,13 @@ describe('walletAuthModule', () => {
   });
 
   it('consumeToken rejects a malformed payload with a guard error, not a SyntaxError', async () => {
-    const adapter = walletAuthModule.create(makeCtx(new FakeRedis()));
+    const redis = new FakeRedis();
+    const adapter = walletAuthModule.create(makeCtx(redis));
+    const getdelSpy = vi.spyOn(redis, 'getdel');
     await expect(adapter.consumeToken('%%%')).rejects.toThrow(
       'Invalid wallet login payload',
     );
+    expect(getdelSpy).not.toHaveBeenCalled();
   });
 
   // A truthy { id: '', email: '' } made loginOrRegisterProvider treat an
@@ -278,9 +281,11 @@ describe('walletAuthModule', () => {
     ['JSON null', Buffer.from('null').toString('base64')],
     ['missing signature', encoded({ publicKey, challenge: validChallenge })],
   ])('getUser fails closed for %s', async (_label, code) => {
-    const { adapter } = makeCapability();
+    const { adapter, redis } = makeCapability();
+    const getSpy = vi.spyOn(redis, 'get');
 
     await expect(adapter.getUser(code)).resolves.toBe(false);
+    expect(getSpy).not.toHaveBeenCalled();
   });
 
   it('getUser fails closed when the challenge was never issued for the wallet', async () => {
