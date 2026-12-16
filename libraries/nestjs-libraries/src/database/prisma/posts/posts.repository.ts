@@ -1106,6 +1106,7 @@ export class PostsRepository {
         state: true,
         publishDate: true,
         integrationId: true,
+        creationMethod: true,
         integration: {
           select: {
             providerIdentifier: true,
