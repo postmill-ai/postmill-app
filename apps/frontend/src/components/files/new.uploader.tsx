@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
 import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
@@ -42,6 +42,7 @@ import {
 import type { DeferredNoWorkspaceRedirectInit, NoWorkspaceSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -157,6 +158,8 @@ const uploadValidationError = (
         fileType,
         fileName,
         allowedTypes: allowedFileTypes,
+        // uppy.info/uppy.log render this as plain text, so i18next escaping
+        // would surface entities (application&#x2F;pdf) instead of the MIME.
         interpolation: { escapeValue: false },
       }
     );
@@ -369,7 +372,12 @@ export function useUppyUploader(props: {
   // Every uploader instance owns its slice of the composer lock. A stale
   // unmounted uploader can therefore only release its own slice, never the
   // lock held by a newer composer.
-  const lockOwner = `uploader:${useId()}`;
+  // A fresh key per uploader mount: useId is derived from the tree position and
+  // can be reused by a remounted editor, letting a stale upload's release clear
+  // the newer uploader's lock.
+  const lockOwnerRef = useRef('');
+  if (!lockOwnerRef.current) lockOwnerRef.current = `uploader:${makeId(12)}`;
+  const lockOwner = lockOwnerRef.current;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =

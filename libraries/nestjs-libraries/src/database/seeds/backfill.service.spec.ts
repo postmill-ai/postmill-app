@@ -184,6 +184,7 @@ const makeService = (tx: Tx) => {
   // `tx` (e.g. RAG orgs) cannot leak into the re-encryption/file-size scans.
   const emptyDelegate = () => ({
     findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn(),
     updateMany: vi.fn(),
   });
   const prisma = {

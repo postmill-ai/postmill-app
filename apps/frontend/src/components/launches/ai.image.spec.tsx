@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -44,8 +44,24 @@ const openImageModal = async () => {
   fireEvent.click(screen.getByText('AI Image'));
   await waitFor(() => expect(openModal).toHaveBeenCalledTimes(1));
   const config = openModal.mock.calls[0][0] as ModalConfig;
-  render(<>{config.children(vi.fn())}</>);
+  const modal = render(<>{config.children(vi.fn())}</>);
+  return { config, modal };
 };
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+const imageResponse = (id: string) =>
+  ({
+    ok: true,
+    status: 200,
+    json: async () => ({ id, path: `/${id}.png` }),
+  }) as Response;
 
 const submitPrompt = async () => {
   fireEvent.change(
@@ -93,6 +109,42 @@ describe('AiImage generation failures', () => {
     await waitFor(() =>
       expect(toastShow).toHaveBeenCalledWith('Failed to generate image', 'warning')
     );
+  });
+});
+
+describe('AiImage lock ownership across modal replacements', () => {
+  it('keeps a replacement operation locked when a deferred request at the same position settles', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    fetchMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const { config, modal } = await openImageModal();
+    await submitPrompt();
+
+    const firstId = acquireLock.mock.calls[0][0];
+
+    // Close the old modal, then mount a replacement at the same tree position.
+    modal.rerender(<>{null}</>);
+    modal.rerender(<>{config.children(vi.fn())}</>);
+    await submitPrompt();
+
+    const secondId = acquireLock.mock.calls[1][0];
+    expect(secondId).not.toBe(firstId);
+
+    await act(async () => {
+      first.resolve(imageResponse('first'));
+      await first.promise;
+    });
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstId));
+    expect(releaseLock).not.toHaveBeenCalledWith(secondId);
+
+    await act(async () => {
+      second.resolve(imageResponse('second'));
+      await second.promise;
+    });
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondId));
   });
 });
 

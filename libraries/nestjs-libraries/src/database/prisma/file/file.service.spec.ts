@@ -2527,6 +2527,30 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps an object referenced by another org when two orgs share a custom-provider public URL', async () => {
+    const sharedPrefix = 'https://shared-cdn.example.com/uploads/';
+    const sharedPath = `${sharedPrefix}export.png`;
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue({ id: 'file-org-2' }),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([sharedPrefix]),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', sharedPath),
+    ).resolves.toBe(false);
+
+    // The reference lookup is path-global, not scoped to org-1, so org-2's row
+    // protects the bytes both organizations address through the same URL.
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([sharedPath]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it("skips another organization's upload path under a permissive prefix list", async () => {
     const originalFrontendUrl = process.env.FRONTEND_URL;
     process.env.FRONTEND_URL = 'https://app.example.com';
