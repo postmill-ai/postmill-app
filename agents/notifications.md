@@ -125,7 +125,11 @@ generation keeps siblings silent (`notify: false`) so one batch cannot spam per-
 with `link: '/files'` and metadata `{ extraCount, batchPrimaryJobId, mediaJobId, operation }`) naming
 how many extra files were stored, so the paid extras are not discoverable only by browsing Files. It
 counts only siblings whose `completeJob` returned true; a fan-out that stores nothing sends no
-notice. The notice is sent once per primary job — the completion claim short-circuits re-runs.
+notice. The notice is sent once per primary job — the completion claim short-circuits re-runs. The
+post generator's `AgentGraphService.uploadPictures` likewise sends one aggregate in-app `media`
+notice addressed to the requesting user (`targetUserIds` and `inAppTargetUserId`), linking to
+`/files?highlight=<first saved file id>`, after it saves one or more generated pictures
+(best-effort; a failed notice never fails the generation).
 
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
 aggregates every terminally failed sibling — and every artifact beyond the `MAX_EXTRA_ARTIFACTS`
