@@ -96,15 +96,6 @@ The replacement expiry must be in the future. Rotating an expired key without a 
 `expiresAt`, or sending a past `expiresAt`, returns `400 Bad Request` and leaves the old key
 unchanged.
 
-An omitted `expiresAt` preserves the expiry of the key being rotated. A key that expires
-stays expiring; a key without an expiry stays non-expiring. To change the boundary, send an
-explicit ISO 8601 `expiresAt`. Rotation never silently turns an expiring key into a
-non-expiring one.
-
-The replacement expiry must be in the future. Rotating an expired key without a new
-`expiresAt`, or sending a past `expiresAt`, returns `400 Bad Request` and leaves the old key
-unchanged.
-
 ### Revoke a key
 
 ```http
