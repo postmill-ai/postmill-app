@@ -157,18 +157,8 @@ export class ShortioAdapter implements ShortLinkCapability {
   }
 
   async expandShortLink(ctx: ShortLinkContext, shortUrl: string): Promise<string> {
-    const path = shortUrl.replace(/https?:\/\//, '');
-    const response = await this._fetch(`${this.apiBase}/api/links/expand`, {
-      method: 'POST',
-      headers: this._headers(ctx),
-      body: JSON.stringify({ shortURL: path }),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Short.io expand failed (${response.status}): ${text}`);
-    }
-    const data = (await response.json()) as any;
-    return data.originalURL || data.long_url || '';
+    const link = await this._linkByPath(ctx, shortUrl);
+    return link.originalURL || '';
   }
 
   async linkStatistics(ctx: ShortLinkContext, links: string[]): Promise<ShortLinkStat[]> {

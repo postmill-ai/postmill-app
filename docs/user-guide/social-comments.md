@@ -18,7 +18,9 @@ Sync is non-destructive: a comment that disappears from a platform is removed fr
 when the platform returns a successful response without it. If a fetch fails (network, parsing, or
 an authentication error), the comments already stored are kept. When a channel's token needs
 repair, the channel is marked as needing reconnection and its comment sync pauses until you
-reconnect the channel.
+reconnect the channel. Comments older than `SOCIAL_COMMENT_RETENTION_DAYS` (default 90 days) are
+never re-created or restored by sync; once the retention sweep prunes them they stay gone, even if
+the platform keeps returning them for a post inside `POST_DAYS_BACK`.
 
 Per-user read state is tracked in the `PostCommentRead` table so each team member sees
 their own unread count.

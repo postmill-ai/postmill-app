@@ -14,6 +14,7 @@ import {
   rememberPdesignExportJob,
   waitForDesignExport,
 } from './pdesign-export-poll';
+import { readErrorMessage } from './read-error-message';
 
 export interface RunPdesignExportDeps {
   designId: string;
@@ -51,10 +52,10 @@ export const runPdesignExport = async ({
     const startRes = await fetchImpl(`/media/designs/${encodeURIComponent(designId)}/export`, {
       method: 'POST',
     });
-    const startData = await startRes.json().catch(() => null);
     if (!startRes.ok) {
-      throw new Error(startData?.message || '');
+      throw new Error(await readErrorMessage(startRes, ''));
     }
+    const startData = await startRes.json().catch(() => null);
     const jobId = startData?.id;
     if (typeof jobId !== 'string' || !jobId) {
       throw new Error('');

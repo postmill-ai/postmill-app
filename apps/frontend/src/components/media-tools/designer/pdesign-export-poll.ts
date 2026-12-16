@@ -10,6 +10,8 @@
  * second artifact in Files.
  */
 
+import { readErrorMessage } from './read-error-message';
+
 export type DesignExportPollCode = 'failed' | 'timeout' | 'unavailable' | 'request';
 
 export class DesignExportPollError extends Error {
@@ -117,15 +119,15 @@ export const waitForDesignExport = async ({
       continue;
     }
 
-    const data = (await response.json().catch(() => null)) as DesignExportStatusResponse | null;
-
     if (!response.ok) {
       if (isTransientStatus(response.status)) {
         transient();
         continue;
       }
-      throw new DesignExportPollError('request', data?.message || '');
+      throw new DesignExportPollError('request', await readErrorMessage(response, ''));
     }
+
+    const data = (await response.json().catch(() => null)) as DesignExportStatusResponse | null;
     if (!data || typeof data.status !== 'string') {
       // A 2xx with an unreadable body is a proxy/truncation blip, not a job state.
       transient();

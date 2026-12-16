@@ -27,6 +27,7 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
       findByPreviousRefreshToken: vi.fn(),
       updateTokens: vi.fn().mockResolvedValue({ count: 1 }),
       revokeAuthorization: vi.fn().mockResolvedValue({}),
+      findByAccessToken: vi.fn(),
     };
     files = { assertFileAvailable: vi.fn().mockResolvedValue(undefined) };
     service = new OAuthService(repository, files);
@@ -64,6 +65,55 @@ describe('OAuthService (v1.0.0 — mandatory PKCE, sha256-only lookups)', () => 
         'File not found',
       );
       expect(repository.updateApp).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getOrgByOAuthToken membership check', () => {
+    const authorization = (memberships: unknown[]) => ({
+      id: 'auth-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      organization: { id: 'org-1' },
+      user: { id: 'user-1', organizations: memberships },
+    });
+
+    it('returns the authorization when the granting membership is active', async () => {
+      const row = authorization([
+        { organizationId: 'org-1', roleId: 'role-member', disabled: false },
+      ]);
+      repository.findByAccessToken.mockResolvedValue(row);
+
+      await expect(service.getOrgByOAuthToken('pos_valid')).resolves.toBe(row);
+      expect(repository.findByAccessToken).toHaveBeenCalledWith(
+        sha256Lookup('pos_valid')
+      );
+    });
+
+    it('returns null when the granting membership was removed', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        authorization([
+          // The user is still a member of another org — that must not count.
+          { organizationId: 'other-org', roleId: 'role-owner', disabled: false },
+        ])
+      );
+
+      await expect(service.getOrgByOAuthToken('pos_stale')).resolves.toBeNull();
+    });
+
+    it('returns null when the granting membership is disabled', async () => {
+      repository.findByAccessToken.mockResolvedValue(
+        authorization([
+          { organizationId: 'org-1', roleId: 'role-member', disabled: true },
+        ])
+      );
+
+      await expect(service.getOrgByOAuthToken('pos_disabled')).resolves.toBeNull();
+    });
+
+    it('returns null when the token itself is unknown or expired', async () => {
+      repository.findByAccessToken.mockResolvedValue(null);
+
+      await expect(service.getOrgByOAuthToken('pos_nope')).resolves.toBeNull();
     });
   });
 

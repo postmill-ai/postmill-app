@@ -76,6 +76,7 @@ describe('WeekView hours', () => {
   beforeEach(() => {
     capturedRows.length = 0;
     state.startDate = '2026-03-08';
+    state.timezone = 'America/Los_Angeles';
     vi.stubGlobal('localStorage', {
       getItem: () => 'America/New_York',
     });
@@ -124,5 +125,66 @@ describe('WeekView hours', () => {
     expect(isInHourRange('2026-11-01T09:30:00.000Z', rows[1])).toBe(true);
 
     expectContiguousCoverage(rows, '2026-11-01T07:00:00.000Z', '2026-11-02T08:00:00.000Z');
+  });
+
+  it('starts two-hour fall-back rows at their first occurrences', () => {
+    state.startDate = '2026-10-25';
+    state.timezone = 'Antarctica/Troll';
+    render(<WeekView />);
+
+    const rows = rowsForDay(0);
+
+    // Troll falls back two hours at 01:00 UTC on 25 October 2026. The 00:00 row
+    // is one wall hour and the repeated 01:00 and 02:00 rows start at their first
+    // occurrences (23:00 and 00:00 UTC). The second 01:xx occurrences join the
+    // second 02:xx in the 02:00 row, which is the only place a 26-hour day can
+    // absorb them with 24 fixed row labels.
+    expect(rows[0].start.toISOString()).toBe('2026-10-24T22:00:00.000Z');
+    expect(rows[0].end.toISOString()).toBe('2026-10-24T23:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe('2026-10-24T23:00:00.000Z');
+    expect(rows[1].end.toISOString()).toBe('2026-10-25T00:00:00.000Z');
+    expect(rows[2].start.toISOString()).toBe('2026-10-25T00:00:00.000Z');
+    expect(rows[2].end.toISOString()).toBe('2026-10-25T03:00:00.000Z');
+    expect(rows[3].start.toISOString()).toBe('2026-10-25T03:00:00.000Z');
+
+    // The first occurrence of 01:30 (23:30 UTC) shows once, in the 01:00 row.
+    expect(rowsContaining('2026-10-24T23:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-10-24T23:30:00.000Z', rows[1])).toBe(true);
+
+    // The first occurrence of 02:30 (00:30 UTC) shows once, in the 02:00 row.
+    expect(rowsContaining('2026-10-25T00:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-10-25T00:30:00.000Z', rows[2])).toBe(true);
+
+    expectContiguousCoverage(
+      rows,
+      '2026-10-24T22:00:00.000Z',
+      '2026-10-26T00:00:00.000Z'
+    );
+  });
+
+  it('leaves every skipped row of a two-hour spring-forward empty', () => {
+    state.startDate = '2026-03-29';
+    state.timezone = 'Antarctica/Troll';
+    render(<WeekView />);
+
+    const rows = rowsForDay(0);
+
+    // Troll skips two hours at 01:00 UTC on 29 March 2026, so the 01:00 and
+    // 02:00 rows are both empty instead of one of them duplicating the 03:00
+    // row's instants.
+    expect(rows[1].start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(rows[1].start.toISOString()).toBe(rows[1].end.toISOString());
+    expect(rows[2].start.toISOString()).toBe('2026-03-29T01:00:00.000Z');
+    expect(rows[2].start.toISOString()).toBe(rows[2].end.toISOString());
+
+    // 03:30 +02:00 (01:30 UTC) lands in the 03:00 row only.
+    expect(rowsContaining('2026-03-29T01:30:00.000Z', rows)).toBe(1);
+    expect(isInHourRange('2026-03-29T01:30:00.000Z', rows[3])).toBe(true);
+
+    expectContiguousCoverage(
+      rows,
+      '2026-03-29T00:00:00.000Z',
+      '2026-03-29T22:00:00.000Z'
+    );
   });
 });

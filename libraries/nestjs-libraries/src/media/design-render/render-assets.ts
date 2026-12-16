@@ -43,6 +43,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { remuxVideoToFaststart } from '../video-artifact';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { redactUrlForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { verifyMediaJobWebhookToken } from '../media-job-token';
@@ -188,9 +189,13 @@ export async function preloadRenderMedia(opts: {
   let totalBytes = 0;
   for (let i = 0; i < urls.length; i++) {
     const url = urls[i];
+    const safeUrl = redactUrlForTelemetry(url);
+    const assetName = `asset-${i}`;
     const res = await safeFetch(url);
     if (!res.ok) {
-      throw new Error(`Render media download failed (${res.status}): ${url}`);
+      throw new Error(
+        `Render media download failed (${res.status}) for ${assetName} from ${safeUrl}`,
+      );
     }
     // Content-Length is advisory (absent on chunked responses, spoofable), so
     // it is only an early-out. The body itself is read with a running byte cap
@@ -202,7 +207,7 @@ export async function preloadRenderMedia(opts: {
     const limitReason =
       remainingTotal < RENDER_ASSET_MAX_BYTES
         ? 'Render media exceeds the 1 GB total limit'
-        : `Render media exceeds the 500 MB per-clip limit: ${url}`;
+        : `Render media exceeds the 500 MB per-clip limit for ${assetName} from ${safeUrl}`;
     const declared = Number(res.headers.get('content-length') || 0);
     if (declared > limit) {
       throw new Error(limitReason);

@@ -82,6 +82,28 @@ describe('InviteMemberForm — refused invitation', () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it('shows the generic failure when a refusal body cannot be read', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 402,
+      json: async () => {
+        throw new Error('no body');
+      },
+    });
+    const onDone = vi.fn();
+    render(<InviteMemberForm onDone={onDone} />);
+
+    submitInvite();
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('Failed to send invitation', 'warning')
+    );
+    expect(mockToast).not.toHaveBeenCalledWith('Invitation link sent', 'success');
+    expect(mockCopy).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+    expect(screen.getByText('Send Invitation Link')).toBeTruthy();
+  });
+
   it('leaves the 429 rate-limit notice to the shared fetch handler', async () => {
     mockFetch.mockResolvedValue({
       ok: false,

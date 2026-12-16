@@ -10,6 +10,8 @@ import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import {
   normalizeMetric,
+  pickPostCounters,
+  POST_COUNTER_METRICS,
   METRIC_REGISTRY,
   type MetricFormat,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
@@ -29,6 +31,7 @@ import {
   getRetentionDays,
 } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
@@ -377,14 +380,11 @@ export class AnalyticsActivity {
 
         // Update denormalized counters on the Post record
         const latestSnapshots =
-          await this._analyticsService.getLatestPostSnapshots(orgId, [post.id], [
-            'views',
-            'likes',
-            'comments',
-            'impressions',
-            'reactions',
-            'replies',
-          ]);
+          await this._analyticsService.getLatestPostSnapshots(
+            orgId,
+            [post.id],
+            POST_COUNTER_METRICS
+          );
 
         const latestByMetric: Record<string, number> = {};
         for (const snap of latestSnapshots) {
@@ -393,13 +393,13 @@ export class AnalyticsActivity {
           }
         }
 
+        const counters = pickPostCounters(latestByMetric);
         const updateData: Record<string, number> = {};
-        const views = latestByMetric['views'] || latestByMetric['impressions'];
-        const likes = latestByMetric['likes'] || latestByMetric['reactions'];
-        const comments = latestByMetric['comments'] || latestByMetric['replies'];
-        if (views !== undefined) updateData.lastViews = views;
-        if (likes !== undefined) updateData.lastLikes = likes;
-        if (comments !== undefined) updateData.lastComments = comments;
+        if (counters.views !== undefined) updateData.lastViews = counters.views;
+        if (counters.likes !== undefined) updateData.lastLikes = counters.likes;
+        if (counters.comments !== undefined) {
+          updateData.lastComments = counters.comments;
+        }
 
         if (Object.keys(updateData).length > 0) {
           await this._analyticsService.updatePostCounters(
@@ -604,7 +604,7 @@ export class AnalyticsActivity {
           if (top) {
             const content = (top as any).post?.content as string | undefined;
             const title = content
-              ? stripHtmlTags(content).slice(0, 80).trim()
+              ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
               : '';
             topPost = { postId: top.postId, title, metric: headline, value: top.value };
           }

@@ -49,6 +49,8 @@ describe('AiDesignerSaverService file naming', () => {
   let storageService: {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     assertWithinQuota: ReturnType<typeof vi.fn>;
+    resolveAdapterForFolderWithConfigId: ReturnType<typeof vi.fn>;
+    resolveStorageConfigIdForFolder: ReturnType<typeof vi.fn>;
   };
   let fileService: {
     saveGeneratedMedia: ReturnType<typeof vi.fn>;
@@ -82,6 +84,11 @@ describe('AiDesignerSaverService file naming', () => {
     storageService = {
       getLocalAdapterForOrg: vi.fn(async () => adapter),
       assertWithinQuota: vi.fn(async () => undefined),
+      resolveAdapterForFolderWithConfigId: vi.fn(async () => ({
+        adapter,
+        configId: null,
+      })),
+      resolveStorageConfigIdForFolder: vi.fn(async () => null),
     };
     fileService = {
       saveGeneratedMedia: vi.fn(async (_org: string, data: { path: string }) => ({
@@ -329,6 +336,8 @@ describe('AiDesignerSaverService deferred preview registration', () => {
   let storageService: {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     assertWithinQuota: ReturnType<typeof vi.fn>;
+    resolveAdapterForFolderWithConfigId: ReturnType<typeof vi.fn>;
+    resolveStorageConfigIdForFolder: ReturnType<typeof vi.fn>;
   };
   let fileService: {
     saveGeneratedMedia: ReturnType<typeof vi.fn>;
@@ -366,6 +375,11 @@ describe('AiDesignerSaverService deferred preview registration', () => {
     storageService = {
       getLocalAdapterForOrg: vi.fn(async () => adapter),
       assertWithinQuota: vi.fn(async () => undefined),
+      resolveAdapterForFolderWithConfigId: vi.fn(async () => ({
+        adapter,
+        configId: null,
+      })),
+      resolveStorageConfigIdForFolder: vi.fn(async () => null),
     };
     fileService = {
       saveGeneratedMedia: vi.fn(async (_org: string, data: { path: string }) => ({

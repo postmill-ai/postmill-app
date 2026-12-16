@@ -4,6 +4,7 @@ import type { Organization } from '@prisma/client';
 const getBotId = vi.fn();
 const getBotMe = vi.fn();
 const getClientInformation = vi.fn();
+const getQueuedCommentCursor = vi.fn();
 
 vi.mock('@postmill-ai/provider-telegram', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@postmill-ai/provider-telegram')>();
@@ -43,12 +44,14 @@ describe('IntegrationsController.getUpdates', () => {
     vi.clearAllMocks();
     getBotMe.mockResolvedValue(undefined);
     getClientInformation.mockResolvedValue({ client_id: 'shared-bot' });
+    getQueuedCommentCursor.mockResolvedValue(undefined);
     controller = new IntegrationsController(
       { getClientInformation } as any,
       {} as any,
       {} as any,
       {} as any,
-      {} as any
+      {} as any,
+      { getQueuedCommentCursor } as any
     );
   });
 

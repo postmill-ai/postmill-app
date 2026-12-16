@@ -28,15 +28,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const beginPendingOperation = vi.fn();
-const endPendingOperation = vi.fn();
+const acquireLock = vi.fn();
+const releaseLock = vi.fn();
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (
     selector: (state: {
-      beginPendingOperation: typeof beginPendingOperation;
-      endPendingOperation: typeof endPendingOperation;
+      acquireLock: typeof acquireLock;
+      releaseLock: typeof releaseLock;
     }) => unknown
-  ) => selector({ beginPendingOperation, endPendingOperation }),
+  ) => selector({ acquireLock, releaseLock }),
 }));
 
 const openModal = vi.fn();
@@ -53,7 +53,7 @@ type ModalConfig = {
 
 const openVideoModal = async () => {
   render(<AiVideo value="" onChange={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI Video' }));
+  fireEvent.click(screen.getByText('AI Video'));
   await waitFor(() => expect(openModal).toHaveBeenCalledTimes(1));
   const config = openModal.mock.calls[0][0] as ModalConfig;
   const modal = render(<>{config.children(vi.fn())}</>);
@@ -83,8 +83,8 @@ beforeEach(() => {
   toastShow.mockClear();
   fetchMock.mockReset();
   openModal.mockClear();
-  beginPendingOperation.mockClear();
-  endPendingOperation.mockClear();
+  acquireLock.mockClear();
+  releaseLock.mockClear();
 });
 
 afterEach(cleanup);
@@ -100,27 +100,27 @@ describe('AiVideo lock ownership across modal replacements', () => {
     const { config, modal } = await openVideoModal();
     await submitPrompt();
 
-    const firstId = beginPendingOperation.mock.calls[0][0];
+    const firstId = acquireLock.mock.calls[0][0];
 
     // Close the old modal, then mount a replacement at the same tree position.
     modal.rerender(<>{null}</>);
     modal.rerender(<>{config.children(vi.fn())}</>);
     await submitPrompt();
 
-    const secondId = beginPendingOperation.mock.calls[1][0];
+    const secondId = acquireLock.mock.calls[1][0];
     expect(secondId).not.toBe(firstId);
 
     await act(async () => {
       first.resolve(errorResponse(500));
       await first.promise;
     });
-    await waitFor(() => expect(endPendingOperation).toHaveBeenCalledWith(firstId));
-    expect(endPendingOperation).not.toHaveBeenCalledWith(secondId);
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstId));
+    expect(releaseLock).not.toHaveBeenCalledWith(secondId);
 
     await act(async () => {
       second.resolve(errorResponse(500));
       await second.promise;
     });
-    await waitFor(() => expect(endPendingOperation).toHaveBeenCalledWith(secondId));
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondId));
   });
 });

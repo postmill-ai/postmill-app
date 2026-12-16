@@ -30,7 +30,8 @@ import {
 import { parseQualified } from '@postmill-ai/provider-kernel';
 import { Throttle } from '@nestjs/throttler';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { Integration, Organization } from '@prisma/client';
+import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
+import { Integration, Organization, User } from '@prisma/client';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
@@ -580,6 +581,7 @@ export class PublicIntegrationsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.API])
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoDto
   ): Promise<GenerateVideoJobResponse> {
     Sentry.metrics.count('public_api-request', 1);
@@ -626,18 +628,19 @@ export class PublicIntegrationsController {
           org.id,
           prompt,
           params.imageUrl as string,
-          { orientation: body.output },
+          { orientation: body.output, userId: user?.id },
         );
       } else if (body.type === 'video-to-video' || params.videoUrl) {
         result = await this._aiDefaults.videoToVideoResult(
           org.id,
           prompt,
           params.videoUrl as string,
-          { orientation: body.output },
+          { orientation: body.output, userId: user?.id },
         );
       } else if (body.type === 'text-to-video') {
         result = await this._aiDefaults.textToVideoResult(org.id, prompt, {
           orientation: body.output,
+          userId: user?.id,
         });
       } else {
         // Unreachable after the operation guard above; kept as a defensive
@@ -779,15 +782,7 @@ export class PublicIntegrationsController {
     @Param('id') id: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const isTherePosts = await this._integrationService.getPostsForChannel(
-      org.id,
-      id
-    );
-    if (isTherePosts.length) {
-      for (const post of isTherePosts) {
-        this._postsService.deletePost(org.id, post.group).catch(() => {});
-      }
-    }
+    await this._postsService.deletePostsForChannel(org.id, id);
 
     return this._integrationService.deleteChannel(org.id, id);
   }

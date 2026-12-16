@@ -359,6 +359,17 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     return commentView;
   }
 
+  private customThumbnail(
+    media: PostDetails<LemmySettingsDto>['media']
+  ): { custom_thumbnail?: string } {
+    // Lemmy fetches the cover itself, so it needs a publicly reachable URL,
+    // never a server-local storage path.
+    const thumbnail = media?.[0]?.url ?? media?.[0]?.path;
+    return thumbnail && /^https?:\/\//i.test(thumbnail)
+      ? { custom_thumbnail: thumbnail }
+      : {};
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -389,9 +400,7 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
                           : lemmy.value.url,
                     }
                   : {}),
-                ...(firstPost.media?.length
-                  ? { custom_thumbnail: firstPost.media[0].path }
-                  : {}),
+                ...this.customThumbnail(firstPost.media),
                 nsfw: false,
               }),
               method: 'POST',
@@ -441,11 +450,19 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     const { jwt, service } = await this.getJwtAndService(integration);
 
     // postId can be comma-separated if posted to multiple communities
-    const postIds = postId.split(',');
+    const postIds = splitReleaseIds(postId);
+    // Thread follow-ups reply to the previous comment. A multi-community post
+    // stores both lists in the same order, so pair them by index; if they don't
+    // line up, fall back to a top-level comment on each post.
+    const lastCommentIds = lastCommentId ? splitReleaseIds(lastCommentId) : [];
+    const pairLastComments = lastCommentIds.length === postIds.length;
     const valueArray: PostResponse[] = [];
 
     let published = false;
-    for (const singlePostId of postIds) {
+    for (const [index, singlePostId] of postIds.entries()) {
+      const previousCommentId = pairLastComments
+        ? lastCommentIds[index]
+        : undefined;
       const create = async () =>
         this.publishedCommentView(
           await this.lemmyWrite(
@@ -453,6 +470,9 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
             {
               body: JSON.stringify({
                 post_id: +singlePostId,
+                ...(previousCommentId
+                  ? { parent_id: +previousCommentId }
+                  : {}),
                 content: commentPost.message,
               }),
               method: 'POST',

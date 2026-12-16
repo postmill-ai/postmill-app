@@ -7,6 +7,11 @@ import { useReplicateStore } from './replicate.store';
 import { sanitizeModelInput } from './sanitize-input';
 import type { InputSchema } from './field-classification';
 import { validateModelInput } from './model-policy';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from '../budget-error';
 
 // Category → execution routing (mirrors the backend allowlist execution modes).
 const SYNC_CATEGORIES = [
@@ -95,6 +100,7 @@ export function useGenerate() {
 
     store.setRunState('running');
     store.setError(null);
+    store.setBudgetExceeded(false);
     store.setResult(null);
     // Unset optional controls ('' / null / undefined) are never sent — a
     // present-but-empty optional field counts as SET server-side (kling's
@@ -134,7 +140,17 @@ export function useGenerate() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+
+      // An org/provider AI-budget refusal is a 429 but not throttling: show the
+      // translated budget message (the panel adds a Settings → AI link) instead
+      // of the raw `BudgetExceeded` / `org_budget_exceeded` code.
+      if (res.status === 429 && isBudgetExceededBody(data)) {
+        store.setBudgetExceeded(true);
+        store.setError(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK));
+        store.setRunState('error');
+        return;
+      }
 
       if (data.status === 'succeeded') {
         store.setResult(data);

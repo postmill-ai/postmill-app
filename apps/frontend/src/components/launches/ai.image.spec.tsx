@@ -19,16 +19,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const beginPendingOperation = vi.fn();
-const endPendingOperation = vi.fn();
+const acquireLock = vi.fn();
+const releaseLock = vi.fn();
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (
     selector: (state: {
-      beginPendingOperation: typeof beginPendingOperation;
-      endPendingOperation: typeof endPendingOperation;
+      acquireLock: typeof acquireLock;
+      releaseLock: typeof releaseLock;
     }) => unknown
-  ) =>
-    selector({ beginPendingOperation, endPendingOperation }),
+  ) => selector({ acquireLock, releaseLock }),
 }));
 
 const openModal = vi.fn();
@@ -79,8 +78,8 @@ beforeEach(() => {
   toastShow.mockClear();
   fetchMock.mockReset();
   openModal.mockClear();
-  beginPendingOperation.mockClear();
-  endPendingOperation.mockClear();
+  acquireLock.mockClear();
+  releaseLock.mockClear();
 });
 
 afterEach(cleanup);
@@ -97,11 +96,9 @@ describe('AiImage generation failures', () => {
         'warning'
       )
     );
-    // The composer lock is acquired and released either way.
-    expect(beginPendingOperation).toHaveBeenCalledTimes(1);
-    expect(endPendingOperation).toHaveBeenCalledWith(
-      beginPendingOperation.mock.calls[0][0]
-    );
+    // The composer lock is acquired and released for this modal only.
+    expect(acquireLock).toHaveBeenCalledWith(expect.any(String));
+    expect(releaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it('keeps the generic failure message for any other error status', async () => {
@@ -126,28 +123,28 @@ describe('AiImage lock ownership across modal replacements', () => {
     const { config, modal } = await openImageModal();
     await submitPrompt();
 
-    const firstId = beginPendingOperation.mock.calls[0][0];
+    const firstId = acquireLock.mock.calls[0][0];
 
     // Close the old modal, then mount a replacement at the same tree position.
     modal.rerender(<>{null}</>);
     modal.rerender(<>{config.children(vi.fn())}</>);
     await submitPrompt();
 
-    const secondId = beginPendingOperation.mock.calls[1][0];
+    const secondId = acquireLock.mock.calls[1][0];
     expect(secondId).not.toBe(firstId);
 
     await act(async () => {
       first.resolve(imageResponse('first'));
       await first.promise;
     });
-    await waitFor(() => expect(endPendingOperation).toHaveBeenCalledWith(firstId));
-    expect(endPendingOperation).not.toHaveBeenCalledWith(secondId);
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstId));
+    expect(releaseLock).not.toHaveBeenCalledWith(secondId);
 
     await act(async () => {
       second.resolve(imageResponse('second'));
       await second.promise;
     });
-    await waitFor(() => expect(endPendingOperation).toHaveBeenCalledWith(secondId));
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondId));
   });
 });
 

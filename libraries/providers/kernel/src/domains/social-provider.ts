@@ -172,12 +172,24 @@ export interface ISocialMediaIntegration {
   ): Promise<PostResponse[]>; // Schedules a new post
 }
 
+export type PostRelease = {
+  postId: string; // The ID of one platform object created by this publish
+  releaseURL?: string | null; // The URL of that platform object, when known
+};
+
 export type PostResponse = {
   id: string; // The db internal id of the post
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  error?: string; // Provider rejection reason when status is a failure
   settings?: Record<string, any>; // Provider-resolved settings to persist with the post
+  /**
+   * Every other platform object created by this publish, when one local post
+   * fans out to multiple remote objects (e.g. a multi-media Facebook or
+   * Instagram story). `postId`/`releaseURL` describe the final/primary object.
+   */
+  additionalReleases?: PostRelease[];
 };
 
 export type PostDetails<T = any> = {
@@ -187,6 +199,14 @@ export type PostDetails<T = any> = {
   media?: MediaContent[];
   poll?: PollDetails;
   firstComment?: string;
+  /**
+   * Stable publish time for this occurrence (ISO date string). Providers that
+   * derive or sign an id from the payload (Nostr) must use this instead of the
+   * wall clock, so an Inngest retry re-sends the same event instead of a new
+   * one. Repeat occurrences carry their own time, distinct from the Post row's
+   * original publishDate.
+   */
+  publishedAt?: string;
 };
 
 export type PollDetails = {
@@ -197,6 +217,12 @@ export type PollDetails = {
 export type MediaContent = {
   type: 'image' | 'video'; // Type of the media content
   path: string;
+  /**
+   * Publicly reachable URL for platforms that fetch the media themselves
+   * (e.g. Lemmy's post thumbnail). Set by `PostsService.updateMedia()`; absent
+   * when it falls back to the raw media list.
+   */
+  url?: string;
   alt?: string;
   thumbnail?: string;
   thumbnailTimestamp?: number;
@@ -253,6 +279,20 @@ export interface ISocialMediaComments {
     cursor: string | undefined,
     clientInformation?: ClientInformation
   ): Promise<SocialCommentUpdatesResult>;
+
+  /**
+   * Creates a top-level comment on the post itself. Providers whose API uses a
+   * different endpoint or payload for root comments than for replies implement
+   * this instead of passing the post id as a reply parent.
+   */
+  createComment?(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentDTO>;
 
   replyToComment?(
     id: string,
@@ -342,6 +382,12 @@ export interface SocialProvider
   ): Promise<string | true>;
   isWeb3?: boolean;
   isChromeExtension?: boolean;
+  // The web3/agent connect flow hands the parent a secret callback code (e.g.
+  // Moltbook's agent API key or Warpcast's Neynar signer payload). When true the
+  // frontend stages that code through POST /integrations/social/<id>/credentials
+  // instead of putting it in the callback URL. Providers whose connect code is
+  // not a secret (e.g. Telegram's chat id) leave this unset.
+  usesStagedConnectCode?: boolean;
   extensionCookies?: { name: string; domain: string }[];
   editor: 'none' | 'normal' | 'markdown' | 'html';
   customFields?: () => Promise<

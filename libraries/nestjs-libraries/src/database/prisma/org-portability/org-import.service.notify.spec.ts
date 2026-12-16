@@ -23,6 +23,7 @@ describe('OrgImportService import outcome notices', () => {
       link: '/dashboard',
       metadata: { orgImportJobId: 'job-1', outcome: 'completed' },
       targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
       channels: { email: false, push: false, inApp: true },
     });
   });
@@ -41,6 +42,7 @@ describe('OrgImportService import outcome notices', () => {
       link: '/setup',
       metadata: { orgImportJobId: 'job-2', outcome: 'failed' },
       targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
       channels: { email: false, push: false, inApp: true },
     }));
   });

@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
-  pendingOperations: new Set<string>(),
+  acquireLock: vi.fn(),
+  releaseLock: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -106,14 +107,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({
-      beginPendingOperation: (operationId: string) => {
-        h.pendingOperations.add(operationId);
-      },
-      endPendingOperation: (operationId: string) => {
-        h.pendingOperations.delete(operationId);
-      },
-    }),
+    selector({ acquireLock: h.acquireLock, releaseLock: h.releaseLock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -174,17 +168,31 @@ const renderUploader = (folderId?: string | null) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
-  renderHook(() =>
-    useUppyUploader({
-      onUploadSuccess,
-      onStart,
-      onEnd,
-      allowedFileTypes: 'image/*',
-      folderId,
-    })
+  const view = renderHook(
+    ({ folderId }: { folderId?: string | null }) =>
+      useUppyUploader({
+        onUploadSuccess,
+        onStart,
+        onEnd,
+        allowedFileTypes: 'image/*',
+        folderId,
+      }),
+    { initialProps: { folderId } }
   );
-  return { onUploadSuccess, onStart, onEnd };
+  return {
+    onUploadSuccess,
+    onStart,
+    onEnd,
+    rerender: view.rerender as (props: { folderId?: string | null }) => void,
+  };
 };
+
+const addedFile = (id: string, name: string) => ({
+  id,
+  name,
+  type: 'image/png',
+  size: 10,
+});
 
 const saveMediaBodies = () =>
   (h.fetch as any).mock.calls
@@ -194,7 +202,8 @@ const saveMediaBodies = () =>
 beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
-  h.pendingOperations.clear();
+  h.acquireLock.mockReset();
+  h.releaseLock.mockReset();
   h.toast.mockReset();
   h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
@@ -272,6 +281,85 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
         folderId: 'folder-current',
+      },
+    ]);
+  });
+
+  it('keeps a root upload at the library root when another folder is open at completion', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    // The user opens a folder while the assembly is still running. The file
+    // was added at the root, so the empty root marker must win over the
+    // completion-time folder.
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        completeEvent([result('a.png', { folderId: '', order: 0 })])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('keeps a root-origin derived result at the root when its metadata omits folderId', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        completeEvent([result('a.png', { order: 0 })])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('keeps a folder-origin derived result in its add-time folder after switching folders', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', addedFile('file-0', 'a.png'));
+    });
+    rerender({ folderId: 'folder-2' });
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        completeEvent([result('a.png', { order: 0 })])
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
       },
     ]);
   });

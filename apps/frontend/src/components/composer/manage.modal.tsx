@@ -66,7 +66,10 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
-import { buildTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
+import {
+  buildTemplateContent,
+  buildTemplatePayload,
+} from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -191,6 +194,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     settingsRevision,
     activateExitButton,
     setHide,
+    setSubmissionPending,
     brandId,
     campaignId,
     global,
@@ -215,6 +219,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
       hasPendingOperations: state.hasPendingOperations,
+      setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
@@ -944,10 +949,17 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
       if (blockIfPendingOperation()) return;
+      // From here on the payload is being frozen. An upload that completes
+      // after this snapshot cannot be attached to the post, so the editor
+      // turns it into a persistent saved-to-Files notice instead.
+      setSubmissionPending(true);
       const posts = await buildPosts(type);
       // buildPosts can await provider work, so re-check before the payload is
       // used for validation or sent with whatever media has been attached.
-      if (blockIfPendingOperation()) return;
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
+      }
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({
           type,
@@ -957,6 +969,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (preflightResult?.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
       }
@@ -980,6 +993,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
         const checkAllValid = await validRes.json();
@@ -1001,6 +1015,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           focus(item.id, 'preview');
           return;
         }
@@ -1021,6 +1036,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               setShowSettings(true);
               focus(item.id, 'fix');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -1033,6 +1049,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -1050,6 +1067,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
           }
@@ -1059,13 +1077,24 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Validation is another network round-trip: an upload might have started
       // while it was in flight. This is the final guard before the payload is
       // sent (or handed to the caller as a set/output).
-      if (blockIfPendingOperation()) return;
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
+      }
 
       // The composer's short-link provider picker decides application; publish
       // still only rewrites foreign URLs, so this flag is intent, not presence.
       const shortLink = !dummy && shortLinkEnabled;
 
       const data = {
+        // Settings → Templates stores this payload verbatim, so persist the
+        // composer's shared/per-channel split in the same v2 format its own
+        // "Save as Template" path writes. Without it, reopening the template
+        // treats the effective per-channel values as a legacy template and
+        // loses the shared draft.
+        ...(addEditSets
+          ? buildTemplatePayload({ posts, global, internal })
+          : {}),
         type,
         ...(repeater ? { inter: repeater } : {}),
         tags,
@@ -1097,11 +1126,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         });
 
         setLoading(false);
+        setSubmissionPending(false);
       }
 
       if (!dummy) {
         if (addEditSets) {
           addEditSets(data);
+          setSubmissionPending(false);
         } else {
           const url =
             campaignId && type === 'draft'
@@ -1133,6 +1164,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               ),
               'warning'
             );
+            setSubmissionPending(false);
             return;
           }
           if (!res.ok) {
@@ -1147,6 +1179,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               'warning'
             );
             setLoading(false);
+            setSubmissionPending(false);
             return;
           }
           // Success is final for this submit → the next one is a new create.
@@ -1200,8 +1233,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       global,
       channelPickerOpen,
       setShowSettings,
+      internal,
       props.dateExplicit,
       hasPendingOperations,
+      setSubmissionPending,
       t,
       toaster,
     ]

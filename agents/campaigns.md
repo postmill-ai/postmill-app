@@ -11,7 +11,7 @@ Jira-style internal discussion thread. Sibling docs: `agents/backend.md`,
 
 | Model | Purpose | Key fields |
 |---|---|---|
-| `Campaign` | The grouping entity. Soft-deleted. | `organizationId`, `name`, `color?`, `description?`, `startDate?`, `endDate?`, `archived`, `createdById?`, `brandId?` (nullable Brand Kit relation, SetNull on brand deletion), `client?`, `project?`, `tags Json?` (string[]), `goals Json?` (`[{metric, target}]`), `shareToken? @unique` (CSPRNG), `shareEnabled`, `utmEnabled`, `deletedAt?` |
+| `Campaign` | The grouping entity. Soft-deleted. | `organizationId`, `name`, `color?`, `description?`, `startDate?`, `endDate?`, `archived`, `createdById?`, `brandId?` (nullable Brand Kit relation, SetNull on brand deletion), `client?`, `project?`, `tags Json?` (string[]), `goals Json?` (`[{metric, target}]`), `shareToken? @unique` (CSPRNG), `shareEnabled`, `utmEnabled`, `copyIdempotencyKey?` (copy-retry fingerprint, `@@unique` with org), `copyCompletedAt?` (set only when a copy is fully committed), `deletedAt?` |
 | `CalendarShare` | One revocable client calendar link per campaign, brand, or whole org. Separate from the analytics report. | `organizationId`, `scope`, server-derived `scopeKey`, `campaignId?`, `brandId?`, `token @unique` (CSPRNG), `enabled`, `approvalsEnabled`, `expiresAt`; `@@unique([organizationId, scopeKey])` |
 | `CampaignItem` | Polymorphic tag of a campaign onto any of the 9 non-post entity types. **No FK to source tables** — orphans are skipped on read and reaped by cron. | `campaignId`, `organizationId`, `entityType CampaignEntityType`, `entityId`, `createdById?`; `@@unique([campaignId, entityType, entityId])` |
 | `CampaignNote` | Internal discussion ("Discussion" tab), sanitized rich HTML, **one level** of threading (`parentId` must be top-level). Distinct from synced social `SocialComment`. Soft-deleted. | `campaignId`, `organizationId`, `createdById`, `parentId?`, `content`, `mentions Json?` (userIds), `pinned`, `resolvedAt?`, `resolvedById?`, `editedAt?`, `deletedAt?` |
@@ -68,7 +68,7 @@ in the permission catalog.
 | `GET /:id/engagement` · `/:id/dashboard` · `/:id/files` | Read, `POSTS_PER_MONTH` | Dashboard aggregation in `CampaignsService.getDashboard` |
 | `GET /:id/analytics` | Read, `POSTS_PER_MONTH` | Composes `CampaignsService.get` (ownership) + `AnalyticsService.getOverview({campaignIds:[id]})`; default window = last 90 days; `validateDateRange`/`validateToGteFrom`/`validateWindowCap` from `analytics/date-range.validation.ts` |
 | `GET /:id/report?format=json\|csv\|pdf` | Read, `POSTS_PER_MONTH` | `CampaignReportService.dispatchReport` |
-| `POST /:id/copy` | `posts:create` + Create, `CAMPAIGNS` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token. Copying creates a campaign, so it uses the plan flag like `POST /` |
+| `POST /:id/copy` | `posts:create` + Create, `CAMPAIGNS` | Copies meta + `utmEnabled`/`client`/`project`/`tags`/`goals`, not share token. Copying creates a campaign, so it uses the plan flag like `POST /`. Optional `x-idempotency-key` (hashed with the source id, stored on `Campaign.copyIdempotencyKey` under `@@unique([organizationId, copyIdempotencyKey])`) makes a retry replay the committed copy instead of creating a duplicate; `Campaign.copyCompletedAt` is set only after tags, drafts and audit commit, so a same-key retry before completion returns `409 CAMPAIGN_COPY_IN_PROGRESS` instead of a partial campaign. Deleting the copy releases the key |
 | `GET /:id/drafts` · `POST /:id/drafts` | Read / `posts:create` + Create, `POSTS_PER_MONTH` | Drafts are `Post` rows with `type: 'draft'` + `campaignId`; create goes through `PostsService.validateAndCreatePost(..., 'WEB')`. Optional `x-idempotency-key` uses the shared Redis replay guard (`idem:campaign-drafts:<org>:<key>`; 24h replay of the completed result, 15m in-flight claim, 409 for pending or different-body reuse) |
 | `POST /:id/drafts/:postId/approve` · `/reject` | `posts:update` + Update, `POSTS_PER_MONTH` | Approval workflow on `PostsService`; controller asserts `post.campaignId === id` (403 otherwise) |
 | `POST /:id/promote` | `posts:update` + **Create, `POSTS_PER_MONTH`** | Only campaign action that consumes post allowance — it moves approved drafts into the scheduled queue |
@@ -124,6 +124,13 @@ Two unrelated "utm" codepaths — do not conflate:
   never widen to the whole campaign (`campaignChannelFilter`). The overview passes the resolved
   ids to its campaign snapshot, baseline and published-post reads, so a disabled/deleted channel
   cannot contribute KPIs that its `byChannel` and platform breakdown omit.
+- **Campaign analytics window:** `resolveCampaignAnalyticsRange` in
+  `apps/frontend/src/components/campaigns/hooks/campaign.hooks.ts` clamps the start to
+  `CAMPAIGN_ANALYTICS_MAX_RANGE_DAYS` (400, mirroring the backend `MAX_RANGE_DAYS`) so an old
+  campaign never sends the route a window it will reject with 400. Campaign `startDate`/`endDate`
+  are stored as UTC midnight, so the resolver parses and compares them with `dayjs.utc`; parsing
+  them in local time shifts the window a day back west of UTC. `CampaignAnalyticsSection` labels
+  the exact bounded range and notes when it is capped.
 - **Dashboard widget:** `apps/frontend/src/components/dashboard/widgets/campaigns.widget.tsx`
   + `hooks/useDashboardCampaigns.ts` ← `CampaignsService.getSummaries(orgId, 6)`.
 - **Agent tools:** `libraries/nestjs-libraries/src/chat/tools/campaign.create.tool.ts`,

@@ -27,16 +27,14 @@ const AiVideoModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const beginPendingOperation = useLaunchStore(
-    (p) => p.beginPendingOperation
-  );
-  const endPendingOperation = useLaunchStore((p) => p.endPendingOperation);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
   // A fresh operation key per mount: useId is derived from the tree position
   // and can be reused by a replacement modal while the previous request is
-  // still settling, letting the old finally release the new operation's lock.
-  const operationIdRef = useRef('');
-  if (!operationIdRef.current) operationIdRef.current = makeId(12);
-  const operationId = operationIdRef.current;
+  // still settling, letting the old release clear the new operation's lock.
+  const lockOwnerRef = useRef('');
+  if (!lockOwnerRef.current) lockOwnerRef.current = `ai-video:${makeId(12)}`;
+  const lockOwner = lockOwnerRef.current;
   const [prompt, setPrompt] = useState('');
   const [polling, setPolling] = useState(false);
 
@@ -87,7 +85,7 @@ const AiVideoModal: FC<{
     }
 
     setLoading(true);
-    beginPendingOperation(operationId);
+    acquireLock(lockOwner);
     setPolling(true);
     close();
 
@@ -124,11 +122,11 @@ const AiVideoModal: FC<{
         'warning'
       );
     } finally {
-      endPendingOperation(operationId);
+      releaseLock(lockOwner);
       setLoading(false);
       setPolling(false);
     }
-  }, [prompt, fetch, close, setLoading, beginPendingOperation, endPendingOperation, operationId, toaster, t, onChange, pollJob]);
+  }, [prompt, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t, onChange, pollJob]);
 
   return (
     <div className="flex flex-col gap-[16px]">

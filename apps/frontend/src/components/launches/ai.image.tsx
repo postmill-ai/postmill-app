@@ -35,16 +35,14 @@ const AiImageModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const beginPendingOperation = useLaunchStore(
-    (p) => p.beginPendingOperation
-  );
-  const endPendingOperation = useLaunchStore((p) => p.endPendingOperation);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
   // A fresh operation key per mount: useId is derived from the tree position
   // and can be reused by a replacement modal while the previous request is
-  // still settling, letting the old finally release the new operation's lock.
-  const operationIdRef = useRef('');
-  if (!operationIdRef.current) operationIdRef.current = makeId(12);
-  const operationId = operationIdRef.current;
+  // still settling, letting the old release clear the new operation's lock.
+  const lockOwnerRef = useRef('');
+  if (!lockOwnerRef.current) lockOwnerRef.current = `ai-image:${makeId(12)}`;
+  const lockOwner = lockOwnerRef.current;
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
 
@@ -59,7 +57,7 @@ const AiImageModal: FC<{
 
     setLoading(true);
     close();
-    beginPendingOperation(operationId);
+    acquireLock(lockOwner);
     try {
       const res = await fetch('/media/generate-image-with-prompt', {
         method: 'POST',
@@ -99,10 +97,10 @@ ${style}
     } catch (e) {
       toaster.show(t('failed_to_generate_image', 'Failed to generate image'), 'warning');
     } finally {
-      endPendingOperation(operationId);
+      releaseLock(lockOwner);
       setLoading(false);
     }
-  }, [prompt, style, onChange, fetch, close, setLoading, beginPendingOperation, endPendingOperation, operationId, toaster, t]);
+  }, [prompt, style, onChange, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t]);
 
   return (
     <div className="flex flex-col gap-[16px]">

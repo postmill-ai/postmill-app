@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, within } from '@testing-library/react';
-import dayjs from 'dayjs';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { CalendarColumn } from './grid';
 import { hourRange } from './hour-date';
 
@@ -85,7 +85,11 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 // Render a whole local day as the week/range views do, then report the rows each
 // post actually renders in — i.e. CalendarColumn's real matching, not a copy.
-const renderDay = (day: string, publishDates: string[]) => {
+const renderDay = (
+  day: string,
+  publishDates: string[],
+  timezone = 'America/Los_Angeles'
+) => {
   state.posts = publishDates.map((publishDate, index) => ({
     id: `post-${index}`,
     publishDate,
@@ -94,9 +98,9 @@ const renderDay = (day: string, publishDates: string[]) => {
   const rows = Array.from({ length: 24 }, (_, hour) =>
     hourRange(
       // A day column is a zone-local date at midnight, matching the views.
-      dayjs.tz(day, 'America/Los_Angeles'),
+      newDayjs(day, timezone),
       hour,
-      'America/Los_Angeles'
+      timezone
     )
   );
 
@@ -153,6 +157,52 @@ describe('CalendarColumn hour matching', () => {
     // the 01:00 row, not the 00:00 row. 01:30 PST is the second occurrence.
     expect(first).toEqual([1]);
     expect(second).toEqual([1]);
+  });
+
+  it('renders two-hour fall-back first occurrences in their wall-hour rows', () => {
+    const [firstOne, firstTwo] = renderDay(
+      '2026-10-25',
+      ['2026-10-24T23:30:00Z', '2026-10-25T00:30:00Z'],
+      'Antarctica/Troll'
+    );
+
+    // Troll falls back two hours at 01:00 UTC on 25 October 2026, so 01:30
+    // (+02:00) is the first occurrence of the repeated wall hour. It belongs to
+    // the 01:00 row, not the previous day's 00:00 row, and the first 02:30
+    // occurrence belongs to the 02:00 row.
+    expect(firstOne).toEqual([1]);
+    expect(firstTwo).toEqual([2]);
+  });
+
+  it('renders three-hour fall-back first occurrences in their wall-hour rows', () => {
+    const [firstZero, firstOne, firstTwo] = renderDay(
+      '2023-03-09',
+      [
+        '2023-03-08T13:30:00Z',
+        '2023-03-08T14:30:00Z',
+        '2023-03-08T15:30:00Z',
+      ],
+      'Antarctica/Casey'
+    );
+
+    // Casey moved from +11 to +08 at 16:00 UTC on 8 March 2023, repeating
+    // 00:00, 01:00 and 02:00 on 9 March. Every first occurrence belongs to its
+    // own wall-hour row instead of trailing the previous day's 23:00 row.
+    expect(firstZero).toEqual([0]);
+    expect(firstOne).toEqual([1]);
+    expect(firstTwo).toEqual([2]);
+  });
+
+  it('renders a two-hour spring-forward post in exactly one row', () => {
+    // Antarctica/Troll skips 01:00 and 02:00 at 01:00 UTC on 29 March 2026, so
+    // 03:30 +02:00 (01:30 UTC) must render once, in the 03:00 row.
+    const [postRows] = renderDay(
+      '2026-03-29',
+      ['2026-03-29T01:30:00Z'],
+      'Antarctica/Troll'
+    );
+
+    expect(postRows).toEqual([3]);
   });
 
   it('keeps boundary posts in the later row only', () => {

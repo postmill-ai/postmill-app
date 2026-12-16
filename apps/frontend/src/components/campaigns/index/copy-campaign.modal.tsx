@@ -8,6 +8,24 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 
+// `crypto.randomUUID` only exists in a secure context (https or localhost); fall
+// back so copy never crashes on a plain-http dev origin. An idempotency key needs
+// uniqueness, not cryptographic strength.
+function makeIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* fall through to the non-crypto fallback */
+  }
+  return `copy-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+const RETRY_DELAY_MS = 500;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: () => void }> = ({
   campaignId,
   name,
@@ -24,63 +42,147 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
   const [resetSchedule, setResetSchedule] = useState(false);
   const [loading, setLoading] = useState(false);
   const copyNameInputRef = useRef<HTMLInputElement>(null);
-  const copyingRef = useRef(false);
+  const inFlightRef = useRef(false);
+  // One key per modal mount. A retry after an ambiguous failure (the POST committed
+  // but the response was lost) re-sends the SAME key, so the server returns the
+  // campaign it already created instead of copying it again.
+  const idempotencyKey = useRef(makeIdempotencyKey()).current;
 
   useEffect(() => {
     copyNameInputRef.current?.focus();
   }, []);
 
+  const requestCopy = useCallback(
+    () =>
+      fetch(`/campaigns/${campaignId}/copy`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify({
+          name: copyName.trim() || undefined,
+          shiftDates,
+          resetSchedule,
+        }),
+      }),
+    [campaignId, copyName, fetch, idempotencyKey, resetSchedule, shiftDates]
+  );
+
+  // A rejected fetch (response lost after commit) or a 5xx may mean the copy
+  // actually completed. Retry once with the same idempotency key: the server
+  // replays the finished copy, so this can never create a second campaign. A 4xx
+  // is definitive and returned to the caller unchanged.
+  //
+  // A second ambiguous outcome (another rejected fetch or 5xx, or the 409 the
+  // server returns for an interrupted same-key copy) is reported as unconfirmed:
+  // the copy may exist and must not be presented as a definitive failure.
+  const requestCopyWithRetry = useCallback(async (): Promise<
+    { kind: 'response'; res: Response } | { kind: 'unconfirmed' }
+  > => {
+    const ambiguous = (res: Response) =>
+      !res.ok && (res.status >= 500 || res.status === 409);
+
+    let first: Response | undefined;
+    try {
+      first = await requestCopy();
+    } catch {
+      first = undefined;
+    }
+
+    if (first && (first.ok || first.status < 500)) {
+      return ambiguous(first) ? { kind: 'unconfirmed' } : { kind: 'response', res: first };
+    }
+
+    await wait(RETRY_DELAY_MS);
+    try {
+      const second = await requestCopy();
+      return ambiguous(second)
+        ? { kind: 'unconfirmed' }
+        : { kind: 'response', res: second };
+    } catch {
+      return { kind: 'unconfirmed' };
+    }
+  }, [requestCopy]);
+
+  const showUnconfirmed = useCallback(() => {
+    toast.show(
+      t(
+        'copy_campaign_unconfirmed',
+        "We couldn't confirm the copy. If it completed, you can find it in your campaigns list."
+      ),
+      'warning',
+      '/campaigns',
+      t('view_campaigns', 'View campaigns')
+    );
+  }, [t, toast]);
+
   const copy = useCallback(async () => {
-    if (copyingRef.current) return;
-    copyingRef.current = true;
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     try {
-      let res: Response;
-      try {
-        res = await fetch(`/campaigns/${campaignId}/copy`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: copyName.trim() || undefined,
-            shiftDates,
-            resetSchedule,
-          }),
-        });
-      } catch {
-        // Network failures (offline, DNS, connection reset) reject the fetch and
-        // would otherwise leave the modal in a permanent pending state. Treat
-        // them like any other failed response and let the user retry in place.
-        toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
+      const outcome = await requestCopyWithRetry();
+      if (outcome.kind === 'unconfirmed') {
+        // Still no confirmed result after a same-key retry: the copy may or may
+        // not have committed, so point the user at the list rather than claim
+        // failure.
+        showUnconfirmed();
         return;
       }
 
+      const { res } = outcome;
       if (!res.ok) {
         toast.show(t('failed_to_copy_campaign', 'Failed to copy campaign'), 'warning');
         return;
       }
 
-      // The server has already created the campaign and cloned its drafts before
-      // responding, so a 2xx is a completed copy even when the body cannot be
-      // read (connection reset, truncated or non-JSON body). Fall back to the
-      // campaigns list when there is no new id instead of reporting a failure and
-      // inviting a duplicate retry.
+      // A 2xx means the server already committed the copy, so a body that cannot
+      // be read (connection reset, truncated/non-JSON) is still a completed copy.
+      // Fall back to the campaigns list when there is no id to deep-link to.
       let copiedId: string | undefined;
+      let draftsCopiedWithoutMedia = 0;
+      let draftsFailedToCopy = 0;
       try {
         const data = await res.json();
         copiedId = typeof data?.id === 'string' && data.id ? data.id : undefined;
+        draftsCopiedWithoutMedia = Number(data?.draftsCopiedWithoutMedia) || 0;
+        draftsFailedToCopy = Number(data?.draftsFailedToCopy) || 0;
       } catch {
         copiedId = undefined;
       }
 
       toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+      const warnings: string[] = [];
+      if (draftsFailedToCopy > 0) {
+        warnings.push(
+          t(
+            'campaign_copy_failed_drafts',
+            '{{count}} drafts could not be copied',
+            { count: draftsFailedToCopy }
+          )
+        );
+      }
+      if (draftsCopiedWithoutMedia > 0) {
+        warnings.push(
+          t(
+            'campaign_copy_missing_media',
+            '{{count}} drafts were copied without images that no longer exist',
+            { count: draftsCopiedWithoutMedia }
+          )
+        );
+      }
+      if (warnings.length) {
+        toast.show(warnings.join('. '), 'warning');
+      }
       onDone();
       modals.closeAll();
       router.push(copiedId ? `/campaigns/${copiedId}` : '/campaigns');
     } finally {
-      copyingRef.current = false;
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [campaignId, copyName, fetch, modals, onDone, resetSchedule, router, shiftDates, t, toast]);
+  }, [modals, onDone, requestCopyWithRetry, router, showUnconfirmed, t, toast]);
 
   return (
     <div className="flex flex-col gap-[16px] p-[16px] min-w-[400px]">

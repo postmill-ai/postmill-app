@@ -3,6 +3,7 @@ import {
   AuthTokenDetails,
   ClientInformation,
   PostDetails,
+  PostRelease,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
@@ -814,8 +815,7 @@ export class InstagramProvider
 
     if (isStory && medias.length > 1) {
       // Stories don't support carousels - publish each media as a separate story
-      let lastMediaId = '';
-      let lastPermalink = '';
+      const storyReleases: PostRelease[] = [];
       let published = false;
       for (const mediaCreationId of medias) {
         const publishStory = async () => {
@@ -836,23 +836,27 @@ export class InstagramProvider
           ? await this.fetchAfterWrite(publishStory)
           : await publishStory();
         published = true;
-        lastMediaId = mediaId;
 
         // The story is already published. A failed permalink read must not
         // fail the step and replay media_publish.
-        lastPermalink = await this.fetchPermalinkAfterPublish(
+        const permalink = await this.fetchPermalinkAfterPublish(
           `https://${type}/v20.0/${mediaId}?fields=permalink&access_token=${
             userToken || accessToken
           }`
         );
+        storyReleases.push({ postId: mediaId, releaseURL: permalink ?? null });
       }
 
+      const finalRelease = storyReleases[storyReleases.length - 1];
       return [
         {
           id: firstPost.id,
-          postId: lastMediaId,
-          releaseURL: lastPermalink,
+          postId: finalRelease?.postId ?? '',
+          releaseURL: finalRelease?.releaseURL ?? '',
           status: 'success',
+          ...(storyReleases.length > 1
+            ? { additionalReleases: storyReleases.slice(0, -1) }
+            : {}),
         },
       ];
     } else if (medias.length === 1) {
@@ -1055,11 +1059,6 @@ export class InstagramProvider
       )
     ).json();
 
-    const { data: data2, ...all2 } = await (
-      await this.fetch(
-        `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
     const analytics = [];
 
     analytics.push(
@@ -1072,17 +1071,41 @@ export class InstagramProvider
       })) || [])
     );
 
-    analytics.push(
-      ...data2.map((d: any) => ({
-        label: this.setTitle(d.name),
-        data: [
-          {
-            total: d.total_value.value,
-            date: dayjs().format('YYYY-MM-DD'),
-          },
-        ],
-      }))
-    );
+    // likes/views/comments/shares/saves/replies are total_value-only metrics
+    // on this endpoint: a multi-day request returns ONE aggregate for the whole
+    // range. Ask for a one-day window per day instead, so each stored point is
+    // the activity for that day rather than the whole range re-stamped on today.
+    const dailyTotals = new Map<
+      string,
+      { label: string; data: { total: string; date: string }[] }
+    >();
+    let cursor = dayjs().subtract(date, 'day').startOf('day');
+    const end = dayjs().startOf('day');
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      const { data: totals } = await (
+        await this.fetch(
+          `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
+            .startOf('day')
+            .unix()}&until=${cursor.endOf('day').unix()}`
+        )
+      ).json();
+
+      const day = cursor.format('YYYY-MM-DD');
+      for (const d of totals || []) {
+        const label = this.setTitle(d.name);
+        if (!label || d.total_value?.value === undefined) continue;
+        const entry = dailyTotals.get(label) || { label, data: [] };
+        entry.data.push({
+          total: String(d.total_value.value),
+          date: day,
+        });
+        dailyTotals.set(label, entry);
+      }
+
+      cursor = cursor.add(1, 'day');
+    }
+
+    analytics.push(...dailyTotals.values());
 
     return analytics;
   }
@@ -1184,7 +1207,11 @@ export class InstagramProvider
     const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
       const pageAccessToken = instagramPageAccessToken(accessToken);
-      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      // Instagram comments expose the IG Comment shape, not the Facebook
+      // Comment shape: text/timestamp/from{id,username}/replies. Requesting
+      // Facebook-only fields (message, created_time, reply_count, user_likes)
+      // makes Graph reject the whole request with error #100.
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,text,timestamp,like_count,replies,from{id,username}&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1218,29 +1245,89 @@ export class InstagramProvider
 
       const data = json.data;
 
-      const comments: SocialCommentDTO[] = data.map((item: any) => ({
-        platformCommentId: item.id,
-        parentPlatformCommentId: undefined as string | undefined,
-        author: {
-          id: item.from?.id || '',
-          name: item.from?.name || '',
-          picture: item.from?.picture?.data?.url,
-          profileUrl: item.from?.id
-            ? `https://www.instagram.com/${item.from.id}`
-            : undefined,
-        },
-        content: item.message || '',
-        createdAt: item.created_time || '',
-        likeCount: item.like_count || 0,
-        replyCount: item.reply_count || 0,
-        likedByMe: !!item.user_likes,
-      }));
+      const comments: SocialCommentDTO[] = data.map((item: any) => {
+        const username = item.from?.username || '';
+        const replies = Array.isArray(item.replies)
+          ? item.replies
+          : item.replies?.data;
+
+        return {
+          platformCommentId: item.id,
+          parentPlatformCommentId: undefined as string | undefined,
+          author: {
+            id: item.from?.id || '',
+            name: username,
+            username: username || undefined,
+            profileUrl: username
+              ? `https://www.instagram.com/${username}`
+              : undefined,
+          },
+          content: item.text || '',
+          createdAt: item.timestamp || '',
+          likeCount: item.like_count || 0,
+          replyCount: replies?.length ?? 0,
+        };
+      });
 
       const nextCursor = json?.paging?.cursors?.after;
 
       return { comments, nextCursor };
     } catch (err) {
       throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    type = 'graph.facebook.com'
+  ) {
+    try {
+      // Facebook-login tokens are stored as `pageToken___userToken`; the comment
+      // APIs need the page token. Standalone tokens have no delimiter and pass
+      // through unchanged.
+      const [pageAccessToken] = accessToken.split('___');
+
+      // Root comments are created on the media object. The /{commentId}/replies
+      // endpoint only accepts an actual comment id.
+      const response = await this.fetch(
+        `https://${type}/v20.0/${postId}/comments?message=${encodeURIComponent(
+          message
+        )}&access_token=${pageAccessToken}`,
+        {
+          method: 'POST',
+        }
+      );
+
+      const json = await response.json() as any;
+
+      return {
+        platformCommentId: json.id || '',
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(`Instagram createComment error: ${(err as Error)?.message || String(err)}`);
+      return {
+        platformCommentId: '',
+        author: {
+          id: integration?.internalId || '',
+          name: integration?.name || '',
+          username: integration?.profile || '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
     }
   }
 

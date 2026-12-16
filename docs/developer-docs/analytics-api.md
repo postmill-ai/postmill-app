@@ -10,13 +10,14 @@ Three credential types reach the same routes:
 
 | Credential | Presented as | Gates | Throttle |
 |------------|--------------|-------|----------|
-| API key (`pm_live_`) | `Authorization` header | Granting user's current RBAC permissions; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
-| OAuth token (`pos_`) | `Authorization` header | Granting user's current RBAC permissions plus OAuth scopes; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
-| Dashboard session cookie | Cookie | RBAC + entitlement enforced; `x-csrf-token` required on mutations | App-route limits |
+| API key (`pm_live_`) | `Authorization` header | Granting user's current RBAC permissions; reads retain throttled parity with entitlement waived, while **every mutating route requires the API entitlement** (`402` without it) | 60/min per route |
+| OAuth token (`pos_`) | `Authorization` header | Granting user's current RBAC permissions plus OAuth scopes; reads retain throttled parity with entitlement waived, while **every mutating route requires the API entitlement** (`402` without it) | 60/min per route |
+| Dashboard session cookie | Cookie | RBAC + route billing policies enforced; not API-entitlement-gated on this surface; `x-csrf-token` required on mutations | App-route limits |
 
 - **Cookie-authenticated reads** are org routes. `/narrate` additionally requires the `analytics:read` RBAC permission.
-- **Cookie-authenticated mutating routes** (`POST /public/v1/analytics/share`, `DELETE /public/v1/analytics/share`, `POST /public/v1/analytics/alert-rules`, `PUT/DELETE /public/v1/analytics/alert-rules/:id`, `POST /public/v1/analytics/anomalies/:id/dismiss`, `POST /public/v1/analytics/refresh/:integrationId`, and all `/public/v1/analytics/watchlist*` writes) require the `analytics:update` RBAC permission and the `x-csrf-token` header.
-- **API-key/OAuth callers** are checked against the granting user's current effective RBAC permissions on every route that declares a permission. Role changes therefore apply without reissuing credentials. OAuth callers must also hold the required consented scope. Reads retain throttled parity with entitlement waived; entitlement policies on mutations remain enforced (for example, `POST /public/v1/analytics/watchlist` still enforces the competitors limit).
+- **Cookie-authenticated mutating routes** (`POST /public/v1/analytics/share`, `DELETE /public/v1/analytics/share`, `POST /public/v1/analytics/alert-rules`, `PUT/DELETE /public/v1/analytics/alert-rules/:id`, `POST /public/v1/analytics/anomalies/:id/dismiss`, `POST /public/v1/analytics/narrate`, `POST /public/v1/analytics/refresh/:integrationId`, and all `/public/v1/analytics/watchlist*` writes) require the `analytics:update` RBAC permission (narrate requires `analytics:read`) and the `x-csrf-token` header.
+- **API-key/OAuth callers** are checked against the granting user's current effective RBAC permissions on every route that declares a permission. Role changes therefore apply without reissuing credentials. OAuth callers must also hold the required consented scope. Reads retain throttled parity with entitlement waived; every mutating route requires the API plan entitlement, so on a plan without API access (Starter) every mutating route returns `402`. Route-specific billing policies still apply too (for example, `POST /public/v1/analytics/watchlist` enforces the competitors limit).
+- **Dashboard cookie callers stay ungated by the API entitlement on this surface** — the in-app analytics pages work on Starter. This is why the entitlement is declared as an integrator-only policy (`@CheckIntegratorPolicies`) rather than a regular route policy.
 - **Public read route** (`/public/analytics-report/:token`) is unauthenticated and token-gated.
 
 ## Date validation

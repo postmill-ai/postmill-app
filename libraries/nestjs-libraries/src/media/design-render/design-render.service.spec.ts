@@ -86,7 +86,7 @@ describe('DesignRenderService', () => {
       getFileById: vi.fn(async () => ({ id: 'bg-1', folderId: 'folder-1', path: '/uploads/bg.png' })),
     };
     const storageService = {
-      resolveAdapterForFolder: vi.fn(async () => ({ readFile: async () => png })),
+      resolveAdapterForFile: vi.fn(async () => ({ adapter: { readFile: async () => png }, configId: null })),
     };
     const service = makeService(fileService, storageService);
     const doc = makeDoc();
@@ -98,7 +98,10 @@ describe('DesignRenderService', () => {
 
     const { data } = await sharp(rendered).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     expect([...data.slice(0, 3)]).toEqual([255, 0, 0]);
-    expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+    expect(storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({ folderId: 'folder-1' }),
+      'org-1'
+    );
     expect(safeFetch).not.toHaveBeenCalled();
   });
 
@@ -112,7 +115,7 @@ describe('DesignRenderService', () => {
       getFileById: vi.fn(async () => ({ id: 'bg-large', folderId: 'folder-1', path: '/uploads/bg-large.png' })),
     };
     const storageService = {
-      resolveAdapterForFolder: vi.fn(async () => ({ readFile: async () => uploaded })),
+      resolveAdapterForFile: vi.fn(async () => ({ adapter: { readFile: async () => uploaded }, configId: null })),
     };
     const service = makeService(fileService, storageService);
     const doc = makeDoc();
