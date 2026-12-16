@@ -17,6 +17,7 @@ import {
   RENDER_UNAVAILABLE_MESSAGE,
   RenderMisconfiguredError,
 } from './render-misconfigured.error';
+import { renderWorkDir } from './render-job-spec';
 
 vi.mock('@sentry/nestjs', () => ({
   captureException: vi.fn(),
@@ -60,9 +61,13 @@ describe('VideoRenderService', () => {
   let encoder: FfmpegVideoEncoderService;
   let fileService: {
     getFileByPath: ReturnType<typeof vi.fn>;
+    getFileById: ReturnType<typeof vi.fn>;
+    softDelete: ReturnType<typeof vi.fn>;
     saveRenderedVideoPoster: ReturnType<typeof vi.fn>;
   };
-  let designService: { getTemplate: ReturnType<typeof vi.fn>; updateTemplate: ReturnType<typeof vi.fn> };
+  let designService: {
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
+  };
 
   const orgId = 'org-1';
 
@@ -119,11 +124,15 @@ describe('VideoRenderService', () => {
     fileService = {
       getFileByPath: vi.fn().mockResolvedValue({ id: 'file-anim-1' }),
       getFileById: vi.fn().mockResolvedValue(null),
+      softDelete: vi.fn().mockResolvedValue(undefined),
       saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
     };
     designService = {
-      getTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1', organizationId: orgId }),
-      updateTemplate: vi.fn().mockResolvedValue({ id: 'tpl-1' }),
+      linkTemplatePreview: vi.fn().mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'file-static',
+        previousThumbnailFileId: 'file-static',
+      }),
     };
 
     service = new VideoRenderService(
@@ -193,6 +202,7 @@ describe('VideoRenderService', () => {
         organizationId: orgId,
         provider: 'chromium-ffmpeg',
         operation: 'video',
+        creditType: 'video_export',
       }),
     );
     expect(vi.mocked(ioRedis.set)).toHaveBeenCalledWith(
@@ -260,6 +270,21 @@ describe('VideoRenderService', () => {
       idempotencyKey: 'output-attempt-1',
       creditType: 'video_export',
     }));
+  });
+
+  it('enqueues a previously charged store replacement without a new credit', async () => {
+    await service.enqueueRender(orgId, {
+      composition: videoOutput(5000),
+      templateStoreSubmissionId: 'submission-1',
+      uncharged: true,
+    });
+
+    expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: orgId,
+        creditType: NO_CREDIT,
+      }),
+    );
   });
 
   it('validates an org-owned image poster and stores it with the selected frame', async () => {
@@ -428,7 +453,7 @@ describe('VideoRenderService', () => {
     (composition.tracks[0].clips[0] as any).src = undefined;
     (composition.tracks[0].clips[0] as any).fileId = 'file-clip';
 
-    await service.enqueueTemplatePreview(orgId, 'tpl-1', composition);
+    await service.enqueueTemplatePreview(orgId, 'tpl-1', composition, 0);
 
     expect(fileService.getFileById).toHaveBeenCalledWith(orgId, 'file-clip');
     const payloadCall = vi.mocked(ioRedis.set).mock.calls.find(
@@ -934,6 +959,39 @@ describe('VideoRenderService', () => {
     expect(vi.mocked(ioRedis.del)).not.toHaveBeenCalled();
   });
 
+  it('leaves the winner-owned design workdir intact when the claim is already held', async () => {
+    const composition = videoOutput(3000);
+    vi.mocked(ioRedis.get).mockResolvedValueOnce(
+      JSON.stringify({ organizationId: orgId, composition }),
+    );
+    // Another runner holds the claim.
+    vi.mocked(ioRedis.set).mockResolvedValueOnce(null);
+    // The winner already moved the job past 'pending'.
+    vi.mocked(aiSettings.getMediaJobById).mockResolvedValueOnce({
+      id: 'job-1',
+      organizationId: orgId,
+      provider: 'chromium-ffmpeg',
+      status: 'processing',
+    } as any);
+
+    // Simulate the winner's in-flight workdir (assets pre-downloaded host-side).
+    const workDir = renderWorkDir('job-1');
+    const winnerAsset = path.join(workDir, 'assets', 'winner-clip-0.png');
+    fs.mkdirSync(path.dirname(winnerAsset), { recursive: true });
+    fs.writeFileSync(winnerAsset, Buffer.from('winner-owned'));
+
+    try {
+      await service.processVideoRender('job-1');
+
+      expect(encoder.encode).not.toHaveBeenCalled();
+      // The loser must not delete files the winning runner is still using.
+      expect(fs.existsSync(winnerAsset)).toBe(true);
+      expect(fs.existsSync(workDir)).toBe(true);
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
   it('breaks a stale claim with no live runner and re-dispatches instead of failing the job', async () => {
     const composition = videoOutput(3000);
     vi.mocked(ioRedis.get)
@@ -1385,6 +1443,78 @@ describe('VideoRenderService', () => {
     });
   });
 
+  describe('merge render workdir ownership', () => {
+    const mergeJob = (status = 'pending') =>
+      ({
+        id: 'job-merge-1',
+        organizationId: orgId,
+        provider: 'replicate',
+        operation: 'video',
+        model: 'local/ffmpeg-merge',
+        status,
+      }) as any;
+
+    it('leaves the winner-owned merge workdir intact when the payload is already claimed', async () => {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValueOnce(mergeJob());
+      // The other runner already took the payload with GETDEL.
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(null);
+      // The winner already moved the job past 'pending'.
+      vi.mocked(aiSettings.getMediaJobById).mockResolvedValueOnce(mergeJob('processing'));
+
+      // The winner's raw clips live in the shared workdir.
+      const workDir = renderWorkDir('job-merge-1');
+      const winnerClip = path.join(workDir, 'raw_0.mp4');
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(winnerClip, Buffer.from('winner-owned-clip'));
+
+      try {
+        await service.processMergeRender('job-merge-1');
+
+        expect(vi.mocked(ioRedis.getdel)).toHaveBeenCalledWith('video-render:merge:job-merge-1');
+        expect(mergeFiles.mergeLocalFiles).not.toHaveBeenCalled();
+        // The loser must not delete files the winning runner is still using.
+        expect(fs.existsSync(winnerClip)).toBe(true);
+        expect(fs.existsSync(workDir)).toBe(true);
+        expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+          orgId,
+          'job-merge-1',
+          expect.objectContaining({ status: 'failed' }),
+        );
+      } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      }
+    });
+
+    it('removes the merge workdir after the claiming runner concludes', async () => {
+      vi.mocked(aiSettings.getMediaJobByIdUnscoped).mockResolvedValueOnce(mergeJob());
+      vi.mocked(ioRedis.getdel).mockResolvedValueOnce(
+        JSON.stringify({ clips: [{}], transitions: [], folderId: null }),
+      );
+      mergeFiles.mergeLocalFiles.mockImplementationOnce(
+        async (_inputs: any[], _transitions: any[], _workDir: string, outputPath: string) => {
+          fs.writeFileSync(outputPath, Buffer.from('merged-video'));
+        },
+      );
+
+      const workDir = renderWorkDir('job-merge-1');
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(path.join(workDir, 'raw_0.mp4'), Buffer.from('raw-clip'));
+
+      await service.processMergeRender('job-merge-1');
+
+      expect(lifecycle.completeJobWithBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-merge-1' }),
+        expect.any(Buffer),
+        'video/mp4',
+        { provider: 'replicate' },
+        undefined,
+        undefined,
+      );
+      // The owner of the claim removes its own workdir when the render concludes.
+      expect(fs.existsSync(workDir)).toBe(false);
+    });
+  });
+
   describe('withTimeout (in-process encoder wall-clock cap)', () => {
     it('rejects a promise that does not settle within the timeout', async () => {
       const neverSettles = new Promise<string>(() => {
@@ -1444,7 +1574,7 @@ describe('VideoRenderService', () => {
   describe('template animated previews', () => {
     it('enqueueTemplatePreview caps the composition and stores a no-credit webp payload', async () => {
       const composition = videoOutput(10000);
-      const result = await service.enqueueTemplatePreview(orgId, 'tpl-1', composition);
+      const result = await service.enqueueTemplatePreview(orgId, 'tpl-1', composition, 7);
 
       expect(result).toMatchObject({ id: 'job-1', status: 'pending' });
       // No video_export credit — the NO_CREDIT sentinel keeps the job out of
@@ -1458,6 +1588,7 @@ describe('VideoRenderService', () => {
       );
       const stored = JSON.parse(vi.mocked(ioRedis.set).mock.calls[0][1] as string);
       expect(stored.templateId).toBe('tpl-1');
+      expect(stored.previewRevision).toBe(7);
       expect(stored.format).toBe('webp-animated');
       expect(stored.fps).toBe(TEMPLATE_PREVIEW_FPS);
       expect(stored.scale).toBe(TEMPLATE_PREVIEW_SCALE);
@@ -1470,7 +1601,7 @@ describe('VideoRenderService', () => {
 
     it('enqueueTemplatePreview skips empty/zero-length compositions', async () => {
       await expect(
-        service.enqueueTemplatePreview(orgId, 'tpl-1', { durationMs: 0, tracks: [] }),
+        service.enqueueTemplatePreview(orgId, 'tpl-1', { durationMs: 0, tracks: [] }, 0),
       ).resolves.toBeNull();
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
     });
@@ -1485,6 +1616,7 @@ describe('VideoRenderService', () => {
           fps: TEMPLATE_PREVIEW_FPS,
           scale: TEMPLATE_PREVIEW_SCALE,
           templateId: 'tpl-1',
+          previewRevision: 3,
         }),
       );
 
@@ -1520,15 +1652,27 @@ describe('VideoRenderService', () => {
         orgId,
         '/uploads/org-1/video-job-1.webp',
       );
-      expect(designService.updateTemplate).toHaveBeenCalledWith(orgId, 'tpl-1', {
-        thumbnailFileId: 'file-anim-1',
-      });
+      expect(designService.linkTemplatePreview).toHaveBeenCalledWith(
+        orgId,
+        'tpl-1',
+        3,
+        'file-anim-1',
+      );
+      expect(fileService.softDelete).not.toHaveBeenCalled();
+
+      encoder.cleanup(tmpDir);
     });
 
-    it('still completes the job when the thumbnail link fails', async () => {
+    it('drops a late preview from an older revision without touching the current thumbnail', async () => {
       const composition = videoOutput(TEMPLATE_PREVIEW_DURATION_MS);
       vi.mocked(ioRedis.get).mockResolvedValueOnce(
-        JSON.stringify({ organizationId: orgId, composition, templateId: 'tpl-1' }),
+        JSON.stringify({
+          organizationId: orgId,
+          composition,
+          format: 'webp-animated',
+          templateId: 'tpl-1',
+          previewRevision: 2,
+        }),
       );
 
       const tmpDir = makeTmpDir('postmill-test-');
@@ -1538,17 +1682,71 @@ describe('VideoRenderService', () => {
         videoPath,
         thumbnailPath: path.join(tmpDir, 'missing.jpg'),
       });
-      designService.getTemplate.mockResolvedValueOnce(null);
+      vi.mocked(aiSettings.getMediaJobById).mockResolvedValue({
+        id: 'job-1',
+        organizationId: orgId,
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/video-job-1.webp',
+      } as any);
+      // The template moved on to revision 3, whose preview is already linked.
+      designService.linkTemplatePreview.mockResolvedValueOnce({
+        linked: false,
+        currentThumbnailFileId: 'file-newer',
+        previousThumbnailFileId: null,
+      });
 
       await service.processVideoRender('job-1');
 
-      // The render itself succeeded; the missing template only skips the link.
+      expect(designService.linkTemplatePreview).toHaveBeenCalledWith(
+        orgId,
+        'tpl-1',
+        2,
+        'file-anim-1',
+      );
+      // The stale render's own artifact is discarded; the live preview File stays.
+      expect(fileService.softDelete).toHaveBeenCalledWith('file-anim-1', orgId);
+      expect(fileService.softDelete).not.toHaveBeenCalledWith('file-newer', orgId);
       expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
         orgId,
         'job-1',
         expect.objectContaining({ status: 'failed' }),
       );
-      expect(designService.updateTemplate).not.toHaveBeenCalled();
+
+      encoder.cleanup(tmpDir);
+    });
+
+    it('still completes the job when the thumbnail link fails', async () => {
+      const composition = videoOutput(TEMPLATE_PREVIEW_DURATION_MS);
+      vi.mocked(ioRedis.get).mockResolvedValueOnce(
+        JSON.stringify({
+          organizationId: orgId,
+          composition,
+          templateId: 'tpl-1',
+          previewRevision: 0,
+        }),
+      );
+
+      const tmpDir = makeTmpDir('postmill-test-');
+      const videoPath = path.join(tmpDir, 'output.webp-animated');
+      fs.writeFileSync(videoPath, Buffer.from('fake-webp'));
+      vi.mocked(encoder.encode).mockResolvedValueOnce({
+        videoPath,
+        thumbnailPath: path.join(tmpDir, 'missing.jpg'),
+      });
+      designService.linkTemplatePreview.mockRejectedValueOnce(
+        new Error('template lookup failed'),
+      );
+
+      await service.processVideoRender('job-1');
+
+      // The render itself succeeded; the failed link only skips the thumbnail.
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+        orgId,
+        'job-1',
+        expect.objectContaining({ status: 'failed' }),
+      );
+
+      encoder.cleanup(tmpDir);
     });
   });
 

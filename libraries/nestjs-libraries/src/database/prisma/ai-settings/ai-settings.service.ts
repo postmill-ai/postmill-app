@@ -680,6 +680,21 @@ export class AiSettingsService {
     return this._repository.getPendingMediaJobs(limit);
   }
 
+  // Completed chargeable local renders still owing a usage credit.
+  getUnmeteredCompletedRenderJobs(limit = 100) {
+    return this._repository.getUnmeteredCompletedRenderJobs(limit);
+  }
+
+  // Flag a pending chargeable render as owing a usage credit (idempotent).
+  markMediaJobCreditDue(id: string) {
+    return this._repository.markMediaJobCreditDue(id);
+  }
+
+  // Clear the credit-due flag once the credit is durably recorded (idempotent).
+  clearMediaJobCreditDue(organizationId: string, id: string) {
+    return this._repository.clearMediaJobCreditDue(organizationId, id);
+  }
+
   // §3.1 crash-recovery: list rows stranded in the transient `landing` state the
   // lifecycle service resumes (reuse a stored artifact / re-drive a local render / poll).
   getStaleLandingJobs(cutoff: Date, limit = 100) {

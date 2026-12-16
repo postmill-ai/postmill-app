@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
@@ -39,6 +40,7 @@ vi.mock('@postmill-ai/nestjs-libraries/media/reelfarm-slideshow-completion', () 
     mockReelFarmSlideshowOptions(inputJson),
 }));
 
+import { HttpException } from '@nestjs/common';
 import { MediaJobLifecycleService } from './media-job-lifecycle.service';
 import { AIMediaJob } from '@prisma/client';
 
@@ -119,6 +121,8 @@ function makeService() {
     ),
     // Atomic failure of an unrecoverable landing row (e.g. a merge whose payload is gone).
     failMediaJobFromStatuses: vi.fn().mockResolvedValue(1),
+    // KAN-1067: durable credit-debt flag cleared once the job-scoped credit commits.
+    clearMediaJobCreditDue: vi.fn().mockResolvedValue(1),
   };
 
   const pollJob = vi.fn();
@@ -135,10 +139,16 @@ function makeService() {
     getStandardFolderId: vi.fn().mockResolvedValue('folder-video-1'),
   };
 
-  const storageAdapter = { writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4') };
+  const storageAdapter = {
+    writeBuffer: vi.fn().mockResolvedValue('/uploads/org-1/artifact.mp4'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  };
   const storageService = {
     getAdapter: vi.fn().mockResolvedValue(storageAdapter),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    // KAN-1724: artefact landing admits the hosted storage meter before the write.
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   };
 
   const mediaRepository = {
@@ -146,6 +156,7 @@ function makeService() {
     getFileById: vi.fn().mockResolvedValue({ metadata: {} }),
     saveMediaInformation: vi.fn().mockResolvedValue(undefined),
     saveRenderedVideoPoster: vi.fn().mockResolvedValue(undefined),
+    deleteFile: vi.fn().mockResolvedValue(undefined),
     // Crash-recovery lookup for a File an interrupted completion already wrote.
     // null = nothing stored yet.
     findGeneratedMediaByJobId: vi.fn().mockResolvedValue(null),
@@ -683,6 +694,103 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(jobs.get('job-1')!.status).toBe('completed');
     });
 
+    describe('destination quota enforcement before write', () => {
+      it('checks the BYO provider quota before writing bytes', async () => {
+        const { service, jobs, pollJob, orgSettings, storageAdapter, storageService, mediaRepository } =
+          makeService();
+        jobs.set('job-1', makeJob());
+        orgSettings.getConfigForProvider.mockResolvedValue({
+          credentials: { apiKey: 'k' },
+          storageProviderId: 'sp-1',
+          storageRootFolderId: null,
+          version: 'v1',
+        });
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        storageService.assertWithinProviderQuota.mockRejectedValueOnce(
+          new Error('Storage quota exceeded for this provider'),
+        );
+
+        expect(await service.processJob('job-1')).toBe('pending');
+
+        expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+          storageAdapter,
+          'org-1',
+          3,
+          'sp-1',
+        );
+        expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+        expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+        expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+        expect(jobs.get('job-1')!.status).toBe('processing');
+      });
+
+      it('also enforces the hosted meter for a BYO destination when the waiver does not apply', async () => {
+        const { service, jobs, pollJob, orgSettings, storageAdapter, storageService } = makeService();
+        jobs.set('job-1', makeJob());
+        orgSettings.getConfigForProvider.mockResolvedValue({
+          credentials: { apiKey: 'k' },
+          storageProviderId: 'sp-1',
+          storageRootFolderId: null,
+          version: 'v1',
+        });
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        storageService.assertWithinQuota.mockRejectedValueOnce(
+          new Error('Hosted storage limit reached'),
+        );
+
+        expect(await service.processJob('job-1')).toBe('pending');
+
+        expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 3);
+        expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+      });
+
+      it('checks the hosted quota before writing to platform/local storage', async () => {
+        const { service, jobs, pollJob, storageAdapter, storageService } = makeService();
+        jobs.set('job-1', makeJob());
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+        expect(await service.processJob('job-1')).toBe('completed');
+
+        expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+          storageAdapter,
+          'org-1',
+          3,
+          null,
+        );
+        expect(storageService.assertWithinProviderQuota.mock.invocationCallOrder[0]).toBeLessThan(
+          storageAdapter.writeBuffer.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('removes the written object when the File row cannot be persisted', async () => {
+        const { service, jobs, pollJob, storageAdapter, mediaRepository } = makeService();
+        jobs.set('job-1', makeJob());
+        pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+        mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('db unavailable'));
+
+        expect(await service.processJob('job-1')).toBe('pending');
+
+        expect(storageAdapter.writeBuffer).toHaveBeenCalled();
+        expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+        expect(jobs.get('job-1')!.status).toBe('processing');
+      });
+
+      it('surfaces the original save failure when cleanup itself fails', async () => {
+        const { service, jobs, storageAdapter, mediaRepository } = makeService();
+        const job = makeJob({ status: 'processing' });
+        jobs.set('job-1', job);
+        mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('db unavailable'));
+        storageAdapter.removeFile.mockRejectedValueOnce(new Error('storage offline'));
+
+        const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+        expect(ok).toBe('failed');
+        expect(jobs.get('job-1')!.status).toBe('failed');
+        expect(jobs.get('job-1')!.error).toContain('db unavailable');
+        expect(jobs.get('job-1')!.error).not.toContain('storage offline');
+      });
+    });
+
     it('decodes data: URI artifacts without fetching', async () => {
       const { service, jobs, pollJob, storageAdapter } = makeService();
       jobs.set('job-1', makeJob());
@@ -860,6 +968,96 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       orgSettings.getConfigForProvider.mockResolvedValue(null);
 
       expect(await service.processJob('job-1')).toBe('failed');
+    });
+  });
+
+  describe('artifact landing storage admission (KAN-1724)', () => {
+    function refusableCtx() {
+      const ctx = makeService();
+      ctx.jobs.set('job-1', makeJob());
+      ctx.pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return ctx;
+    }
+
+    it('checks the hosted quota before the artifact bytes are written', async () => {
+      const { service, storageService, storageAdapter } = refusableCtx();
+
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4);
+      expect(storageService.assertWithinQuota.mock.invocationCallOrder[0]).toBeLessThan(
+        storageAdapter.writeBuffer.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('writes nothing and fails the job when the quota refuses the artifact up front', async () => {
+      const { service, jobs, storageService, storageAdapter, mediaRepository } = refusableCtx();
+      storageService.assertWithinQuota.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      // A non-terminal storage error consumes the retry budget before failing.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(await service.processJob('job-1')).toBe('pending');
+        expect(jobs.get('job-1')!.status).toBe('processing');
+      }
+      expect(await service.processJob('job-1')).toBe('failed');
+
+      // The paid artifact must not be committed just to be refused afterwards.
+      expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('Failed to store generated artifact');
+    });
+
+    it('removes the stored object when the save is refused between the gate and the insert', async () => {
+      const { service, jobs, storageAdapter, mediaRepository } = refusableCtx();
+      // The headroom can be consumed by a concurrent write after the pre-write
+      // gate; the insert-time refusal must not leave the object behind.
+      mediaRepository.saveGeneratedMedia.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(await service.processJob('job-1')).toBe('pending');
+      }
+      expect(await service.processJob('job-1')).toBe('failed');
+
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledTimes(6);
+      expect(storageAdapter.removeFile).toHaveBeenCalledTimes(6);
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+    });
+
+    it('keeps the original refusal when the orphan cleanup itself fails', async () => {
+      const { service, jobs, storageAdapter, mediaRepository } = refusableCtx();
+      mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('File row insert failed'));
+      storageAdapter.removeFile.mockRejectedValue(new Error('S3 unreachable'));
+
+      // Cleanup is best-effort: the failure still surfaces as the job failure,
+      // not as an unhandled cleanup error.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(await service.processJob('job-1')).toBe('pending');
+      }
+      expect(await service.processJob('job-1')).toBe('failed');
+
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.error).toContain('File row insert failed');
     });
   });
 
@@ -1051,6 +1249,24 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         channels: { email: false, push: false, inApp: true },
       });
     });
+
+    it('reports a dropped extra clip after the primary succeeds (async poll path)', async () => {
+      const ctx = audioCompleteWithExtras();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/a.mp3' })
+        .mockRejectedValueOnce(
+          new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+        );
+
+      expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+      // primary "ready" + one aggregated dropped-artifact notice for the batched extra clip
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      const droppedNotice = ctx.notificationService.notify.mock.calls[1][0];
+      expect(droppedNotice.title).toBe('1 generated audio clip was not saved');
+      expect(droppedNotice.message).toContain('1 of 2 audio clips from suno');
+      expect(droppedNotice.metadata).toMatchObject({ droppedArtifacts: 1, attemptedArtifacts: 2 });
+    });
   });
 
   describe('landExtraArtifacts (sync fan-out entry point)', () => {
@@ -1138,13 +1354,165 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
-    it('sends no batch notice when every extra fails to land', async () => {
+    it('sends no batch-ready notice when every extra fails to land, but reports the drop', async () => {
       const { ctx, primary } = imagePrimary();
       ctx.mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('storage down'));
 
       await expect(
         ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']),
       ).resolves.toBe(0);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('1 generated image was not saved');
+      expect(payload.message).toContain('1 of 2 images from ideogram');
+    });
+
+    it('reports an extra image dropped by the storage refusal in one persistent media notification', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(
+          new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+        )
+        .mockResolvedValue({ id: 'media-2', path: '/uploads/org-1/b.png' });
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(ctx.notificationService.notify.mock.calls[0][0].message).toContain(
+        '1 extra file from this image batch was saved to the media library.',
+      );
+      const payload = ctx.notificationService.notify.mock.calls[1][0];
+      expect(payload).toMatchObject({
+        orgId: 'org-1',
+        category: 'media',
+        title: '1 generated image was not saved',
+        link: '/media/queue?job=job-1',
+        channels: { email: false, push: false, inApp: true },
+        metadata: {
+          mediaJobId: 'job-1',
+          provider: 'ideogram',
+          operation: 'image',
+          attemptedArtifacts: 3,
+          savedArtifacts: 2,
+          droppedArtifacts: 1,
+        },
+      });
+      expect(payload.message).toContain('2 of 3 images from ideogram');
+      expect(payload.message).toContain('Hosted storage limit reached');
+    });
+
+    it('aggregates every dropped sibling into a single notification', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockResolvedValue({ id: 'media-3', path: '/uploads/org-1/c.png' });
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+        'https://cdn.test/c.png',
+        'https://cdn.test/d.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(ctx.notificationService.notify.mock.calls[0][0].message).toContain(
+        '2 extra files from this image batch were saved to the media library.',
+      );
+      const payload = ctx.notificationService.notify.mock.calls[1][0];
+      expect(payload.title).toBe('2 generated images were not saved');
+      expect(payload.message).toContain('3 of 5 images from ideogram');
+      expect(payload.metadata).toMatchObject({ droppedArtifacts: 2, savedArtifacts: 3 });
+    });
+
+    it('reports a sibling whose row could not be created at all', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.aiSettings.createMediaJob.mockRejectedValueOnce(new Error('database unavailable'));
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('1 generated image was not saved');
+      expect(payload.message).toContain('database unavailable');
+    });
+
+    it('reports a sibling whose post-failure re-read rejects instead of counting it as saved', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
+      );
+      // completeJob returned false, and the org-scoped re-read rejects (including the retry).
+      ctx.aiSettings.getMediaJobById.mockRejectedValue(new Error('database read failed'));
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('1 generated image was not saved');
+      expect(payload.message).toContain('1 of 2 images from ideogram');
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 2,
+        savedArtifacts: 1,
+        droppedArtifacts: 1,
+      });
+    });
+
+    it('reports a sibling whose post-failure re-read returns no row', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('storage down'));
+      ctx.aiSettings.getMediaJobById.mockResolvedValueOnce(null);
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.message).toContain('1 of 2 images from ideogram');
+      expect(payload.message).toContain('an unexpected storage error');
+      expect(payload.metadata).toMatchObject({ savedArtifacts: 1, droppedArtifacts: 1 });
+    });
+
+    it('derives saved counts from successful completions in a mixed batch', async () => {
+      const { ctx, primary } = imagePrimary();
+      ctx.mediaRepository.saveGeneratedMedia
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'))
+        .mockRejectedValueOnce(new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'));
+      // First dropped sibling's re-read rejects (twice: initial + retry); the second sibling's
+      // re-read falls back to the recorded `failed` row.
+      ctx.aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read failed'))
+        .mockRejectedValueOnce(new Error('database read failed'));
+
+      await ctx.service.landExtraArtifacts(primary, [
+        'https://cdn.test/a.png',
+        'https://cdn.test/b.png',
+      ]);
+
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      const payload = ctx.notificationService.notify.mock.calls[0][0];
+      expect(payload.title).toBe('2 generated images were not saved');
+      expect(payload.message).toContain('1 of 3 images from ideogram');
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 3,
+        savedArtifacts: 1,
+        droppedArtifacts: 2,
+      });
+    });
+
+    it('does not report a sibling that is still retryable after a failed completion', async () => {
+      const { ctx, primary } = imagePrimary();
+      // completeJob fails to store, but the sibling row is still processing (e.g. another
+      // worker holds the completion claim), so the next sweep may still land it.
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(new Error('storage down'));
+      ctx.aiSettings.getMediaJobById.mockResolvedValue(
+        makeJob({ id: 'created-1', status: 'processing' }),
+      );
+
+      await ctx.service.landExtraArtifacts(primary, ['https://cdn.test/a.png']);
+
       expect(ctx.notificationService.notify).not.toHaveBeenCalled();
     });
   });
@@ -1445,6 +1813,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(result.mediaId).toBe('media-1');
     });
+
+    it('does not notify when the transcript could not be stored', async () => {
+      const { service, orgSettings, storageAdapter, notificationService } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      storageAdapter.writeBuffer.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        service.storeTranscript({
+          organizationId: 'org-1',
+          provider: 'deepgram',
+          text: 'hello world',
+        }),
+      ).rejects.toThrow('storage down');
+
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
   });
 
   describe('processPendingJobs (polling sweep)', () => {
@@ -1543,7 +1932,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
         { id: 'org-1' },
         'video_export',
+        'render-credit-1',
       );
+      expect(aiSettings.clearMediaJobCreditDue).toHaveBeenCalledWith('org-1', 'render-credit-1');
     });
 
     it('does not charge again when another sweeper already completed the recovery', async () => {
@@ -1612,6 +2003,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(subscriptionService.recordCredit).toHaveBeenCalledWith(
         { id: 'org-1' },
         'video_export',
+        'merge-credit-1',
       );
     });
 
@@ -1846,6 +2238,51 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
     });
   });
 
+  describe('completeJob storage-quota propagation', () => {
+    it('rethrows the 402 for the sync studio path and marks the job failed', async () => {
+      const { service, jobs, mediaRepository } = makeService();
+      const job = makeJob({ operation: 'image' });
+      jobs.set(job.id, job);
+      const quota = new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      );
+      mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(quota);
+
+      await expect(
+        service.completeJob(
+          job,
+          `data:image/png;base64,${tinyJpeg.toString('base64')}`,
+          undefined,
+          null,
+          { rethrowStorageQuota: true }
+        )
+      ).rejects.toBe(quota);
+
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('Hosted storage limit reached');
+    });
+
+    it('keeps the boolean contract for async callers that do not opt in', async () => {
+      const { service, jobs, mediaRepository } = makeService();
+      const job = makeJob({ operation: 'image' });
+      jobs.set(job.id, job);
+      mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
+        new HttpException('Hosted storage limit reached.', 402)
+      );
+
+      const ok = await service.completeJob(
+        job,
+        `data:image/png;base64,${tinyJpeg.toString('base64')}`,
+        undefined,
+        null
+      );
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
+    });
+  });
+
   describe('completeJobWithBuffer (M-06)', () => {
     function bufferCtx(jobOverrides: Partial<AIMediaJob> = {}) {
       const ctx = makeService();
@@ -1978,7 +2415,72 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
     it('does not expose a successful job when poster finalization fails', async () => {
       const { service, job, jobs, mediaRepository } = bufferCtx();
+      mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/artifact.mp4' })
+        .mockResolvedValueOnce({ id: 'media-2', path: '/uploads/org-1/thumb.jpg' });
       mediaRepository.saveRenderedVideoPoster.mockRejectedValue(new Error('poster write failed'));
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+        undefined,
+        tinyJpeg,
+        undefined,
+        { poster: { customPath: '/uploads/org-1/custom.jpg', timestamp: 1250 } },
+      );
+
+      expect(ok).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('poster write failed');
+      // Both File rows written by this attempt (artifact + thumbnail) are
+      // removed, thumbnail first, so the failed job owns no library media.
+      expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(2);
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(1, 'org-1', 'media-2');
+      expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(2, 'org-1', 'media-1');
+    });
+
+    it('removes the stored object when the File row cannot be persisted', async () => {
+      const { service, job, jobs, mediaRepository, storageAdapter } = bufferCtx();
+      mediaRepository.saveGeneratedMedia.mockRejectedValue(new Error('quota exceeded'));
+
+      const ok = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(ok).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('quota exceeded');
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+    });
+
+    it('removes the main artifact when thumbnail storage fails', async () => {
+      const { service, job, jobs, mediaRepository, storageAdapter } = bufferCtx();
+      mediaRepository.saveGeneratedMedia
+        .mockResolvedValueOnce({ id: 'media-1', path: '/uploads/org-1/artifact.mp4' })
+        .mockRejectedValueOnce(new Error('thumbnail disk full'));
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('vid'),
+        'video/mp4',
+        undefined,
+        tinyJpeg,
+      );
+
+      expect(ok).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('thumbnail disk full');
+      expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(1);
+      expect(mediaRepository.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
+      // The thumbnail object itself was never persisted as a File row, so the
+      // write-failure compensation removes it from storage directly.
+      expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+    });
+
+    it('still reaches the failed state when cleanup itself fails', async () => {
+      const { service, job, jobs, mediaRepository } = bufferCtx();
+      mediaRepository.saveRenderedVideoPoster.mockRejectedValue(new Error('poster write failed'));
+      mediaRepository.deleteFile.mockRejectedValue(new Error('cleanup failed'));
 
       const ok = await service.completeJobWithBuffer(
         job,
@@ -2143,5 +2645,100 @@ describe('MediaJobLifecycleService artifact extension hardening', () => {
       'org-1',
       expect.objectContaining({ name: 'video-job-1.bin' }),
     );
+  });
+});
+
+// KAN-1696: the save-time hosted-quota check must not run AFTER the artifact has
+// already been written to the tenant bucket. A near-cap org refuses the save but
+// used to keep an unreferenced (paid) object in storage forever.
+describe('MediaJobLifecycleService artifact quota refusal (KAN-1696)', () => {
+  const originalBackendUrl = process.env.NEXT_PUBLIC_BACKEND_URL;
+  const originalJwt = process.env.JWT_SECRET;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSafeFetch.mockReset();
+    process.env.JWT_SECRET = 'test-secret';
+    process.env.NEXT_PUBLIC_BACKEND_URL = 'https://api.example.com';
+  });
+
+  afterEach(() => {
+    if (originalBackendUrl === undefined) delete process.env.NEXT_PUBLIC_BACKEND_URL;
+    else process.env.NEXT_PUBLIC_BACKEND_URL = originalBackendUrl;
+    if (originalJwt === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = originalJwt;
+  });
+
+  function completedVideoJob() {
+    const ctx = makeService();
+    ctx.jobs.set('job-1', makeJob());
+    ctx.pollJob.mockResolvedValue({
+      status: 'completed',
+      artifactUrl: 'https://provider.example.com/out.mp4',
+      metadata: {},
+    });
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+    return ctx;
+  }
+
+  const quotaRefusal = () =>
+    new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+
+  it('refuses before writing when the hosted quota is already exhausted', async () => {
+    const { service, jobs, redis, storageService, storageAdapter, mediaRepository } =
+      completedVideoJob();
+    storageService.assertWithinQuota.mockRejectedValue(quotaRefusal());
+
+    // KAN-1241's retry contract defers a storage refusal while the artifact retry
+    // budget remains, without writing any bytes.
+    expect(await service.processJob('job-1')).toBe('pending');
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 4);
+    expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+
+    // Once the retry budget is spent, the job fails with the original refusal.
+    redis.client.incr.mockResolvedValue(6);
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    // No paid bytes land in the bucket at all.
+    expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+
+  it('deletes the just-written object when the save is refused after the write', async () => {
+    // Headroom can be consumed between the pre-write gate and the save (another
+    // job in the same org) — the post-write refusal must clean up after itself.
+    const { service, jobs, redis, storageAdapter, mediaRepository } = completedVideoJob();
+    mediaRepository.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+    redis.client.incr.mockResolvedValue(6);
+
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    expect(storageAdapter.writeBuffer).toHaveBeenCalled();
+    expect(storageAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.mp4');
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+
+  it('surfaces the original refusal when orphan cleanup also fails', async () => {
+    const { service, jobs, redis, storageAdapter, mediaRepository } = completedVideoJob();
+    mediaRepository.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+    storageAdapter.removeFile.mockRejectedValue(new Error('bucket unavailable'));
+    redis.client.incr.mockResolvedValue(6);
+
+    expect(await service.processJob('job-1')).toBe('failed');
+
+    // The cleanup failure is warn-only: the job failure and its message survive.
+    expect(jobs.get('job-1')!.status).toBe('failed');
+    expect(jobs.get('job-1')!.error).toContain('storage limit');
   });
 });

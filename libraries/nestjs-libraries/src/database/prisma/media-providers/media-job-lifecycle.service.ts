@@ -1,5 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { AIMediaJob } from '@prisma/client';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { AIMediaJob, StorageProviderType } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
@@ -107,6 +107,43 @@ function canonicalTerminalMessage(error: string): string {
       '$1[REDACTED]',
     )
     .replace(/((?<!invalid\s)(?<!\.)\b(?:prompt|request body)\s*[:=]\s*)[\s\S]*/gi, '$1[REDACTED]');
+}
+
+// User-facing noun for a generation's artifacts, pluralized for the dropped-artifact notice.
+function artifactsNoun(operation: string, count: number): string {
+  const singular =
+    operation === 'image'
+      ? 'image'
+      : operation === 'audio'
+        ? 'audio clip'
+        : operation === 'video' || operation === 'avatar'
+          ? 'video'
+          : 'file';
+  return count === 1 ? singular : `${singular}s`;
+}
+
+// Turn a stored job error (plain text, or the structured `{ message, kind, settingsUrl }`
+// envelope from a quota failure) into a short sentence safe to show in a notification.
+function userFacingFailureReason(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'an unexpected storage error';
+  let message = trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as { message?: unknown };
+    if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+      message = parsed.message;
+    }
+  } catch {
+    // Plain-text error, use as-is.
+  }
+  // Reuse the terminal-failure canonicalizer: it redacts credentials/URL signatures and
+  // strips provider JSON or prompts before the text reaches a notification.
+  const canonical = canonicalTerminalMessage(
+    message.replace(/^Failed to store generated artifact:\s*/i, ''),
+  )
+    .slice(0, 200)
+    .trim();
+  return canonical || 'an unexpected storage error';
 }
 
 // 'stt' jobs are created already-complete (transcript stored inline via
@@ -449,13 +486,19 @@ export class MediaJobLifecycleService {
   // Land extra artifacts from a single provider job (e.g. a music provider returning multiple
   // takes) as independent sibling jobs, each already completed, so every clip becomes its own
   // File row + render-queue card. Best-effort: a failed sibling is logged and never fails the
-  // primary job's completion.
+  // primary job's completion — but the whole batch was billed, so a dropped sibling is reported
+  // to the user through one persistent media notification naming how many artifacts were lost
+  // and why (§6.2).
   private async _landExtraArtifacts(
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
   ): Promise<number> {
+    // Every sibling counts as saved only when its completion returned true. Never derive
+    // saved from `attempted - dropped`: a sibling that failed completion but could not be
+    // re-read would otherwise be counted as saved.
     let saved = 0;
+    const dropped: string[] = [];
     for (const url of urls) {
       try {
         const sibling = await this.createPendingJob({
@@ -468,10 +511,40 @@ export class MediaJobLifecycleService {
           version: primary.version,
           inputJson: primary.inputJson,
         });
-        if (await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false })) {
+        const ok = await this.completeJob(sibling, url, metadata, primary.folderId, { notify: false });
+        if (ok) {
           saved++;
+          continue;
         }
+        // completeJob swallows the failure and records it on the sibling row. Only a row that
+        // reached the terminal `failed` state is a dropped artifact — a row left pending or
+        // processing is still retryable (e.g. the transient-artifact retry path). A re-read
+        // that rejects or finds no row cannot prove retryability, so retry once and then count
+        // the artifact as dropped: completeJob already returned false, so silence would hide
+        // a paid image the user never received.
+        let failed: AIMediaJob | null = null;
+        try {
+          failed = await this.getJob(sibling.id, primary.organizationId);
+        } catch {
+          failed = await this.getJob(sibling.id, primary.organizationId).catch(() => null);
+        }
+        if (
+          failed?.status === 'pending' ||
+          failed?.status === 'processing' ||
+          failed?.status === 'landing'
+        ) {
+          continue;
+        }
+        const reason =
+          failed?.status === 'failed'
+            ? userFacingFailureReason(failed.error)
+            : userFacingFailureReason(null);
+        dropped.push(reason);
+        this._logger.warn(
+          `Dropped extra artifact for job ${primary.id} (sibling ${sibling.id}): ${reason}`,
+        );
       } catch (err) {
+        dropped.push(userFacingFailureReason((err as Error).message));
         this._logger.warn(
           `Failed to land extra artifact for job ${primary.id}: ${(err as Error).message}`,
         );
@@ -491,7 +564,54 @@ export class MediaJobLifecycleService {
         } saved to the media library.`,
       );
     }
+
+    if (dropped.length > 0) {
+      // Attempted covers the primary plus every extra the provider returned, so the notice
+      // reads as a batch outcome ("2 of 3 images …") rather than an opaque extras fraction.
+      await this._notifyDroppedArtifacts(primary, urls.length + 1, saved + 1, dropped);
+    }
     return saved;
+  }
+
+  // The generation already charged the user for every artifact the provider returned; a
+  // storage refusal or other storage error must not leave the extra ones silently missing.
+  // One aggregated in-app notice per generation (not per artifact) names what was lost.
+  private async _notifyDroppedArtifacts(
+    primary: AIMediaJob,
+    attempted: number,
+    saved: number,
+    dropped: string[],
+  ): Promise<void> {
+    const lost = dropped.length;
+    const reason = dropped[0];
+    const title = lost === 1
+      ? `1 generated ${artifactsNoun(primary.operation, 1)} was not saved`
+      : `${lost} generated ${artifactsNoun(primary.operation, lost)} were not saved`;
+    try {
+      await this._notificationService.notify({
+        orgId: primary.organizationId,
+        category: 'media',
+        title,
+        message:
+          `${saved} of ${attempted} ${artifactsNoun(primary.operation, attempted)} from ` +
+          `${primary.provider} made it to your media library. ${lost} could not be stored: ` +
+          `${reason} The provider may still charge for the full batch.`,
+        link: `/media/queue?job=${primary.id}`,
+        metadata: {
+          mediaJobId: primary.id,
+          operation: primary.operation,
+          provider: primary.provider,
+          attemptedArtifacts: attempted,
+          savedArtifacts: saved,
+          droppedArtifacts: lost,
+        },
+        channels: { email: false, push: false, inApp: true },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Media dropped-artifact notification failed job=${primary.id}: ${(err as Error).message}`,
+      );
+    }
   }
 
   // Download the artifact (provider URLs expire), land it in tenant storage under the
@@ -533,6 +653,10 @@ export class MediaJobLifecycleService {
       return latest?.status === 'failed' ? 'failed' : 'lost';
     }
 
+    // Track every File row written by this attempt so a later failure in the
+    // completion chain (poster metadata, terminal status write) can remove the
+    // partial artifacts instead of leaving unowned media in the library.
+    const createdMediaIds: string[] = [];
     try {
       const stored = await this._writeToTenantStorage({
         organizationId: current.organizationId,
@@ -560,6 +684,7 @@ export class MediaJobLifecycleService {
             : {}),
         },
       });
+      createdMediaIds.push(stored.mediaId);
 
       let thumbnailPath: string | undefined;
       if (thumbnailBuffer) {
@@ -578,6 +703,7 @@ export class MediaJobLifecycleService {
             mediaJobId: current.id,
           },
         });
+        createdMediaIds.push(thumbStored.mediaId);
         thumbnailPath = thumbStored.path;
       }
 
@@ -629,9 +755,18 @@ export class MediaJobLifecycleService {
     } catch (err) {
       // The sweep may have completed this job from the artifact while the live run
       // was still saving ancillary state. Never overwrite a completed row with a
-      // failure (or re-notify) in that window.
+      // failure (or re-notify) in that window. Check this before discarding the
+      // stored media, or the sweep's completed artifact would be deleted.
       const latest = await this.getJob(current.id, current.organizationId);
       if (latest?.status === 'completed') return 'lost';
+      // Compensation: the job is about to become terminally failed, so the
+      // objects and File rows written above have no owning job and must not
+      // keep consuming storage or appear in the media library.
+      await this._discardStoredMedia(
+        current.organizationId,
+        current.id,
+        createdMediaIds,
+      );
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
       });
@@ -644,7 +779,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string,
     metadata?: MediaArtifactMetadata,
     folderId?: string | null,
-    options?: { notify?: boolean; retryable?: boolean },
+    options?: { notify?: boolean; retryable?: boolean; rethrowStorageQuota?: boolean },
   ): Promise<boolean> {
     try {
       const stored = await this.storeArtifact({
@@ -670,7 +805,7 @@ export class MediaJobLifecycleService {
   private async _handleCompletionFailure(
     job: AIMediaJob,
     err: unknown,
-    options?: { notify?: boolean; retryable?: boolean },
+    options?: { notify?: boolean; retryable?: boolean; rethrowStorageQuota?: boolean },
   ): Promise<boolean> {
     const message = `Failed to store generated artifact: ${redactError((err as Error).message, 800)}`;
     if (
@@ -682,6 +817,17 @@ export class MediaJobLifecycleService {
       return false;
     }
     await this.failJob(job, message, { notify: options?.notify });
+    // The sync studio path has a live HTTP request to answer. A storage-quota
+    // refusal there must reach the caller as the same storage-specific 402
+    // (the billing dialog), not collapse into `false` → a generic 500. Async
+    // poll/webhook callers keep the boolean contract.
+    if (
+      options?.rethrowStorageQuota &&
+      err instanceof HttpException &&
+      err.getStatus() === HttpStatus.PAYMENT_REQUIRED
+    ) {
+      throw err;
+    }
     return false;
   }
 
@@ -1106,8 +1252,11 @@ export class MediaJobLifecycleService {
    * A render recovered from its stored artifact never reached
    * `processRenderJob`'s post-completion charge, so record its `video_export`
    * credit here. The compare-and-set above returned 1, so exactly one sweeper
-   * reaches this point. Provider jobs are metered elsewhere; `NO_CREDIT`
-   * template previews stay free, while merge jobs (NULL creditType) are charged.
+   * reaches this point; the job-scoped `recordCredit` key makes a retry or
+   * concurrent reconciliation idempotent, and clearing `creditDueAt` keeps the
+   * completed-render reconciliation from selecting it again. Provider jobs are
+   * metered elsewhere; `NO_CREDIT` template previews stay free, while merge jobs
+   * (NULL creditType) are charged.
    */
   private async _chargeRecoveredExport(job: AIMediaJob): Promise<void> {
     if (!isLocalRenderJob(job) || job.creditType === NO_CREDIT) return;
@@ -1118,7 +1267,8 @@ export class MediaJobLifecycleService {
       );
       return;
     }
-    await this._subscriptionService.recordCredit(org, 'video_export');
+    await this._subscriptionService.recordCredit(org, 'video_export', job.id);
+    await this._aiSettings.clearMediaJobCreditDue(job.organizationId, job.id);
   }
 
   /**
@@ -1313,38 +1463,94 @@ export class MediaJobLifecycleService {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const mime = detected?.mime || params.mime;
     const mediaType = classifyStoredMedia(mime, params.operation);
+
+    // Enforce the quota of the ACTUAL destination before committing billable
+    // bytes: the hosted meter for local/platform storage, the provider's
+    // configured quota for a BYO bucket. This mirrors the upload paths
+    // (FilesController/importFromUrl) and must run before writeBuffer, because
+    // the bytes are billable the moment they land.
+    const providerConfigId = config?.storageProviderId ?? null;
+    await this._storageService.assertWithinProviderQuota(
+      adapter,
+      params.organizationId,
+      params.buffer.length,
+      providerConfigId,
+    );
+    // saveGeneratedMedia re-checks the hosted quota while persisting the File
+    // row, so gate it before the paid write too. The entitlement waiver keeps
+    // this a no-op for eligible BYO destinations.
+    await this._storageService.assertWithinQuota(params.organizationId, params.buffer.length);
+
     const path = await adapter.writeBuffer(params.buffer, mime);
 
-    // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-    // only honour it when the caller's org owns it, else fall through to the
-    // org's standard folder resolution below.
-    const ownedFolderId = await this._fileService.resolveOwnedFolderId(
-      params.organizationId,
-      params.folderId,
-    );
+    try {
+      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
+      // only honour it when the caller's org owns it, else fall through to the
+      // org's standard folder resolution below.
+      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
+        params.organizationId,
+        params.folderId,
+      );
 
-    const folderName = OPERATION_FOLDER[mediaType] || 'other';
-    const folderId =
-      ownedFolderId ??
-      (config?.storageRootFolderId
-        ? await this._orgMediaProviderSettings.getStandardFolderId(
-            params.organizationId,
-            config.storageRootFolderId,
-            folderName,
-          )
-        : null);
+      const folderName = OPERATION_FOLDER[mediaType] || 'other';
+      const folderId =
+        ownedFolderId ??
+        (config?.storageRootFolderId
+          ? await this._orgMediaProviderSettings.getStandardFolderId(
+              params.organizationId,
+              config.storageRootFolderId,
+              folderName,
+            )
+          : null);
 
-    const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
-    const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
-      name: `${params.baseName}.${ext}`,
-      path,
-      type: mediaType,
-      folderId,
-      fileSize: params.buffer.length,
-      metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
-    });
+      const ext = MIME_EXT[mime] || extFromStoredPath(path) || 'bin';
+      const media = await this._fileService.saveGeneratedMedia(params.organizationId, {
+        name: `${params.baseName}.${ext}`,
+        path,
+        type: mediaType,
+        folderId,
+        fileSize: params.buffer.length,
+        metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
+      });
 
-    return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+      return { mediaId: media.id, path, fileSize: params.buffer.length, mediaType };
+    } catch (err) {
+      // The bytes are already committed but the File row was not persisted
+      // (folder/meter/DB failure). Best-effort remove the object so a failed
+      // generation cannot leak untracked artifact bytes outside File-based
+      // usage accounting. Cleanup failure is logged, never rethrown — the
+      // original error must reach failJob.
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up stored artifact ${path} (${params.baseName}): ${(cleanupErr as Error).message}`,
+        );
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Best-effort compensation for a failed completion: delete the File rows (and
+   * their storage objects) written by this attempt. Never throws — the job must
+   * still reach its terminal `failed` state.
+   */
+  private async _discardStoredMedia(
+    organizationId: string,
+    jobId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    for (const mediaId of [...mediaIds].reverse()) {
+      try {
+        await this._fileService.deleteFile(organizationId, mediaId);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to discard media ${mediaId} for failed job ${jobId}: ${(err as Error).message}`,
+        );
+      }
+    }
+
   }
 
   private async _notify(

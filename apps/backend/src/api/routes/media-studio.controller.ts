@@ -59,7 +59,14 @@ export class MediaStudioController {
   }
 
   @Post('/:provider/generate')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Every studio generate call persists its artifact, so the hosted storage
+  // meter is part of the billing gate: an org with no storage headroom must be
+  // refused here, before the provider is called (and billed). MEDIA itself is
+  // never paywalled, but stays documented as part of the entitlement.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 15, ttl: 60000 } })
   async generate(
