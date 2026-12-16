@@ -771,42 +771,154 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: false };
   }
 
-  private flattenRedditComments(children: any[], depth = 0, maxDepth = 10): SocialCommentDTO[] {
-    if (depth >= maxDepth) return [];
-    const result: SocialCommentDTO[] = [];
+  private flattenRedditComments(
+    children: any[],
+    depth = 0,
+    maxDepth = 100
+  ): { comments: SocialCommentDTO[]; moreIds: string[]; truncated: boolean } {
+    const comments: SocialCommentDTO[] = [];
+    const moreIds: string[] = [];
+    let truncated = false;
 
-    for (const child of children) {
-      if (child.kind !== 't1') continue;
-      const data = child.data;
+    const walk = (nodes: any[], level: number) => {
+      for (const child of nodes || []) {
+        // Reddit hides further comments behind "more" placeholders. Collect
+        // their ids so fetchComments can expand them via /api/morechildren.
+        if (child?.kind === 'more') {
+          const ids = Array.isArray(child.data?.children)
+            ? child.data.children
+            : [];
+          for (const id of ids) {
+            if (typeof id === 'string' && id !== '_') moreIds.push(id);
+          }
+          if (
+            child.data?.id === '_' ||
+            !ids.length ||
+            Number(child.data?.count || 0) > ids.length
+          ) {
+            // Reddit returns an id-less "_" stub below the listing's own depth
+            // limit. Also treat any placeholder that hides unenumerated ids as
+            // non-authoritative; the traversal cannot see the full thread.
+            truncated = true;
+          }
+          continue;
+        }
 
-      result.push({
-        platformCommentId: data.id,
-        parentPlatformCommentId: data.parent_id?.startsWith('t1_')
-          ? data.parent_id.slice(3)
-          : undefined,
-        author: {
-          // author_fullname is the platform's `t2_` id; the integration stores
-          // the bare id returned by `/api/v1/me`, and author is only the
-          // (changeable) username.
-          id: data.author_fullname || data.author || '',
-          name: data.author || '',
-          username: data.author,
-          profileUrl: `https://www.reddit.com/user/${data.author}/`,
-        },
-        content: decodeHtmlEntities(data.body || ''),
-        createdAt: new Date(data.created_utc * 1000).toISOString(),
-        likeCount: data.score,
-        replyCount: data.replies?.data?.children?.length || 0,
-        likedByMe: !!data.likes,
-        raw: data,
-      });
+        if (child?.kind !== 't1') continue;
+        const data = child.data || {};
 
-      if (data.replies && typeof data.replies === 'object' && data.replies.data?.children) {
-        result.push(...this.flattenRedditComments(data.replies.data.children, depth + 1, maxDepth));
+        comments.push({
+          platformCommentId: data.id,
+          parentPlatformCommentId: data.parent_id?.startsWith('t1_')
+            ? data.parent_id.slice(3)
+            : undefined,
+          author: {
+            // author_fullname is the platform's `t2_` id; the integration stores
+            // the bare id returned by `/api/v1/me`, and author is only the
+            // (changeable) username.
+            id: data.author_fullname || data.author || '',
+            name: data.author || '',
+            username: data.author,
+            profileUrl: `https://www.reddit.com/user/${data.author}/`,
+          },
+          content: decodeHtmlEntities(data.body || ''),
+          createdAt: new Date(data.created_utc * 1000).toISOString(),
+          likeCount: data.score,
+          replyCount: Array.isArray(data.replies?.data?.children)
+            ? data.replies.data.children.length
+            : 0,
+          likedByMe: !!data.likes,
+          raw: data,
+        });
+
+        const replies = data.replies?.data?.children;
+        if (Array.isArray(replies) && replies.length) {
+          if (level >= maxDepth) {
+            truncated = true;
+            continue;
+          }
+          walk(replies, level + 1);
+        }
+      }
+    };
+
+    walk(children, depth);
+    return { comments, moreIds, truncated };
+  }
+
+  private async expandRedditMoreChildren(
+    accessToken: string,
+    linkId: string,
+    moreIds: string[]
+  ): Promise<{ comments: SocialCommentDTO[]; complete: boolean }> {
+    const comments: SocialCommentDTO[] = [];
+    const pending = [...new Set(moreIds)];
+    const seen = new Set<string>();
+    let complete = true;
+    let rounds = 0;
+    let processed = 0;
+    const MAX_ROUNDS = 20;
+    const MAX_IDS = 1000;
+    const MAX_BATCH = 100;
+
+    while (pending.length) {
+      if (rounds >= MAX_ROUNDS || processed >= MAX_IDS) {
+        complete = false;
+        break;
+      }
+      rounds += 1;
+
+      const batch = pending.splice(0, Math.min(MAX_BATCH, pending.length));
+      for (const id of batch) {
+        seen.add(id);
+        processed += 1;
+      }
+
+      try {
+        const response = (await (
+          await this.fetch('https://oauth.reddit.com/api/morechildren', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams({
+              api_type: 'json',
+              link_id: linkId,
+              children: batch.join(','),
+              limit_children: 'false',
+            }),
+          })
+        ).json()) as any;
+
+        const things = response?.json?.data?.things;
+        if (response?.json?.errors?.length || !Array.isArray(things)) {
+          // An HTTP-200 error payload (for example a rate limit) must not look
+          // like an empty expansion; the listing is partial.
+          complete = false;
+          break;
+        }
+        const flattened = this.flattenRedditComments(things);
+        comments.push(...flattened.comments);
+        if (flattened.truncated) complete = false;
+
+        for (const id of flattened.moreIds) {
+          if (!seen.has(id)) pending.push(id);
+        }
+      } catch (err) {
+        // The listing we already have is partial; never treat it as the full
+        // thread. Returning it with complete:false skips deletion reconciliation.
+        this.logger.warn(
+          `Reddit morechildren expansion failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        complete = false;
+        break;
       }
     }
 
-    return result;
+    return { comments, complete };
   }
 
   async fetchComments(
@@ -815,7 +927,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     cursor: string | undefined,
     _integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
       // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`);
       // comment sync must read each post, not one invalid joined id.
@@ -858,6 +970,8 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         const data = child?.data;
         if (data?.id && data?.subreddit) {
           subreddits.set(String(data.id), data.subreddit);
+        } else if (data?.subreddit && requestedIds.length === 1) {
+          subreddits.set(requestedIds[0], data.subreddit);
         }
       }
 
@@ -871,6 +985,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = [];
       const nextAfterByPost: Record<string, string> = {};
+      let complete = true;
 
       for (const singlePostId of requestedIds) {
         const subreddit = subreddits.get(singlePostId);
@@ -899,9 +1014,23 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           throw new Error('Reddit comments response is malformed');
         }
 
-        comments.push(
-          ...this.flattenRedditComments(commentsListing.data.children)
+        const listing = this.flattenRedditComments(
+          commentsListing.data.children
         );
+        let postComments = listing.comments;
+        let postComplete = !listing.truncated;
+
+        if (listing.moreIds.length) {
+          const expanded = await this.expandRedditMoreChildren(
+            accessToken,
+            `t3_${singlePostId}`,
+            listing.moreIds
+          );
+          postComments = postComments.concat(expanded.comments);
+          postComplete = postComplete && expanded.complete;
+        }
+        comments.push(...postComments);
+        complete = complete && postComplete;
 
         const nextAfter = commentsListing.data.after;
         if (nextAfter) {
@@ -909,11 +1038,20 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         }
       }
 
+      // /api/morechildren can re-emit comments already present in the listing.
+      const byId = new Map<string, SocialCommentDTO>();
+      for (const comment of comments) {
+        if (comment.platformCommentId && !byId.has(comment.platformCommentId)) {
+          byId.set(comment.platformCommentId, comment);
+        }
+      }
+
       return {
-        comments,
+        comments: [...byId.values()],
         nextCursor: Object.keys(nextAfterByPost).length
           ? JSON.stringify(nextAfterByPost)
           : undefined,
+        complete,
       };
     } catch (err) {
       throw err;

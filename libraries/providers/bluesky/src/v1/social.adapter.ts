@@ -659,17 +659,15 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   }
 
   // Bluesky returns the thread as a tree (each reply may carry its own
-  // `replies`). Flatten it so nested replies aren't dropped.
+  // `replies`). Flatten it so nested replies aren't dropped. `getPostThread`
+  // depth is the only truncation mechanism, so callers request the API maximum
+  // and we walk every level the response contains.
   private flattenBlueskyReplies(
     replies: any[],
     rootPostId: string,
     out: SocialCommentDTO[] = [],
-    depth = 0,
-    maxDepth = 6,
     ownDid?: string
   ): SocialCommentDTO[] {
-    if (depth >= maxDepth) return out;
-
     for (const r of replies || []) {
       const post = r?.post;
       if (!post) continue;
@@ -701,14 +699,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(
-          r.replies,
-          rootPostId,
-          out,
-          depth + 1,
-          maxDepth,
-          ownDid
-        );
+        this.flattenBlueskyReplies(r.replies, rootPostId, out, ownDid);
       }
     }
 
@@ -725,18 +716,21 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     try {
       const agent = await this.getAgent(integration);
 
+      // app.bsky.feed.getPostThread accepts depth up to 1000. Requesting the
+      // maximum (instead of the old hard-coded 6) keeps every supported reply
+      // level in the authoritative set so reconciliation cannot delete it.
       const thread = await agent.getPostThread({
         uri: postId,
-        depth: 6,
+        depth: 1000,
       });
 
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
       const ownDid = agent.session?.did || integration.internalId;
-      const comments = this.flattenBlueskyReplies(replies, postId, [], 0, 6, ownDid);
+      const comments = this.flattenBlueskyReplies(replies, postId, [], ownDid);
 
-      return { comments };
+      return { comments, complete: true };
     } catch (err) {
       throw err;
     }
