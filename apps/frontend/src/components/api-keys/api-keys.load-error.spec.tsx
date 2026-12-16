@@ -331,6 +331,64 @@ describe('ApiKeysSection list load', () => {
     );
   });
 
+  it('keeps cached keys visible when a cached-list retry fails again, then recovers on the next retry', async () => {
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/user/api-keys') {
+        if (init?.method === 'DELETE') {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+        }
+        listCalls += 1;
+        if (listCalls === 1 || listCalls === 4) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [apiKey],
+          });
+        }
+        if (listCalls === 2) {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ statusCode: 500, message: 'Request failed' }),
+          });
+        }
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          json: async () => ({ statusCode: 429, message: 'Too many requests' }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    render(<ApiKeysSection />, { wrapper });
+
+    expect(await screen.findByText('CI key')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    expect(await screen.findByText('Failed to load API keys')).toBeTruthy();
+    expect(screen.getByText('CI key')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(listCalls).toBe(3));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Try again' }).hasAttribute('disabled')
+      ).toBe(false)
+    );
+
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('CI key')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Failed to load API keys')).toBeNull()
+    );
+    expect(screen.getByText('CI key')).toBeTruthy();
+    expect(listCalls).toBe(4);
+  });
+
   it('keeps the created-key plaintext modal mounted while the post-create list revalidation is pending', async () => {
     const pendingList = deferredResponse();
     let listCalls = 0;
