@@ -5,6 +5,17 @@ import { SWRConfig } from 'swr';
 import { createDesignerStore } from './designer.store';
 import { ExportDialog, outputExportFileBases } from './export-dialog';
 import { DesignerExportError } from './export-format';
+import {
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_SAVED_MEDIA_KEY,
+  beginNoWorkspaceBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
+  markNoWorkspaceRedirectPending,
+  readNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -15,6 +26,12 @@ const mocks = vi.hoisted(() => ({
   picks: vi.fn(),
   permissions: { isAdmin: true },
   brandViolations: [] as Array<{ key: string; text: string }>,
+  navigate: vi.fn(),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/no.workspace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@postmill-ai/frontend/components/layout/no.workspace')>(),
+  navigateToNoWorkspace: mocks.navigate,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -115,6 +132,40 @@ const exportError = (stage: 'preview' | 'render' | 'upload', kind: 'http' | 'net
     status: status ?? kind,
   });
 
+const noWorkspaceError = () =>
+  new DesignerExportError(
+    {
+      stage: 'upload',
+      output: 2,
+      page: 1,
+      format: 'jpeg',
+      scale: 1,
+      kind: 'http',
+      status: 403,
+    },
+    undefined,
+    true,
+    'Your account is not a member of an active workspace',
+    'NO_WORKSPACE',
+  );
+
+const makeStoreWithOutputs = (count: number) => {
+  const store = createDesignerStore();
+  const first = store.getState().doc.outputs[0];
+  store.setState((state) => ({
+    doc: {
+      ...state.doc,
+      outputs: Array.from({ length: count }, (_, index) => ({
+        ...first,
+        id: `out-${index}`,
+        name: String.fromCharCode(65 + index),
+      })),
+    },
+  }));
+  store.getState().setDesignName('Test');
+  return store;
+};
+
 const makeStore = () => {
   const store = createDesignerStore();
   const first = store.getState().doc.outputs[0];
@@ -181,6 +232,8 @@ beforeEach(() => {
   mocks.upload.mockReset();
   mocks.toast.mockReset();
   mocks.picks.mockReset();
+  mocks.navigate.mockReset();
+  window.sessionStorage.clear();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   Object.assign(URL, {
     createObjectURL: vi.fn((blob: Blob) => `blob:${blob.size}`),
@@ -190,6 +243,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Pending redirects and expired batch flushers are module state; a failed
+  // assertion must not leak one into the next test.
+  flushExpiredNoWorkspaceBatchNotices();
+  consumeNoWorkspaceRedirectPending();
+  window.sessionStorage.clear();
   vi.restoreAllMocks();
 });
 
@@ -605,6 +663,192 @@ describe('ExportDialog static export recovery', () => {
     expect(mocks.upload).toHaveBeenCalledTimes(1);
     expect(mocks.render).toHaveBeenCalledTimes(1);
     expect(URL.createObjectURL).toHaveBeenCalledTimes(objectUrlsBeforeSettle);
+  });
+
+  it('reports the outputs already in Files and stops when the workspace is lost mid-export', async () => {
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockRejectedValueOnce(noWorkspaceError());
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(3)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 3 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(3));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 3 file' }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    // The second output was refused with NO_WORKSPACE: the third is not even
+    // rendered, and the output that did land is reported for /no-workspace.
+    expect(mocks.upload).toHaveBeenCalledTimes(2);
+    expect(mocks.render).toHaveBeenCalledTimes(2);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(
+      JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY)!),
+    ).toMatchObject({ count: 1 });
+    // No in-dialog completion UI can survive the redirect.
+    expect(screen.queryByText('Some exports need attention')).toBeNull();
+    expect(screen.queryByText('Saved to /files')).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('routes with every completed export when a poll noticed the lost workspace first', async () => {
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockResolvedValueOnce({ id: 'file-b', path: '/files/b.png' });
+    // The app-wide poll answered NO_WORKSPACE while the batch was saving: the
+    // layout deferred its redirect, so this batch must route once it settles.
+    markNoWorkspaceRedirectPending();
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStore()} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    // Both uploads finished, so both are reported — not just the one that
+    // happened to be last.
+    expect(mocks.upload).toHaveBeenCalledTimes(2);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(2);
+    expect(screen.queryByText('Saved to /files')).toBeNull();
+  });
+
+  it('reports uploaded exports when a slow upload outlives the export deferral cap', async () => {
+    // One output lands, the next upload never settles. The batch never
+    // returns, so only the layout's cap-triggered redirect can report the
+    // file already in the library.
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
+
+    // Still inside the export bound: nothing is reported or redirected.
+    expect(isNoWorkspaceBatchActive()).toBe(true);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // The bound lapses while the second upload is still in flight and a
+    // background request then loses the workspace. The layout flushes the
+    // expired batch's notice before it unloads the tab.
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+    );
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(
+      JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY)!),
+    ).toMatchObject({ count: 1 });
+  });
+
+  it('reports uploaded exports when a slow upload outlives the export deferral cap and another batch routes', async () => {
+    // The same overrun as above, but the redirect is performed by an
+    // overlapping media-save batch that settles last. That batch's consume path
+    // must report the export's files before the tab leaves.
+    mocks.upload
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.png' })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
+
+    // An overlapping save batch is in flight and the workspace is lost.
+    beginNoWorkspaceBatch();
+    try {
+      markNoWorkspaceRedirectPending();
+      vi.spyOn(Date, 'now').mockReturnValue(
+        Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+      );
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+    } finally {
+      // The save batch settles last on disk; the export is still hung.
+      endNoWorkspaceBatch();
+    }
+
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reports uploaded exports when a slow render outlives the export deferral cap', async () => {
+    // The first output uploads; the second render hangs past the bound before
+    // it can settle, so the batch never records its count itself.
+    mocks.upload.mockResolvedValue({ id: 'file-a', path: '/files/a.png' });
+    mocks.render
+      .mockResolvedValueOnce({
+        blob: new Blob(['a']),
+        usedFormat: 'png',
+        usedQuality: 1,
+        usedScale: 1,
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={makeStoreWithOutputs(2)} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 2 file' }));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+    mocks.render.mockClear();
+    // Re-apply the slow second render after the preview phase consumed the
+    // one-shot implementations above.
+    mocks.render
+      .mockResolvedValueOnce({
+        blob: new Blob(['a']),
+        usedFormat: 'png',
+        usedQuality: 1,
+        usedScale: 1,
+      })
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export 2 file' }));
+    await waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Date.now() + NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1,
+    );
+    expect(isNoWorkspaceBatchActive()).toBe(false);
+    flushExpiredNoWorkspaceBatchNotices();
+
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
   });
 });
 

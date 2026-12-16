@@ -9005,5 +9005,8 @@
   "remove_selected_partial_failed": "{{failed}} membres sélectionnés sur {{total}} n'ont pas pu être supprimés",
   "upload_save_unconfirmed": "Impossible de confirmer l'enregistrement de {{file}}. Il est peut-être déjà dans votre bibliothèque de fichiers ; vérifiez-y avant de le téléverser à nouveau.",
   "upload_save_partial_unconfirmed": "{{saved}} fichiers sur {{total}} enregistrés. Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà.",
-  "upload_save_partial_refused": "{{saved}} fichiers sur {{total}} enregistrés. {{refusal}} Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà."
+  "upload_save_partial_refused": "{{saved}} fichiers sur {{total}} enregistrés. {{refusal}} Impossible de confirmer : {{files}}. Vérifiez votre bibliothèque de fichiers avant de les téléverser à nouveau — ils y sont peut-être déjà.",
+  "no_workspace_saved_media_title": "Votre import a atteint la bibliothèque de fichiers",
+  "no_workspace_saved_media_description_one": "{{count}} fichier a fini d’être enregistré juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous le retrouverez dans la bibliothèque de fichiers.",
+  "no_workspace_saved_media_description_other": "{{count}} fichiers ont fini d’être enregistrés juste avant la modification de votre accès à l’espace de travail. Si votre accès est rétabli, vous les retrouverez dans la bibliothèque de fichiers."
 }

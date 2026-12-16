@@ -18,6 +18,16 @@ import {
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  beginNoWorkspaceBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
+  isNoWorkspaceRedirectPending,
+  markNoWorkspaceRedirectPending,
+  navigateToNoWorkspace,
+  stashNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
+import type { DeferredNoWorkspaceRedirectInit } from '@postmill-ai/frontend/components/layout/no.workspace';
 import { useUppyDashboardA11y } from '@postmill-ai/frontend/components/files/uppy.a11y';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
@@ -509,11 +519,14 @@ export function useUppyUploader(props: {
         return result === LOOKUP_TIMED_OUT ? null : result;
       };
 
+      beginNoWorkspaceBatch();
+      try {
       const settled = await Promise.allSettled(
         toSave.map(async ({ name, path, originalName, order, folderId }) => {
           try {
-            const response = await fetchRef.current('/files/save-media', {
+            const init: DeferredNoWorkspaceRedirectInit = {
               method: 'POST',
+              deferNoWorkspaceRedirect: true,
               body: JSON.stringify({
                 name,
                 originalName,
@@ -524,9 +537,24 @@ export function useUppyUploader(props: {
                 // the server keeps its existing root behavior.
                 ...(folderId ? { folderId } : {}),
               }),
-            });
+            };
+            const response = await fetchRef.current('/files/save-media', init);
 
             if (response.ok === false) {
+              let noWorkspace = false;
+              try {
+                const body =
+                  typeof response.clone === 'function'
+                    ? await response.clone().json()
+                    : await response.json();
+                noWorkspace =
+                  response.status === 403 && body?.error === 'NO_WORKSPACE';
+              } catch {
+                // A non-JSON refusal is handled by the warning path below.
+              }
+              if (noWorkspace) {
+                return { status: 'noWorkspace' as const, name, order };
+              }
               return {
                 status: 'refused' as const,
                 name,
@@ -618,7 +646,19 @@ export function useUppyUploader(props: {
         outcome.status === 'unconfirmed' ? [outcome.name] : []
       );
 
-      return { savedRows, refused, unconfirmedNames, total: toSave.length };
+      const lostWorkspace =
+        isNoWorkspaceRedirectPending() ||
+        confirmed.some((outcome) => outcome.status === 'noWorkspace');
+      return {
+        savedRows,
+        refused,
+        unconfirmedNames,
+        total: toSave.length,
+        lostWorkspace,
+      };
+      } finally {
+        endNoWorkspaceBatch();
+      }
     };
 
     // Warn before invoking host callbacks so a throwing callback cannot
@@ -910,10 +950,16 @@ export function useUppyUploader(props: {
             );
             return;
           }
-          const { savedRows, refused, unconfirmedNames, total } =
+          const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
             await saveTransloaditMedia(allRes);
 
           if (disposedRef.current) return;
+
+          if (lostWorkspace && savedRows.length > 0) {
+            // Record the notice before any callback runs, so a host that
+            // navigates in `onUploadSuccess` cannot lose it.
+            stashNoWorkspaceSavedMedia(savedRows.length);
+          }
 
           await warnSaveOutcomes(
             savedRows.length,
@@ -929,6 +975,16 @@ export function useUppyUploader(props: {
               callbacksRef.current.onFileUploadSuccess?.(savedFile);
             }
             callbacksRef.current.onUploadSuccess(savedRows);
+          }
+          if (lostWorkspace) {
+            // The layout skipped its redirect for this batch (and every other
+            // request that lost the workspace meanwhile). Route only once no
+            // other save batch is still in flight, so its rows can be reported
+            // too; the last batch out owns the redirect.
+            markNoWorkspaceRedirectPending();
+            if (consumeNoWorkspaceRedirectPending()) {
+              navigateToNoWorkspace();
+            }
           }
           return;
         }
@@ -970,9 +1026,12 @@ export function useUppyUploader(props: {
       }
 
       try {
-        const { savedRows, refused, unconfirmedNames, total } =
+        const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
           await saveTransloaditMedia(assembly.results ?? {});
         if (disposedRef.current) return;
+        if (lostWorkspace && savedRows.length > 0) {
+          stashNoWorkspaceSavedMedia(savedRows.length);
+        }
         await warnSaveOutcomes(
           savedRows.length,
           total,
@@ -981,6 +1040,12 @@ export function useUppyUploader(props: {
         );
         for (const savedFile of savedRows) {
           callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
+        }
+        if (lostWorkspace) {
+          markNoWorkspaceRedirectPending();
+          if (consumeNoWorkspaceRedirectPending()) {
+            navigateToNoWorkspace();
+          }
         }
       } finally {
         retryingFileIds.delete(file.id);

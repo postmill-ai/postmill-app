@@ -9005,5 +9005,8 @@
   "remove_selected_partial_failed": "Não foi possível remover {{failed}} de {{total}} membros selecionados",
   "upload_save_unconfirmed": "Não foi possível confirmar que {{file}} foi salvo. Ele pode já estar na biblioteca de arquivos; verifique lá antes de enviá-lo novamente.",
   "upload_save_partial_unconfirmed": "Salvos {{saved}} de {{total}} arquivos. Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
-  "upload_save_partial_refused": "Salvos {{saved}} de {{total}} arquivos. {{refusal}} Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá."
+  "upload_save_partial_refused": "Salvos {{saved}} de {{total}} arquivos. {{refusal}} Não foi possível confirmar: {{files}}. Verifique sua biblioteca de arquivos antes de enviá-los novamente — eles podem já estar lá.",
+  "no_workspace_saved_media_title": "O teu carregamento chegou à biblioteca de ficheiros",
+  "no_workspace_saved_media_description_one": "{{count}} ficheiro terminou de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-lo na biblioteca de ficheiros.",
+  "no_workspace_saved_media_description_other": "{{count}} ficheiros terminaram de guardar pouco antes de o teu acesso à área de trabalho mudar. Se o teu acesso for restaurado, vais encontrá-los na biblioteca de ficheiros."
 }

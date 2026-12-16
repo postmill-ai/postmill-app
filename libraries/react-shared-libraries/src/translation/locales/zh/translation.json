@@ -8997,5 +8997,8 @@
   "remove_selected_partial_failed": "无法移除所选 {{total}} 名成员中的 {{failed}} 名",
   "upload_save_unconfirmed": "无法确认 {{file}} 是否已保存。它可能已在文件库中；请先在那里查看，再重新上传。",
   "upload_save_partial_unconfirmed": "已保存 {{saved}}/{{total}} 个文件。无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
-  "upload_save_partial_refused": "已保存 {{saved}}/{{total}} 个文件。{{refusal}} 无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。"
+  "upload_save_partial_refused": "已保存 {{saved}}/{{total}} 个文件。{{refusal}} 无法确认：{{files}}。请先在文件库中查看，再重新上传——它们可能已经在那里。",
+  "no_workspace_saved_media_title": "你的上传已保存到文件库",
+  "no_workspace_saved_media_description_one": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。",
+  "no_workspace_saved_media_description_other": "在你的工作区权限变更之前，{{count}} 个文件刚刚完成保存。如果权限恢复，你可以在文件库中找到它们。"
 }

@@ -71,6 +71,35 @@ What the fetch wrapper does automatically:
   and warns about the rest). `afterRequest` receives a clone of a failure response, so a handler may
   read the body (the dialog message) without consuming it for the caller; success responses are not
   cloned.
+- A request may set `deferNoWorkspaceRedirect: true` on its `RequestInit` (helpers in
+  `components/layout/no.workspace.ts`) to handle a `NO_WORKSPACE` response itself. The uploader's
+  per-file `/files/save-media` calls and the Designer's per-output upload calls use it because the
+  batch must settle and report the files that already persisted; the caller then stashes the saved
+  count, routes to `/no-workspace`, and the page shows a persistent notice. Do not use it for
+  ordinary reads.
+- While such a batch is in flight its owner also calls `beginNoWorkspaceBatch()` (paired with
+  `endNoWorkspaceBatch()` in a `finally`), so **every** request — including app-wide polls such as
+  the unread-count refresh — defers its `NO_WORKSPACE` redirect until the batch settles. The
+  deferred response is recorded (`markNoWorkspaceRedirectPending`), because a poll may be the only
+  request that noticed. A settling batch reads that flag without consuming it
+  (`isNoWorkspaceRedirectPending`) so it still records the files it saved; the last settling batch
+  consumes it (`consumeNoWorkspaceRedirectPending`) and routes. Overlapping batches must not navigate
+  before the others finish — the consume returns false while any batch is active. The deferral is
+  capped by `NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS`; a save that never settles cannot suppress the
+  redirect forever, and the tab still reaches `/no-workspace`. A batch that can legitimately run
+  longer — the Designer static export, which renders and uploads one file per output — passes its
+  own bound (`NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS`) and calls
+  `extendNoWorkspaceBatchDeferral()` after every settled output, so only a task that stops making
+  progress hits the cap. Without this, an unmarked poll could unload the tab before the saved files
+  were reported, or a hung save could leave the composer locked on a workspace the user no longer
+  belongs to. A batch that can still hold persisted files when its bound lapses (the export, which
+  uploads outputs one at a time) passes a notice flusher to `beginNoWorkspaceBatch()`; the layout
+  flushes it before a cap-triggered redirect and `consumeNoWorkspaceRedirectPending()` flushes it
+  when the last batch out performs the redirect (which may be a different, still-healthy batch), so
+  those files are reported even though the expired batch never settled. Track that count as each
+  output lands, not only when the batch returns, and pass the same flusher to
+  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. Do not
+  flush when the consume returns false or when the tab is already on `/no-workspace`.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

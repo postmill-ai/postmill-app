@@ -8997,5 +8997,8 @@
   "remove_selected_partial_failed": "{{failed}} von {{total}} ausgewählten Mitgliedern konnten nicht entfernt werden",
   "upload_save_unconfirmed": "Es konnte nicht bestätigt werden, dass {{file}} gespeichert wurde. Die Datei ist möglicherweise bereits in Ihrer Dateibibliothek; prüfen Sie dort, bevor Sie sie erneut hochladen.",
   "upload_save_partial_unconfirmed": "{{saved}} von {{total}} Dateien gespeichert. Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
-  "upload_save_partial_refused": "{{saved}} von {{total}} Dateien gespeichert. {{refusal}} Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden."
+  "upload_save_partial_refused": "{{saved}} von {{total}} Dateien gespeichert. {{refusal}} Nicht bestätigt: {{files}}. Prüfen Sie Ihre Dateibibliothek, bevor Sie sie erneut hochladen – möglicherweise sind sie dort bereits vorhanden.",
+  "no_workspace_saved_media_title": "Dein Upload hat die Dateibibliothek erreicht",
+  "no_workspace_saved_media_description_one": "{{count}} Datei wurde gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek.",
+  "no_workspace_saved_media_description_other": "{{count}} Dateien wurden gerade noch gespeichert, bevor sich dein Zugriff auf den Arbeitsbereich geändert hat. Wenn dein Zugriff wiederhergestellt wird, findest du sie in der Dateibibliothek."
 }

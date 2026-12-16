@@ -9173,5 +9173,10 @@
   "remove_selected_partial_failed": "Nie udało się usunąć {{failed}} z {{total}} wybranych członków",
   "upload_save_unconfirmed": "Nie udało się potwierdzić zapisania {{file}}. Plik może już znajdować się w bibliotece plików; sprawdź tam przed ponownym przesłaniem.",
   "upload_save_partial_unconfirmed": "Zapisano {{saved}} z {{total}} plików. Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być.",
-  "upload_save_partial_refused": "Zapisano {{saved}} z {{total}} plików. {{refusal}} Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być."
+  "upload_save_partial_refused": "Zapisano {{saved}} z {{total}} plików. {{refusal}} Nie udało się potwierdzić: {{files}}. Sprawdź bibliotekę plików przed ponownym przesłaniem — pliki mogą już tam być.",
+  "no_workspace_saved_media_title": "Twoje przesłane pliki trafiły do biblioteki plików",
+  "no_workspace_saved_media_description_one": "{{count}} plik zakończył zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz go w bibliotece plików.",
+  "no_workspace_saved_media_description_few": "{{count}} pliki zakończyły zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
+  "no_workspace_saved_media_description_many": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików.",
+  "no_workspace_saved_media_description_other": "{{count}} plików zakończyło zapisywanie tuż przed zmianą Twojego dostępu do obszaru roboczego. Jeśli dostęp zostanie przywrócony, znajdziesz je w bibliotece plików."
 }

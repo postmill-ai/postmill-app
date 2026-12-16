@@ -2,9 +2,19 @@ import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.func';
+import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  beginNoWorkspaceBatch,
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
+const mockNavigateToNoWorkspace = vi.hoisted(() => vi.fn());
 
 // afterRequest is handed to FetchWrapperComponent; capture it so the tests can drive it
 // with synthetic responses instead of standing up a real fetch.
@@ -38,6 +48,16 @@ vi.mock('@postmill-ai/frontend/lib/return-url', () => ({
   signOutUrl: signOutMock.signOutUrl,
   sameOriginPath: () => null,
 }));
+vi.mock('@postmill-ai/frontend/components/layout/no.workspace', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@postmill-ai/frontend/components/layout/no.workspace')
+    >();
+  return {
+    ...actual,
+    navigateToNoWorkspace: mockNavigateToNoWorkspace,
+  };
+});
 
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
@@ -320,6 +340,7 @@ describe('LayoutContext afterRequest — payment required (402)', () => {
 
 describe('LayoutContext afterRequest — no workspace', () => {
   beforeEach(() => {
+    mockNavigateToNoWorkspace.mockClear();
     render(
       <LayoutContext>
         <div>child</div>
@@ -329,6 +350,11 @@ describe('LayoutContext afterRequest — no workspace', () => {
   });
 
   afterEach(() => {
+    flushExpiredNoWorkspaceBatchNotices();
+    while (isNoWorkspaceBatchActive()) {
+      endNoWorkspaceBatch();
+    }
+    consumeNoWorkspaceRedirectPending();
     window.history.pushState({}, '', '/');
     vi.restoreAllMocks();
   });
@@ -342,6 +368,115 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
     expect(result).toBe(false);
     expect(window.location.pathname).toBe('/no-workspace');
+    expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('routes other pages to /no-workspace', async () => {
+    window.history.pushState({}, '', '/files');
+
+    const result = await capturedAfterRequest(
+      '/files',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    expect(result).toBe(false);
+    expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers the redirect when the request handles NO_WORKSPACE itself', async () => {
+    const result = await capturedAfterRequest(
+      '/files/save-media',
+      { method: 'POST', deferNoWorkspaceRedirect: true } as RequestInit,
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    // The uploader must finish the batch and confirm the rows that persisted
+    // before the tab leaves; it owns the redirect from here.
+    expect(result).toBe(true);
+    expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('defers an unmarked request while a save batch is in flight', async () => {
+    window.history.pushState({}, '', '/files');
+    beginNoWorkspaceBatch();
+    try {
+      // The app-wide unread-count poll carries no marker. It must not unload
+      // the tab before the uploader can stash what the batch already saved.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(true);
+      expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+    } finally {
+      endNoWorkspaceBatch();
+    }
+
+    // The deferred poll recorded the lost workspace for the settling batch.
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+
+    const afterBatch = await capturedAfterRequest(
+      '/notifications',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    // Once the batch settles, ordinary requests route as before.
+    expect(afterBatch).toBe(false);
+    expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an expired export batch before the cap-triggered redirect', async () => {
+    vi.useFakeTimers();
+    try {
+      window.history.pushState({}, '', '/files');
+      const flushNotice = vi.fn();
+      beginNoWorkspaceBatch(
+        NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+        flushNotice
+      );
+      vi.advanceTimersByTime(NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // The export is still in flight but it already uploaded outputs; the
+      // poll's NO_WORKSPACE must route and report them rather than drop them.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(flushNotice).toHaveBeenCalledTimes(1);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+      endNoWorkspaceBatch(flushNotice);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops deferring unmarked requests once a batch overruns the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      window.history.pushState({}, '', '/files');
+      beginNoWorkspaceBatch();
+      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+
+      // The save request never settled. The Deferred redirect must not hold the
+      // tab hostage: the poll's NO_WORKSPACE routes as usual.
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -8997,5 +8997,8 @@
   "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı",
   "upload_save_unconfirmed": "{{file}} dosyasının kaydedildiği doğrulanamadı. Dosya kitaplığında zaten olabilir; yeniden yüklemeden önce orayı kontrol edin.",
   "upload_save_partial_unconfirmed": "{{total}} dosyadan {{saved}} tanesi kaydedildi. Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
-  "upload_save_partial_refused": "{{total}} dosyadan {{saved}} tanesi kaydedildi. {{refusal}} Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler."
+  "upload_save_partial_refused": "{{total}} dosyadan {{saved}} tanesi kaydedildi. {{refusal}} Doğrulanamayanlar: {{files}}. Yeniden yüklemeden önce dosya kitaplığınızı kontrol edin — zaten orada olabilirler.",
+  "no_workspace_saved_media_title": "Yüklemeniz dosya kitaplığına ulaştı",
+  "no_workspace_saved_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse onu dosya kitaplığında bulacaksınız.",
+  "no_workspace_saved_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değişmeden hemen önce kaydedildi. Erişiminiz geri verilirse bunları dosya kitaplığında bulacaksınız."
 }

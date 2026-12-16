@@ -8997,5 +8997,8 @@
   "remove_selected_partial_failed": "{{failed}} van de {{total}} geselecteerde leden konden niet worden verwijderd",
   "upload_save_unconfirmed": "Kon niet bevestigen dat {{file}} is opgeslagen. Het staat mogelijk al in je bestandenbibliotheek; controleer dat daar voordat je het opnieuw uploadt.",
   "upload_save_partial_unconfirmed": "{{saved}} van {{total}} bestanden opgeslagen. Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al.",
-  "upload_save_partial_refused": "{{saved}} van {{total}} bestanden opgeslagen. {{refusal}} Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al."
+  "upload_save_partial_refused": "{{saved}} van {{total}} bestanden opgeslagen. {{refusal}} Kon niet bevestigen: {{files}}. Controleer je bestandenbibliotheek voordat je ze opnieuw uploadt — ze staan er mogelijk al.",
+  "no_workspace_saved_media_title": "Je upload is aangekomen in de bestandenbibliotheek",
+  "no_workspace_saved_media_description_one": "{{count}} bestand is net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je het terug in de bestandenbibliotheek.",
+  "no_workspace_saved_media_description_other": "{{count}} bestanden zijn net opgeslagen voordat je toegang tot de werkruimte veranderde. Als je toegang wordt hersteld, vind je ze terug in de bestandenbibliotheek."
 }

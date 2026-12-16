@@ -8997,5 +8997,8 @@
   "remove_selected_partial_failed": "Không thể xóa {{failed}} trong số {{total}} thành viên đã chọn",
   "upload_save_unconfirmed": "Không thể xác nhận rằng {{file}} đã được lưu. Tệp có thể đã có trong thư viện Tệp; hãy kiểm tra ở đó trước khi tải lên lại.",
   "upload_save_partial_unconfirmed": "Đã lưu {{saved}} trên {{total}} tệp. Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó.",
-  "upload_save_partial_refused": "Đã lưu {{saved}} trên {{total}} tệp. {{refusal}} Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó."
+  "upload_save_partial_refused": "Đã lưu {{saved}} trên {{total}} tệp. {{refusal}} Không thể xác nhận: {{files}}. Hãy kiểm tra thư viện Tệp trước khi tải chúng lên lại — có thể chúng đã ở đó.",
+  "no_workspace_saved_media_title": "Tệp tải lên của bạn đã được lưu vào thư viện tệp",
+  "no_workspace_saved_media_description_one": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy nó trong thư viện tệp.",
+  "no_workspace_saved_media_description_other": "{{count}} tệp vừa lưu xong ngay trước khi quyền truy cập không gian làm việc của bạn thay đổi. Nếu quyền truy cập được khôi phục, bạn sẽ tìm thấy chúng trong thư viện tệp."
 }
