@@ -25,6 +25,7 @@ import {
   fromFile,
   detectTextDocument,
   storedArtifactFile,
+  resolveStoredArtifactType,
   UploadValidationError,
   readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
@@ -343,9 +344,7 @@ export class LocalStorage implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
-    const ext = detected?.ext || 'bin';
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    const { ext } = await resolveStoredArtifactType(buffer, contentType);
 
     const now = new Date();
     const year = now.getFullYear();
