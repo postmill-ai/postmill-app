@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import {
   NotificationPreferenceService,
   DEFAULT_CATEGORY_TOGGLES,
 } from './notification-preference.service';
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { CommsLinkRepository } from '@postmill-ai/nestjs-libraries/comms/comms-link.repository';
+import { UpdateNotificationPreferenceDto } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 
 describe('NotificationPreferenceService', () => {
   let service: NotificationPreferenceService;
@@ -32,9 +38,39 @@ describe('NotificationPreferenceService', () => {
     const repo = makeRepo(rows);
     service = new NotificationPreferenceService(
       repo as any,
-      commsRepo as any
+      commsRepo as any,
+      {} as any
     );
     return { repo, commsRepo };
+  };
+
+  const makeTransactionalService = (row: any) => {
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      notificationPreference: {
+        findUnique: vi.fn().mockResolvedValue(row),
+        upsert: vi.fn().mockImplementation(async ({ create, update: patch }) => ({
+          ...(row ?? create),
+          ...patch,
+        })),
+      },
+    };
+    const transaction = {
+      model: {
+        $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) =>
+          cb(tx)
+        ),
+      },
+    } as unknown as PrismaTransaction;
+    return {
+      service: new NotificationPreferenceService(
+        makeRepo([]) as any,
+        makeCommsRepo(false) as any,
+        transaction
+      ),
+      tx,
+      transaction,
+    };
   };
 
   beforeEach(() => {
@@ -139,6 +175,97 @@ describe('NotificationPreferenceService', () => {
       email: false,
       push: false,
       inApp: false,
+    });
+  });
+
+  describe('updatePreferences', () => {
+    const row = {
+      userId: 'user-1',
+      masters: { email: true, push: true, inApp: true },
+      categories: {
+        agent: { email: false, push: false, inApp: false },
+        media: { email: true, push: false, inApp: false },
+      },
+      digestFrequency: 'daily',
+    };
+
+    it('takes the per-user advisory lock before reading the row', async () => {
+      const { service, tx } = makeTransactionalService(row);
+
+      await service.updatePreferences('user-1', {
+        masters: { email: false },
+      });
+
+      expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(
+        tx.$executeRaw.mock.invocationCallOrder[0]
+      ).toBeLessThan(tx.notificationPreference.findUnique.mock.invocationCallOrder[0]);
+    });
+
+    it('merges a partial master change without touching other channels or categories', async () => {
+      const { service, tx } = makeTransactionalService(row);
+
+      const result = await service.updatePreferences('user-1', {
+        masters: { email: false },
+      });
+
+      expect(result.masters).toEqual({ email: false, push: true, inApp: true });
+      expect(result.categories.agent).toEqual(row.categories.agent);
+      expect(result.categories.media).toEqual(row.categories.media);
+      expect(result.digestFrequency).toBe('daily');
+      expect(tx.notificationPreference.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            masters: { email: false, push: true, inApp: true },
+            categories: expect.objectContaining(row.categories),
+            digestFrequency: 'daily',
+          }),
+        })
+      );
+    });
+
+    it('merges a single changed category channel without clobbering masters or sibling channels', async () => {
+      const { service } = makeTransactionalService(row);
+
+      const result = await service.updatePreferences('user-1', {
+        categories: { agent: { inApp: true } },
+      });
+
+      expect(result.masters).toEqual({ email: true, push: true, inApp: true });
+      expect(result.categories.agent).toEqual({
+        email: false,
+        push: false,
+        inApp: true,
+      });
+      expect(result.categories.media).toEqual(row.categories.media);
+    });
+
+    it('applies the user default row when no preference exists yet', async () => {
+      const { service } = makeTransactionalService(null);
+
+      const result = await service.updatePreferences('user-1', {
+        digestFrequency: 'weekly',
+      });
+
+      expect(result.digestFrequency).toBe('weekly');
+      expect(result.masters).toEqual({ email: true, push: true, inApp: true });
+    });
+  });
+
+  describe('UpdateNotificationPreferenceDto', () => {
+    const validateBody = (body: Record<string, unknown>) =>
+      validate(plainToInstance(UpdateNotificationPreferenceDto, body));
+
+    it('accepts a patch with only one master channel', async () => {
+      await expect(validateBody({ masters: { email: false } })).resolves.toEqual(
+        []
+      );
+    });
+
+    it('accepts a patch with only one category channel', async () => {
+      await expect(
+        validateBody({ categories: { agent: { inApp: true } } })
+      ).resolves.toEqual([]);
     });
   });
 });

@@ -21,6 +21,11 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 
 import { MediaStudioController } from './media-studio.controller';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
+import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const mockOrg = { id: 'org-1' } as any;
 const mockUser = { id: 'user-1' } as any;
@@ -31,6 +36,22 @@ const body = {
   mediaInputs: {},
   folderId: undefined,
 } as any;
+
+describe('MediaStudioController — generate quota gate', () => {
+  it('gates on hosted storage before the provider runs', () => {
+    const policies = Reflect.getMetadata(
+      CHECK_POLICIES_KEY,
+      MediaStudioController.prototype.generate
+    );
+
+    // A full org must get the storage-specific 402 before the studio dispatches
+    // a billable provider call and only then fails the save-time quota check.
+    expect(policies).toEqual([
+      [AuthorizationActions.Create, Sections.STORAGE],
+      [AuthorizationActions.Create, Sections.MEDIA],
+    ]);
+  });
+});
 
 describe('MediaStudioController — generate idempotency (3.2)', () => {
   let controller: MediaStudioController;

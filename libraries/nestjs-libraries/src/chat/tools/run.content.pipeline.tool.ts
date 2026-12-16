@@ -7,7 +7,7 @@ import { ContentPipelineConductorService } from '@postmill-ai/nestjs-libraries/c
 import {
   parseOrg,
   parseUser,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -60,7 +60,7 @@ export class RunContentPipelineTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'runContentPipeline', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
         const result = await this._conductor.generate(org.id, user.id, {
