@@ -164,6 +164,43 @@ describe('CaptionService', () => {
     expect(result).toBe('/uploads/captioned.mp4');
   });
 
+  it('redacts the source video URL before persisting it in job inputJson', async () => {
+    const { service, mocks } = makeService(1);
+    const signedUrl =
+      'https://signed-user:signed-pass@cdn.example.com:8443/private/video.mp4?X-Amz-Signature=secret-signature&X-Amz-Credential=secret-credential#secret-fragment';
+
+    await service.captionVideo({ orgId: 'org-1', videoUrl: signedUrl });
+
+    const inputJson = mocks.lifecycle.createPendingJob.mock.calls[0][0].inputJson as string;
+    expect(JSON.parse(inputJson)).toEqual({ videoUrl: 'https://cdn.example.com:8443' });
+    expect(inputJson).not.toContain('signed-user');
+    expect(inputJson).not.toContain('signed-pass');
+    expect(inputJson).not.toContain('/private/video.mp4');
+    expect(inputJson).not.toContain('secret-signature');
+    expect(inputJson).not.toContain('secret-credential');
+    expect(inputJson).not.toContain('secret-fragment');
+  });
+
+  it('still redacts job inputJson when the source video download fails', async () => {
+    const { service, mocks } = makeService(1);
+    mockSafeFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: { get: () => null },
+    });
+    const signedUrl = 'https://cdn.example.com/video.mp4?token=secret-token#frag';
+
+    await expect(
+      service.captionVideo({ orgId: 'org-1', videoUrl: signedUrl }),
+    ).rejects.toThrow();
+
+    const inputJson = mocks.lifecycle.createPendingJob.mock.calls[0][0].inputJson as string;
+    expect(JSON.parse(inputJson)).toEqual({ videoUrl: 'https://cdn.example.com' });
+    expect(inputJson).not.toContain('token');
+    expect(inputJson).not.toContain('secret-token');
+    expect(inputJson).not.toContain('frag');
+  });
+
   it('strips {, } override tokens and newlines from caption text before burn-in (6.4)', async () => {
     const { service, mocks } = makeService(1);
     mocks.aiMediaService.speechToTextWords.mockResolvedValue({

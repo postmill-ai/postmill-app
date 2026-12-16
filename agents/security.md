@@ -737,6 +737,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   `MediaJob.error` (`media/design-render/render-assets.ts`,
   `ffmpeg-video-encoder.service.ts`, `video-render.service.ts`; shared helper:
   `libraries/helpers/src/utils/url-redaction.ts`).
+- Persisted media job metadata that records a source URL (e.g. caption job
+  `AIMediaJob.inputJson`) stores only its redacted origin via
+  `redactUrlForTelemetry`, never userinfo, path, query credentials, or fragment.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
