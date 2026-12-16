@@ -156,6 +156,64 @@ describe('summarizeToolCall', () => {
     expect(text).toContain('https://elsewhere.example/payload');
   });
 
+  it('shows raw ampersand and angle-bracket text literally, not HTML-encoded', () => {
+    const text = summarizeToolCall('schedulePostTool', {
+      socialPost: [
+        {
+          integrationId: 'int-1',
+          date: '2026-09-15T10:00:00Z',
+          type: 'schedule',
+          postsAndComments: [
+            { content: '<p>R&D at 5 < 10</p>', attachments: [] },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain('R&D at 5 < 10');
+    expect(text).not.toContain('&amp;');
+    expect(text).not.toContain('&lt;');
+  });
+
+  it('shows non-http(s) link destinations the publisher keeps', () => {
+    const text = summarizeToolCall('schedulePostTool', {
+      socialPost: [
+        {
+          integrationId: 'int-1',
+          date: '2026-09-15T10:00:00Z',
+          type: 'schedule',
+          postsAndComments: [
+            {
+              content:
+                '<p>see <a href="ftp://files.example/x">get</a> or <a href="tel:+15551234">call</a></p>',
+              attachments: [],
+            },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain('get (ftp://files.example/x)');
+    expect(text).toContain('call (tel:+15551234)');
+  });
+
+  it('does not show rejected javascript: or data: hrefs', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message:
+        '<a href="javascript:alert(1)">click</a> <a href="data:text/html,x">open</a>',
+    });
+    expect(text).toContain('click open');
+    expect(text).not.toContain('javascript:');
+    expect(text).not.toContain('data:');
+  });
+
+  it('shows an href containing a greater-than sign without truncating it', () => {
+    const text = summarizeToolCall('commentReply', {
+      postId: 'p1',
+      message: '<a href="https://example.com/?q=a>b">label</a>',
+    });
+    expect(text).toContain('label (https://example.com/?q=a>b)');
+  });
+
   it('renders campaign goals instead of [object Object]', () => {
     const text = summarizeToolCall('campaignUpdate', {
       id: 'c1',

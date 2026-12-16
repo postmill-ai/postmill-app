@@ -8,8 +8,8 @@
  * integrationList.
  */
 
-import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.content';
 import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
+import { normalizeHtml } from '@postmill-ai/helpers/utils/strip.html.validation';
 
 const stripTagMarkup = (html: unknown): string =>
   String(html ?? '')
@@ -54,32 +54,35 @@ const getAttribute = (attrs: string, wanted: string): string => {
   return '';
 };
 
-const ANCHOR = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+const ANCHOR = /<a\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/a>/gi;
 
 /**
  * An approval must show everything YES publishes. `stripTagMarkup` alone drops
  * an anchor's href, leaving only its visible label — so injected content could
  * publish an unseen link. Render the label and its destination instead.
  *
- * Normalize with the same allowlist/parser used when a post is stored: that
+ * Normalize with the same allowlist/parser used when a post is published: that
  * removes attributes no channel publishes, repairs an unclosed anchor, and
- * rejects unsafe href schemes before the destination is read.
+ * applies the publish-time URI policy (keeping ftp:/tel: links while rejecting
+ * javascript:/data:). Entities are decoded only after tags are stripped so the
+ * decoded text cannot re-form markup.
  */
-const stripHtml = (html: unknown): string =>
-  stripTagMarkup(
-    sanitizePostContent(html).replace(
-      ANCHOR,
-      (_match, attrs: string, inner: string) => {
-        const label = stripTagMarkup(inner);
-        const href = stripTagMarkup(
-          decodeHtmlEntities(getAttribute(attrs, 'href')),
-        );
-        if (!href) return label;
-        if (!label || label === href) return href;
-        return `${label} (${href})`;
-      },
-    ),
+const stripHtml = (html: unknown): string => {
+  const normalized = normalizeHtml(String(html ?? ''));
+  const withAnchors = normalized.replace(
+    ANCHOR,
+    (_match, attrs: string, inner: string) => {
+      const label = stripTagMarkup(inner);
+      const hrefEncoded = getAttribute(attrs, 'href').trim();
+      const href = decodeHtmlEntities(hrefEncoded).trim();
+      if (!href) return label;
+      const decodedLabel = decodeHtmlEntities(label).trim();
+      if (!decodedLabel || decodedLabel === href) return hrefEncoded;
+      return `${label} (${hrefEncoded})`;
+    },
   );
+  return decodeHtmlEntities(stripTagMarkup(withAnchors));
+};
 
 const quote = (value: unknown): string => `"${stripHtml(value)}"`;
 
