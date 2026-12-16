@@ -894,7 +894,7 @@ export class DesignBulkCreateService extends DesignBulkService {
       // the tab) loses the only in-product signal that the batch finished.
       // Persist an initiator-targeted notice so the designs and ZIP remain
       // discoverable after a stopped poll.
-      await this._notifyBulkCreateCompleted(orgId, jobId, payload, designIds.length, artifactPath);
+      await this._notifyBulkCreateCompleted(job, payload, designIds.length, artifactPath);
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -934,37 +934,41 @@ export class DesignBulkCreateService extends DesignBulkService {
    * initiator instead of fanning out to the whole organization.
    */
   private async _notifyBulkCreateCompleted(
-    orgId: string,
-    jobId: string,
+    job: { id: string; organizationId: string; userId?: string | null },
     payload: DesignBulkCreatePayload,
     created: number,
     artifactUrl: string,
   ): Promise<void> {
-    if (!payload.userId) return;
+    const userId = payload.userId ?? job.userId ?? undefined;
+    if (!userId) return;
     const link = payload.batchId
       ? `/media/designer?batchId=${encodeURIComponent(payload.batchId)}`
       : '/media/designer';
     const designs = `${created} design${created === 1 ? '' : 's'}`;
     try {
       await this._notificationService.notify({
-        orgId,
+        orgId: job.organizationId,
         category: 'media',
         title: 'Bulk Create finished',
         message: `Bulk Create "${payload.nameBase}" finished: ${designs} and the batch ZIP are ready. The ZIP is in the batch folder in Files.`,
         link,
         metadata: {
-          mediaJobId: jobId,
+          exportOutcome: 'completed',
+          mediaJobId: job.id,
           batchId: payload.batchId,
           folderId: payload.folderId,
           designCount: created,
           artifactUrl,
         },
-        targetUserIds: [payload.userId],
-        channels: { email: false, push: false, inApp: true },
+        targetUserIds: [userId],
+        // The shared in-app row is org-wide unless addressed to the initiator,
+        // and linked chat apps must not receive a personal Bulk Create notice.
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(
-        `Bulk Create ${jobId}: completion notification failed: ${(err as Error)?.message}`
+        `Bulk Create ${job.id}: completion notification failed: ${(err as Error)?.message}`
       );
     }
   }

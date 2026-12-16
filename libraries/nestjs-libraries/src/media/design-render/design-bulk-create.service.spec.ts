@@ -1041,6 +1041,7 @@ describe('DesignBulkCreateService processing', () => {
       message: expect.stringContaining('Campaign'),
       link: '/media/designer?batchId=batch-1',
       metadata: expect.objectContaining({
+        exportOutcome: 'completed',
         mediaJobId: 'job-1',
         batchId: 'batch-1',
         folderId: 'batch-folder',
@@ -1048,11 +1049,30 @@ describe('DesignBulkCreateService processing', () => {
         artifactUrl: '/uploads/org/artifact-9',
       }),
       targetUserIds: ['user-1'],
-      channels: { email: false, push: false, inApp: true },
+      inAppTargetUserId: 'user-1',
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
     const { message } = notificationService.notify.mock.calls[0][0];
     expect(message).toContain('2 designs');
     expect(message).toContain('ZIP');
+  });
+
+  it('falls back to the job initiator when the payload has no user id', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+    const payload = JSON.parse(redis.get('design-bulk:payload:job-1')!);
+    delete payload.userId;
+    redis.set('design-bulk:payload:job-1', JSON.stringify(payload));
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create finished',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+      })
+    );
   });
 
   it('notifies the initiator when the batch fails', async () => {
