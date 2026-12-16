@@ -128,7 +128,7 @@ the quota alert never appears for non-owners and owners have independent read st
 `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. `notifyUploadComplete(orgId, userId, folderName,
+backs the Designer's late-completion notice. The composer's late saved-media notice (`POST /files/saved-notice` → `FileService.notifySavedMedia`) uses the same uploader-addressed, in-app-only `inAppTargetUserId` pattern for File rows that finish saving after the editor is gone. `notifyUploadComplete(orgId, userId, folderName,
 link, fileCount)` addresses its in-app row to the uploader (`inAppTargetUserId`), uses the
 `media` category, links to the destination folder (or `/files` for All Files), and caps delivery
 to in-app only; its self-scoped `POST /notifications/upload-complete` route folds duplicate

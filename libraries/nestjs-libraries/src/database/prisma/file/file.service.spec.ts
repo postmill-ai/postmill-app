@@ -2068,6 +2068,27 @@ describe('FileService — saved-media notice', () => {
     expect(notifications.notify.mock.calls[0][0].message).toContain('asset.png');
   });
 
+  it('covers a late-saved batch larger than 50 files in one notice', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = Array.from({ length: 51 }, (_, i) => ({
+      id: `file-${i + 1}`,
+      name: `asset-${i + 1}.png`,
+      originalName: `asset-${i + 1}.png`,
+    }));
+    model.file.findMany.mockResolvedValue(rows);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', rows.map((row) => row.id))
+    ).resolves.toEqual({ notified: true });
+
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    const options = notifications.notify.mock.calls[0][0];
+    expect(options.metadata.fileIds).toEqual(rows.map((row) => row.id));
+    expect(options.message).toContain('and 48 more');
+  });
+
   it('does not notify for ids the org does not own', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findMany.mockResolvedValue([]);

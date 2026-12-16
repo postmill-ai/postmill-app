@@ -435,7 +435,7 @@ export class FileService {
     userId: string,
     fileIds: string[]
   ): Promise<{ notified: boolean }> {
-    const uniqueIds = [...new Set(fileIds)].slice(0, 50);
+    const uniqueIds = [...new Set(fileIds)];
     const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
     if (!rows.length || !this._notificationService) {
       return { notified: false };
@@ -492,7 +492,7 @@ export class FileService {
     userId: string,
     fileIds: string[]
   ): Promise<{ notified: boolean }> {
-    const uniqueIds = [...new Set(fileIds)].slice(0, 50);
+    const uniqueIds = [...new Set(fileIds)];
     if (!uniqueIds.length || !this._notificationService) {
       return { notified: false };
     }
