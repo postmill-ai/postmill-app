@@ -256,6 +256,107 @@ describe('DefaultsResolutionService', () => {
     expect(result?.model).not.toBe('fallback-only-model');
   });
 
+  it('rejects a stored Whisper default and auto-picks a real text model', async () => {
+    const repository = makeRepository({
+      get: vi.fn().mockResolvedValue({
+        providerId: 'openai',
+        version: 'v1',
+        model: 'whisper-1',
+        settings: null,
+      }),
+    });
+    const aiSettings = makeAiSettings([
+      { identifier: 'openai', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      get: vi.fn().mockReturnValue({
+        manifest: { status: 'active' },
+        create: () => ({
+          listModels: vi.fn().mockResolvedValue([
+            {
+              id: 'whisper-1',
+              label: 'Whisper-1',
+              kind: 'text',
+              capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false },
+            },
+            {
+              id: 'gpt-4.1',
+              label: 'GPT-4.1',
+              kind: 'text',
+              capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+            },
+          ]),
+        }),
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      aiSettings as any,
+      makeMediaSettings() as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const result = await service.resolve('ai', 'low-reasoning', 'org-1');
+
+    expect(result?.source).toBe('auto');
+    expect(result?.providerId).toBe('openai');
+    expect(result?.model).toBe('gpt-4.1');
+  });
+
+  it('rejects a stored Whisper default even when the catalog is a static fallback', async () => {
+    // KAN-1235 + KAN-1514: absence from a partial fallback catalog is kept,
+    // but a model that IS in the catalog and marked non-text must be rejected.
+    const repository = makeRepository({
+      get: vi.fn().mockResolvedValue({
+        providerId: 'openai',
+        version: 'v1',
+        model: 'whisper-1',
+        settings: null,
+      }),
+    });
+    const aiSettings = makeAiSettings([
+      { identifier: 'openai', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const fallbackModels = [
+      {
+        id: 'whisper-1',
+        label: 'Whisper-1',
+        kind: 'text',
+        capabilities: { text: false, image: false, vision: false, embeddings: false, speech: true, tools: false },
+      },
+      {
+        id: 'gpt-4.1',
+        label: 'GPT-4.1',
+        kind: 'text',
+        capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+      },
+    ];
+    const kernel = makeKernel({
+      get: vi.fn().mockReturnValue({
+        manifest: { status: 'active' },
+        create: () => ({ listModels: vi.fn().mockResolvedValue(fallbackModels) }),
+      }),
+    });
+    vi.mocked(getOrCacheModelListWithSource).mockResolvedValueOnce({
+      models: fallbackModels,
+      source: 'fallback',
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      aiSettings as any,
+      makeMediaSettings() as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const result = await service.resolve('ai', 'low-reasoning', 'org-1');
+
+    expect(result?.source).toBe('auto');
+    expect(result?.providerId).toBe('openai');
+    expect(result?.model).toBe('gpt-4.1');
+  });
+
   it('falls through to auto-pick when the stored provider is no longer a candidate', async () => {
     const repository = makeRepository({
       get: vi.fn().mockResolvedValue({
@@ -416,6 +517,80 @@ describe('DefaultsResolutionService', () => {
     expect(result?.source).toBe('auto');
     expect(result?.providerId).toBe('heygen');
     expect(result?.model).toBeUndefined();
+  });
+
+  it('resolves the category model for a specific fallback provider', async () => {
+    const repository = makeRepository();
+    const mediaSettings = makeMediaSettings([
+      { identifier: 'kling', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      getMetadata: vi.fn().mockReturnValue({
+        id: 'kling',
+        displayName: 'Kling',
+        kind: 'direct',
+        domains: ['media'],
+        mediaCategories: ['image-to-video'],
+        hasModelList: false,
+        mediaModels: {
+          'image-to-video': [
+            { id: 'kling-i2v', label: 'Kling image-to-video', fields: [] },
+            { id: 'kling-i2v-pro', label: 'Kling image-to-video Pro', fields: [] },
+          ],
+        },
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      makeAiSettings() as any,
+      mediaSettings as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const model = await service.resolveCategoryModel(
+      'media',
+      'image-to-video',
+      'kling',
+      'v1',
+      'org-1',
+    );
+
+    expect(model).toBe('kling-i2v');
+  });
+
+  it('does not resolve a category model for a provider that does not advertise it', async () => {
+    const repository = makeRepository();
+    const mediaSettings = makeMediaSettings([
+      { identifier: 'google', enabled: true, isConfigured: true, version: 'v1' },
+    ]);
+    const kernel = makeKernel({
+      getMetadata: vi.fn().mockReturnValue({
+        id: 'google',
+        displayName: 'Google AI Studio',
+        kind: 'direct',
+        domains: ['media'],
+        mediaCategories: ['text-to-video'],
+        hasModelList: false,
+      }),
+    });
+    service = new DefaultsResolutionService(
+      repository as any,
+      makeAiSettings() as any,
+      mediaSettings as any,
+      kernel as any,
+      makeRuntimeContextFactory() as any,
+    );
+
+    const model = await service.resolveCategoryModel(
+      'media',
+      'image-to-video',
+      'google',
+      'v1',
+      'org-1',
+    );
+
+    expect(model).toBeUndefined();
   });
 
   it('auto-picks a concrete model from static mediaModels for direct providers', async () => {

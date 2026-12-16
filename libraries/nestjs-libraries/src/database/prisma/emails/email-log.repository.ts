@@ -89,9 +89,22 @@ export class EmailLogRepository {
     });
   }
 
-  applyStatus(id: string, organizationId: string | null, status: string, deliveredAt?: Date) {
-    return this._db.model.emailLog.update({
-      where: { id, organizationId },
+  /**
+   * Applies a status only while the persisted status is outside
+   * `blockedStatuses`. The guard lives in the UPDATE's WHERE clause, so two
+   * webhook requests that both read the same stale row cannot let the loser
+   * overwrite the winner. Returns `count: 0` for a row that already advanced
+   * (or a terminal negative), meaning the event is a no-op.
+   */
+  applyStatus(
+    id: string,
+    organizationId: string | null,
+    status: string,
+    blockedStatuses: string[],
+    deliveredAt?: Date,
+  ) {
+    return this._db.model.emailLog.updateMany({
+      where: { id, organizationId, status: { notIn: blockedStatuses } },
       data: { status, ...(deliveredAt ? { deliveredAt } : {}) },
     });
   }
