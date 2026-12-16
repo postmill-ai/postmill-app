@@ -1,5 +1,5 @@
-import { HttpException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -222,6 +222,23 @@ describe('AiDesignerAssetService asset kinds (icons, vectors, illustrator)', () 
     expect(asset.type).toBe('icon');
     expect(asset.iconBody).toContain('<path');
     expect(asset.iconViewBox).toBe('0 0 24 24');
+    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+  });
+
+  it("still resolves icons when hosted storage has no headroom", async () => {
+    const { service, storageService, stockMedia, aiDefaults } = makeKindService();
+    storageService.hasHostedStorageHeadroom.mockResolvedValue(false);
+
+    const response = await (service as any)._handler(
+      request({ slotId: 'icon', brief: 'pizza slice icon', prefer: 'either', kind: 'icon' })
+    );
+
+    const parsed = JSON.parse(response.content);
+    // Icons inline as SVG and write no File, so there is nothing storage-full
+    // to report when the request carries no storage-writing need.
+    expect(parsed.storageFull).toBeUndefined();
+    expect(parsed.assets['icon'].iconBody).toContain('<path');
+    expect(stockMedia.searchIcons).toHaveBeenCalled();
     expect(aiDefaults.textToImage).not.toHaveBeenCalled();
   });
 
@@ -1517,9 +1534,11 @@ describe('AiDesignerAssetService conditional generation retry (PR D)', () => {
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
   });
 
-  it('does not retry the paid generation when the storage quota refuses the asset import', async () => {
-    const { service, aiDefaults, fileService } = makeRetryService();
-    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
+  // KAN-2080: near the hosted cap the import is refused AFTER the provider was
+  // paid. That refusal is the meter, not an upstream hiccup: retrying bills a
+  // second generation, and stock/gradient writes meet the same meter.
+  it('does not retry or fall back when the import is refused by the hosted quota', async () => {
+    const { service, aiDefaults, fileService, stockMedia } = makeRetryService();
     fileService.importFromUrl.mockRejectedValue(
       new HttpException(
         'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
@@ -1527,14 +1546,50 @@ describe('AiDesignerAssetService conditional generation retry (PR D)', () => {
       )
     );
 
-    await (service as any)._handler(oneNeed);
+    const response = await (service as any)._handler(oneNeed);
 
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+    expect(stockMedia.searchPhotos).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets).toEqual({});
+    expect(parsed.storageFull).toBe(true);
+  });
+
+  it('does not retry or fall back when a provider quota refuses the import', async () => {
+    const { service, aiDefaults, fileService, stockMedia } = makeRetryService();
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException(
+        'Storage quota exceeded for this provider. Free up space or increase your quota.',
+        413
+      )
+    );
+
+    const response = await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+    expect(stockMedia.searchPhotos).not.toHaveBeenCalled();
+    expect(JSON.parse(response.content).storageFull).toBe(true);
+  });
+
+  it('still falls back to stock when the import fails for a non-quota reason', async () => {
+    const { service, aiDefaults, fileService, stockMedia } = makeRetryService();
+    fileService.importFromUrl
+      .mockRejectedValueOnce(new HttpException('Could not download the file', 422))
+      .mockResolvedValue({ id: 'file-2', path: '/stock.png' });
+
+    const response = await (service as any)._handler(oneNeed);
+
+    expect(aiDefaults.textToImage).toHaveBeenCalledTimes(1);
+    expect(stockMedia.searchPhotos).toHaveBeenCalled();
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets['s1'].source).toBe('stock');
+    expect(parsed.storageFull).toBeUndefined();
   });
 
   it('retries a server-side 5xx import failure once', async () => {
     const { service, aiDefaults, fileService } = makeRetryService();
-    aiDefaults.textToImage.mockResolvedValue('https://example.com/img.png');
     fileService.importFromUrl.mockRejectedValue(
       new HttpException('Storage unavailable', 503)
     );
@@ -1542,6 +1597,47 @@ describe('AiDesignerAssetService conditional generation retry (PR D)', () => {
     await (service as any)._handler(oneNeed);
 
     expect(aiDefaults.textToImage).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops at the gradient when a stock import is refused by the quota', async () => {
+    const { service, aiDefaults, fileService, stockMedia } = makeRetryService();
+    aiDefaults.textToImage.mockRejectedValue(
+      new DefaultNotConfiguredError('text-to-image')
+    );
+    fileService.importFromUrl.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      )
+    );
+
+    const response = await (service as any)._handler(oneNeed);
+
+    expect(stockMedia.searchPhotos).toHaveBeenCalledTimes(1);
+    // The gradient write is refused by the same meter; don't attempt it.
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets).toEqual({});
+    expect(parsed.storageFull).toBe(true);
+  });
+
+  it('does not start paid work when the near-cap meter has less headroom than a storable artifact', async () => {
+    const { service, aiDefaults, fileService, stockMedia, storageService } =
+      makeRetryService();
+    storageService.hasHostedStorageHeadroom.mockResolvedValue(false);
+
+    const response = await (service as any)._handler(oneNeed);
+
+    expect(storageService.hasHostedStorageHeadroom).toHaveBeenCalledWith(
+      ORG_ID,
+      expect.any(Number)
+    );
+    expect(aiDefaults.textToImage).not.toHaveBeenCalled();
+    expect(stockMedia.searchPhotos).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
+    const parsed = JSON.parse(response.content);
+    expect(parsed.assets).toEqual({});
+    expect(parsed.storageFull).toBe(true);
   });
 
   it('retries a retryable upstream error (rate limit) once', async () => {
