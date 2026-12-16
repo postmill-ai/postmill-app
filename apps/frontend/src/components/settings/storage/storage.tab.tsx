@@ -11,6 +11,7 @@ import ProviderListShell from '@postmill-ai/frontend/components/settings/shared/
 import ProviderModalTitle from '@postmill-ai/frontend/components/settings/shared/provider-modal-title';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useProviderCatalog } from '@postmill-ai/frontend/components/settings/shared/use-provider-catalog';
+import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 import { ProviderFormModal } from '@postmill-ai/frontend/components/settings/storage/provider-form.modal';
 import { MigrationModal } from '@postmill-ai/frontend/components/settings/storage/migration.modal';
 import { AuditTab } from '@postmill-ai/frontend/components/settings/storage/audit.tab';
@@ -270,8 +271,6 @@ export const StorageTab: React.FC<{ activeSubTab?: SubTab }> = ({
     [modals, refresh, t],
   );
 
-  const storageTypeToKernelId = (type: string) => type.toLowerCase().replace(/_/g, '');
-
   // Platform-curated "featured" providers (from the catalog projection), keyed by
   // providerId → sortOrder. The catalog is already scoped to the storage domain,
   // so providerId is an unambiguous key (ported from provider-settings-panel.tsx).
@@ -314,7 +313,7 @@ export const StorageTab: React.FC<{ activeSubTab?: SubTab }> = ({
       })),
   ]
     .map((p) => {
-      const kernelId = storageTypeToKernelId(p.identifier);
+      const kernelId = storageProviderTypeToKernelId(p.identifier);
       const catalogEntry = catalog?.find(
         (e) => e.providerId === kernelId && e.version === p.version
       );
@@ -415,8 +414,10 @@ export const StorageTab: React.FC<{ activeSubTab?: SubTab }> = ({
           // The whole row opens the config modal — no Edit/Configure buttons.
           // Local (Postmill Storage) is the built-in store: display-only row,
           // no settings modal and no test.
+          isRowClickable={(provider) =>
+            !(localProvider && provider.id === localProvider.id)
+          }
           onRowClick={(provider) => {
-            if (localProvider && provider.id === localProvider.id) return;
             const p = instanceMap.get(provider.id);
             if (p) {
               openStorageModal(p);

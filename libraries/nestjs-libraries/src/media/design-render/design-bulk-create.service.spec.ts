@@ -185,6 +185,7 @@ const makeService = () => {
     { getCustomFonts: vi.fn(async () => []) } as any,
     renderService as any,
     { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) } as any,
+    { notify: vi.fn(async () => undefined) } as any,
   );
   const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
   const service = new DesignBulkCreateService(
