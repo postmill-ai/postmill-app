@@ -1041,9 +1041,9 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
 
   const make = (unchecked: any = undefined) => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(unchecked),
-      requireClientInformation: vi.fn().mockResolvedValue({}),
     };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, {}, {}, {}, integrationManager, {}, {}, {}, {}, {}, {}
