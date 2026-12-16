@@ -1214,6 +1214,7 @@ export function useUppyUploader(props: {
       // files, saving rows, and handing results to the host are all part of
       // this batch. A second completion raises the count again.
       pendingSettlements += 1;
+      let saveWarning: (() => Promise<void> | void) | null = null;
 
       try {
         // Uppy retries every file that still carries an error when a later
@@ -1290,12 +1291,17 @@ export function useUppyUploader(props: {
 
           if (disposedRef.current) return;
 
-          await warnSaveOutcomes(
-            savedRows.length,
-            total,
-            refused,
-            unconfirmedNames
-          );
+          // Show the save failure last in the finally block: the toaster keeps
+          // only its most recent message, and a host may emit per-file success
+          // toasts from the callbacks below. A throwing callback still reaches
+          // the finally, so the failure notice is never suppressed.
+          saveWarning = () =>
+            warnSaveOutcomes(
+              savedRows.length,
+              total,
+              refused,
+              unconfirmedNames
+            );
 
           // Never confirm an empty batch: the host treats the callbacks as proof
           // that at least one result reached Files.
@@ -1346,6 +1352,9 @@ export function useUppyUploader(props: {
           releaseLocalBatch();
         }
       } finally {
+        if (saveWarning) {
+          await saveWarning();
+        }
         pendingSettlements -= 1;
         fileOrderIndex = 0;
         // Release only after this batch's rows are handed to the host and no
@@ -1379,16 +1388,18 @@ export function useUppyUploader(props: {
         return;
       }
 
+      let retryWarning: (() => Promise<void> | void) | null = null;
       try {
         const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
           await saveTransloaditMedia(assembly.results ?? {});
         if (disposedRef.current) return;
-        await warnSaveOutcomes(
-          savedRows.length,
-          total,
-          refused,
-          unconfirmedNames
-        );
+        retryWarning = () =>
+          warnSaveOutcomes(
+            savedRows.length,
+            total,
+            refused,
+            unconfirmedNames
+          );
         for (const savedFile of savedRows) {
           callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
         }
@@ -1399,6 +1410,9 @@ export function useUppyUploader(props: {
           }
         }
       } finally {
+        if (retryWarning) {
+          await retryWarning();
+        }
         retryingFileIds.delete(file.id);
         removeSuccessfulFiles([file.id]);
       }
