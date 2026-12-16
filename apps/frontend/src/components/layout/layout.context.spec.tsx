@@ -92,6 +92,10 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import LayoutContext, { setClientCookie } from './layout.context';
+import {
+  beginNoWorkspaceMediaSaveBatch,
+  readNoWorkspaceSavedMedia,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const makeResponse = (
   status: number,
@@ -1102,5 +1106,70 @@ describe('LayoutContext afterRequest — 402 payment prompt', () => {
     expect(capturedConfig.shouldRetryOnError(new PaymentRequiredError('Upgrade required'))).toBe(false);
     expect(capturedConfig.shouldRetryOnError(Object.assign(new Error('limited'), { status: 402 }))).toBe(false);
     expect(capturedConfig.shouldRetryOnError(new Error('Backend restarting'))).toBe(true);
+  });
+});
+
+
+describe('LayoutContext afterRequest — NO_WORKSPACE saved-media handoff', () => {
+  const originalLocation = window.location;
+  let locationStub: { pathname: string; href: string };
+
+  beforeEach(() => {
+    mockNavigateToNoWorkspace.mockClear();
+    window.sessionStorage.clear();
+    locationStub = { pathname: '/posts/post', href: '' };
+    Object.defineProperty(window, 'location', {
+      value: locationStub,
+      writable: true,
+      configurable: true,
+    });
+    render(
+      <LayoutContext>
+        <div>child</div>
+      </LayoutContext>
+    );
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+    Object.defineProperty(window, 'location', {
+      value: originalLocation,
+      writable: true,
+      configurable: true,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('hands rows saved by an unfinished media batch to the redirect target', async () => {
+    const batch = beginNoWorkspaceMediaSaveBatch();
+    batch.recordSaved('a.png');
+    try {
+      const result = await capturedAfterRequest(
+        '/user/self',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      expect(result).toBe(false);
+      expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+      expect(readNoWorkspaceSavedMedia()).toEqual({
+        count: 1,
+        names: ['a.png'],
+      });
+    } finally {
+      batch.settle();
+    }
+  });
+
+  it('redirects without a notice when no rows were saved', async () => {
+    const result = await capturedAfterRequest(
+      '/user/self',
+      {},
+      makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+    );
+
+    expect(result).toBe(false);
+    expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
   });
 });

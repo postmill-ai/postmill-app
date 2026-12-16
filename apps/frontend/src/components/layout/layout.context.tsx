@@ -19,6 +19,7 @@ import {
 import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 import {
   flushExpiredNoWorkspaceBatchNotices,
+  flushNoWorkspaceSavedMedia,
   isNoWorkspaceBatchActive,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
@@ -188,6 +189,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
             // A batch may have overrun its deferral bound while still holding
             // files that already reached the Files library. Record them now:
             // the redirect unloads the tab before the batch can settle.
+            flushNoWorkspaceSavedMedia();
             flushExpiredNoWorkspaceBatchNotices();
             navigateToNoWorkspace();
           }

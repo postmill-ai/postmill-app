@@ -737,13 +737,19 @@ export function useUppyUploader(props: {
       // persisted even though the settle-time stash below never runs.
       let savedCount = 0;
       let reportedCount = 0;
+      const savedNames: string[] = [];
+      let reportedNameCount = 0;
       const reportSavedMedia = () => {
         const delta = savedCount - reportedCount;
         if (delta <= 0) {
           return;
         }
-        stashNoWorkspaceSavedMedia(delta);
+        stashNoWorkspaceSavedMedia({
+          count: delta,
+          names: savedNames.slice(reportedNameCount),
+        });
         reportedCount = savedCount;
+        reportedNameCount = savedNames.length;
       };
 
       const batch = beginNoWorkspaceBatch(
@@ -774,6 +780,13 @@ export function useUppyUploader(props: {
               }),
             };
             const response = await fetchRef.current('/files/save-media', init);
+            // A 2xx response is the row that persisted; count and name it
+            // before the body is parsed so a redirect cannot outrun the
+            // handoff.
+            if (response.ok !== false) {
+              savedCount += 1;
+              savedNames.push(originalName || name);
+            }
 
             if (response.ok === false) {
               let noWorkspace = false;
@@ -822,7 +835,6 @@ export function useUppyUploader(props: {
               toastRef.current.show(file.notice, 'warning');
             }
 
-            savedCount += 1;
             return { status: 'saved' as const, file, order };
           } catch {
             // The request may have committed before the connection failed.
@@ -897,6 +909,15 @@ export function useUppyUploader(props: {
       // Reconciliation can promote an unconfirmed row to saved; the flusher
       // and the settle-time notice both report the final persisted count.
       savedCount = savedRows.length;
+      const displayNameByOrder = new Map(
+        toSave.map((item) => [item.order, item.originalName || item.name]),
+      );
+      savedNames.length = 0;
+      for (const outcome of confirmed) {
+        if (outcome.status !== 'saved') continue;
+        const displayName = displayNameByOrder.get(outcome.order);
+        if (displayName) savedNames.push(displayName);
+      }
       const refused = confirmed.filter(
         (
           outcome,

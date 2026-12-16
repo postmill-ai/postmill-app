@@ -71,4 +71,16 @@ describe('NoWorkspacePage', () => {
       screen.queryByText('Your upload reached the Files library'),
     ).toBeNull();
   });
+
+  it('reports the files saved just before the redirect', () => {
+    stashNoWorkspaceSavedMedia({ count: 2, names: ['a.png', 'b.png'] });
+
+    render(<NoWorkspacePage />);
+
+    const notice = screen.getByRole('status');
+    expect(notice.textContent).toContain('Your upload reached the Files library');
+    expect(notice.textContent).toContain('2 files finished saving');
+    expect(screen.getByText('a.png')).toBeTruthy();
+    expect(screen.getByText('b.png')).toBeTruthy();
+  });
 });

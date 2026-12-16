@@ -124,6 +124,13 @@ What the fetch wrapper does automatically:
   SWR loader must throw `PaymentRequiredError` from `components/layout/payment-required.ts` for a
   402 (not a plain `Error`): the app-wide `shouldRetryOnError` skips retries for it. Do not display
   that error's message — the dialog already explained the paywall.
+- The `NO_WORKSPACE` redirect goes through `navigateToNoWorkspace()` in
+  `components/layout/no.workspace.ts`; never assign `window.location` directly for it. That helper
+  flushes any unfinished `/files/save-media` batch into a sessionStorage handoff, and
+  `/no-workspace` renders it as a persistent saved-media notice. A multi-file batch registers with
+  `beginNoWorkspaceMediaSaveBatch()` and calls `recordSaved()` for each row as its call returns
+  (2xx), then `settle()` when the whole batch finishes with the workspace intact. The redirect can
+  therefore outrun the uploader without losing the rows it already persisted.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

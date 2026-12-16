@@ -26,6 +26,10 @@ export default function NoWorkspacePage() {
     getServerSavedMediaCount
   );
 
+  // The count decides whether the block renders; names are supporting detail.
+  const savedMediaNames =
+    savedMediaCount > 0 ? (readNoWorkspaceSavedMedia()?.names ?? []) : [];
+
   // Drop the handoff when the user leaves, so it does not resurface on a later
   // visit. It stays for the whole visit; app-shell polls re-read the same value.
   useEffect(() => () => clearNoWorkspaceSavedMedia(), []);
@@ -51,6 +55,15 @@ export default function NoWorkspacePage() {
                 { count: savedMediaCount }
               )}
             </div>
+            {savedMediaNames.length > 0 && (
+              <ul className="mt-[8px] space-y-[2px] text-[13px] text-newTableText">
+                {savedMediaNames.map((name) => (
+                  <li key={name} className="truncate">
+                    {name}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
         <EmptyState

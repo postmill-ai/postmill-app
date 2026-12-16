@@ -43,9 +43,88 @@ export type DeferredNoWorkspaceRedirectInit = RequestInit & {
   deferNoWorkspaceRedirect?: boolean;
 };
 
+/** Keep the notice short even when a large batch persisted. */
+const MAX_NOTICE_FILE_NAMES = 12;
+
 export type NoWorkspaceSavedMediaNotice = {
   count: number;
+  names: string[];
 };
+
+type PendingMediaSaveBatch = {
+  count: number;
+  names: string[];
+  flushed: boolean;
+};
+
+/**
+ * Batches that are still settling. Module scope: the uploader outlives any one
+ * render, and `afterRequest` is rebuilt whenever its deps change.
+ */
+const pendingMediaSaveBatches = new Set<PendingMediaSaveBatch>();
+
+export type NoWorkspaceMediaSaveBatch = {
+  /** Record one row that this batch persisted, naming it for the notice. */
+  recordSaved(name?: string | null): void;
+  /** Finish with the workspace intact: drop the count instead of reporting it. */
+  settle(): void;
+};
+
+function isNoticeName(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Track a `/files/save-media` batch so rows that persisted before a redirect
+ * are not lost. Call `settle()` when the batch completes normally.
+ */
+export function beginNoWorkspaceMediaSaveBatch(): NoWorkspaceMediaSaveBatch {
+  const entry: PendingMediaSaveBatch = {
+    count: 0,
+    names: [],
+    flushed: false,
+  };
+  pendingMediaSaveBatches.add(entry);
+
+  return {
+    recordSaved(name?: string | null) {
+      if (entry.flushed) {
+        return;
+      }
+      entry.count += 1;
+      if (typeof name === 'string' && name.trim()) {
+        entry.names.push(name.trim());
+      }
+    },
+    settle() {
+      pendingMediaSaveBatches.delete(entry);
+    },
+  };
+}
+
+/**
+ * Move every unfinished batch's saved rows into the session notice. Returns the
+ * number of rows handed off. Called at the redirect chokepoint so a batch that
+ * never settles (its continuation never runs) is still reported.
+ */
+export function flushNoWorkspaceSavedMedia(): number {
+  let count = 0;
+  const names: string[] = [];
+
+  for (const entry of pendingMediaSaveBatches) {
+    if (!entry.flushed) {
+      count += entry.count;
+      names.push(...entry.names);
+      entry.flushed = true;
+    }
+  }
+  pendingMediaSaveBatches.clear();
+
+  if (count > 0) {
+    stashNoWorkspaceSavedMedia({ count, names });
+  }
+  return count;
+}
 
 /**
  * Request-init marker read by `afterRequest`. It stays on the client: `fetch`
@@ -484,6 +563,10 @@ export function navigateToNoWorkspace(): void {
   // Every route out reports overrun batches, so a caller that navigates
   // without consuming a pending redirect (the layout's cap-triggered redirect)
   // cannot drop their files either.
+  flushNoWorkspaceSavedMedia();
+  for (const id of Array.from(activeBatches.keys())) {
+    batchNoticeFlushers.get(id)?.();
+  }
   flushExpiredNoWorkspaceBatchNotices();
   window.location.href = '/no-workspace';
 }
@@ -492,14 +575,23 @@ export function navigateToNoWorkspace(): void {
  * Remember that files persisted before a NO_WORKSPACE redirect. Counts merge so
  * an overlapping batch cannot hide the files the other one saved.
  */
-export function stashNoWorkspaceSavedMedia(count: number): void {
+export function stashNoWorkspaceSavedMedia(
+  input: number | { count: number; names?: string[] },
+): void {
+  const count = typeof input === 'number' ? input : input?.count;
+  const names =
+    typeof input === 'number' ? [] : (input?.names ?? []).filter(isNoticeName);
   if (typeof window === 'undefined' || !Number.isFinite(count) || count <= 0) {
     return;
   }
   try {
     const existing = readNoWorkspaceSavedMedia();
     const notice: NoWorkspaceSavedMediaNotice = {
-      count: (existing?.count ?? 0) + count,
+      count: Math.floor((existing?.count ?? 0) + count),
+      names: Array.from(new Set([...existing?.names ?? [], ...names])).slice(
+        0,
+        MAX_NOTICE_FILE_NAMES,
+      ),
     };
     window.sessionStorage.setItem(
       NO_WORKSPACE_SAVED_MEDIA_KEY,
@@ -527,7 +619,10 @@ export function readNoWorkspaceSavedMedia(): NoWorkspaceSavedMediaNotice | null 
     if (!parsed || typeof parsed.count !== 'number' || parsed.count <= 0) {
       return null;
     }
-    return { count: parsed.count };
+    return {
+      count: Math.floor(parsed.count),
+      names: Array.isArray(parsed.names) ? parsed.names.filter(isNoticeName) : [],
+    };
   } catch {
     return null;
   }
