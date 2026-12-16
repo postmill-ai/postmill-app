@@ -1261,6 +1261,30 @@ describe('RagService', () => {
       expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
     });
 
+    it('keeps the hash skip when an external store is configured but unreachable', async () => {
+      // The source was indexed into Qdrant while it was healthy, so its local
+      // chunk rows have no embeddings. With the probe failing, _resolveStore()
+      // falls back to local; consulting that side table would re-embed the whole
+      // organization during an outage.
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      mockQdrantHealth.mockResolvedValue(false);
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+      expect(mockRepo.sourceHasVectors).not.toHaveBeenCalled();
+      expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
     it('re-indexes the source after a failed embedding once the provider recovers', async () => {
       enableRag();
       mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);

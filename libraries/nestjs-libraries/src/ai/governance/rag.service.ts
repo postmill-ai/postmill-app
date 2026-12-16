@@ -1248,8 +1248,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     sourceId: string,
   ): Promise<boolean> {
     try {
+      const rag = await this._getRagSettings();
       const store = await this._resolveStore();
       if (store.kind === 'local') {
+        // An external store is configured but _resolveStore() fell back to local
+        // because it is unreachable or incompletely configured. Local rows for a
+        // source indexed while the external store was active legitimately have no
+        // embeddings, so consulting them would re-embed the whole organization
+        // into the local store. Fail open like an external presence-check error:
+        // keep the hash skip until the store recovers and the backfill is rerun.
+        if (isExternalStore(rag.vectorStore)) return true;
         // Ensure the side table exists at the configured dimension before the
         // presence query, and treat "pgvector unavailable" as already skipped:
         // re-indexing cannot add vectors there.
