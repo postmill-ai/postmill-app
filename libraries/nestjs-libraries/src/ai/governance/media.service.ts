@@ -1514,59 +1514,93 @@ export class AiMediaService {
         candidate.adapter.identifier,
       );
       try {
-      // Provider-wide support is not enough: the selected model/operation may
-      // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
-      // Ask the adapter about this request so the response can report the
-      // truth instead of silently ignoring the orientation.
-      const appliedForCandidate =
-        options?.orientation && operation === 'video'
-          ? candidate.adapter.capabilities.videoOrientation !== false &&
-            (candidate.adapter.videoOrientationApplies?.({
+        // Provider-wide support is not enough: the selected model/operation may
+        // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
+        // Ask the adapter about this request so the response can report the
+        // truth instead of silently ignoring the orientation.
+        const appliedForCandidate =
+          options?.orientation && operation === 'video'
+            ? candidate.adapter.capabilities.videoOrientation !== false &&
+              (candidate.adapter.videoOrientationApplies?.({
+                model: candidate.model,
+                input: candidate.settings as MediaGenerateOptions['input'],
+                sourceUrl: options?.sourceUrl,
+              }) ??
+                true)
+            : null;
+        if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
+        // An adapter that cannot set the frame must receive exactly the same
+        // options as before the public API started sending an orientation.
+        const generationOptions = appliedForCandidate === false ? {} : orientation;
+
+        const method =
+          operation === 'video'
+            ? candidate.adapter.generateVideo.bind(candidate.adapter)
+            : operation === 'audio'
+              ? candidate.adapter.generateAudio.bind(candidate.adapter)
+              : candidate.adapter.generateAvatar.bind(candidate.adapter);
+
+        // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
+        if (options?.orgId && this._lifecycle) {
+          const costUsd = await this._chargeCost(
+            operation,
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            options.orgId,
+            reservationId,
+          );
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            userId: options.userId,
+            provider: candidate.adapter.identifier,
+            operation,
+            costUsd,
+            creditType: OPERATION_CREDIT_TYPE[operation],
+            version: candidate.version ?? 'v1',
+            ...(appliedForCandidate !== null
+              ? {
+                  inputJson: JSON.stringify({
+                    orientation: options!.orientation as VideoOrientation,
+                    orientationApplied: appliedForCandidate,
+                  } satisfies VideoOrientationInputJson),
+                }
+              : {}),
+          });
+
+          try {
+            const submission = await method(prompt, {
+              credentials: candidate.credentials,
               model: candidate.model,
               input: candidate.settings as MediaGenerateOptions['input'],
               sourceUrl: options?.sourceUrl,
-            }) ??
-              true)
-          : null;
-      if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
-      // An adapter that cannot set the frame must receive exactly the same
-      // options as before the public API started sending an orientation.
-      const generationOptions = appliedForCandidate === false ? {} : orientation;
+              voice: options?.voice,
+              webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
+              ...generationOptions,
+            });
 
-      const method =
-        operation === 'video'
-          ? candidate.adapter.generateVideo.bind(candidate.adapter)
-          : operation === 'audio'
-            ? candidate.adapter.generateAudio.bind(candidate.adapter)
-            : candidate.adapter.generateAvatar.bind(candidate.adapter);
+            if (submission.artifactUrl) {
+              // Synchronous provider — complete immediately (download + store + notify).
+              await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+              const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+              return {
+                artifact: finished?.artifactUrl || job.id,
+                orientationApplied,
+              };
+            }
 
-      // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
-      if (options?.orgId && this._lifecycle) {
-        const costUsd = await this._chargeCost(
-          operation,
-          candidate.adapter.identifier,
-          candidate.adapter.identifier,
-          options.orgId,
-          reservationId,
-        );
-        const job = await this._lifecycle.createPendingJob({
-          organizationId: options.orgId,
-          userId: options.userId,
-          provider: candidate.adapter.identifier,
-          operation,
-          costUsd,
-          creditType: OPERATION_CREDIT_TYPE[operation],
-          version: candidate.version ?? 'v1',
-          ...(appliedForCandidate !== null
-            ? {
-                inputJson: JSON.stringify({
-                  orientation: options!.orientation as VideoOrientation,
-                  orientationApplied: appliedForCandidate,
-                } satisfies VideoOrientationInputJson),
-              }
-            : {}),
-        });
+            await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+            return { artifact: job.id, orientationApplied };
+          } catch (err) {
+            lastError = err as Error;
+            this._logger.warn(
+              `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
+            );
+            await this._lifecycle.failJob(job, lastError.message, { notify: false });
+          }
+          continue;
+        }
 
+        // Untracked path (no org context) — submit and return the provider's raw job id.
         try {
           const submission = await method(prompt, {
             credentials: candidate.credentials,
@@ -1574,59 +1608,25 @@ export class AiMediaService {
             input: candidate.settings as MediaGenerateOptions['input'],
             sourceUrl: options?.sourceUrl,
             voice: options?.voice,
-            webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
             ...generationOptions,
           });
-
-          if (submission.artifactUrl) {
-            // Synchronous provider — complete immediately (download + store + notify).
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-            return {
-              artifact: finished?.artifactUrl || job.id,
-              orientationApplied,
-            };
-          }
-
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-          return { artifact: job.id, orientationApplied };
+          await this._persistJob({
+            operation,
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            reservationId,
+          });
+          return {
+            artifact: submission.artifactUrl || submission.jobId,
+            orientationApplied,
+          };
         } catch (err) {
           lastError = err as Error;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
           );
-          await this._lifecycle.failJob(job, lastError.message, { notify: false });
         }
-        continue;
-      }
-
-      // Untracked path (no org context) — submit and return the provider's raw job id.
-      try {
-        const submission = await method(prompt, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          sourceUrl: options?.sourceUrl,
-          voice: options?.voice,
-          ...generationOptions,
-        });
-        await this._persistJob({
-          operation,
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-          reservationId,
-        });
-        return {
-          artifact: submission.artifactUrl || submission.jobId,
-          orientationApplied,
-        };
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
-        );
-      }
       } finally {
         await this._budget?.releaseReservation(reservationId);
       }

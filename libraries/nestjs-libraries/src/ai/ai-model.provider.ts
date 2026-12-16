@@ -5,7 +5,12 @@ import {
   type AICapabilities,
   type AIScope,
 } from './ai-provider.interface';
-import { ProviderKernel, ProviderUpstreamError, upstreamErrorFromUnknown } from '@postmill-ai/provider-kernel';
+import {
+  ProviderKernel,
+  ProviderUpstreamError,
+  isCallerCancellation,
+  upstreamErrorFromUnknown,
+} from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -90,6 +95,13 @@ export interface ImageModelHandle {
 
 const MAX_RETRIES = 3;
 
+// Internal handshake between the deferred stream wrapper (which owns provider
+// accounting) and the governance wrapper (which buffers output for guardrails).
+// A guarded stream must not record provider success until its guardrail check
+// allows the buffered response.
+const DEFER_STREAM_SUCCESS = Symbol('deferStreamSuccess');
+const STREAM_SUCCESS_CALLBACK = Symbol('streamSuccessCallback');
+
 // Upstream (the org's OpenAI / Gemini / … account) failures must reach the
 // HTTP layer as a typed ProviderUpstreamError, never as the SDK's raw
 // APICallError: that one carries `statusCode` + `message`, which Nest's
@@ -121,6 +133,7 @@ function toProviderError(
 // and must never pause that provider — least of all for other organizations.
 function countsTowardBreaker(err: unknown): boolean {
   return (
+    !isCallerCancellation(err) &&
     err instanceof ProviderUpstreamError &&
     (err.kind === 'unavailable' || err.kind === 'timeout')
   );
@@ -398,29 +411,120 @@ export class AIModelProvider {
     return { isActiveProvider: false, config: own };
   }
 
+  private _isGovernanceError(err: unknown): boolean {
+    return err instanceof BudgetExceeded || err instanceof GuardrailViolation;
+  }
+
+  private _circuitOpenError(config: ResolvedConfig): ProviderUpstreamError {
+    // The breaker opened because the provider kept failing — still the
+    // provider's problem (retryable), never a Postmill 500.
+    return new ProviderUpstreamError(
+      {
+        domain: 'ai',
+        providerId: config.providerId,
+        providerName: config.adapter?.name || config.providerId,
+        ...(config.version ? { version: config.version } : {}),
+      },
+      'unavailable',
+      'paused after repeated failures (circuit breaker open) — retry in a moment',
+    );
+  }
+
+  /**
+   * Build the configured fallback provider for an operation that already
+   * resolved its primary config. Returning null means there is no usable
+   * fallback (unset, same provider, unregistered, missing org credentials, or
+   * breaker open), so callers should surface the primary failure unchanged.
+   *
+   * Credentials must come from the fallback provider's OWN org config: the
+   * active provider's key would 401, and `{}` would let an SDK read a
+   * deployment env key (KAN-1230). Fail closed instead.
+   */
+  private async _fallbackConfigFor(
+    config: ResolvedConfig,
+    scope: AIScope,
+    orgId?: string,
+  ): Promise<ResolvedConfig | null> {
+    const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
+    const fallbackProvider = globalSettings?.fallbackProvider;
+    if (!fallbackProvider || fallbackProvider === config.providerId) return null;
+
+    const fallbackRef = this._parseProviderRef(fallbackProvider);
+    const { config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
+    const fallbackCreds = fallbackOrgConfig?.credentials || {};
+    const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
+      version: fallbackRef.version,
+      credentials: fallbackCreds,
+      orgId,
+    });
+    if (!fallbackAdapter) return null;
+
+    const fallbackConfig: ResolvedConfig = {
+      adapter: fallbackAdapter,
+      modelId: fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel,
+      creds: fallbackCreds,
+      providerId: fallbackProvider,
+      version: fallbackRef.version,
+      defaultSurface: SURFACE_DEFAULTS[scope],
+      settings: globalSettings,
+    };
+
+    if (!this._hasRequiredCredentials(fallbackConfig)) {
+      this._logger.warn(
+        `Skipping AI fallback provider "${fallbackProvider}" for scope "${scope}": ` +
+        `the organization has not configured its required credentials.`,
+      );
+      return null;
+    }
+    if (!this._circuitBreaker.canAttempt(circuitBreakerKey(orgId, fallbackRef.providerId))) {
+      return null;
+    }
+    return fallbackConfig;
+  }
+
+  private _combineFallbackError(
+    scope: AIScope,
+    primaryErr: unknown,
+    fallbackErr: unknown,
+  ): Error {
+    const combined =
+      `AI provider call failed for scope "${scope}" ` +
+      `(primary: ${(primaryErr as Error).message}; ` +
+      `fallback: ${(fallbackErr as Error).message})`;
+    // Keep the primary's classification so the response is still the
+    // provider's failure (502 + kind), with both attempts in the text.
+    if (primaryErr instanceof ProviderUpstreamError) {
+      return ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
+    }
+    return new Error(combined);
+  }
+
   private async _withFallback<T>(
     fn: (config: ResolvedConfig) => Promise<T>,
     scope: AIScope,
     orgId?: string,
     options?: ReasoningOptions,
+    deferSuccessAccounting = false,
   ): Promise<T> {
     let attemptedFallbackProvider: string | null = null;
     try {
       const config = await this._resolveWithRetry(scope, orgId, options);
 
-      const isGovernanceError = (e: unknown) =>
-        e instanceof BudgetExceeded || e instanceof GuardrailViolation;
-
-      // Keyed by org + provider: org A's revoked BYOK key must not pause the
-      // provider for org B (Sentry POSTMILL-APP-2D).
-      const primaryKey = circuitBreakerKey(orgId, config.providerId);
       let primaryErr: unknown;
+      const primaryKey = circuitBreakerKey(orgId, config.providerId);
       if (this._circuitBreaker.canAttempt(primaryKey)) {
         try {
           const result = await fn(config);
-          this._circuitBreaker.recordSuccess(primaryKey);
+          // Model construction is not a provider request. Deferred callers
+          // record success only when doGenerate/doStream/invoke/stream succeeds.
+          if (!deferSuccessAccounting) {
+            this._circuitBreaker.recordSuccess(primaryKey);
+          }
           return result;
         } catch (err) {
+          // The caller stopped the request: not an outage, and never a reason
+          // to retry on the fallback provider (its work would be discarded).
+          if (isCallerCancellation(err)) throw err;
           primaryErr = toProviderError(err, config.providerId, config.adapter, config.version);
           this._health.recordError(config.providerId);
           if (countsTowardBreaker(primaryErr)) {
@@ -428,93 +532,123 @@ export class AIModelProvider {
           }
         }
       } else {
-        // The breaker opened because the provider kept failing — still the
-        // provider's problem (retryable), never a Postmill 500.
-        primaryErr = new ProviderUpstreamError(
-          {
-            domain: 'ai',
-            providerId: config.providerId,
-            providerName: config.adapter?.name || config.providerId,
-            ...(config.version ? { version: config.version } : {}),
-          },
-          'unavailable',
-          'paused after repeated failures (circuit breaker open) — retry in a moment',
-        );
+        primaryErr = this._circuitOpenError(config);
       }
 
-      const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
-      if (globalSettings?.fallbackProvider && globalSettings.fallbackProvider !== config.providerId) {
-        const fallbackRef = this._parseProviderRef(globalSettings.fallbackProvider);
-        const { config: fallbackOrgConfig } = await this._fallbackProviderConfig(orgId, fallbackRef);
-        const fallbackCreds = fallbackOrgConfig?.credentials || {};
-        const fallbackAdapter = this._resolveAI(fallbackRef.providerId, {
-          version: fallbackRef.version,
-          credentials: fallbackCreds,
-          orgId,
-        });
-        if (fallbackAdapter) {
-          const fallbackModel = fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
-          const fallbackConfig: ResolvedConfig = {
-            adapter: fallbackAdapter,
-            modelId: fallbackModel,
-            creds: fallbackCreds,
-            providerId: globalSettings.fallbackProvider,
-            defaultSurface: SURFACE_DEFAULTS[scope],
-          };
-          // Fail closed: the fallback is a platform setting, so an org that has
-          // never configured that provider has no credentials for it. Calling
-          // the adapter with {} would let SDKs such as OpenAI/Anthropic read a
-          // deployment env key, breaking BYOK isolation.
-          if (!this._hasRequiredCredentials(fallbackConfig)) {
-            this._logger.warn(
-              `Skipping AI fallback provider "${globalSettings.fallbackProvider}" for scope "${scope}": ` +
-              `the organization has not configured its required credentials.`,
-            );
-          } else {
-            const fallbackKey = circuitBreakerKey(orgId, fallbackRef.providerId);
-            if (!this._circuitBreaker.canAttempt(fallbackKey)) {
-              throw primaryErr;
-            }
-            attemptedFallbackProvider = globalSettings.fallbackProvider;
-
-            try {
-              const result = await fn(fallbackConfig);
-              this._circuitBreaker.recordSuccess(fallbackKey);
-              return result;
-            } catch (fallbackErrRaw) {
-              const fallbackErr = toProviderError(
-                fallbackErrRaw,
-                globalSettings.fallbackProvider,
-                fallbackAdapter,
-                fallbackRef.version,
-              );
-              if (countsTowardBreaker(fallbackErr)) {
-                this._circuitBreaker.recordFailure(fallbackKey);
-              }
-              if (isGovernanceError(primaryErr)) {
-                throw primaryErr;
-              }
-              const combined =
-                `AI provider call failed for scope "${scope}" ` +
-                `(primary: ${(primaryErr as Error).message}; ` +
-                `fallback: ${(fallbackErr as Error).message})`;
-              // Keep the primary's classification so the response is still the
-              // provider's failure (502 + kind), with both attempts in the text.
-              if (primaryErr instanceof ProviderUpstreamError) {
-                throw ProviderUpstreamError.fromAttributedText(primaryErr.ctx, combined, primaryErr.kind);
-              }
-              throw new Error(combined);
-            }
+      const fallbackConfig = await this._fallbackConfigFor(config, scope, orgId);
+      if (fallbackConfig) {
+        attemptedFallbackProvider = fallbackConfig.providerId;
+        const fallbackKey = circuitBreakerKey(orgId, fallbackConfig.providerId);
+        try {
+          const result = await fn(fallbackConfig);
+          if (!deferSuccessAccounting) {
+            this._circuitBreaker.recordSuccess(fallbackKey);
           }
+          return result;
+        } catch (fallbackErrRaw) {
+          if (isCallerCancellation(fallbackErrRaw)) throw fallbackErrRaw;
+          const fallbackErr = toProviderError(
+            fallbackErrRaw,
+            fallbackConfig.providerId,
+            fallbackConfig.adapter,
+            fallbackConfig.version,
+          );
+          if (countsTowardBreaker(fallbackErr)) {
+            this._circuitBreaker.recordFailure(fallbackKey);
+          }
+          if (this._isGovernanceError(primaryErr)) {
+            throw primaryErr;
+          }
+          throw this._combineFallbackError(scope, primaryErr, fallbackErr);
         }
       }
       throw primaryErr;
     } catch (err) {
-      if (attemptedFallbackProvider) {
+      if (attemptedFallbackProvider && !isCallerCancellation(err)) {
         this._health.recordError(attemptedFallbackProvider);
       }
       throw err;
     }
+  }
+
+  /**
+   * Run a deferred provider operation (LanguageModel doGenerate/doStream or
+   * LangChain invoke/stream) with the same primary → fallback → accounting
+   * contract as immediate generation. `execute` must perform its own budget
+   * check and build the model for the config it is handed.
+   */
+  private async _withDeferredFallback<T>(
+    primaryConfig: ResolvedConfig,
+    execute: (config: ResolvedConfig) => Promise<T>,
+    scope: AIScope,
+    orgId?: string,
+    deferSuccessAccounting = false,
+  ): Promise<T> {
+    let primaryErr: unknown;
+
+    // BYOK keys are per organization: org A's revoked key or outage must not
+    // pause this provider for org B (KAN-974's contract).
+    const primaryKey = circuitBreakerKey(orgId, primaryConfig.providerId);
+    if (this._circuitBreaker.canAttempt(primaryKey)) {
+      try {
+        const result = await execute(primaryConfig);
+        // Streams resolve before they produce output, so success belongs to the
+        // stream wrapper's completion, not to construction.
+        if (!deferSuccessAccounting) {
+          this._recordDeferredSuccess(primaryConfig, orgId);
+        }
+        return result;
+      } catch (err) {
+        // A caller abort (chat Stop / request cancellation) says nothing about
+        // the provider and must not open the org's breaker or spend a fallback
+        // call whose output nobody will read (KAN-1920).
+        if (isCallerCancellation(err)) throw err;
+        primaryErr = this._recordDeferredFailure(err, primaryConfig, orgId);
+      }
+    } else {
+      primaryErr = this._circuitOpenError(primaryConfig);
+    }
+
+    const fallbackConfig = await this._fallbackConfigFor(primaryConfig, scope, orgId);
+    if (fallbackConfig) {
+      try {
+        const result = await execute(fallbackConfig);
+        if (!deferSuccessAccounting) {
+          this._recordDeferredSuccess(fallbackConfig, orgId);
+        }
+        return result;
+      } catch (fallbackErrRaw) {
+        if (isCallerCancellation(fallbackErrRaw)) throw fallbackErrRaw;
+        const fallbackErr = this._recordDeferredFailure(fallbackErrRaw, fallbackConfig, orgId);
+        if (this._isGovernanceError(primaryErr)) {
+          throw primaryErr;
+        }
+        throw this._combineFallbackError(scope, primaryErr, fallbackErr);
+      }
+    }
+
+    throw primaryErr;
+  }
+
+  /** A deferred operation actually reached the provider and completed. */
+  private _recordDeferredSuccess(config: ResolvedConfig, orgId?: string): void {
+    this._circuitBreaker.recordSuccess(circuitBreakerKey(orgId, config.providerId));
+    this._health.recordSuccess(config.providerId);
+  }
+
+  /**
+   * A deferred operation failed. Classify it once, record provider health, and
+   * count only real outages against the org-scoped breaker. Cancellation is the
+   * caller's choice, not a provider failure (KAN-1920).
+   */
+  private _recordDeferredFailure(err: unknown, config: ResolvedConfig, orgId?: string): unknown {
+    const providerErr = toProviderError(err, config.providerId, config.adapter, config.version);
+    if (isCallerCancellation(err)) return providerErr;
+    this._health.recordError(config.providerId);
+    if (countsTowardBreaker(providerErr)) {
+      this._circuitBreaker.recordFailure(circuitBreakerKey(orgId, config.providerId));
+    }
+    return providerErr;
   }
 
   // The scope image model: prefer the org's resolved `text-to-image` media
@@ -556,7 +690,7 @@ export class AIModelProvider {
             const model = config.adapter.createLanguageModel(config.creds, config.modelId, {
               temperature: config.defaultSurface?.temperature,
             });
-            return this._wrapLanguageModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId, config.adapter?.name);
+            return this._wrapLanguageModelWithBudget(model, config, span, scope, orgId);
           },
           { 'ai.scope': scope },
         );
@@ -564,6 +698,7 @@ export class AIModelProvider {
       scope,
       orgId,
       options,
+      true,
     );
   }
 
@@ -597,7 +732,7 @@ export class AIModelProvider {
             const model = config.adapter.createLangchainModel(config.creds, config.modelId, {
               temperature: config.defaultSurface?.temperature,
             });
-            return this._wrapLangchainModelWithBudget(model, span, scope, orgId, config.providerId, config.modelId);
+            return this._wrapLangchainModelWithBudget(model, config, span, scope, orgId);
           },
           { 'ai.scope': scope },
         );
@@ -605,6 +740,7 @@ export class AIModelProvider {
       scope,
       orgId,
       options,
+      true,
     );
   }
 
@@ -802,34 +938,34 @@ export class AIModelProvider {
 
   private _wrapLanguageModelWithBudget(
     raw: LanguageModel,
+    config: ResolvedConfig,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
-    providerName?: string,
   ): LanguageModel {
-    const generate = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const modelFor = (attempt: ResolvedConfig): LanguageModel => {
+      if (attempt === config) return raw;
+      return attempt.adapter.createLanguageModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      }) as LanguageModel;
+    };
+
+    const generateWith = async (attempt: ResolvedConfig, opts: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
       try {
-        let result: any;
-        try {
-          result = await (raw as any).doGenerate({
-            ...opts,
-            prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
-          });
-        } catch (err) {
-          throw toProviderError(err, providerId, { name: providerName }, undefined);
-        }
+        const result: any = await (modelFor(attempt) as any).doGenerate({
+          ...opts,
+          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+        });
         await this._recordUsage({
           usage: result?.usage,
           span,
           orgId,
-          providerId,
-          modelId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
           scope,
           reservationId: budgetCheck.reservationId,
         });
@@ -839,44 +975,71 @@ export class AIModelProvider {
       }
     };
 
-    const stream = async (opts: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const streamWith = async (attempt: ResolvedConfig, opts: any) => {
+      const { [DEFER_STREAM_SUCCESS]: deferSuccess = false, ...streamOpts } = opts ?? {};
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
       let response: any;
       try {
-        response = await (raw as any).doStream({
-          ...opts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, providerId, modelId),
+        response = await (modelFor(attempt) as any).doStream({
+          ...streamOpts,
+          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
         });
       } catch (err) {
         await this._budget.releaseReservation(budgetCheck.reservationId);
-        throw toProviderError(err, providerId, { name: providerName }, undefined);
+        throw err;
       }
-      // Record exactly once per stream, whichever way the consumer drains it:
-      // Mastra calls `consumeStream()`; Vercel `streamText` (CopilotKit's
-      // BuiltInAgent on /copilot/chat) reads `stream` directly and never calls
-      // it, so watch the stream's own `finish` part as well.
-      let recorded = false;
-      const recordOnce = async (usage: any) => {
-        if (recorded) return;
-        recorded = true;
+      // A doStream response resolves before the provider produces its output,
+      // so construction is not a success. Settle usage and provider accounting
+      // exactly once when the stream actually finishes or fails, whichever way
+      // the consumer drains it: Mastra calls `consumeStream()`; Vercel
+      // `streamText` (CopilotKit's BuiltInAgent on /copilot/chat) reads `stream`
+      // directly and never calls it, so watch the stream's own `finish` part.
+      let settled = false;
+      let outcome: 'success' | 'failure' | 'released' | null = null;
+      let deferredSuccessRecorded = false;
+      if (deferSuccess) {
+        response[STREAM_SUCCESS_CALLBACK] = () => {
+          if (outcome !== 'success' || deferredSuccessRecorded) return;
+          deferredSuccessRecorded = true;
+          this._recordDeferredSuccess(attempt, orgId);
+        };
+      }
+      const settleSuccess = async (usage: any) => {
+        if (settled) return;
+        settled = true;
+        outcome = 'success';
         await this._recordUsage({
           usage,
           span,
           orgId,
-          providerId,
-          modelId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
           scope,
           reservationId: budgetCheck.reservationId,
         });
+        if (!deferSuccess) {
+          this._recordDeferredSuccess(attempt, orgId);
+        }
       };
-      // A stream that errors or is cancelled never reaches the finish part.
-      // Free the lease in that case rather than holding the cap for its TTL.
+      // A stream that errors or is cancelled never reaches a clean finish part.
+      // Free the lease in that case rather than holding the cap for its TTL,
+      // and count a real outage against the provider's breaker.
+      const settleFailure = async (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        outcome = 'failure';
+        await this._budget.releaseReservation(budgetCheck.reservationId);
+        if (!isCallerCancellation(err)) {
+          this._recordDeferredFailure(err, attempt, orgId);
+        }
+      };
       const releaseLease = async () => {
-        if (recorded) return;
-        recorded = true;
+        if (settled) return;
+        settled = true;
+        outcome = 'released';
         await this._budget.releaseReservation(budgetCheck.reservationId);
       };
       const originalConsume = response?.consumeStream?.bind(response);
@@ -884,14 +1047,33 @@ export class AIModelProvider {
         response.consumeStream = async (...args: any[]) => {
           try {
             const consumed = await originalConsume(...args);
-            await recordOnce(consumed?.usage);
+            await settleSuccess(consumed?.usage);
             return consumed;
           } catch (err) {
-            await releaseLease();
+            await settleFailure(err);
             throw err;
           }
         };
       }
+      // OpenAI-compatible providers report a failed SSE chunk as an `error`
+      // stream part (rather than throwing), and may still follow it with a
+      // terminal `finish` part whose `finishReason` is `error`. Neither is a
+      // successful completion: classify the part's error when it carries one,
+      // otherwise treat the provider-reported failure as an outage.
+      const streamPartError = (value: any): unknown => {
+        if (value?.error != null) return value.error;
+        return new ProviderUpstreamError(
+          {
+            domain: 'ai',
+            providerId: attempt.providerId,
+            providerName: attempt.adapter?.name || attempt.providerId,
+            operation: 'stream',
+            ...(attempt.version ? { version: attempt.version } : {}),
+          },
+          'unavailable',
+          'provider reported a stream error',
+        );
+      };
       const sourceStream = response?.stream;
       if (sourceStream && typeof sourceStream.getReader === 'function') {
         const sourceReader = sourceStream.getReader();
@@ -903,21 +1085,51 @@ export class AIModelProvider {
             try {
               const { done, value } = await sourceReader.read();
               if (done) {
-                await recordOnce(finishUsage);
+                await settleSuccess(finishUsage);
                 controller.close();
                 return;
               }
-              if (value?.type === 'finish') finishUsage = value.usage;
+              if (value?.type === 'error') {
+                // A provider-reported error part is a failed attempt, not a
+                // successful stream. Settle failure before the consumer sees
+                // it; a following finish/error part is then a no-op.
+                await settleFailure(streamPartError(value));
+                controller.enqueue(value);
+                return;
+              }
+              if (value?.type === 'finish') {
+                finishUsage = value.usage;
+                // AI SDK v2 emits `finishReason` as a string; v3 adapters
+                // (deepseek, togetherai, fireworks, gateway, …) emit
+                // `{ unified, raw }`, and some map upstream failures to
+                // `unified: 'error'` without an error part. Normalize both
+                // shapes so an error completion is never recorded as success.
+                const finishReason =
+                  typeof value.finishReason === 'string'
+                    ? value.finishReason
+                    : value.finishReason?.unified;
+                if (finishReason === 'error') {
+                  // Terminal part with an error reason but no thrown error and
+                  // no preceding error part: still a failed attempt.
+                  await settleFailure(streamPartError(value));
+                  controller.enqueue(value);
+                  return;
+                }
+                // Settle when the terminal part arrives: a consumer may close
+                // the reader right after `finish` without reading `done`.
+                await settleSuccess(finishUsage);
+              }
               controller.enqueue(value);
             } catch (err) {
-              await releaseLease();
+              await settleFailure(err);
               controller.error(err);
             }
           },
           async cancel(reason) {
             // If the provider already reported usage, settle it; otherwise the
-            // call produced no billable result and the lease is released.
-            if (finishUsage) await recordOnce(finishUsage);
+            // call produced no billable result and the lease is released. A
+            // caller cancel is never a provider failure.
+            if (finishUsage) await settleSuccess(finishUsage);
             else await releaseLease();
             try {
               await sourceReader.cancel(reason);
@@ -932,6 +1144,11 @@ export class AIModelProvider {
       }
       return response;
     };
+
+    const generate = (opts: any) =>
+      this._withDeferredFallback(config, (attempt) => generateWith(attempt, opts), scope, orgId);
+    const stream = (opts: any) =>
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, opts), scope, orgId, true);
 
     return new Proxy(raw as object, {
       get(target, prop) {
@@ -1029,50 +1246,78 @@ export class AIModelProvider {
   }
 
 
-  private _wrapLangchainModelWithBudget(
-    raw: BaseChatModel,
+  private async _recordLangchainUsage(
+    result: any,
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
     providerId: string,
     modelId: string,
+    reservationId?: string,
+  ): Promise<void> {
+    const usage = result?.usage_metadata;
+    // Still call through when usage is missing so a reserved lease is released
+    // instead of held until its TTL.
+    await this._recordUsage({
+      usage: usage
+        ? {
+            inputTokens: usage.input_tokens,
+            outputTokens: usage.output_tokens,
+          }
+        : undefined,
+      span,
+      orgId,
+      providerId,
+      modelId,
+      scope,
+      reservationId,
+    });
+  }
+
+  private _wrapLangchainModelWithBudget(
+    raw: BaseChatModel,
+    config: ResolvedConfig,
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
   ): BaseChatModel {
-    const invoke = async (input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const modelFor = (attempt: ResolvedConfig): BaseChatModel => {
+      if (attempt === config) return raw;
+      return attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      });
+    };
+
+    const invokeWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
       try {
-        const result = await (raw as any).invoke(input, options);
-        const usage = result?.usage_metadata;
-        if (usage) {
-          await this._recordUsage({
-            usage: {
-              inputTokens: usage.input_tokens,
-              outputTokens: usage.output_tokens,
-            },
-            span,
-            orgId,
-            providerId,
-            modelId,
-            scope,
-            reservationId: budgetCheck.reservationId,
-          });
-        }
+        const result = await (modelFor(attempt) as any).invoke(input, options);
+        await this._recordLangchainUsage(
+          result,
+          span,
+          scope,
+          orgId,
+          attempt.providerId,
+          attempt.modelId,
+          budgetCheck.reservationId,
+        );
         return result;
       } finally {
         await this._budget.releaseReservation(budgetCheck.reservationId);
       }
     };
 
-    const stream = async (input: any, options?: any) => {
-      const budgetCheck = await this._budget.checkBudget(scope, orgId, providerId);
+    const streamWith = async (attempt: ResolvedConfig, input: any, options?: any) => {
+      const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
       let streamResult: any;
       try {
-        streamResult = await (raw as any).stream(input, options);
+        streamResult = await (modelFor(attempt) as any).stream(input, options);
       } catch (err) {
         await this._budget.releaseReservation(budgetCheck.reservationId);
         throw err;
@@ -1086,19 +1331,130 @@ export class AIModelProvider {
         span,
         scope,
         orgId,
-        providerId,
-        modelId,
+        attempt,
         budgetCheck.reservationId,
       );
     };
 
+    const invoke = (input: any, options?: any) =>
+      this._withDeferredFallback(config, (attempt) => invokeWith(attempt, input, options), scope, orgId);
+    const stream = (input: any, options?: any) =>
+      this._withDeferredFallback(config, (attempt) => streamWith(attempt, input, options), scope, orgId, true);
+
     return new Proxy(raw as object, {
+      get: (target, prop) => {
+        if (prop === 'invoke') return invoke;
+        if (prop === 'stream') return stream;
+        // These return a NEW Runnable bound to the raw model (withConfig/
+        // bindTools clone the model), so the model-level proxy would otherwise
+        // be bypassed by the AgentGraphService path (`bindTools` →
+        // `withStructuredOutput` → `.invoke()`). Wrap the returned runnable so
+        // its deferred calls keep fallback and failure accounting.
+        if (
+          (prop === 'bindTools' || prop === 'withStructuredOutput' || prop === 'withConfig') &&
+          typeof (target as any)[prop] === 'function'
+        ) {
+          return (...args: any[]) =>
+            this._wrapLangchainRunnable(
+              (target as any)[prop](...args),
+              config,
+              prop,
+              args,
+              span,
+              scope,
+              orgId,
+            );
+        }
+        return (target as any)[prop];
+      },
+    }) as BaseChatModel;
+  }
+
+  private _wrapLangchainRunnable(
+    runnable: any,
+    config: ResolvedConfig,
+    boundMethod: 'bindTools' | 'withStructuredOutput' | 'withConfig',
+    boundArgs: any[],
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
+  ): any {
+    const runnableFor = (attempt: ResolvedConfig): any => {
+      if (attempt === config) return runnable;
+      const model = attempt.adapter.createLangchainModel(attempt.creds, attempt.modelId, {
+        temperature: attempt.defaultSurface?.temperature,
+      });
+      return (model as any)[boundMethod](...boundArgs);
+    };
+
+    const invoke = (input: any, options?: any) =>
+      this._withDeferredFallback(
+        config,
+        async (attempt) => {
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          if (!budgetCheck.allowed) {
+            throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+          }
+          try {
+            const result = await runnableFor(attempt).invoke(input, options);
+            await this._recordLangchainUsage(
+              result,
+              span,
+              scope,
+              orgId,
+              attempt.providerId,
+              attempt.modelId,
+              budgetCheck.reservationId,
+            );
+            return result;
+          } finally {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+          }
+        },
+        scope,
+        orgId,
+      );
+
+    const stream = (input: any, options?: any) =>
+      this._withDeferredFallback(
+        config,
+        async (attempt) => {
+          const budgetCheck = await this._budget.checkBudget(scope, orgId, attempt.providerId);
+          if (!budgetCheck.allowed) {
+            throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
+          }
+          let streamResult: any;
+          try {
+            streamResult = await runnableFor(attempt).stream(input, options);
+          } catch (err) {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+            throw err;
+          }
+          if (!streamResult || typeof streamResult[Symbol.asyncIterator] !== 'function') {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+            return streamResult;
+          }
+          return this._wrapLangchainStream(
+            streamResult,
+            span,
+            scope,
+            orgId,
+            attempt,
+            budgetCheck.reservationId,
+          );
+        },
+        scope,
+        orgId,
+        true,
+      );
+
+    return new Proxy(runnable as object, {
       get(target, prop) {
         if (prop === 'invoke') return invoke;
         if (prop === 'stream') return stream;
         return (target as any)[prop];
       },
-    }) as BaseChatModel;
+    });
   }
 
   private _wrapLangchainStream(
@@ -1106,33 +1462,44 @@ export class AIModelProvider {
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
-    providerId: string,
-    modelId: string,
+    config: ResolvedConfig,
     reservationId?: string,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
+        let streamCompleted = false;
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
             yield chunk;
           }
+          streamCompleted = true;
           const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
-          if (usage) {
-            await this._recordUsage({
-              usage: {
-                inputTokens: usage.input_tokens ?? usage.inputTokens,
-                outputTokens: usage.output_tokens ?? usage.outputTokens,
-              },
-              span,
-              orgId,
-              providerId,
-              modelId,
-              scope,
-              reservationId,
-            });
+          // Record through even when usage is missing so the lease is released.
+          await this._recordUsage({
+            usage: usage
+              ? {
+                  inputTokens: usage.input_tokens ?? usage.inputTokens,
+                  outputTokens: usage.output_tokens ?? usage.outputTokens,
+                }
+              : undefined,
+            span,
+            orgId,
+            providerId: config.providerId,
+            modelId: config.modelId,
+            scope,
+            reservationId,
+          });
+          this._recordDeferredSuccess(config, orgId);
+        } catch (err) {
+          // A mid-stream provider failure is a real outage. Consumer
+          // cancellation (`break`/`return`) completes the generator without an
+          // error, so it never reaches this branch.
+          if (!streamCompleted) {
+            this._recordDeferredFailure(err, config, orgId);
           }
+          throw err;
         } finally {
           // Runs on normal completion, a provider error, and when the consumer
           // stops early (`break`/`return` closes the generator).
@@ -1624,7 +1991,7 @@ export class AIModelProvider {
           try {
             result = await (model as any).doGenerate({ prompt: promptPayload, abortSignal: args.signal });
           } catch (err) {
-            this._health.recordError(providerId);
+            if (!isCallerCancellation(err)) this._health.recordError(providerId);
             throw toProviderError(err, providerId, adapter, version);
           }
           const outputText = this._extractText(result);
@@ -1744,7 +2111,7 @@ export class AIModelProvider {
               abortSignal: args.signal,
             });
           } catch (err) {
-            this._health.recordError(providerId);
+            if (!isCallerCancellation(err)) this._health.recordError(providerId);
             throw toProviderError(err, providerId, adapter, version);
           }
           const outputText = this._extractText(result);
@@ -1914,10 +2281,11 @@ export class AIModelProvider {
     orgId?: string,
   ): LanguageModel {
     // NOTE: `raw` always comes from `languageModel()`, which already wrapped it in
-    // `_wrapLanguageModelWithBudget` — usage is recorded there exactly once with the
-    // same provider/model/scope. This wrapper must NOT record again (that would
-    // double-charge the budget ledger); it only adds budget gating, guardrails,
-    // health, and telemetry.
+    // `_wrapLanguageModelWithBudget` — usage and success/failure accounting are
+    // recorded there exactly once with the provider that actually served the
+    // request (including a fallback). This wrapper must NOT record again: doing
+    // so would double-charge the budget ledger and mark the primary provider
+    // healthy after a fallback succeeded. It only adds guardrails and telemetry.
     const guardAndGenerate = async (opts: any) => {
       const budgetCheck = await this._budget.checkBudget(scope, orgId, config.providerId, { checkOnly: true });
       if (!budgetCheck.allowed) {
@@ -1934,9 +2302,7 @@ export class AIModelProvider {
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
           const result = await (raw as any).doGenerate({ ...opts, prompt: guardedPrompt });
-          const guardedResult = await this._applyOutputGuardrails(result, orgId);
-          this._health.recordSuccess(config.providerId);
-          return guardedResult;
+          return this._applyOutputGuardrails(result, orgId);
         },
         { 'ai.scope': scope },
       );
@@ -1957,23 +2323,28 @@ export class AIModelProvider {
           span.setAttribute(TelemetryService.ATTR_GEN_AI_REQUEST_MODEL, config.modelId);
           if (orgId) span.setAttribute('ai.organizationId', orgId);
 
-          const response = await (raw as any).doStream({ ...opts, prompt: guardedPrompt });
-          let healthRecorded = false;
-          const recordSuccessOnce = () => {
-            if (healthRecorded) return;
-            healthRecorded = true;
-            this._health.recordSuccess(config.providerId);
-          };
-          if (await this._guardrails.hasActiveOutputGuardrails()) {
-            this._guardStreamOutput(response, orgId, recordSuccessOnce);
-          }
-          const originalConsume = response?.consumeStream?.bind(response);
-          if (originalConsume) {
-            response.consumeStream = async () => {
-              const consumed = await originalConsume();
-              recordSuccessOnce();
-              return consumed;
+          const guardrailsActive = await this._guardrails.hasActiveOutputGuardrails();
+          const response = await (raw as any).doStream({
+            ...opts,
+            prompt: guardedPrompt,
+            ...(guardrailsActive ? { [DEFER_STREAM_SUCCESS]: true } : {}),
+          });
+          if (guardrailsActive) {
+            let successSettled = false;
+            const settleSuccess = () => {
+              if (successSettled) return;
+              successSettled = true;
+              response?.[STREAM_SUCCESS_CALLBACK]?.();
             };
+            this._guardStreamOutput(response, orgId, settleSuccess);
+            const originalConsume = response?.consumeStream?.bind(response);
+            if (originalConsume) {
+              response.consumeStream = async (...args: any[]) => {
+                const consumed = await originalConsume(...args);
+                settleSuccess();
+                return consumed;
+              };
+            }
           }
           return response;
         },
