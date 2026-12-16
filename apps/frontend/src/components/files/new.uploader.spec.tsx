@@ -814,3 +814,131 @@ describe('useUppyUploader', () => {
     expect(onUploadSuccess).not.toHaveBeenCalled();
   });
 });
+
+const transloaditComplete = (names: string[]) => ({
+  successful: names.map((name, order) => ({
+    id: `file-${name}`,
+    meta: { addedOrder: String(order) },
+    response: { body: {} },
+  })),
+  failed: [],
+  transloadit: [
+    {
+      results: {
+        ':original': names.map((name, order) => ({
+          url: `https://cdn.test/${name}`,
+          name,
+          user_meta: { addedOrder: String(order) },
+        })),
+      },
+    },
+  ],
+});
+
+const emitTransloaditComplete = async (uppy: unknown, names: string[]) => {
+  await act(async () => {
+    (uppy as { emit: (event: string, payload: unknown) => void }).emit(
+      'complete',
+      transloaditComplete(names)
+    );
+    // Let the completion handler's save-media promises settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+};
+
+const serveSaveMedia = (
+  handler: (name: string) => Promise<Record<string, unknown>>
+) => {
+  mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === '/files/limits') {
+      return { ok: true, json: async () => limits };
+    }
+    const { name } = JSON.parse(String(init?.body ?? '{}'));
+    return handler(name);
+  });
+};
+
+const okSave = async (name: string) => ({
+  ok: true,
+  status: 200,
+  json: async () => savedFile(`saved-${name}`, name),
+});
+
+describe('useUppyUploader save-media request failures', () => {
+  beforeEach(() => {
+    mockVariables.transloadit = ['transloadit-key', 'transloadit-template'];
+  });
+
+  it('never treats a non-2xx JSON refusal as a saved file', async () => {
+    const refusalJson = vi.fn(async () => ({
+      statusCode: 402,
+      message: 'Quota exceeded',
+    }));
+    serveSaveMedia(async () => ({
+      ok: false,
+      status: 402,
+      json: refusalJson,
+    }));
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onUploadFinished, onEnd } =
+      setup();
+    await emitTransloaditComplete(uppy, ['a.png']);
+
+    expect(refusalJson).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [],
+      [expect.objectContaining({ name: 'a.png' })]
+    );
+    expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
+  });
+
+  it('keeps saving the batch when one save request rejects', async () => {
+    serveSaveMedia(async (name) => {
+      if (name === 'b.png') {
+        throw new TypeError('Failed to fetch');
+      }
+      return okSave(name);
+    });
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onUploadFinished, onEnd } =
+      setup();
+    await emitTransloaditComplete(uppy, ['a.png', 'b.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'saved-a.png' })],
+      [expect.objectContaining({ name: 'b.png' })]
+    );
+    expect(onEnd).toHaveBeenCalled();
+    expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
+  });
+
+  it('treats an unreadable success body as a refused save', async () => {
+    serveSaveMedia(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onUploadFinished, onEnd } =
+      setup();
+    await emitTransloaditComplete(uppy, ['a.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
+    // Integration reports an unreadable success body as unconfirmed through
+    // the combined completion callback.
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [],
+      [expect.objectContaining({ name: 'a.png' })]
+    );
+    expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
+  });
+});
