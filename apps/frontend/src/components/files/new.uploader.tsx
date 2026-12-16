@@ -192,8 +192,11 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
 
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
-  onUploadSuccess: (result: any[]) => void;
-  onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
+  onUploadSuccess: (result: any[]) => void | Promise<void>;
+  onFileUploadSuccess?: (
+    savedFile: any,
+    file?: UploadFile
+  ) => void | Promise<void>;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
   onEnd: () => void;
@@ -332,6 +335,26 @@ export function useUppyUploader(props: {
         '/files',
         tRef.current('open_in_files', 'Open in Files')
       );
+    };
+
+    // The local plugin fires the per-file callback from `upload-success`, one
+    // file at a time. Invoke it synchronously to preserve callback timing for
+    // synchronous hosts, but attach a rejection handler so an async host cannot
+    // leave the persisted row as an unhandled rejection with no user notice.
+    const deliverFileToHost = (savedFile: any, file?: UploadFile) => {
+      try {
+        const pending = callbacksRef.current.onFileUploadSuccess?.(
+          savedFile,
+          file
+        );
+        if (pending && typeof pending.then === 'function') {
+          Promise.resolve(pending).catch(() => {
+            if (savedFile) notifyHostDeliveryFailed([savedFile]);
+          });
+        }
+      } catch {
+        if (savedFile) notifyHostDeliveryFailed([savedFile]);
+      }
     };
 
     const deliverSavedMedia = async (
@@ -706,7 +729,7 @@ export function useUppyUploader(props: {
         isPaused: false,
       });
       if (transloaditRef.current.length === 0) {
-        callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+        deliverFileToHost(response.body, file);
         // Uppy's single-file retryUpload does not emit `complete`.
         if (preserveFilesOnErrorRef.current && retryingFileIds.delete(file.id)) {
           removeSuccessfulFiles([file.id]);
