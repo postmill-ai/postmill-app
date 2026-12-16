@@ -333,7 +333,10 @@ export class AuthService {
     const providerUser = await providerInstance.getUser(body.providerToken);
 
     if (!providerUser) {
-      throw new Error('Invalid provider token');
+      // An adapter that could not verify the browser-supplied providerToken
+      // (malformed/expired Wallet callback, forged id_token) is a recoverable
+      // client error, not an internal 500 (KAN-1629).
+      throw new BadRequestException('Invalid provider token');
     }
 
     // The signed payload is the credential, so burn it before touching the

@@ -843,7 +843,7 @@ describe('AuthService (backend)', () => {
       expect(result.addedOrg).toEqual({ id: 'uo-1', organizationId: 'org-9' });
     });
 
-    it('rejects an invalid provider token', async () => {
+    it('rejects an invalid provider token with a recoverable 400', async () => {
       providerInstance.getUser.mockResolvedValue(null);
 
       await expect(
@@ -853,7 +853,10 @@ describe('AuthService (backend)', () => {
           'ip',
           'ua'
         )
-      ).rejects.toThrow('Invalid provider token');
+      ).rejects.toMatchObject({
+        status: 400,
+        message: 'Invalid provider token',
+      });
     });
 
     // The real wallet adapter used to map an unverifiable callback to the
@@ -875,7 +878,10 @@ describe('AuthService (backend)', () => {
 
         await expect(
           service.routeAuth(Provider.WALLET, body(), 'ip', 'ua')
-        ).rejects.toThrow('Invalid provider token');
+        ).rejects.toMatchObject({
+          status: 400,
+          message: 'Invalid provider token',
+        });
 
         expect(usersService.getUserByProvider).not.toHaveBeenCalled();
         expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
