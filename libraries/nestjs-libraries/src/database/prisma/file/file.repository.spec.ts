@@ -27,7 +27,7 @@ function makeModel() {
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
-      findMany: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
@@ -142,6 +142,25 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
       },
       select: { id: true, path: true },
       orderBy: { createdAt: 'asc' },
+    });
+  });
+});
+
+describe('FileRepository — findAnyByPath', () => {
+  it('scopes by org and includes trashed rows when checking path ownership', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-trashed' });
+
+    await expect(
+      repo.findAnyByPath('org-1', 'https://cdn.example.com/uploads/x.png'),
+    ).resolves.toEqual({ id: 'file-trashed' });
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        path: 'https://cdn.example.com/uploads/x.png',
+      },
+      select: { id: true },
     });
   });
 });
@@ -294,6 +313,35 @@ describe('FileRepository — metadata storage', () => {
       source: 'designer',
       sourceDesignName: 'Summer Launch',
     }));
+  });
+
+  it.each([
+    ['voice.m4a', 'audio/x-m4a', 'audio'],
+    ['notes.md', 'text/markdown', 'document'],
+    ['table.tsv', 'text/tab-separated-values', 'document'],
+  ])('classifies an uploaded %s as %s', async (name, mimeType, type) => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile('org-1', name, 'https://cdn.example.com/file', name, undefined, 100);
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe(type);
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType }));
+  });
+
+  it('prefers the detected MIME over an extensionless storage filename', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', '3f2a9c.m4a', 'https://cdn.example.com/file', 'voice.m4a', undefined, 100,
+      { mimeType: 'audio/x-m4a' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe('audio');
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType: 'audio/x-m4a' }));
   });
 
   it('stores generated-media metadata as a JSON object', async () => {
@@ -572,6 +620,71 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       })
     );
+  });
+});
+
+describe('FileRepository — transient inline-edit input visibility', () => {
+  const AI_DESIGNER_EXCLUSION = {
+    NOT: { metadata: { path: ['aiDesigner'], not: expect.anything() } },
+  };
+  const INTERNAL_EXCLUSION = {
+    NOT: { metadata: { path: ['internal'], not: expect.anything() } },
+  };
+
+  it('stamps transient inputs as internal so every listing hides them while storage still counts them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'inline-input-1' });
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.saveFile(
+      'org-1',
+      'inline-edit-input-1.png',
+      'https://uploads.example.com/uploads/org-1/inline.png',
+      'inline-edit-input-1.png',
+      undefined,
+      4,
+      { internal: 'design-asset', source: 'media-inline-edit-input' },
+    );
+
+    // The row is quota-metered (fileSize) and marked internal, so the same
+    // visibility clauses that hide Designer working files hide it too.
+    expect(model.file.create.mock.calls[0][0].data.metadata).toMatchObject({
+      internal: 'design-asset',
+      source: 'media-inline-edit-input',
+      fileSize: 4,
+    });
+
+    await repo.getFiles('org-1', 1);
+    expect(model.file.findMany.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+    expect(model.file.count.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.searchFiles('org-1', 'inline');
+    expect(model.file.findMany.mock.calls[1][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.getFilesByFolder('org-1', 'folder-1', 1);
+    expect(model.file.findMany.mock.calls[2][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    // Storage usage sums every non-deleted row, internal or not, so the
+    // transient input still counts against quota while it exists.
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
+    await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: { organizationId: 'org-1', deletedAt: null },
+    });
   });
 });
 

@@ -395,10 +395,38 @@ describe('DashboardService.getAttention', () => {
     ]);
 
     expect(redisService.set).toHaveBeenCalledWith(
-      expect.stringMatching(/^dashboard:attention:org-1:user-1:[a-f0-9]{64}$/),
+      expect.stringMatching(/^dashboard:attention:org-1:user-1:[a-f0-9]{64}:UTC$/),
       expect.any(String),
       60,
     );
+  });
+
+  it('scopes the attention cache by timezone', async () => {
+    const { service, redisService } = buildService();
+
+    await service.getAttention(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'Pacific/Auckland',
+    );
+    await service.getAttention(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'America/Los_Angeles',
+    );
+
+    expect(redisService.set.mock.calls.map((call) => call[0])).toEqual([
+      expect.stringMatching(
+        /^dashboard:attention:org-1:user-1:[a-f0-9]{64}:Pacific\/Auckland$/,
+      ),
+      expect.stringMatching(
+        /^dashboard:attention:org-1:user-1:[a-f0-9]{64}:America\/Los_Angeles$/,
+      ),
+    ]);
   });
 });
 
