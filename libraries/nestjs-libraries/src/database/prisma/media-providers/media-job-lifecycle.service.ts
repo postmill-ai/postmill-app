@@ -520,6 +520,7 @@ export class MediaJobLifecycleService {
     primary: AIMediaJob,
     urls: string[],
     metadata?: MediaArtifactMetadata,
+    overflow = 0,
   ): Promise<number> {
     // Every sibling counts as saved only when its completion returned true. Never derive
     // saved from `attempted - dropped`: a sibling that failed completion but could not be
