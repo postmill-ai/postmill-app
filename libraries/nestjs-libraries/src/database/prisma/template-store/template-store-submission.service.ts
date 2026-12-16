@@ -240,6 +240,7 @@ export class TemplateStoreSubmissionService {
         // A submission is one member's action, not an org-wide event. The media
         // category still obeys that member's email/push/in-app preferences.
         targetUserIds: [submission.submittedByUserId],
+        inAppTargetUserId: submission.submittedByUserId,
       });
     } catch (error) {
       this._logger.warn(

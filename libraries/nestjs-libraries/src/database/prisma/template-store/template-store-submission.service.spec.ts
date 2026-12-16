@@ -1661,6 +1661,7 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
     category: 'media',
     title,
     targetUserIds: ['user-1'],
+    inAppTargetUserId: 'user-1',
     link: '/media/designer?designId=design-1',
   });
 
