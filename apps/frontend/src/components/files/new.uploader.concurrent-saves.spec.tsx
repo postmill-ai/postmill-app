@@ -19,8 +19,10 @@ vi.mock('@uppy/core', () => {
     onceHandlers = new Map<string, ((...args: any[]) => any)[]>();
     files: Record<string, any> = {};
     counter = 0;
+    options: any;
 
-    constructor() {
+    constructor(options: any = {}) {
+      this.options = options;
       h.instances.push(this);
     }
 
@@ -146,6 +148,14 @@ import { useUppyUploader } from './new.uploader';
 
 const file = (name: string) => ({ name, size: 10, type: 'image/png' });
 
+const uploadLimits = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 10 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 const savedMedia = (name: string) => ({
   id: `media-${name}`,
   name,
@@ -224,7 +234,7 @@ beforeEach(() => {
   h.thumbnailPending = false;
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
-      return Promise.resolve({ json: async () => ({}) });
+      return Promise.resolve({ json: async () => uploadLimits });
     }
     if (url === '/files/save-media') {
       return new Promise((resolve) => {
@@ -277,6 +287,28 @@ describe('useUppyUploader overlapping batches', () => {
     expect(onUploadSuccess).toHaveBeenLastCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
     ]);
+    expect(h.locked).toBe(false);
+  });
+
+  it('does not unlock from an empty run while a save is pending', async () => {
+    const { uppy } = renderUploader();
+    await act(async () => {});
+
+    const firstId = addFile(uppy, 'a.png');
+    const firstCompletion = finishTransloaditBatch(uppy, firstId, 'a.png', 0);
+    expect(h.saveRequests).toHaveLength(1);
+
+    // A selection whose files were all rejected still schedules an empty run;
+    // its before-upload hook must not release the lock while the save is in
+    // flight.
+    uppy.state.currentUploads = {};
+    uppy.options.onBeforeUpload({});
+    expect(h.locked).toBe(true);
+
+    await act(async () => {
+      h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('a.png') });
+      await firstCompletion;
+    });
     expect(h.locked).toBe(false);
   });
 
