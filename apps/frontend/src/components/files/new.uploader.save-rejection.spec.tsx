@@ -244,6 +244,7 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
     await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
+    expect(h.locked).toBe(true);
     await runBatch(uppy, ['a.png', 'b.png']);
 
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
@@ -253,6 +254,10 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
     expect(h.toast).toHaveBeenCalledWith(
       'Saved 1 of 2 files. Could not save: a.png',
       'warning'
+    );
+    // The warning must not be suppressed or overwritten by a host callback.
+    expect(h.toast.mock.invocationCallOrder[0]).toBeLessThan(
+      onUploadSuccess.mock.invocationCallOrder[0]
     );
     expect(h.locked).toBe(false);
     expect(onEnd).toHaveBeenCalled();
