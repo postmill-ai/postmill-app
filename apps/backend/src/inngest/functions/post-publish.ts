@@ -75,7 +75,7 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 }, new Map<string, number>());
 
 const runPostPublish = (postActivity: PostActivity) =>
-  async ({ step, event, logger = console }: any) => {
+  async ({ step, event, runId, logger = console }: any) => {
     const {
       postId,
       organizationId,
@@ -178,7 +178,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             currentRepeatGeneration,
             new Date(currentOccurrenceDate)
           )
-        : postActivity.claimForPublish(postId, organizationId)
+        : postActivity.claimForPublish(postId, organizationId, runId)
     );
     if (!claimed) {
       return;
@@ -259,11 +259,19 @@ const runPostPublish = (postActivity: PostActivity) =>
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
           if (i === 0) {
-            const result = await step.run('post-social', () =>
-              postActivity.postSocial(post.integration as Integration, [
+            // KAN-948: stamp the attempt immediately before the provider call,
+            // inside the existing step id so in-flight runs replay their memo.
+            // A run that dies before this point never reached the provider and
+            // is safe for stale recovery to re-queue.
+            const result = await step.run('post-social', async () => {
+              await postActivity.markPublishAttempt(
+                postsList[i].id,
+                organizationId
+              );
+              return postActivity.postSocial(post.integration as Integration, [
                 postsList[i],
-              ])
-            );
+              ]);
+            });
             // Empty result = the post was deleted after the claim; end the run
             // quietly (no update-post, no ERROR state, no failure notification).
             if (!result?.length) {
@@ -400,7 +408,7 @@ const runPostPublish = (postActivity: PostActivity) =>
       // release id. This is NOT part of the publish try: if the write fails, the
       // write is retried under a fresh step id below instead of flipping the
       // live post to ERROR. The run must not fail here either: a failed run would
-      // leave the row PUBLISHING for the stale-claim recovery to republish.
+      // leave the row PUBLISHING for the stale-claim recovery to flag ERROR.
       try {
         await step.run('update-post', () =>
           postActivity.updatePost(
@@ -418,8 +426,8 @@ const runPostPublish = (postActivity: PostActivity) =>
           }`
         );
         // A rethrown StepError is final in Inngest: the run would fail with the
-        // row left PUBLISHING, and resetStalePublishingToQueue would re-queue it
-        // for a second publish. Retry the write under a new step id instead
+        // row left PUBLISHING, and stale-claim recovery would flag it ERROR even
+        // though the post is live. Retry the write under a new step id instead
         // (fresh retry budget; only reached on this path, so replay-safe).
         await step.run('record-published', () =>
           postActivity.updatePost(
