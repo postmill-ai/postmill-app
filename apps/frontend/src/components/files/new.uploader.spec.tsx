@@ -15,11 +15,16 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
+const mockVariables = vi.hoisted(() => ({
+  transloadit: [] as string[],
+  disableImageCompression: true,
+}));
+
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: '',
-    disableImageCompression: true,
-    transloadit: [],
+    disableImageCompression: mockVariables.disableImageCompression,
+    transloadit: mockVariables.transloadit,
   }),
 }));
 
@@ -156,6 +161,7 @@ const requestNamed = (name: string, occurrence = 0) =>
 
 const setup = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
+  const onUploadFinished = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onFileUploadError = vi.fn();
   const onStart = vi.fn();
@@ -165,6 +171,7 @@ const setup = (props: Record<string, unknown> = {}) => {
       useUppyUploader({
         allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
         onUploadSuccess,
+        onUploadFinished,
         onFileUploadSuccess,
         onFileUploadError,
         onStart,
@@ -178,6 +185,7 @@ const setup = (props: Record<string, unknown> = {}) => {
     unmount: view.unmount,
     rerender: view.rerender,
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -192,6 +200,8 @@ beforeEach(() => {
   mockReleaseLock.mockClear();
   mockFetch.mockReset();
   mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
+  mockVariables.transloadit = [];
+  mockVariables.disableImageCompression = true;
   vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
 });
 
@@ -640,5 +650,135 @@ describe('useUppyUploader', () => {
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith('Upload failed', 'warning');
+  });
+  const completeTransloadit = (
+    uppy: ReturnType<typeof setup>['uppy'],
+    items: { name: string; order: number }[]
+  ) =>
+    act(() => {
+      uppy.emit('complete', {
+        successful: items.map(({ name, order }) => ({
+          id: `file-${name}`,
+          meta: { addedOrder: String(order) },
+          response: { body: {} },
+        })),
+        failed: [],
+        transloadit: [
+          {
+            results: {
+              encoded: items.map(({ name, order }) => ({
+                url: `https://cdn.example.com/${name}`,
+                name,
+                user_meta: { addedOrder: order },
+              })),
+            },
+          },
+        ],
+      });
+    });
+
+  it('does not announce a refused Transloadit save as a completed upload', async () => {
+    mockVariables.transloadit = ['key', 'template'];
+    const { uppy, onUploadSuccess, onUploadFinished, onFileUploadSuccess } = setup();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    mockFetch.mockImplementation((url: string) =>
+      url === '/files/save-media'
+        ? Promise.resolve({
+            ok: false,
+            status: 402,
+            json: async () => ({ statusCode: 402, message: 'Payment required' }),
+          })
+        : Promise.resolve({ ok: true, json: async () => limits })
+    );
+
+    completeTransloadit(uppy, [{ name: 'refused.png', order: 0 }]);
+
+    await waitFor(() =>
+      expect(onUploadFinished).toHaveBeenCalledWith(
+        [],
+        [
+          {
+            name: 'refused.png',
+            message: 'Could not save the uploaded media "refused.png".',
+          },
+        ]
+      )
+    );
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+  });
+
+  it('only completes the Transloadit files that were actually saved', async () => {
+    mockVariables.transloadit = ['key', 'template'];
+    const { uppy, onUploadSuccess, onUploadFinished, onFileUploadSuccess } = setup();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    mockFetch.mockImplementation((url: string, options?: { body?: string }) => {
+      if (url !== '/files/save-media') {
+        return Promise.resolve({ ok: true, json: async () => limits });
+      }
+      const { name } = JSON.parse(options?.body ?? '{}');
+      return name === 'refused.png'
+        ? Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({ message: 'Storage unavailable' }),
+          })
+        : Promise.resolve({
+            ok: true,
+            json: async () => savedFile('saved-1', name),
+          });
+    });
+
+    completeTransloadit(uppy, [
+      { name: 'refused.png', order: 0 },
+      { name: 'kept.png', order: 1 },
+    ]);
+
+    await waitFor(() => expect(onUploadFinished).toHaveBeenCalledTimes(1));
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'saved-1', name: 'kept.png' })],
+      [
+        {
+          name: 'refused.png',
+          message: 'Could not save the uploaded media "refused.png".',
+        },
+      ]
+    );
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'saved-1', name: 'kept.png' })
+    );
+    // The host owns failure messaging when it takes the combined completion.
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a warning toast when no combined completion handler is supplied', async () => {
+    mockVariables.transloadit = ['key', 'template'];
+    const { uppy, onUploadSuccess, onUploadFinished } = setup({
+      onUploadFinished: undefined,
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+    mockFetch.mockImplementation((url: string) =>
+      url === '/files/save-media'
+        ? Promise.resolve({
+            ok: false,
+            status: 402,
+            json: async () => ({ statusCode: 402, message: 'Payment required' }),
+          })
+        : Promise.resolve({ ok: true, json: async () => limits })
+    );
+
+    completeTransloadit(uppy, [{ name: 'refused.png', order: 0 }]);
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'Could not save the uploaded media "refused.png".',
+        'warning'
+      )
+    );
+    expect(onUploadFinished).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
   });
 });

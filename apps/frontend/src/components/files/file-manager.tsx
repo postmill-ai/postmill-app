@@ -12,6 +12,7 @@ import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-pr
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import type { UploadFailure } from '@postmill-ai/frontend/components/files/new.uploader';
 import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
@@ -303,10 +304,14 @@ export const FileManager: FC<{
   // Upload callbacks can outlive the render that created them: the empty-state
   // uploader unmounts when the folder changes, so its completion handler must
   // compare against the folder that is open now, not the one it mounted under.
+  // The folder tree is read through a ref too so a partial-batch warning can
+  // name the destination even after the tree is revalidated.
   const selectedFolderIdRef = useRef(selectedFolderId);
+  const foldersDataRef = useRef(foldersData);
   useEffect(() => {
     selectedFolderIdRef.current = selectedFolderId;
-  }, [selectedFolderId]);
+    foldersDataRef.current = foldersData;
+  }, [selectedFolderId, foldersData]);
 
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
@@ -556,38 +561,107 @@ export const FileManager: FC<{
    * A batch can finish after the browser has switched folders, so revalidating
    * the open folder alone would leave the destination invisible. Keep a notice
    * naming every destination that is outside the current view until dismissed.
+   * When the server refused part of the batch, also surface one combined
+   * warning with the destination and the refused file names.
    */
   const handleUploadComplete = useCallback(
-    (files?: UploadedFile[]) => {
+    (files?: UploadedFile[], failures: UploadFailure[] = []) => {
       refresh();
-      if (!files?.length) return;
+      const savedFiles = (files ?? []).filter(
+        (file): file is UploadedFile & { id: string } =>
+          typeof file?.id === 'string' && file.id.length > 0
+      );
+      if (!savedFiles.length) {
+        // Nothing was filed, so there is no destination to name. Keep the
+        // per-file reasons the Transloadit save returned.
+        for (const failure of failures) {
+          toaster.show(failure.message, 'warning');
+        }
+        return;
+      }
 
       const destinations = new Set<string | null>();
-      for (const file of files) {
-        // A refused save-media / upload response is not a saved row. Counting it
-        // would announce a destination for a file that never landed.
-        if (!file?.id) continue;
+      for (const file of savedFiles) {
         const folderId = file.folderId ?? null;
         // A batch that landed in the open folder is already visible in the grid.
         if (folderId === selectedFolderIdRef.current) continue;
         destinations.add(folderId);
       }
-      if (destinations.size === 0) return;
+      if (destinations.size > 0) {
+        setUploadNotice((previous) => {
+          // Merge with any notice still on screen: auto-proceed can finish two
+          // batches back to back, and the second must not erase the first
+          // destination before the user has seen it.
+          const merged = new Set(
+            (previous?.destinations ?? []).map((destination) => destination.folderId)
+          );
+          for (const folderId of destinations) merged.add(folderId);
+          return {
+            destinations: [...merged].map((folderId) => ({ folderId })),
+          };
+        });
+      }
 
-      setUploadNotice((previous) => {
-        // Merge with any notice still on screen: auto-proceed can finish two
-        // batches back to back, and the second must not erase the first
-        // destination before the user has seen it.
-        const merged = new Set(
-          (previous?.destinations ?? []).map((destination) => destination.folderId)
+      if (failures.length > 0) {
+        // A partly refused batch needs both halves of the outcome in one
+        // warning: a success notice alone would hide the refused files.
+        const folderIds = new Set(savedFiles.map((file) => file.folderId ?? null));
+        const multipleFolders = folderIds.size > 1;
+        const [folderId] = [...folderIds];
+        const folders = foldersDataRef.current || [];
+        const trail =
+          !multipleFolders && folderId ? ancestorsOf(folders, folderId) : [];
+        const folderName = !multipleFolders
+          ? folderId
+            ? trail.map((entry) => entry.name).join(' / ') || null
+            : t('all_files', 'All Files')
+          : null;
+        const destination = multipleFolders
+          ? t('files_uploaded_to_multiple_folders', 'Files uploaded to multiple folders')
+          : folderName
+            ? t('files_uploaded_to_folder', 'Files uploaded to "{{folder}}"', {
+                folder: folderName,
+                interpolation: { escapeValue: false },
+              })
+            : t('files_uploaded_to_other_folder', 'Files uploaded to another folder');
+        const failedNames = failures
+          .map((failure) => failure.name)
+          .filter(Boolean)
+          .join(', ');
+        const movedAway =
+          !multipleFolders && folderId !== selectedFolderIdRef.current;
+        const path =
+          !multipleFolders && folderId
+            ? folderPathSegments(folders, folderId).map((segment) =>
+                encodeURIComponent(segment)
+              )
+            : [];
+        const href = multipleFolders
+          ? undefined
+          : folderId
+            ? path.length
+              ? `${FILES_ROUTE}/${path.join('/')}`
+              : undefined
+            : FILES_ROUTE;
+        const actionLabel =
+          movedAway && href ? t('open_folder', 'Open folder') : undefined;
+        toaster.show(
+          t(
+            'files_uploaded_with_failed_files',
+            '{{destination}}; could not save {{files}}',
+            {
+              destination,
+              files: failedNames || t('file', 'File'),
+              interpolation: { escapeValue: false },
+            }
+          ),
+          'warning',
+          movedAway ? href : undefined,
+          actionLabel
         );
-        for (const folderId of destinations) merged.add(folderId);
-        return {
-          destinations: [...merged].map((folderId) => ({ folderId })),
-        };
-      });
+      }
     },
-    [refresh]
+    [refresh, t, toaster]
   );
 
   const openUploadDestination = useCallback(

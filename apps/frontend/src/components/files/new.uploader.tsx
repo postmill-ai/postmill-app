@@ -252,6 +252,8 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
   }
 }
 
+export type UploadFailure = { name: string; message: string };
+
 /**
  * The saved library row fields the completion path needs. A refused
  * `/files/save-media` response is an error envelope with no `id`, so callers
@@ -262,6 +264,12 @@ export type UploadedFile = { id?: string; folderId?: string | null };
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
   onUploadSuccess: (files: UploadedFile[]) => void;
+  /**
+   * Transloadit completion with the saved rows and the files the server
+   * refused. When set, the host owns failure messaging so it can combine the
+   * destination and the refused files in one notice instead of racing toasts.
+   */
+  onUploadFinished?: (savedFiles: UploadedFile[], failures: UploadFailure[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
@@ -287,6 +295,7 @@ export function useUppyUploader(props: {
 }) {
   const {
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     allowedFileTypes,
@@ -327,6 +336,7 @@ export function useUppyUploader(props: {
   const addOrderFolderRef = useRef(new Map<number, string | undefined>());
   const callbacksRef = useRef({
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -351,6 +361,7 @@ export function useUppyUploader(props: {
   folderIdRef.current = folderId;
   callbacksRef.current = {
     onUploadSuccess,
+    onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
     onStart,
@@ -1410,17 +1421,46 @@ export function useUppyUploader(props: {
 
           if (disposedRef.current) return;
 
+          const canCombineNotice = Boolean(callbacksRef.current.onUploadFinished);
+          const failures: UploadFailure[] = canCombineNotice
+            ? [
+                ...refused.map((outcome) => ({
+                  name: outcome.name,
+                  message: tRef.current(
+                    'upload_save_failed',
+                    'Could not save the uploaded media "{{file}}".',
+                    {
+                      file: outcome.name,
+                      interpolation: { escapeValue: false },
+                    }
+                  ),
+                })),
+                ...unconfirmedNames.map((name) => ({
+                  name,
+                  message: tRef.current(
+                    'upload_save_unconfirmed',
+                    'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
+                    { file: name }
+                  ),
+                })),
+              ]
+            : [];
+
           // Show the save failure last in the finally block: the toaster keeps
           // only its most recent message, and a host may emit per-file success
           // toasts from the callbacks below. A throwing callback still reaches
-          // the finally, so the failure notice is never suppressed.
-          saveWarning = () =>
-            warnSaveOutcomes(
-              savedRows.length,
-              total,
-              refused,
-              unconfirmedNames
-            );
+          // the finally, so the failure notice is never suppressed. When the
+          // host takes the combined completion it owns failure messaging so a
+          // success toast cannot erase the refusal.
+          saveWarning = canCombineNotice
+            ? null
+            : () =>
+                warnSaveOutcomes(
+                  savedRows.length,
+                  total,
+                  refused,
+                  unconfirmedNames
+                );
 
           // Never confirm an empty batch: the host treats the callbacks as proof
           // that at least one result reached Files.
@@ -1428,10 +1468,19 @@ export function useUppyUploader(props: {
             for (const savedFile of savedRows) {
               callbacksRef.current.onFileUploadSuccess?.(savedFile);
             }
-            const savedCount = await deliverSavedMedia(savedRows);
-            if (refused.length === 0 && unconfirmedNames.length === 0) {
-              reportBatchOutcome(savedCount, failed.length);
+            if (canCombineNotice) {
+              await callbacksRef.current.onUploadFinished?.(
+                savedRows,
+                failures
+              );
+            } else {
+              const savedCount = await deliverSavedMedia(savedRows);
+              if (refused.length === 0 && unconfirmedNames.length === 0) {
+                reportBatchOutcome(savedCount, failed.length);
+              }
             }
+          } else if (canCombineNotice) {
+            await callbacksRef.current.onUploadFinished?.(savedRows, failures);
           } else if (refused.length === 0 && unconfirmedNames.length === 0) {
             reportBatchOutcome(0, failed.length);
           }
