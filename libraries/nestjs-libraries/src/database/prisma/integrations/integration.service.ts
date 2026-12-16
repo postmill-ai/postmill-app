@@ -111,11 +111,9 @@ export class IntegrationService {
     let newList: any[] | { none: true } = [];
     try {
       newList =
-        (await this._runWithChannelEgress(getIntegration, () =>
-          this._integrationManager.callTool(orgId, integrationId, 'mention', {
-            query,
-          })
-        )) || [];
+        (await this._integrationManager.callTool(orgId, integrationId, 'mention', {
+          query,
+        })) || [];
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
     }
@@ -336,6 +334,10 @@ export class IntegrationService {
     return this._integrationRepository.existsByInternalId(org, internalId);
   }
 
+  getProviderVersion(org: string, internalId: string) {
+    return this._integrationRepository.getProviderVersion(org, internalId);
+  }
+
   getIntegrationsByIds(org: string, ids: string[]) {
     return this._integrationRepository.getIntegrationsByIds(org, ids);
   }
@@ -398,6 +400,10 @@ export class IntegrationService {
 
   async refreshNeeded(org: string, id: string) {
     return this._integrationRepository.refreshNeeded(org, id);
+  }
+
+  async commentsRefreshNeeded(org: string, id: string) {
+    return this._integrationRepository.commentsRefreshNeeded(org, id);
   }
 
   async setBetweenRefreshSteps(id: string, orgId: string) {
@@ -556,9 +562,9 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
+    const getIntegrationInformation = await this._runWithChannelEgress(
+      getIntegration,
+      () => provider.fetchPageInformation!(getIntegration.token, data)
     );
 
     await this.checkForDeletedOnceAndUpdate(
@@ -646,8 +652,8 @@ export class IntegrationService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return fail(new Error('Failed to refresh integration token'));
@@ -692,11 +698,15 @@ export class IntegrationService {
           ).catch(() => undefined)
         );
 
-        const loadAnalytics = await integrationProvider.analytics(
-          getIntegration.internalId,
-          getIntegration.token,
-          +date,
-          clientInformation
+        const loadAnalytics = await this._runWithChannelEgress(
+          getIntegration,
+          () =>
+            integrationProvider.analytics(
+              getIntegration.internalId,
+              getIntegration.token,
+              +date,
+              clientInformation
+            )
         );
         await ioRedis.set(
           `integration:${org.id}:${integration}:${date}`,
@@ -732,9 +742,6 @@ export class IntegrationService {
     );
   }
 
-  // Plugs, auto-reposts and mention lookups call the provider outside publish.
-  // Scope each call to the channel's VPN exit when one is configured; non-VPN
-  // channels resolve to `undefined` and keep direct egress.
   private _runWithChannelEgress<T>(
     integration: Integration,
     operation: () => Promise<T> | T

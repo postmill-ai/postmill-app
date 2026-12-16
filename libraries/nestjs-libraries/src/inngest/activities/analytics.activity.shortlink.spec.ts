@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -145,7 +148,6 @@ describe('AnalyticsActivity — short-link snapshots', () => {
       resolution as any,
       {} as any, // _emailLogService
       {} as any, // _notificationService
-      { resolve: vi.fn().mockResolvedValue(undefined) } as any, // _channelEgressService
     );
   });
 
@@ -177,7 +179,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     it('collects a historical link through its recorded provider, not the active one', async () => {
       const bitly = stubAdapter({ identifier: 'bitly' });
       const rebrandly = stubAdapter({ identifier: 'rebrandly' });
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -408,7 +410,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('fetches link stats and upserts snapshots', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([
         storedConfig('bitly', {
@@ -495,7 +497,7 @@ describe('AnalyticsActivity — short-link snapshots', () => {
 
     it('parses clicks as integer and defaults to 0 for NaN', async () => {
       const adapter = stubAdapter();
-      const today = dayjs().startOf('day').toDate();
+      const today = dayjs.utc().startOf('day').toDate();
 
       mockGetCollectionConfigs.mockResolvedValue([storedConfig('bitly')]);
       mockGetLinksForOrg.mockResolvedValue([
