@@ -330,7 +330,7 @@ export class PaymentsService {
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
    * checkout; an org whose subscription is billed by this provider → in-place
-   * upgrade. Manual (admin-granted) and lifetime rows have no vendor
+   * plan change. Manual (admin-granted) and lifetime rows have no vendor
    * subscription, so they take the checkout path instead — the plan-change path
    * must never create a customer.
    * Response shapes are the historical wire contract.
@@ -358,22 +358,52 @@ export class PaymentsService {
     // Also never create a customer just to attempt an in-place upgrade.
     if (current && !current.isLifetime && current.provider !== MANUAL_PROVIDER && binding.customerRef) {
       const customerRef = this._requireCustomer(binding);
+      const currentPeriod = (current.period as PaymentsPeriod) || 'MONTHLY';
+      const sameTier = current.subscriptionTier === billing;
+      // Re-selecting the current plan and period is a no-op.
+      if (sameTier && currentPeriod === period) {
+        return { id: identifier };
+      }
+      // A same-tier period switch (monthly ↔ yearly) is an immediate re-price,
+      // like an upgrade; only a lower tier is deferred to renewal.
+      const isUpgrade =
+        sameTier ||
+        PaymentsService.TIER_RANK[billing] > PaymentsService.TIER_RANK[current.subscriptionTier];
+      // A past-due subscription has no active vendor subscription to rewrite.
+      // Keep the upgrade path so the vendor answers with its payment-update
+      // portal instead of throwing on the downgrade branch.
+      const pastDue = !!current.gracePeriodEnd;
+      const immediate = isUpgrade || pastDue;
+      // A deferred downgrade keeps the vendor's current billing cycle. Refuse a
+      // different period instead of silently charging the customer for a period
+      // they did not choose; they can switch it after the downgrade lands.
+      if (!immediate && period !== currentPeriod) {
+        throw new BadRequestException(
+          'Downgrades keep the current billing period. Switch the billing period after the downgrade takes effect.'
+        );
+      }
       const result = await this._require(binding, 'changePlan')({
         customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
-        period,
-        direction: 'upgrade',
+        // Only an immediate plan change (upgrade, same-tier period switch, or
+        // past-due recovery) may change the billing period on the spot.
+        period: immediate ? period : currentPeriod,
+        direction: immediate ? 'upgrade' : 'downgrade',
         identifier,
         userId,
         metadata: { ...metadata, returnUrl: (process.env.FRONTEND_URL || '') + '/billing' },
       });
-      // Any in-place plan change abandons a scheduled downgrade. Clear the
-      // local marker only after the provider rewrite succeeds (or hands off to
-      // an approval redirect): a portal fallback or a thrown vendor error leaves
-      // the downgrade scheduled at the vendor, so the marker must stay too.
-      if (result.kind !== 'portal') {
+      // Only a successful upgrade supersedes a deferred downgrade. A portal
+      // fallback (or a thrown error) leaves the vendor's scheduled downgrade in
+      // place, so the local marker must stay too.
+      if (isUpgrade && result.kind !== 'portal') {
         await this._subscriptionService.clearPendingTier(organizationId);
+      }
+      if (result.kind === 'pending') {
+        // Lower-tier selections defer to renewal: persist the pending tier so
+        // entitlements stay on the current plan until `payment.succeeded`.
+        await this._subscriptionService.setPendingTier(organizationId, result.tier);
       }
       return this._planChangeResponse(result, identifier);
     }
@@ -523,6 +553,15 @@ export class PaymentsService {
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    // A downgrade has no charge today — it is deferred to renewal.
+    if (
+      current &&
+      !current.isLifetime &&
+      PaymentsService.TIER_RANK[body.billing] < PaymentsService.TIER_RANK[current.subscriptionTier]
+    ) {
+      return { price: 0 };
+    }
     const org = await this._org(organizationId);
     const binding = await this.resolveOrgProvider(org);
     const customerRef = binding?.customerRef;
