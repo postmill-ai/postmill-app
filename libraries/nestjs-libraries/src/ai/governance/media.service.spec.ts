@@ -153,7 +153,11 @@ function setup(
   storage?: { getLocalAdapterForOrg: ReturnType<typeof vi.fn> },
   fileService?: { saveFile: ReturnType<typeof vi.fn> },
   notification?: { notify: ReturnType<typeof vi.fn> },
-): TestSetup & { service: AiMediaService; budget: BudgetService } {
+): TestSetup & {
+  service: AiMediaService;
+  budget: BudgetService;
+  notification?: { notify: ReturnType<typeof vi.fn> };
+} {
   const map = new Map(adapters.map((a) => [a.identifier, a]));
   const enabled = (enabledIdentifiers ?? adapters.map((a) => a.identifier)).map((identifier) => ({
     identifier,
@@ -200,7 +204,7 @@ function setup(
     notification as never,
   );
 
-  return { service, resolution, orgSettings, lifecycle, budget };
+  return { service, resolution, orgSettings, lifecycle, budget, notification };
 }
 
 function bareService() {
@@ -560,6 +564,155 @@ describe('AiMediaService', () => {
       const result = await service.generateImage('a cat', { orgId: 'org-1' });
       expect(adapter.generateImage).not.toHaveBeenCalled();
       expect(result).toBe('https://cdn.example.com/image.png');
+    });
+  });
+
+  describe('cancelled/timed-out image generation (KAN-2056)', () => {
+    it('notifies the requesting user with the completed media job when the signal aborted', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The paid artifact is still returned (the adapter cannot be interrupted),
+      // but the user is told where it landed instead of discovering it later.
+      expect(result).toBe('https://provider.example.com/late.png');
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: 'https://provider.example.com/late.png' }),
+      );
+      expect(notification.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          title: 'AI image ready',
+          link: '/media/queue?job=job-1',
+          targetUserIds: ['user-1'],
+          metadata: expect.objectContaining({
+            mediaJobId: 'job-1',
+            operation: 'image',
+            reason: 'abandoned',
+          }),
+          channels: { email: false, push: false, inApp: true, comms: false },
+        }),
+      );
+      // The URL stays on the job row; the org-shared notification must not
+      // carry it.
+      expect(notification.notify.mock.calls[0][0].metadata).not.toHaveProperty('artifactUrl');
+    });
+
+    it('does not copy an inline data: artifact into the organization-shared notice', async () => {
+      const controller = new AbortController();
+      const inlineArtifact = `data:image/png;base64,${'A'.repeat(4000)}`;
+      const adapter = makeAdapter('openrouter', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return { multi: false, image: inlineArtifact, images: [inlineArtifact] };
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      const result = await service.generateImage('a cat', {
+        orgId: 'org-1',
+        userId: 'user-1',
+        signal: controller.signal,
+      });
+
+      // The generation still completes: its artifact reaches the caller and
+      // the job row (the queue's disclosure path).
+      expect(result).toBe(inlineArtifact);
+      expect(mockCreateMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', artifactUrl: inlineArtifact }),
+      );
+
+      const notice = notification.notify.mock.calls[0][0];
+      expect(notice.link).toBe('/media/queue?job=job-1');
+      expect(notice.metadata).toEqual({
+        mediaJobId: 'job-1',
+        operation: 'image',
+        reason: 'abandoned',
+      });
+      expect(JSON.stringify(notice)).not.toContain('base64');
+    });
+
+    it('does not notify when the caller still holds the result', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await service.generateImage('a cat', { orgId: 'org-1', userId: 'user-1' });
+
+      expect(notification.notify).not.toHaveBeenCalled();
+    });
+
+    it('returns the artifact when the notification store fails', async () => {
+      const controller = new AbortController();
+      const adapter = makeAdapter('openai', { image: true });
+      adapter.generateImage = vi.fn().mockImplementation(async () => {
+        controller.abort();
+        return {
+          multi: false,
+          image: 'https://provider.example.com/late.png',
+          images: ['https://provider.example.com/late.png'],
+        };
+      });
+      const notification = {
+        notify: vi.fn().mockRejectedValue(new Error('notification store down')),
+      };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        notification,
+      );
+
+      await expect(
+        service.generateImage('a cat', {
+          orgId: 'org-1',
+          userId: 'user-1',
+          signal: controller.signal,
+        }),
+      ).resolves.toBe('https://provider.example.com/late.png');
     });
   });
 

@@ -488,12 +488,19 @@ export class AiDefaultsService {
 
   // ── Media utilities (pending new pipelines) ─────────────────────────────────
 
-  async imageToImage(orgId: string, prompt: string, imageUrl: string, userId?: string) {
+  async imageToImage(
+    orgId: string,
+    prompt: string,
+    imageUrl: string,
+    opts?: { signal?: AbortSignal; userId?: string } | string,
+  ) {
     await this._requireMedia(orgId, 'image-to-image');
+    const options = typeof opts === 'string' ? { userId: opts } : opts;
     return this._aiMediaService.generateImage(prompt, {
       orgId,
       sourceUrl: imageUrl,
-      ...(userId ? { userId } : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.userId ? { userId: options.userId } : {}),
     });
   }
 

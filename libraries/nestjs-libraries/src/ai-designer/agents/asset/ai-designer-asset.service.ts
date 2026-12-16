@@ -224,6 +224,13 @@ export class AiDesignerAssetService implements OnModuleInit {
       context.metadata && typeof context.metadata.sessionId === 'string'
         ? context.metadata.sessionId
         : undefined;
+    // Target for the "finished after cancel/timeout" notice: the media job row
+    // records this user, and the notification must reach them (not the whole
+    // org). Same dispatch metadata as orgId/sessionId.
+    const userId =
+      context.metadata && typeof context.metadata.userId === 'string'
+        ? context.metadata.userId
+        : undefined;
 
     if (!orgId) {
       return {
@@ -280,8 +287,8 @@ export class AiDesignerAssetService implements OnModuleInit {
       assetNeeds.map(async (need) => {
         if (storageFull && need.kind !== 'icon') return;
         const result = payload.regenerate
-          ? await this.regenerateForSlot(orgId, need, signal, sessionId, outcome)
-          : await this._resolveAsset(orgId, need, false, signal, sessionId, outcome);
+          ? await this.regenerateForSlot(orgId, need, signal, sessionId, outcome, userId)
+          : await this._resolveAsset(orgId, need, false, signal, sessionId, outcome, userId);
         if (result) {
           assets[assetKey(need.slotId, need.aspect)] = result;
         }
@@ -315,9 +322,10 @@ export class AiDesignerAssetService implements OnModuleInit {
     need: AssetNeed,
     signal?: AbortSignal,
     sessionId?: string,
-    outcome?: AssetResolveOutcome
+    outcome?: AssetResolveOutcome,
+    userId?: string
   ): Promise<AssetResult | null> {
-    return this._resolveAsset(orgId, need, true, signal, sessionId, outcome);
+    return this._resolveAsset(orgId, need, true, signal, sessionId, outcome, userId);
   }
 
   private async _resolveAsset(
@@ -326,7 +334,8 @@ export class AiDesignerAssetService implements OnModuleInit {
     regenerate = false,
     signal?: AbortSignal,
     sessionId?: string,
-    outcome?: AssetResolveOutcome
+    outcome?: AssetResolveOutcome,
+    userId?: string
   ): Promise<AssetResult | null> {
     // Icon needs never touch the image pipeline: the brief is an Iconify
     // SEARCH QUERY ("pizza slice icon"), resolved to an inline SVG body. A
@@ -372,7 +381,13 @@ export class AiDesignerAssetService implements OnModuleInit {
       for (let attempt = 1; attempt <= 2; attempt++) {
         throwIfAborted(signal);
         try {
-          const url = await this._generateImageWithTimeout(orgId, need, regenerate, signal);
+          const url = await this._generateImageWithTimeout(
+            orgId,
+            need,
+            regenerate,
+            signal,
+            userId
+          );
           // The media-adapter HTTP call itself cannot be interrupted
           // (MediaGenerateOptions carries no signal), so a cancel lands here:
           // skip importing/writing the result and stop the resolve path.
@@ -493,7 +508,8 @@ export class AiDesignerAssetService implements OnModuleInit {
     orgId: string,
     need: AssetNeed,
     regenerate = false,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    userId?: string
   ): Promise<string> {
     const raw = Number(process.env.AI_DESIGNER_ASSET_TIMEOUT_MS);
     const timeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 90_000;
@@ -506,11 +522,22 @@ export class AiDesignerAssetService implements OnModuleInit {
       throw new ReferenceResolutionError(`The reference image for slot ${assetKey(need.slotId, need.aspect)} could not be resolved.`);
     }
     if (sourceUrl) {
+      const attempt = this._linkedAttemptSignal(signal);
       try {
         return await raceWithTimeout(
-          this._aiDefaults.imageToImage(orgId, prompt, sourceUrl),
+          this._aiDefaults.imageToImage(orgId, prompt, sourceUrl, {
+            signal: attempt.signal,
+            userId,
+          }),
           timeoutMs,
-          { signal, label: 'Asset image-to-image generation' }
+          {
+            signal,
+            label: 'Asset image-to-image generation',
+            // Abort THIS attempt (not the whole dispatch) so a late provider
+            // completion sees an aborted signal and announces the paid
+            // artifact instead of silently discarding it.
+            onTimeout: attempt.abort,
+          }
         );
       } catch (err) {
         throwIfAborted(signal);
@@ -518,16 +545,56 @@ export class AiDesignerAssetService implements OnModuleInit {
         this._logger.warn(
           `Image-to-image generation failed for slot ${assetKey(need.slotId, need.aspect)} — falling back to text-to-image: ${aiDesignerFailureLog(err)}`
         );
+      } finally {
+        attempt.dispose();
       }
     }
-    return raceWithTimeout(
-      this._aiDefaults.textToImage(orgId, prompt, {
-        aspect: need.aspect,
-        signal,
-      }),
-      timeoutMs,
-      { signal, label: 'Asset generation' }
-    );
+    // A fresh attempt signal for the text-to-image call: the i2i attempt may
+    // have timed out above, and that must not mark the fallback abandoned.
+    const attempt = this._linkedAttemptSignal(signal);
+    try {
+      return await raceWithTimeout(
+        this._aiDefaults.textToImage(orgId, prompt, {
+          aspect: need.aspect,
+          signal: attempt.signal,
+          userId,
+        }),
+        timeoutMs,
+        {
+          signal,
+          label: 'Asset generation',
+          onTimeout: attempt.abort,
+        }
+      );
+    } finally {
+      attempt.dispose();
+    }
+  }
+
+  /**
+   * Per-attempt abort signal that follows the dispatch/session signal but can
+   * also be aborted by the 90s asset timeout without cancelling sibling assets.
+   * The media adapter path ignores signals, so this is how a timed-out
+   * generation is marked abandoned for the "paid artifact finished" notice
+   * (and how the AI-facade fallback can actually stop its HTTP call).
+   */
+  private _linkedAttemptSignal(external?: AbortSignal): {
+    signal: AbortSignal;
+    abort: () => void;
+    dispose: () => void;
+  } {
+    const controller = new AbortController();
+    const link = () => controller.abort();
+    if (external?.aborted) {
+      controller.abort();
+    } else {
+      external?.addEventListener('abort', link, { once: true });
+    }
+    return {
+      signal: controller.signal,
+      abort: () => controller.abort(),
+      dispose: () => external?.removeEventListener('abort', link),
+    };
   }
 
   /**
