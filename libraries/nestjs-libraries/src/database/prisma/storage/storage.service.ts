@@ -18,6 +18,7 @@ import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prism
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
@@ -1457,7 +1458,9 @@ export class StorageService {
   private async getOrgStoragePathOwners(
     orgId: string
   ): Promise<Array<{ prefix: string; config: StorageConfigRow | null }>> {
-    const owners: Array<{ prefix: string; config: StorageConfigRow | null }> = [];
+    const owners: Array<{ prefix: string; config: StorageConfigRow | null }> = [
+      { prefix: `/uploads/${orgId}/`, config: null },
+    ];
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
       owners.push({
@@ -1481,6 +1484,10 @@ export class StorageService {
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
+      // LOCAL config rows write beneath the frontend uploads prefix already
+      // added above; their publicUrl (when set) is not a storage key root.
+      if (config.type === StorageProviderType.LOCAL) continue;
+
       if (config.publicUrl) {
         owners.push({
           prefix: config.publicUrl.replace(/\/$/, '') + '/',
@@ -1530,6 +1537,16 @@ export class StorageService {
   }
 
   /**
+   * True when a client-supplied path points at an object inside this org's
+   * storage namespace. Paths outside it must never be read, re-saved or
+   * deleted (cross-tenant data destruction guard).
+   */
+  async isOrgStoragePath(orgId: string, filePath: string): Promise<boolean> {
+    const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+    return isStoragePathWithinPrefixes(filePath, prefixes);
+  }
+
+  /**
    * Resolve the provider that owns a stored object by matching its path/URL
    * against the org's storage prefixes. Unlike `resolveAdapterForFolder`, this
    * follows the object's location, not the folder it is being filed into, so a
@@ -1542,7 +1559,9 @@ export class StorageService {
   ): Promise<{ adapter: IStorageAdapter; configId: string | null } | null> {
     const owners = await this.getOrgStoragePathOwners(orgId);
     const match = owners
-      .filter((owner) => filePath.startsWith(owner.prefix))
+      .filter((owner) =>
+        isStoragePathWithinPrefixes(filePath, [owner.prefix])
+      )
       .sort((a, b) => b.prefix.length - a.prefix.length)[0];
     if (!match) return null;
 

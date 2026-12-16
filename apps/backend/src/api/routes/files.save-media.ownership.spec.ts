@@ -42,6 +42,9 @@ function makeService(
           ? { adapter, configId: null }
           : null
       ),
+    isOrgStoragePath: vi.fn(async (_orgId: string, filePath: string) =>
+      prefixes.some((prefix) => filePath.startsWith(prefix)),
+    ),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi
       .fn()

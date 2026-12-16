@@ -109,6 +109,35 @@ describe('LocalStorage', () => {
     });
   });
 
+  describe('tenant confinement', () => {
+    it('strips the tenant prefix instead of nesting it twice', async () => {
+      (readFileSync as any).mockReturnValue(Buffer.from('content'));
+      const adapter = new LocalStorage(logger, uploadDir, 'org-1');
+
+      await adapter.readFile('http://localhost:4200/uploads/org-1/2026/01/15/abc.png');
+
+      expect(readFileSync).toHaveBeenCalledWith('/uploads/org-1/2026/01/15/abc.png');
+    });
+
+    it('rejects a foreign tenant key instead of mapping it into this tenant', async () => {
+      const adapter = new LocalStorage(logger, uploadDir, 'org-1');
+
+      await expect(
+        adapter.removeFile('http://localhost:4200/uploads/org-2/secret.png'),
+      ).rejects.toThrow(/does not belong/i);
+      expect(fs.unlink).not.toHaveBeenCalled();
+    });
+
+    it('blocks traversal from one tenant into another', async () => {
+      const adapter = new LocalStorage(logger, uploadDir, 'org-1');
+
+      await expect(
+        adapter.removeFile('/uploads/org-1/../../org-2/secret.png'),
+      ).rejects.toThrow(/path traversal/i);
+      expect(fs.unlink).not.toHaveBeenCalled();
+    });
+  });
+
   describe('type', () => {
     it('returns LOCAL as the provider type', () => {
       const adapter = new LocalStorage(logger, uploadDir);

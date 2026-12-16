@@ -558,22 +558,39 @@ export class FileService {
 
     // Resolve provenance from the File row, not the folder: a folder can be
     // detached/re-parented, but the bytes stay on their original backend.
-    const { adapter } = await this._storageService.resolveAdapterForFile(file, org);
+    const { adapter, configId } = await this._storageService.resolveAdapterForFile(file, org);
 
-    try {
-      await adapter.removeFile(file.path);
-    } catch (err) {
-      if (!isStorageObjectAlreadyAbsent(err)) {
-        this._logger?.error?.(
-          `Could not remove storage object for file ${id}: ${(err as Error).message}`
-        );
-        throw new HttpException(
-          'Could not delete the stored file. Please try again later.',
-          502
+    // Defence in depth: never let a stored row point the adapter at another
+    // org's object, even if the row was created before save-media validated
+    // paths. Only the shared platform base (no provider config, or LOCAL) can
+    // address another org's object; a BYO adapter only reaches the org's own
+    // bucket, so its legacy URLs without an org prefix stay removable.
+    const sharedBase = configId === null || adapter.type === 'LOCAL';
+    const ownsPath =
+      !sharedBase ||
+      (typeof this._storageService.isOrgStoragePath === 'function'
+        ? await this._storageService.isOrgStoragePath(org, file.path)
+        : true);
+    if (ownsPath) {
+      try {
+        await adapter.removeFile(file.path);
+      } catch (err) {
+        if (!isStorageObjectAlreadyAbsent(err)) {
+          this._logger?.error?.(
+            `Could not remove storage object for file ${id}: ${(err as Error).message}`
+          );
+          throw new HttpException(
+            'Could not delete the stored file. Please try again later.',
+            502
+          );
+        }
+        this._logger?.warn?.(
+          `Storage object for file ${id} was already absent; removing the database record`
         );
       }
+    } else {
       this._logger?.warn?.(
-        `Storage object for file ${id} was already absent; removing the database record`
+        `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
       );
     }
 
@@ -1547,7 +1564,15 @@ export class FileService {
         canonicalPath,
         orgId,
       );
-    if (!source || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
+    const ownsPath =
+      typeof this._storageService.isOrgStoragePath === 'function'
+        ? await this._storageService.isOrgStoragePath(orgId, canonicalPath)
+        : true;
+    if (
+      !source ||
+      !ownsPath ||
+      !this._isInPlatformTenantNamespace(orgId, canonicalPath)
+    ) {
       throw new HttpException('Invalid storage path', 400);
     }
 
