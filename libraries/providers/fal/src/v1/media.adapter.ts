@@ -271,6 +271,12 @@ export class FalAdapter implements MediaProviderAdapter {
     return FAL_ASPECT_RATIO_VIDEO_MODELS.has(options?.model || DEFAULT_VIDEO_MODEL);
   }
 
+  // Only the text-to-video models in the allowlist declare aspect_ratio; every
+  // other model (including all image-to-video ids) ignores it.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    return FAL_ASPECT_RATIO_VIDEO_MODELS.has(options?.model || DEFAULT_VIDEO_MODEL);
+  }
+
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     return this._submitQueue(options?.model || DEFAULT_AUDIO_MODEL, prompt, options);
   }

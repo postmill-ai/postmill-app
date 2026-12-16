@@ -1567,6 +1567,22 @@ export class AiMediaService {
 
         // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
         if (options?.orgId && this._lifecycle) {
+          // Completion-time work reads the resolved provider settings from
+          // inputJson.input (e.g. Reel.Farm's local aspect/duration conversion).
+          // The studio path already records them; the defaults path must too,
+          // otherwise a job resolved from the org's saved default silently falls
+          // back to the adapter's built-in values. Keep the studio-shaped envelope
+          // and merge the public-API orientation decision when present.
+          const jobInput: Record<string, unknown> = {
+            operation,
+            model: candidate.model,
+            prompt,
+            input: candidate.settings ?? {},
+          };
+          if (appliedForCandidate !== null) {
+            jobInput.orientation = options!.orientation as VideoOrientation;
+            jobInput.orientationApplied = appliedForCandidate;
+          }
           const job = await this._lifecycle.createPendingJob({
             organizationId: options.orgId,
             userId: options.userId,
@@ -1574,14 +1590,7 @@ export class AiMediaService {
             operation,
             creditType: OPERATION_CREDIT_TYPE[operation],
             version: candidate.version ?? 'v1',
-            ...(appliedForCandidate !== null
-              ? {
-                  inputJson: JSON.stringify({
-                    orientation: options!.orientation as VideoOrientation,
-                    orientationApplied: appliedForCandidate,
-                  } satisfies VideoOrientationInputJson),
-                }
-              : {}),
+            inputJson: JSON.stringify(jobInput),
             designId: options?.designId,
             designTarget: options?.designTarget,
           });
