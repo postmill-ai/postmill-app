@@ -1259,3 +1259,60 @@ describe('FileRepository — getFiles highlight pin', () => {
     expect(result.results).toEqual([{ id: 'other-file' }]);
   });
 });
+
+describe('FileRepository — referenced storage paths', () => {
+  it('finds other org rows (including trashed ones) referencing candidates as path or thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/image.png', thumbnail: null },
+      { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/generated.jpg' },
+      { path: '/uploads/org/unrelated.png', thumbnail: '/uploads/org/unrelated-thumb.png' },
+    ]);
+
+    const referenced = await repo.findReferencedStoragePaths('org-1', 'file-1', [
+      '/uploads/org/image.png',
+      '/uploads/org/generated.jpg',
+      '/uploads/org/own.png',
+    ]);
+
+    expect(referenced).toEqual(
+      new Set(['/uploads/org/image.png', '/uploads/org/generated.jpg'])
+    );
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        id: { not: 'file-1' },
+        OR: [
+          {
+            path: {
+              in: [
+                '/uploads/org/image.png',
+                '/uploads/org/generated.jpg',
+                '/uploads/org/own.png',
+              ],
+            },
+          },
+          {
+            thumbnail: {
+              in: [
+                '/uploads/org/image.png',
+                '/uploads/org/generated.jpg',
+                '/uploads/org/own.png',
+              ],
+            },
+          },
+        ],
+      },
+      select: { path: true, thumbnail: true },
+    });
+  });
+
+  it('returns an empty set without querying when there are no candidate paths', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findReferencedStoragePaths('org-1', 'file-1', [])).resolves.toEqual(
+      new Set()
+    );
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
+});

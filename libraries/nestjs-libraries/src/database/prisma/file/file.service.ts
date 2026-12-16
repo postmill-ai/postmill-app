@@ -542,13 +542,16 @@ export class FileService {
   }
 
   /**
-   * Permanently delete a file: remove the underlying storage object, then
-   * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   * Permanently delete a file: remove the underlying storage objects owned by
+   * the row (primary path, separately stored thumbnail, and generated poster),
+   * then hard-delete the DB row. Objects still referenced by another File row
+   * in the organization — including trashed rows that can be restored — are
+   * preserved. This is the lifecycle endpoint for trash emptying.
    *
-   * The row is only dropped once the object is confirmed gone (deleted now or
-   * already absent). A provider outage, auth denial, or unknown failure must
-   * leave the row in place so the user can retry — deleting it would strand
-   * the object with no path left to reach it.
+   * The row is only dropped once every owned object is confirmed gone (deleted
+   * now or already absent). A provider outage, auth denial, or unknown failure
+   * must leave the row in place so the user can retry — deleting it would
+   * strand the object with no path left to reach it.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -560,20 +563,47 @@ export class FileService {
     // detached/re-parented, but the bytes stay on their original backend.
     const { adapter, configId } = await this._storageService.resolveAdapterForFile(file, org);
 
+    const storagePaths = new Set<string>([file.path]);
+    if (file.thumbnail) {
+      storagePaths.add(file.thumbnail);
+    }
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? (file.metadata as Record<string, unknown>)
+        : null;
+    const generatedPosterUrl = metadata?.generatedPosterUrl;
+    if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+      storagePaths.add(generatedPosterUrl);
+    }
+
+    const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+      org,
+      id,
+      [...storagePaths]
+    );
+
     // Defence in depth: never let a stored row point the adapter at another
     // org's object, even if the row was created before save-media validated
     // paths. Only the shared platform base (no provider config, or LOCAL) can
     // address another org's object; a BYO adapter only reaches the org's own
     // bucket, so its legacy URLs without an org prefix stay removable.
     const sharedBase = configId === null || adapter.type === 'LOCAL';
-    const ownsPath =
+    const ownsStoragePath = async (storagePath: string) =>
       !sharedBase ||
       (typeof this._storageService.isOrgStoragePath === 'function'
-        ? await this._storageService.isOrgStoragePath(org, file.path)
+        ? await this._storageService.isOrgStoragePath(org, storagePath)
         : true);
-    if (ownsPath) {
+
+    for (const storagePath of storagePaths) {
+      if (referencedPaths.has(storagePath)) continue;
+      if (!(await ownsStoragePath(storagePath))) {
+        this._logger?.warn?.(
+          `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
+        );
+        continue;
+      }
       try {
-        await adapter.removeFile(file.path);
+        await adapter.removeFile(storagePath);
       } catch (err) {
         if (!isStorageObjectAlreadyAbsent(err)) {
           this._logger?.error?.(
@@ -588,10 +618,6 @@ export class FileService {
           `Storage object for file ${id} was already absent; removing the database record`
         );
       }
-    } else {
-      this._logger?.warn?.(
-        `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
-      );
     }
 
     return this._fileRepository.hardDelete(org, id);
