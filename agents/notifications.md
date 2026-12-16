@@ -131,6 +131,13 @@ notice addressed to the requesting user (`targetUserIds` and `inAppTargetUserId`
 `/files?highlight=<first saved file id>`, after it saves one or more generated pictures
 (best-effort; a failed notice never fails the generation).
 
+The agent chat/MCP `runGenerator` tool calls `notifyGeneratedPicturesSaved` after saving one or more
+paid generated pictures to Files, sending one aggregate in-app `media` notice addressed to the
+requesting member (`inAppTargetUserId` + `targetUserIds`, metadata `{ fileIds, operation: 'generator' }`)
+linking to `/files?highlight=<first saved file id>`. It also returns `filesUrl` in its tool result so
+the chat card can show a direct "View in library" link and MCP callers get the same link. Delivery is
+best-effort: a notice failure is logged and never fails the tool or discards the saved picture ids.
+
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
 aggregates every terminally failed sibling — and every artifact beyond the `MAX_EXTRA_ARTIFACTS`
 fan-out cap, which is reported with a capped-batch reason instead of silently skipped — into one

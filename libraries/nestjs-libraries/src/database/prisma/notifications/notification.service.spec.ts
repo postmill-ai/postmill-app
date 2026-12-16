@@ -331,6 +331,56 @@ describe('NotificationService', () => {
     );
   });
 
+  it('addresses generated picture notices to the requesting user with a Files deep link', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [
+        { user: { id: 'user-1', email: 'a@b.com' } },
+        { user: { id: 'user-2', email: 'b@b.com' } },
+      ],
+    });
+
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', [
+      { id: 'file-1', name: 'one.png' },
+      { id: 'file-2', name: 'two.png' },
+    ]);
+
+    expect(mockCreateNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        targetUserId: 'user-1',
+        type: 'media',
+        title: 'Generated pictures ready',
+        content: '2 generated pictures for your post were saved to Files.',
+        link: '/files?highlight=file-1',
+        metadata: { fileIds: ['file-1', 'file-2'], operation: 'generator' },
+      })
+    );
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('names a single generated picture and skips the notice for an empty list', async () => {
+    mockGetTeam.mockResolvedValue({
+      users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+    });
+
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', [
+      { id: 'file-1', name: 'one.png' },
+    ]);
+
+    expect(mockCreateNotification).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetUserId: 'user-1',
+        title: 'Generated picture ready',
+        content: 'Your generated picture "one.png" was saved to Files.',
+        link: '/files?highlight=file-1',
+      })
+    );
+
+    mockCreateNotification.mockClear();
+    await service.notifyGeneratedPicturesSaved('org-1', 'user-1', []);
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+  });
+
   it('sends digest emails immediately when frequency is instant', async () => {
     mockGetTeam.mockResolvedValue({
       users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
