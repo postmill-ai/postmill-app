@@ -246,7 +246,11 @@ export class AiDesignerSaverService {
             pageIndex,
           },
         });
-        outputPreviews.push({ ...preview, fileId: file.id });
+        outputPreviews.push({
+          ...preview,
+          fileId: file.id,
+          fileSize: previewSizes[pageIndex],
+        });
         registeredIds.push(file.id);
         pageIndex++;
       }

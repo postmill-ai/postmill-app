@@ -259,15 +259,18 @@ secret in a controlled migration:
 | Property   | Value                                              |
 |------------|----------------------------------------------------|
 | Algorithm  | `HS256` (pinned — no `alg: none` or algorithm confusion) |
-| Expiry     | 30 days (`expiresIn: '30d'`)                       |
+| Expiry     | 30 days for sessions (`signJWT` default `'30d'`); activation links 7 days (`signPurposeJWT`) |
 | Renewal    | Sliding — new `exp` on each authenticated request  |
 | `exp` claim| **Required** — session-auth verification rejects tokens without `exp` |
 | IDs/secrets| CSPRNG-generated (`crypto.randomBytes`)            |
 
 ```typescript
-// libraries/helpers/src/auth/auth.service.ts:62-67
-static signJWT(value: object) {
-  return sign(value, process.env.JWT_SECRET!, { expiresIn: '30d' });
+// libraries/helpers/src/auth/auth.service.ts:70-78
+static signJWT(
+  value: object,
+  expiresIn: SignOptions['expiresIn'] = '30d'
+) {
+  return sign(value, process.env.JWT_SECRET!, { expiresIn });
 }
 static verifyJWT(token: string) {
   return verify(token, process.env.JWT_SECRET!, { algorithms: ['HS256'] });
@@ -279,9 +282,12 @@ static verifyJWT(token: string) {
 Login also issues a **refresh token** backed by a `Session` row. The token itself is never
 stored — only its SHA-256 hash (`Session.tokenHash`). `POST /auth/refresh` rotates the hash on
 every use; **reuse of an already-rotated token revokes the session** (theft detection). Logout
-revokes all of the user's sessions. Users see an active-device list (user agent, IP, last used)
+revokes only the current device's session. Users see an active-device list (user agent, IP, last used)
 with per-session revoke under Profile → Security (`GET /user/sessions`,
-`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token.
+`POST /user/sessions/:id/revoke`, `POST /user/sessions/revoke-all`). Browser access JWTs carry the session id (`sid`), so revoking a session also ends that device's access token. Password reset
+revokes all of the user's sessions. Password change revokes every session except the current one
+(the JWT `sid`, or, for a token issued before sessions were bound, the live session behind the
+refresh cookie); when neither identifies a session, all sessions are revoked.
 
 ## Sentry scrubbing
 
@@ -300,11 +306,13 @@ scrubbing, so Epure receives the same scrubbed events (no replays, traces, profi
 | Passwords      | Any field named `password`                             |
 | Prompt bodies  | Full AI prompt/response text                           |
 | Request data   | Request body and query string                          |
+| Replay frames  | Page text/inputs masked; `code`, `state` and token query values in navigation spans and breadcrumb URLs; page loads whose URL carries a credential are not recorded (credential query parameters, and `/auth/activate/<jwt>` / `/auth/forgot/<token>`) |
 
 ### PII capture
 
 - OpenAI integration: `recordInputs: false`, `recordOutputs: false`
 - Frontend: `sendDefaultPii: false`
+- Sentry Replay: `maskAllText: true`, `maskAllInputs: true`, replay URL frames scrubbed; Replay is skipped on page loads whose URL carries a credential — credential query parameters (OAuth callbacks on `/integrations/social/*`, `/auth`, `/settings` and `/settings/templates/callback`) and the activation/reset links (`/auth/activate/<jwt>`, `/auth/forgot/<token>`)
 - `consoleLoggingIntegration` gated behind `allowLogs` flag; only `warn`/`error` when enabled
 
 ## Throttling

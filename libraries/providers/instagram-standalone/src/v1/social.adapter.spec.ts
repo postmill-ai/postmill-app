@@ -68,3 +68,20 @@ describe('InstagramStandaloneProvider identities', () => {
     expect(result).toMatchObject({ id: '17841400000000001', rootId: '9876543210', accessToken: 'refreshed' });
   });
 });
+
+describe('InstagramStandaloneProvider comment APIs', () => {
+  it('routes comment fetch and reply to graph.instagram.com', async () => {
+    const provider = new InstagramStandaloneProvider();
+    const fetchMock = vi.fn(async () => json({ data: [], paging: {} }));
+    (provider as any).instagramProvider.fetch = fetchMock;
+
+    await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, {} as any);
+    await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', {} as any);
+
+    const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((url) => url.startsWith('https://graph.instagram.com/'))).toBe(true);
+    expect(urls[0]).toContain('/v20.0/media-1/comments');
+    expect(urls[1]).toContain('/v20.0/parent-1/replies');
+  });
+});

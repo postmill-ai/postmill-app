@@ -34,8 +34,10 @@ export class ApiKeysService {
   }
 
   async rotateKey(id: string, userId: string, orgId: string, name: string, expiresAt?: string) {
-    await this.repo.revoke(id, userId, orgId);
-    return this.createKey(userId, orgId, name, expiresAt);
+    const { plaintext, hashedKey, prefix } = this.generateKey();
+    const expiresAtDate = expiresAt ? new Date(expiresAt) : null;
+    await this.repo.rotate(id, userId, orgId, { name, hashedKey, prefix, expiresAt: expiresAtDate });
+    return { plaintext, prefix, name };
   }
 
   async touchLastUsed(id: string, orgId: string) {
