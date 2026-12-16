@@ -336,6 +336,46 @@ describe('OverflowTabs', () => {
     expect(tab5.tabIndex).toBe(-1);
   });
 
+  it('keeps keyboard focus on a folded custom-rendered tab pulled inline', () => {
+    const onSelect = vi.fn();
+    const renderCustom = (activeKey: string) => (
+      <OverflowTabs
+        items={items(7)}
+        activeKey={activeKey}
+        onSelect={onSelect}
+        ariaLabel="More tabs"
+        renderItem={(item, { active, slotProps, tabProps }) => (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={active}
+            {...slotProps}
+            {...tabProps}
+            onClick={() => onSelect(item.key)}
+          >
+            {item.label}
+          </button>
+        )}
+      />
+    );
+    const { rerender } = render(renderCustom('k5'));
+    const tab5 = screen.getByRole('tab', { name: 'Tab 5' });
+    const tab6 = screen.getByRole('tab', { name: 'Tab 6' });
+    vi.spyOn(tab6, 'focus').mockImplementation(() => {
+      if (!tab6.classList.contains('mobile:hidden')) {
+        HTMLElement.prototype.focus.call(tab6);
+      }
+    });
+
+    fireEvent.keyDown(tab5, { key: 'ArrowRight' });
+    expect(onSelect).toHaveBeenCalledWith('k6');
+    expect(document.activeElement).not.toBe(tab6);
+
+    rerender(renderCustom('k6'));
+    expect(tab6.getAttribute('data-overflow-slot')).toBe('inline');
+    expect(document.activeElement).toBe(tab6);
+  });
+
   it('scrolls the selected tab fully into the visible track', () => {
     const { rerender } = render(
       <OverflowTabs items={items(7)} activeKey="k5" ariaLabel="More tabs" />
