@@ -9,6 +9,7 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 // Segment transforms are the expensive part of video-to-video; cap the span so
 // a "regenerate this bit" request cannot turn into a full-length render.
@@ -72,6 +73,13 @@ export interface VideoSegmentTransformOptions {
   trimStartMs: number;
   trimEndMs: number;
   userId?: string;
+  designId?: string;
+  designTarget?: {
+    kind: 'clip' | 'segment';
+    outputIndex: number;
+    trackId: string;
+    clipId: string;
+  };
 }
 
 @Injectable()
@@ -97,7 +105,7 @@ export class VideoSegmentTransformService {
    * stored artifact URL (same contract as AiDefaultsService.videoToVideo).
    */
   async transformSegment(orgId: string, options: VideoSegmentTransformOptions): Promise<string> {
-    const { videoUrl, prompt, userId } = options;
+    const { videoUrl, prompt, userId, designId, designTarget } = options;
     let { trimStartMs, trimEndMs } = options;
 
     if (!Number.isFinite(trimStartMs) || !Number.isFinite(trimEndMs)) {
@@ -130,7 +138,10 @@ export class VideoSegmentTransformService {
         // The window covers the whole source — the trim would be a wasteful
         // re-encode; run the whole-clip flow on the original URL.
         if (trimStartMs === 0 && trimEndMs >= durationMs) {
-          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl);
+          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl, {
+            userId,
+            ...(designId || designTarget ? { designId, designTarget } : {}),
+          });
         }
       }
 
@@ -144,7 +155,24 @@ export class VideoSegmentTransformService {
         baseName: `segment-${Date.now()}`,
       });
 
-      return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path);
+      try {
+        return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
+          userId,
+          ...(designId || designTarget ? { designId, designTarget } : {}),
+        });
+      } catch (err) {
+        // The segment is only an intermediate input for the provider. If the
+        // transform never starts, remove both the storage object and its hidden
+        // File row so a failed request leaves no quota-consuming artifact.
+        try {
+          await this._fileService.deleteFile(orgId, stored.mediaId);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to clean up segment input artifact ${stored.mediaId}: ${(cleanupErr as Error).message}`,
+          );
+        }
+        throw err;
+      }
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -158,15 +186,17 @@ export class VideoSegmentTransformService {
   private async _readVideo(orgId: string, videoUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
 
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
     const contentLength = Number(res.headers.get('content-length') || 0);
     if (contentLength > MAX_SOURCE_BYTES) throw new Error('Source video exceeds the size limit');
     const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, 'Source video exceeds the size limit');

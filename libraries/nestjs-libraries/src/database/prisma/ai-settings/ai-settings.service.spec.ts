@@ -1010,6 +1010,43 @@ describe('AiSettingsService', () => {
     });
   });
 
+  describe('claimMediaJobStatus', () => {
+    it('delegates the conditional transition and its outcome patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'completed', {
+        artifactUrl: 'https://cdn.example.com/x.zip',
+        error: null,
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['processing'],
+        'completed',
+        { artifactUrl: 'https://cdn.example.com/x.zip', error: null }
+      );
+      expect(count).toBe(1);
+    });
+
+    it('delegates an expiry error patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'payload expired',
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['pending'],
+        'failed',
+        { error: 'payload expired' }
+      );
+      expect(count).toBe(1);
+    });
+  });
+
   describe('getMediaJobs', () => {
     it('delegates to repository with default limit', () => {
       mockRepo.getMediaJobs.mockReturnValue([]);

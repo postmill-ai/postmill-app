@@ -6,7 +6,18 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import { useHeygenTranslateLanguages } from './use-heygen';
+
+interface TranslateResponse {
+  jobs?: Array<{ language: string; jobId: string }>;
+  refusedLanguages?: string[];
+}
 
 interface TranslateProps {
   onGenerated: () => void;
@@ -53,11 +64,40 @@ export const Translate: FC<TranslateProps> = ({ onGenerated }) => {
         body: JSON.stringify({ fileId: source!.fileId, languages: selected }),
       });
       if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
         toaster.show(t('heygen_failed_to_start_translation', 'Failed to start the translation'), 'warning');
         return;
       }
+      // Admission is per language, so a cap reached mid-batch leaves only the
+      // languages that actually started. Report those and name the refusal
+      // instead of claiming the whole selection is running.
+      const data = (await res.json()) as TranslateResponse;
+      const started = data.jobs?.length ?? 0;
+      const refused = data.refusedLanguages ?? [];
+      if (refused.length > 0) {
+        toaster.show(
+          t(
+            'heygen_translation_budget_partial',
+            'Started {{started}} of {{requested}} translations — the AI budget was reached, so {{refused}} language(s) were skipped.',
+            { started, requested: selected.length, refused: refused.length }
+          ),
+          'warning',
+          AI_SETUP_HREF,
+          t('provider_error_open_settings', 'Open settings')
+        );
+        onGenerated();
+        return;
+      }
       toaster.show(
-        t('heygen_translating_into_n_languages', 'Translating into {{count}} language(s) — track them in the queue', { count: selected.length }),
+        t('heygen_translating_into_n_languages', 'Translating into {{count}} language(s) — track them in the queue', { count: started }),
         'success'
       );
       onGenerated();

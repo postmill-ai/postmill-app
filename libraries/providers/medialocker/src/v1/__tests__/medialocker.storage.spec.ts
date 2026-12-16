@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   runDomainConformance,
+  STORAGE_REQUIRED_METHODS,
   LoggerPort,
   ProviderRuntimeContext,
   SafeFetchPort,
@@ -56,19 +57,7 @@ describe('medialocker provider conformance', () => {
     const storage = defaultModules.find((m) => m.manifest.domain === 'storage');
     expect(storage).toBeDefined();
     runDomainConformance('storage', storage!, {
-      requiredMethods: [
-        'uploadSimple',
-        'uploadFile',
-        'removeFile',
-        'testConnection',
-        'listFiles',
-        'getFileUrl',
-        'deleteFile',
-        'getUsageBytes',
-        'writeBuffer',
-        'readFile',
-        'readFileStream',
-      ],
+      requiredMethods: STORAGE_REQUIRED_METHODS,
     });
   });
 
@@ -154,6 +143,17 @@ describe('MediaLockerStorage', () => {
         bucketId: BUCKET_ID,
         key,
       });
+    });
+
+    it('rejects active HTML before presigning the upload', async () => {
+      const fetchMock = vi.fn();
+      const cap = medialockerStorageModule.create(makeCtx(fetchMock as any));
+      const html = Buffer.from('<html><script>alert(1)</script></html>');
+
+      await expect(cap.writeBuffer(html, 'text/html')).rejects.toThrow(
+        'Unsupported stored artifact type: text/html',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

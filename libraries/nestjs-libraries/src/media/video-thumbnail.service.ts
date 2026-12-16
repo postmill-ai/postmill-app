@@ -104,8 +104,10 @@ export class VideoThumbnailService {
       if (file.thumbnail && !opts?.force) return { thumbnail: file.thumbnail };
       if (file.fileSize > VIDEO_FRAME_STREAM_MAX_BYTES) return { thumbnail: null };
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        file.folderId,
+      // File provenance, not folder ancestry: a folder can be detached from
+      // its mount while the video bytes stay on the original backend.
+      const { adapter } = await this._storageService.resolveAdapterForFile(
+        file,
         orgId
       );
       if (opts?.localOnly && adapter.type !== StorageProviderType.LOCAL) {

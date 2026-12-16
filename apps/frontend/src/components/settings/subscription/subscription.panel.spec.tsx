@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SubscriptionPanel } from './subscription.panel';
 
 const {
   mockFetch, mockDecisionOpen, mockOpenFeedback, mockToast, mockSearchGet,
-  mockReplace, mockRefresh, mockState, mockTranslations,
+  mockReplace, mockRefresh, mockState, mockTranslations, mockHasPermission,
 } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockDecisionOpen: vi.fn(),
@@ -12,8 +12,18 @@ const {
   mockSearchGet: vi.fn(),
   mockReplace: vi.fn(),
   mockRefresh: vi.fn(),
-  mockState: { cancelAt: null as Date | null, provider: 'stripe' as string, addons: false },
+  mockState: {
+    cancelAt: null as Date | null,
+    provider: 'stripe' as string,
+    addons: false,
+    isLifetime: false,
+    checkoutMode: 'embedded',
+    manageUrl: null as string | null,
+    pendingTier: null as string | null,
+    usage: null as any,
+  },
   mockTranslations: {} as Record<string, string>,
+  mockHasPermission: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -22,6 +32,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: mockToast }) }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useDecisionModal: () => ({ open: mockDecisionOpen }),
 }));
@@ -36,12 +49,12 @@ vi.mock('@postmill-ai/frontend/components/settings/subscription/use-subscription
   useSubscription: () => ({
     data: {
       id: 'sub-1', organizationId: 'org-1', subscriptionTier: 'TEAM', period: 'MONTHLY',
-      totalChannels: 10, isLifetime: false, cancelAt: mockState.cancelAt,
-      provider: mockState.provider,
+      totalChannels: 10, isLifetime: mockState.isLifetime, cancelAt: mockState.cancelAt,
+      provider: mockState.provider, pendingTier: mockState.pendingTier,
     },
     isLoading: false,
   }),
-  useSubscriptionUsage: () => ({ data: { billingEnabled: true }, isLoading: false }),
+  useSubscriptionUsage: () => ({ data: mockState.usage ?? { billingEnabled: true }, isLoading: false }),
   refreshSubscriptionData: mockRefresh,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
@@ -49,8 +62,8 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, planChange: false, addons: mockState.addons,
+    data: { org: { checkoutMode: mockState.checkoutMode, manageUrl: mockState.manageUrl, capabilities: {
+      periodEndCancel: true, planChange: true, addons: mockState.addons,
     } } },
   }),
 }));
@@ -65,10 +78,17 @@ beforeEach(() => {
   mockState.cancelAt = null;
   mockState.provider = 'stripe';
   mockState.addons = false;
+  mockState.isLifetime = false;
+  mockState.checkoutMode = 'embedded';
+  mockState.manageUrl = null;
+  mockState.pendingTier = null;
+  mockRefresh.mockResolvedValue([{ pendingTier: null }, undefined]);
+  mockState.usage = null;
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
   mockSearchGet.mockReturnValue(null);
   mockDecisionOpen.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
+  mockHasPermission.mockReturnValue(true);
 });
 
 describe('SubscriptionPanel add-ons', () => {
@@ -127,6 +147,23 @@ describe('SubscriptionPanel cancellation actions', () => {
     expect(mockOpenFeedback).not.toHaveBeenCalled();
   });
 
+  it('hides cancel for a manual (admin-granted) subscription and explains who manages it', () => {
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('hides cancel and resume for a lifetime subscription', () => {
+    mockState.isLifetime = true;
+    mockState.cancelAt = new Date('2031-01-01');
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume subscription' })).toBeNull();
+  });
+
   it('shows translated copy, not the English server message, when a mutation fails', async () => {
     mockState.cancelAt = new Date('2031-01-01');
     mockTranslations.cancel_failed = "Échec de la mise à jour de l'annulation";
@@ -174,6 +211,49 @@ describe('SubscriptionPanel cancellation actions', () => {
     warn.mockRestore();
   });
 
+  it('hides cancel for a manual (admin-granted) subscription and explains who manages it', () => {
+    mockState.provider = 'manual';
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+  });
+
+  it('hides cancel and resume for a lifetime subscription', () => {
+    mockState.isLifetime = true;
+    mockState.cancelAt = new Date('2031-01-01');
+    render(<SubscriptionPanel />);
+
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a manual grant on a native deployment', () => {
+    mockState.provider = 'manual';
+    mockState.checkoutMode = 'native';
+    mockState.manageUrl = 'https://apps.apple.com/account/subscriptions';
+    render(<SubscriptionPanel />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows the admin note instead of the store note and link for a lifetime row on a native deployment', () => {
+    mockState.isLifetime = true;
+    mockState.checkoutMode = 'native';
+    mockState.manageUrl = 'https://apps.apple.com/account/subscriptions';
+    render(<SubscriptionPanel />);
+
+    expect(screen.getByText('Managed by your administrator')).toBeTruthy();
+    expect(
+      screen.queryByText('Your subscription is managed through the app store on your phone.')
+    ).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
   it('opens feedback-only mode from the email link and never cancels again', async () => {
     mockState.cancelAt = new Date('2031-01-01');
     mockSearchGet.mockImplementation((key: string) => key === 'cancellationFeedback' ? '1' : null);
@@ -187,5 +267,124 @@ describe('SubscriptionPanel cancellation actions', () => {
     expect(mockOpenFeedback).toHaveBeenCalledWith('feedback');
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/cancel', expect.anything());
     expect(mockReplace).toHaveBeenCalledWith('/settings/subscription');
+  });
+
+  it('keeps billing state visible while hiding management sections without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    render(<SubscriptionPanel />);
+
+    expect(mockHasPermission).toHaveBeenCalledWith('billing', 'manage');
+    expect(screen.getByText('Current plan')).toBeTruthy();
+    expect(screen.getByText('Usage')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(screen.queryByText('Change plan')).toBeNull();
+    expect(screen.queryByText('Add-ons')).toBeNull();
+  });
+
+  it('does not submit cancellation feedback from a deep link without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    mockSearchGet.mockImplementation((key: string) => key === 'cancellationFeedback' ? '1' : null);
+    render(<SubscriptionPanel />);
+
+    expect(mockOpenFeedback).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('SubscriptionPanel pending downgrade undo', () => {
+  it('undoes at the provider, refreshes, and only then reports success', async () => {
+    mockState.pendingTier = 'PRO';
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) });
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/billing/change-plan', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ tier: 'TEAM' }),
+    })));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled());
+    expect(mockToast).toHaveBeenCalledWith('Pending change cleared', 'success');
+  });
+
+  it('does not report success when the refreshed subscription still has a pending tier', async () => {
+    mockState.pendingTier = 'PRO';
+    mockRefresh.mockResolvedValue([{ pendingTier: 'PRO' }, undefined]);
+    mockFetch.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) });
+    render(<SubscriptionPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to undo pending change', 'warning'));
+    expect(mockToast).not.toHaveBeenCalledWith('Pending change cleared', 'success');
+  });
+});
+
+describe('SubscriptionPanel storage usage', () => {
+  it('shows hosted storage against the plan cap while a BYO bucket is mounted', () => {
+    mockState.usage = {
+      billingEnabled: true,
+      byoStorageActive: true,
+      limits: {
+        postsPerMonth: 100,
+        channels: 10,
+        teamMembers: 5,
+        storageGb: 20,
+        videoExports: 100,
+        competitors: 5,
+        webhooks: 5,
+        brandKits: 5,
+      },
+      usage: {
+        postsThisCycle: 0,
+        channels: 1,
+        teamMembers: 1,
+        storageBytes: 5 * 1024 ** 3,
+        videoExports: 0,
+        competitors: 0,
+        webhooks: 0,
+        brandKits: 0,
+      },
+    };
+
+    render(<SubscriptionPanel />);
+
+    const storageRow = screen.getByText('Storage').parentElement as HTMLElement;
+    expect(within(storageRow).getByText('5GB / 20GB')).toBeTruthy();
+    expect(within(storageRow).queryByText('Unlimited')).toBeNull();
+  });
+});
+
+describe('SubscriptionPanel storage usage', () => {
+  it('shows hosted storage against the plan cap while a BYO bucket is mounted', () => {
+    mockState.usage = {
+      billingEnabled: true,
+      byoStorageActive: true,
+      limits: {
+        postsPerMonth: 100,
+        channels: 10,
+        teamMembers: 5,
+        storageGb: 20,
+        videoExports: 100,
+        competitors: 5,
+        webhooks: 5,
+        brandKits: 5,
+      },
+      usage: {
+        postsThisCycle: 0,
+        channels: 1,
+        teamMembers: 1,
+        storageBytes: 5 * 1024 ** 3,
+        videoExports: 0,
+        competitors: 0,
+        webhooks: 0,
+        brandKits: 0,
+      },
+    };
+
+    render(<SubscriptionPanel />);
+
+    const storageRow = screen.getByText('Storage').parentElement as HTMLElement;
+    expect(within(storageRow).getByText('5GB / 20GB')).toBeTruthy();
+    expect(within(storageRow).queryByText('Unlimited')).toBeNull();
   });
 });

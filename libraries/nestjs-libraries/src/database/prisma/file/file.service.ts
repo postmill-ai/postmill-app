@@ -1,7 +1,12 @@
 import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
-import { FileRepository, mediaCategoryFromMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  FileRepository,
+  mediaCategoryFromMime,
+  mimeFromStoredFile,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -11,13 +16,226 @@ import {
 } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { posix as pathPosix } from 'path';
 import { Readable } from 'stream';
 
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Destination storage config for the folder (null = platform/root). */
+  configId: string | null;
+  /** Path to record on the File row. Differs from the request when the bytes
+   * had to be copied into the destination folder's storage provider. */
+  path: string;
+  /**
+   * Folder to file the row in when it differs from the requested folder. Set
+   * only by the fallback that keeps the row at the owning provider's root.
+   * `null` means the library root (the base provider's root).
+   */
+  folderId?: string | null;
+  /** User-facing notice explaining a fallback destination. */
+  notice?: string;
+  /** Best-effort removal of a copied object when the File row cannot be saved. */
+  cleanup?: () => Promise<void>;
+  /** Best-effort removal of an unreferenced source export after the File row
+   * is committed. Never removes a path still referenced by a File row. */
+  removeSource?: () => Promise<void>;
+}
+
+const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
+
+/**
+ * Collapse dot segments and repeated separators in a storage path while
+ * preserving the URL origin, matching the object key both local (path.resolve)
+ * and platform-S3 (URL pathname + segment validation) adapters resolve.
+ *
+ * Platform S3 parses http(s) URLs with the WHATWG URL parser, which also trims
+ * leading/trailing C0 controls and treats backslashes as separators for these
+ * special schemes before resolving dot segments. Mirror that parse first so a
+ * path alias that adapter accepts resolves to the same tracked object spelling.
+ */
+function normalizeStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  if (/^https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      const normalizedPath = pathPosix.normalize(parsed.pathname || '/');
+      return `${parsed.origin}${normalizedPath}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
+  }
+  const url = STORAGE_URL_PREFIX.exec(filePath);
+  if (!url) {
+    return pathPosix.normalize(filePath);
+  }
+  const origin = url[1];
+  const rawPath = url[2];
+  if (!rawPath) {
+    return origin;
+  }
+  const normalizedPath = pathPosix.normalize(
+    rawPath.startsWith('/') ? rawPath : `/${rawPath}`,
+  );
+  return `${origin}${normalizedPath}`;
+}
+
+// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
+// Literal characters such as `+` and `@` must stay literal: org-mounted
+// S3-family adapters read the URL pathname verbatim as the object key, so
+// escaping them with encodeURIComponent would change the key.
+const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
+
+function encodeStoragePathSegments(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((segment) =>
+      Array.from(segment)
+        .map((char) => {
+          // `%` is the escape marker itself; `?`/`#` would change the URL's
+          // query/fragment boundary; whitespace/control/non-ASCII get encoded.
+          if (char === '%') return '%25';
+          if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
+          return encodeURIComponent(char);
+        })
+        .join('')
+    )
+    .join('/');
+}
+
+/**
+ * Canonical adapter-resolved spelling of a storage path. This is the value a
+ * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
+ * parsing does this for http(s)), strip query/fragment, decode percent escapes,
+ * collapse dot/repeated segments, and re-encode URL delimiters only (keeping
+ * literal `+`/`@`/etc. that org-mounted S3-family adapters resolve verbatim).
+ * Keeping stored rows canonical means later refusal cleanup can match them by
+ * object identity instead of by the exact spelling a client happened to submit.
+ */
+export function canonicalStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  if (/^[\s\u0000-\u0020]*https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      let pathname = parsed.pathname || '/';
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // Malformed percent-encoding: adapters reject it; keep the URL pathname.
+      }
+      pathname = pathPosix.normalize(pathname);
+      if (!pathname.startsWith('/')) {
+        pathname = `/${pathname}`;
+      }
+      return `${parsed.origin}${encodeStoragePathSegments(pathname)}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
+  }
+  const stripped = filePath.trim().split(/[?#]/, 1)[0];
+  if (!stripped) {
+    return stripped;
+  }
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    // Malformed percent-encoding: adapters reject it; keep the stripped path.
+  }
+  return encodeStoragePathSegments(pathPosix.normalize(decoded));
+}
+
+/**
+ * The candidate spellings a storage path may resolve to the same object key.
+ * Local and platform-S3 adapters ignore query/fragment, trim surrounding
+ * whitespace (platform S3), decode percent escapes, and collapse dot/repeated
+ * segments, so a client can submit a tracked object's URL through an alias.
+ * Tracking/ownership checks must compare every form before a refusal cleanup is
+ * allowed to unlink an object.
+ */
+export function storagePathVariants(filePath: string): string[] {
+  const variants = new Set<string>();
+  const add = (value: string) => {
+    if (value) {
+      variants.add(value);
+    }
+  };
+  const addNormalized = (value: string) => {
+    add(value);
+    add(normalizeStoragePath(value));
+    add(canonicalStoragePath(value));
+  };
+
+  const bases = [filePath];
+  const trimmed = filePath.trim();
+  if (trimmed && trimmed !== filePath) {
+    bases.push(trimmed);
+  }
+  for (const base of bases) {
+    add(base);
+    const stripped = base.split(/[?#]/, 1)[0];
+    addNormalized(stripped);
+    if (!stripped) {
+      continue;
+    }
+    try {
+      addNormalized(decodeURIComponent(stripped));
+    } catch {
+      // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
+    }
+  }
+  return [...variants];
+}
+
+/**
+ * Flat-bucket key extraction used by org-mounted S3/R2/MediaLocker adapters:
+ * the last pathname segment (query/fragment stripped, but NOT percent-decoded).
+ * Kept as the fallback when an adapter does not expose its own key resolver.
+ */
+function flatStorageObjectKey(value: string): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  let pathname: string;
+  try {
+    pathname = new URL(value).pathname;
+  } catch {
+    pathname = value.split(/[?#]/, 1)[0];
+  }
+  const key = pathname.includes('/') ? pathname.split('/').pop() : pathname;
+  return key || undefined;
+}
+
+type StorageObjectKeyResolver = {
+  resolveStorageObjectKey?: (pathOrKey: string) => string | undefined;
+};
+
+/**
+ * The adapter-resolved object identity for a storage path. Comparing this
+ * identity catches aliases that map to the same object key despite different
+ * URL spellings (for example org-mounted S3 flat keys where `/dir1/a.png` and
+ * `/dir2/a.png` both resolve to key `a.png`).
+ */
+function adapterStorageObjectKey(adapter: unknown, value: string): string | undefined {
+  const resolver = (adapter as StorageObjectKeyResolver | null | undefined)
+    ?.resolveStorageObjectKey;
+  if (typeof resolver === 'function') {
+    try {
+      return resolver.call(adapter, value) || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return flatStorageObjectKey(value);
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -41,6 +259,37 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+// Retention hard-purge: bounded pages so a backlog cannot hold the sweep or
+// blow the Inngest step timeout (the next cron tick continues from the tail).
+const FILE_PURGE_BATCH = 500;
+const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
+
+/**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
+ * and must stay retryable.
+ */
+export function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  return (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
+  );
+}
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -50,6 +299,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
   'image/gif': ['gif'],
   'image/webp': ['webp'],
   'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
   'video/mp4': ['mp4'],
   'video/webm': ['webm'],
   'video/quicktime': ['mov'],
@@ -102,6 +353,46 @@ async function rasterizeSvgBuffer(buffer: Buffer, contentType: string): Promise<
   }
 }
 
+
+const storagePathFilename = (filePath: string): string => {
+  let pathname: string;
+  try {
+    pathname = new URL(filePath).pathname;
+  } catch {
+    pathname = filePath.split('?')[0];
+  }
+  const segment = pathname.split('/').pop() || '';
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/**
+ * Resolve the MIME type of an object being copied between storage providers.
+ * `file-type` supplies magic-byte detection for media and PDFs; text documents
+ * have no magic bytes, so fall back to the same extension+UTF-8 detection the
+ * upload pipe uses. Active types (HTML/SVG) never match either path.
+ */
+const resolveCopyContentType = async (
+  buffer: Buffer,
+  filePath: string,
+): Promise<string | undefined> => {
+  const detected = await fromBuffer(buffer);
+  if (detected?.mime) return detected.mime;
+  const filename = storagePathFilename(filePath);
+  const textDocument = await detectTextDocument({
+    originalname: filename,
+    buffer,
+  });
+  if (textDocument?.mime) return textDocument.mime;
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return undefined;
+};
+
 @Injectable()
 export class FileService {
   private readonly _logger = new Logger(FileService.name);
@@ -109,7 +400,11 @@ export class FileService {
   constructor(
     private _fileRepository: FileRepository,
     private _storageService: StorageService,
-    @Optional() private _fileUsageRepository?: FileUsageRepository
+    @Optional() private _fileUsageRepository?: FileUsageRepository,
+    // Optional so direct `new FileService(repo, storage)` in tests stays valid;
+    // Nest still injects the provider because it is registered in DatabaseModule.
+    @Optional()
+    private _notificationService?: NotificationService
   ) {}
 
   async recordUsage(
@@ -126,8 +421,137 @@ export class FileService {
   }
 
   /**
-   * Permanently delete a file: remove the underlying storage object, then
-   * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   * The composer calls this when an upload finished but the field it was
+   * dropped into cannot attach media (the thread finisher stores text only).
+   * The File rows already exist and consume quota, so the completed media must
+   * not disappear silently: create a persistent in-app notice for the person
+   * who uploaded it, pointing at Files.
+   *
+   * Only ids owned by the organization are announced — an unknown or
+   * cross-tenant id is ignored rather than leaking another org's file name.
+   */
+  async notifySavedWithoutDestination(
+    orgId: string,
+    userId: string,
+    fileIds: string[]
+  ): Promise<{ notified: boolean }> {
+    const uniqueIds = [...new Set(fileIds)];
+    const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
+    if (!rows.length || !this._notificationService) {
+      return { notified: false };
+    }
+
+    const names = rows
+      .slice(0, 3)
+      .map((row) => row.originalName || row.name);
+    const label = names.join(', ');
+    const remaining = rows.length - names.length;
+    const subject =
+      rows.length === 1
+        ? `${label} was saved to Files`
+        : `${label}${remaining > 0 ? ` and ${remaining} more` : ''} were saved to Files`;
+
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Media saved to Files',
+        message: `${subject} because the field it was added to cannot attach media. Open Files to find ${rows.length === 1 ? 'it' : 'them'}.`,
+        link: '/files',
+        metadata: {
+          reason: 'no-media-destination',
+          fileIds: rows.map((row) => row.id),
+        },
+        // Only the member who performed the upload, in-app only: this is a
+        // recovery notice for a just-completed action, not an email/push alert.
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Saved-media notice for org=${orgId} failed: ${(err as Error)?.message}`
+      );
+      return { notified: false };
+    }
+
+    return { notified: true };
+  }
+
+  /**
+   * A completed composer upload can arrive after the editor that owned it is
+   * gone. The File rows already exist (and consumed quota), so record a
+   * persistent in-app notice for the uploader pointing at Files instead of
+   * leaving the media discoverable only by browsing the library.
+   *
+   * Only ids owned by the organization are announced — an unknown or
+   * cross-tenant id is ignored rather than leaking another org's file name.
+   */
+  async notifySavedMedia(
+    orgId: string,
+    userId: string,
+    fileIds: string[]
+  ): Promise<{ notified: boolean }> {
+    const uniqueIds = [...new Set(fileIds)];
+    if (!uniqueIds.length || !this._notificationService) {
+      return { notified: false };
+    }
+
+    const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
+    if (!rows.length) {
+      return { notified: false };
+    }
+
+    const names = rows
+      .slice(0, 3)
+      .map((row) => row.originalName || row.name);
+    const label = names.join(', ');
+    const remaining = rows.length - names.length;
+    const subject =
+      rows.length === 1
+        ? `${label} finished uploading to Files but could not be attached to your post`
+        : `${label}${remaining > 0 ? ` and ${remaining} more` : ''} finished uploading to Files but could not be attached to your post`;
+
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Upload saved to Files',
+        message: `${subject}. Open Files to find ${rows.length === 1 ? 'it' : 'them'}.`,
+        link: '/files',
+        metadata: {
+          reason: 'composer-left',
+          fileIds: rows.map((row) => row.id),
+        },
+        // Only the member who performed the upload, in-app only: this is a
+        // recovery notice for a just-completed action, not an email, push or
+        // linked-chat alert. Both targeting and the per-recipient delivery row
+        // keep it out of every other organization member's bell/list/count.
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Saved-media notice for org=${orgId} failed: ${(err as Error)?.message}`
+      );
+      return { notified: false };
+    }
+
+    return { notified: true };
+  }
+
+  /**
+   * Permanently delete a file: remove the underlying storage objects owned by
+   * the row (primary path, separately stored thumbnail, and generated poster),
+   * then hard-delete the DB row. Objects still referenced by another File row
+   * in the organization — including trashed rows that can be restored — are
+   * preserved. This is the lifecycle endpoint for trash emptying.
+   *
+   * The row is only dropped once every owned object is confirmed gone (deleted
+   * now or already absent). A provider outage, auth denial, or unknown failure
+   * must leave the row in place so the user can retry — deleting it would
+   * strand the object with no path left to reach it.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -135,23 +559,180 @@ export class FileService {
       throw new HttpException('File not found', 404);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      file.folderId,
-      org
+    // Resolve provenance from the File row, not the folder: a folder can be
+    // detached/re-parented, but the bytes stay on their original backend.
+    const { adapter, configId } = await this._storageService.resolveAdapterForFile(file, org);
+
+    const storagePaths = new Set<string>([file.path]);
+    if (file.thumbnail) {
+      storagePaths.add(file.thumbnail);
+    }
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? (file.metadata as Record<string, unknown>)
+        : null;
+    const generatedPosterUrl = metadata?.generatedPosterUrl;
+    if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+      storagePaths.add(generatedPosterUrl);
+    }
+
+    const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+      org,
+      id,
+      [...storagePaths]
     );
 
-    try {
-      await adapter.removeFile(file.path);
-    } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
-      this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
-      );
+    // Defence in depth: never let a stored row point the adapter at another
+    // org's object, even if the row was created before save-media validated
+    // paths. Only the shared platform base (no provider config, or LOCAL) can
+    // address another org's object; a BYO adapter only reaches the org's own
+    // bucket, so its legacy URLs without an org prefix stay removable.
+    const sharedBase = configId === null || adapter.type === 'LOCAL';
+    const ownsStoragePath = async (storagePath: string) =>
+      !sharedBase ||
+      (typeof this._storageService.isOrgStoragePath === 'function'
+        ? await this._storageService.isOrgStoragePath(org, storagePath)
+        : true);
+
+    for (const storagePath of storagePaths) {
+      if (referencedPaths.has(storagePath)) continue;
+      if (!(await ownsStoragePath(storagePath))) {
+        this._logger?.warn?.(
+          `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
+        );
+        continue;
+      }
+      try {
+        await adapter.removeFile(storagePath);
+      } catch (err) {
+        if (!isStorageObjectAlreadyAbsent(err)) {
+          this._logger?.error?.(
+            `Could not remove storage object for file ${id}: ${(err as Error).message}`
+          );
+          throw new HttpException(
+            'Could not delete the stored file. Please try again later.',
+            502
+          );
+        }
+        this._logger?.warn?.(
+          `Storage object for file ${id} was already absent; removing the database record`
+        );
+      }
     }
 
     return this._fileRepository.hardDelete(org, id);
+  }
+
+  /**
+   * Hard-purge files trashed before `cutoff` together with their storage
+   * objects owned by the row (primary path, separately stored thumbnail, and
+   * generated poster). Objects still referenced as path or thumbnail by another
+   * File row in the organization — including trashed rows that can be restored
+   * — are preserved. The purge follows the same rule as `deleteFile`: only a
+   * confirmed-absent object lets the row go; any other object-delete failure
+   * keeps the row (and its path/folder/org) so the next sweep can retry rather
+   * than leaking an unreferenced object.
+   *
+   * Returns the number of rows actually hard-deleted.
+   */
+  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
+    let total = 0;
+    let afterId: string | undefined;
+    // Resolve each row's adapter from its own storageProviderId (not its
+    // current folder): a forced folder delete unfiles the row while its bytes
+    // stay on the original backend. Cache per org+provider so a large sweep
+    // does not rebuild the same adapter for every row.
+    const adapters = new Map<string, Promise<IStorageAdapter>>();
+    const adapterFor = (file: {
+      organizationId: string;
+      folderId: string | null;
+      storageProviderId: string | null;
+    }) => {
+      const key = `${file.organizationId}\0${file.storageProviderId ?? ''}`;
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = this._storageService
+          .resolveAdapterForFile(file, file.organizationId)
+          .then(({ adapter }) => adapter);
+        adapters.set(key, adapter);
+      }
+      return adapter;
+    };
+
+    for (let i = 0; i < FILE_PURGE_MAX_BATCHES; i++) {
+      const rows = await this._fileRepository.findExpiredTrashedFiles(
+        cutoff,
+        afterId,
+        FILE_PURGE_BATCH
+      );
+      if (!rows.length) break;
+      afterId = rows[rows.length - 1].id;
+
+      for (const file of rows) {
+        try {
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
+          const storagePaths = new Set<string>([file.path]);
+          if (file.thumbnail) {
+            storagePaths.add(file.thumbnail);
+          }
+          const metadata =
+            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+              ? file.metadata as Record<string, unknown>
+              : null;
+          const generatedPosterUrl = metadata?.generatedPosterUrl;
+          if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+            storagePaths.add(generatedPosterUrl);
+          }
+
+          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+            file.organizationId,
+            file.id,
+            [...storagePaths]
+          );
+
+          const adapter = await adapterFor(file);
+          for (const storagePath of storagePaths) {
+            if (referencedPaths.has(storagePath)) continue;
+            try {
+              await adapter.removeFile(storagePath);
+            } catch (err) {
+              if (!isStorageObjectAlreadyAbsent(err)) throw err;
+              this._logger.warn(
+                `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
+              );
+            }
+          }
+          total += await this._fileRepository.deleteExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+        } catch (err) {
+          this._logger.warn(
+            `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
+          );
+        }
+      }
+
+      if (rows.length < FILE_PURGE_BATCH) break;
+    }
+
+    if (total > 0) {
+      this._logger.log(
+        `Retention: purged ${total} expired trashed file(s) with their storage objects.`
+      );
+    }
+    return total;
   }
 
   getFileById(org: string, id: string) {
@@ -173,8 +754,51 @@ export class FileService {
     return this._fileRepository.findDesignExportFiles(org, designId);
   }
 
+  /**
+   * Remove every artifact a failed/crashed design export may have persisted.
+   * `deleteFile` removes the zip object + row; the copied thumbnail is a second
+   * paid object on the same row, so remove it too when it is not the same path.
+   * Best-effort on storage: the row still goes away if an object is already gone.
+   */
+  async discardDesignExportArtifacts(
+    org: string,
+    jobId: string,
+    fileId?: string
+  ): Promise<number> {
+    const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
+    let removed = 0;
+    for (const file of files) {
+      if (file.thumbnail && file.thumbnail !== file.path) {
+        try {
+          const { adapter } = await this._storageService.resolveAdapterForFile(
+            file,
+            org
+          );
+          await adapter.removeFile(file.thumbnail);
+        } catch (err) {
+          this._logger.warn(
+            `Could not remove thumbnail for discarded design export file ${file.id}: ${(err as Error).message}`
+          );
+        }
+      }
+      try {
+        await this.deleteFile(org, file.id);
+        removed++;
+      } catch (err) {
+        this._logger.warn(
+          `Could not discard design export file ${file.id}: ${(err as Error).message}`
+        );
+      }
+    }
+    return removed;
+  }
+
   getSubmissionFileByJob(org: string, jobId: string) {
     return this._fileRepository.findSubmissionFileByJob(org, jobId);
+  }
+
+  getFilesByJobId(org: string, jobId: string) {
+    return this._fileRepository.findFilesByJobId(org, jobId);
   }
 
   hardDeleteFileRecord(org: string, id: string) {
@@ -243,7 +867,7 @@ export class FileService {
           continue;
         }
         try {
-          const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, org);
+          const { adapter } = await this._storageService.resolveAdapterForFile(file, org);
           const bytes = await adapter.readFile(file.path);
           const metadata = await parsePostmillFileMetadataStream(Readable.from([bytes]));
           if (!metadata) throw new Error('Invalid design document metadata');
@@ -298,20 +922,38 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      jobId?: string;
+      mimeType?: string;
+      /**
+       * Destination storage config resolved from the folder. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     }
   ) {
+    const { storageConfigId, ...metadata } = options ?? {};
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._storageService.withHostedStorageQuota(org, fileSize ?? 0, (tx) =>
-      this._fileRepository.saveFile(
-        org,
-        fileName,
-        filePath,
-        originalName,
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
         ownedFolderId,
-        fileSize,
-        options,
-        tx
-      )
+        org
+      );
+    return this._storageService.withHostedStorageQuota(
+      org,
+      fileSize ?? 0,
+      (tx) =>
+        this._fileRepository.saveFile(
+          org,
+          fileName,
+          filePath,
+          originalName,
+          ownedFolderId,
+          fileSize,
+          metadata,
+          storageProviderId,
+          tx
+        ),
+      storageConfigId
     );
   }
 
@@ -325,9 +967,10 @@ export class FileService {
     sort?: string,
     order?: string,
     limit?: number,
-    includeAiDesigner?: boolean
+    includeAiDesigner?: boolean,
+    highlight?: string
   ) {
-    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner);
+    return this._fileRepository.getFiles(org, page, search, folderId, type, tag, sort, order, limit, includeAiDesigner, highlight);
   }
 
   /**
@@ -395,6 +1038,13 @@ export class FileService {
     return this._fileRepository.findInlineAssetByHash(org, hash);
   }
 
+  /**
+   * Persist a generated artifact together with the backend that received its
+   * bytes (`storageProviderId`, null = platform base). A client-chosen folder is
+   * honoured only when it resolves to that same backend; a cross-backend
+   * combination would record the file under a folder whose adapter cannot read
+   * or delete it, so it is dropped instead.
+   */
   async saveGeneratedMedia(
     org: string,
     data: {
@@ -402,13 +1052,41 @@ export class FileService {
       path: string;
       type: string;
       folderId?: string | null;
+      storageProviderId?: string | null;
       fileSize?: number;
       metadata?: Record<string, unknown>;
+      /**
+       * Destination storage config resolved by the writer. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     },
   ) {
-    return this._storageService.withHostedStorageQuota(org, data.fileSize ?? 0, (tx) =>
-      this._fileRepository.saveGeneratedMedia(org, data, tx)
+    const { storageConfigId, storageProviderId: requestedStorageProviderId, ...media } = data;
+    const storageProviderId = await this._storageService.normalizeStorageProviderId(
+      org,
+      requestedStorageProviderId ?? null
     );
+    const folderId = await this.resolveFolderOnStorage(
+      org,
+      media.folderId,
+      storageProviderId
+    );
+    return this._storageService.withHostedStorageQuota(
+      org,
+      data.fileSize ?? 0,
+      (tx) =>
+        this._fileRepository.saveGeneratedMedia(
+          org,
+          { ...media, folderId, storageProviderId },
+          tx
+        ),
+      storageConfigId
+    );
+  }
+
+  findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
+    return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
   }
 
   /**
@@ -420,6 +1098,47 @@ export class FileService {
   }
 
   // ── Folder Operations ────────────────────────────────────────
+
+  /**
+   * Resolve the destination shown in a persistent upload notice: the folder's
+   * display name plus the same `/files/<name>/<name>` path the library uses in
+   * its address bar. Unknown/foreign ids fall back to the library root.
+   */
+  async getFolderDestination(
+    org: string,
+    folderId?: string | null
+  ): Promise<{ name: string | null; link: string }> {
+    if (!folderId) {
+      return { name: null, link: '/files' };
+    }
+    const tree = await this._fileRepository.getFolderTree(org);
+    const path = this._findFolderPath(tree, folderId);
+    if (!path) {
+      return { name: null, link: '/files' };
+    }
+    return {
+      name: path[path.length - 1].name,
+      link: `/files/${path.map((folder) => encodeURIComponent(folder.name)).join('/')}`,
+    };
+  }
+
+  private _findFolderPath(
+    folders: { id: string; name: string; children?: unknown[] }[],
+    id: string,
+    trail: { id: string; name: string }[] = []
+  ): { id: string; name: string }[] | null {
+    for (const folder of folders) {
+      const here = [...trail, { id: folder.id, name: folder.name }];
+      if (folder.id === id) return here;
+      const below = this._findFolderPath(
+        (folder.children ?? []) as { id: string; name: string; children?: unknown[] }[],
+        id,
+        here
+      );
+      if (below) return below;
+    }
+    return null;
+  }
 
   async createFolder(org: string, data: {
     name: string;
@@ -463,6 +1182,41 @@ export class FileService {
   }
 
   /**
+   * The library URL that opens a folder: `/files/<parent>/<folder>`, one
+   * URL-encoded segment per folder *name*.
+   *
+   * The Files route ignores a `?folderId=` (it derives the open folder from the
+   * pathname alone — see `FileManager`), so a notification or any other
+   * "open in Files" link has to carry the ancestor names. Unknown or deleted
+   * folders, and the root, fall back to `/files`.
+   *
+   * Sibling names are not unique in the tree, so a name path can in principle
+   * resolve to the first sibling with that name; that is the same rule the
+   * Files page itself applies to its own links.
+   */
+  async getFolderUrl(org: string, folderId?: string | null): Promise<string> {
+    const FILES_ROUTE = '/files';
+    const MAX_DEPTH = 20;
+    const names: string[] = [];
+    const visited = new Set<string>();
+    let currentId: string | null = folderId || null;
+    while (currentId && names.length < MAX_DEPTH) {
+      // A parent cycle would otherwise loop forever on corrupt data.
+      if (visited.has(currentId)) return FILES_ROUTE;
+      visited.add(currentId);
+      const folder = await this._fileRepository.getFolder(org, currentId);
+      if (!folder) return FILES_ROUTE;
+      names.unshift(folder.name);
+      currentId = folder.parentId || null;
+    }
+    if (!names.length) return FILES_ROUTE;
+    // Still walking means the tree is deeper than MAX_DEPTH; a truncated path
+    // would open the wrong folder, so fall back rather than guess.
+    if (currentId) return FILES_ROUTE;
+    return `${FILES_ROUTE}/${names.map((name) => encodeURIComponent(name)).join('/')}`;
+  }
+
+  /**
    * 1.3 — Validate a client-supplied `folderId` belongs to `org`. Returns the
    * id when owned, otherwise `undefined` (caller falls back to the org's
    * standard/default folder). Non-throwing so a foreign/bogus id can't 500 a
@@ -477,6 +1231,28 @@ export class FileService {
     }
     const folder = await this._fileRepository.getFolder(org, folderId);
     return folder ? folderId : undefined;
+  }
+
+  /**
+   * Like `resolveOwnedFolderId`, but only returns a folder whose mount root
+   * resolves to `storageProviderId` and is still mounted. Returns undefined for a
+   * foreign folder, a folder on another backend, an unmounted provider, or
+   * platform storage when a cloud provider was used (and vice versa). Callers
+   * fall back to their own default folder.
+   */
+  async resolveFolderOnStorage(
+    org: string,
+    folderId: string | null | undefined,
+    storageProviderId: string | null,
+  ): Promise<string | undefined> {
+    const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
+    if (!ownedFolderId) return undefined;
+    const binding = await this._storageService.resolveFolderBinding(ownedFolderId, org);
+    // Never attach a new file to a folder whose provider the org has detached.
+    if (binding.configId && !binding.mounted) return undefined;
+    const targetProviderId =
+      await this._storageService.normalizeStorageProviderId(org, storageProviderId);
+    return binding.configId === targetProviderId ? ownedFolderId : undefined;
   }
 
   /**
@@ -568,12 +1344,9 @@ export class FileService {
       }
     }
 
-    const source = await this._storageService.resolveAdapterForFolderWithConfigId(
-      file.folderId,
-      org
-    );
+    const source = await this._storageService.resolveAdapterForFile(file, org);
     const destination =
-      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org);
+      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org, { forWrite: true });
 
     if (source.configId === destination.configId) {
       return this._fileRepository.moveFile(org, fileId, folderId);
@@ -585,12 +1358,19 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only because the row already
+   * points at the destination — the stale source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,
-    file: { id: string; path: string },
+    file: {
+      id: string;
+      path: string;
+      name?: string | null;
+      originalName?: string | null;
+      metadata?: unknown;
+    },
     folderId: string | null,
     source: { adapter: IStorageAdapter; configId: string | null },
     destination: { adapter: IStorageAdapter; configId: string | null }
@@ -614,11 +1394,16 @@ export class FileService {
       destination.configId
     );
 
-    // writeBuffer sniffs the MIME from the magic bytes itself — File.type is a
-    // category ('image'), not a MIME, so it is deliberately not passed along.
+    // Text documents have no magic bytes for writeBuffer to sniff. Carry the
+    // stored MIME (or the extension from the stored name) so a move does not
+    // degrade a .md/.csv/.tsv to application/octet-stream and fail on S3.
+    // `File.type` is a category ('document'), never a MIME.
+    const contentType = mimeFromStoredFile(file);
     let newPath: string;
     try {
-      newPath = await destination.adapter.writeBuffer(bytes);
+      newPath = contentType
+        ? await destination.adapter.writeBuffer(bytes, contentType)
+        : await destination.adapter.writeBuffer(bytes);
     } catch (err) {
       throw new HttpException(
         `Could not write the file to the destination storage: ${(err as Error).message}`,
@@ -626,7 +1411,25 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath,
+        destination.configId
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -637,6 +1440,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {
@@ -651,30 +1473,31 @@ export class FileService {
       }
     }
     if (!ids.length) {
-      return this._fileRepository.bulkMove(org, ids, folderId);
+      const result = await this._fileRepository.bulkMove(org, ids, folderId, null);
+      return { count: result.count, failedIds: [] as string[] };
     }
 
     // Every file lands on the same destination provider; resolve it once.
     const destination =
-      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org);
+      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org, { forWrite: true });
 
     // Files already on the destination provider take the batched cheap path;
     // the rest get their bytes migrated one by one. Per-file failures are
-    // logged and skipped so one bad object doesn't block the rest — the
-    // response keeps the repository's `{ count }` shape (frontend ignores the
-    // body), counting only files that actually moved.
+    // logged and skipped so one bad object doesn't block the rest. The response
+    // reports both how many files actually moved and which ones stayed behind,
+    // so callers can keep the leftovers selected instead of announcing a full
+    // move.
     const cheapIds: string[] = [];
+    const failedIds: string[] = [];
     let migrated = 0;
     for (const id of ids) {
       const file = await this._fileRepository.getFileById(org, id);
       if (!file) {
         this._logger?.warn?.(`bulkMove: file ${id} not found, skipped`);
+        failedIds.push(id);
         continue;
       }
-      const source = await this._storageService.resolveAdapterForFolderWithConfigId(
-        file.folderId,
-        org
-      );
+      const source = await this._storageService.resolveAdapterForFile(file, org);
       if (source.configId === destination.configId) {
         cheapIds.push(id);
         continue;
@@ -686,14 +1509,37 @@ export class FileService {
         this._logger?.warn?.(
           `bulkMove: could not move file ${id}: ${(err as Error).message}`
         );
+        failedIds.push(id);
       }
     }
 
     let moved = 0;
     if (cheapIds.length) {
-      moved = (await this._fileRepository.bulkMove(org, cheapIds, folderId)).count;
+      moved = (
+        await this._fileRepository.bulkMove(
+          org,
+          cheapIds,
+          folderId,
+          destination.configId
+        )
+      ).count;
+      // A row can disappear between the ownership read and the batch update.
+      // updateMany only returns a count, so re-read just the cheap set in this
+      // rare case to name the files that are still in the old folder.
+      if (moved < cheapIds.length) {
+        const rows = await Promise.all(
+          cheapIds.map((id) => this._fileRepository.getFileById(org, id))
+        );
+        rows.forEach((row, index) => {
+          if (!row || row.folderId !== folderId) failedIds.push(cheapIds[index]);
+        });
+      }
     }
-    return { count: moved + migrated };
+
+    return {
+      count: moved + migrated,
+      failedIds: [...new Set(failedIds)],
+    };
   }
 
   searchFiles(org: string, query: string, folderId?: string) {
@@ -736,25 +1582,67 @@ export class FileService {
     return this._fileRepository.renameFile(org, fileId, name);
   }
 
-  async bulkSave(
+  /**
+   * Save a batch of File rows. Row writes are independent (no transaction), so
+   * a failure in one item does not undo its siblings; the caller gets the rows
+   * that did commit alongside the first error. `bulkSave` keeps the all-or-
+   * nothing contract for callers that cannot use partial results.
+   */
+  async bulkSaveWithOutcomes(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
-  ) {
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string | null;
+      storageConfigId?: string | null;
+      /** User-facing notice explaining a fallback destination. */
+      notice?: string;
+      /** Remove a cross-provider copy if this item's row cannot be saved. */
+      cleanup?: () => Promise<void>;
+      /** Remove the source export after this item's row is committed. */
+      removeSource?: () => Promise<void>;
+    }>
+  ): Promise<{
+    saved: Array<any>;
+    error?: unknown;
+  }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
-    // holding N pool connections. Save in order and fail fast.
-    const saved = [];
+    // holding N pool connections. Attempt every item so the caller can safely
+    // remove the objects that never got a row: no save is still in flight when
+    // the outcome surfaces.
+    const saved: Array<any> = [];
+    const errors: unknown[] = [];
     for (const item of items) {
-      saved.push(
-        await this.saveFile(
+      try {
+        const row = await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
-          item.folderId,
-          item.fileSize
-        )
-      );
+          item.folderId ?? undefined,
+          item.fileSize,
+          { storageConfigId: item.storageConfigId }
+        );
+        saved.push(item.notice ? { ...row, notice: item.notice } : row);
+        await item.removeSource?.();
+      } catch (err) {
+        await item.cleanup?.();
+        errors.push(err);
+      }
+    }
+    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+  }
+
+  async bulkSave(
+    org: string,
+    items: Parameters<FileService['bulkSaveWithOutcomes']>[1]
+  ) {
+    const { saved, error } = await this.bulkSaveWithOutcomes(org, items);
+    if (error) {
+      throw error;
     }
     return saved;
   }
@@ -781,33 +1669,358 @@ export class FileService {
 
   /**
    * Validate a client-supplied storage path belongs to the org and read the object.
-   * Throws HttpException(400) when the path does not match an org-owned prefix and
-   * HttpException(404) when the object cannot be read.
+   * Throws HttpException(400) when the path does not match an org-owned prefix,
+   * HttpException(404) when the object cannot be read, and HttpException(402)
+   * when the org is at its hosted storage cap.
+   *
+   * The bytes are read through the provider that owns the stored path, not the
+   * folder selected for the File row. When those are different providers (e.g. a
+   * Transloadit export in platform storage filed into a BYO mounted folder) the
+   * bytes are copied into the destination provider, and `path` points at the
+   * copy so later reads through the folder adapter find it.
    */
   async importFromPath(
     orgId: string,
     filePath: string,
     folderId?: string | null,
   ): Promise<ImportFromPathResult> {
-    const prefixes = await this._storageService.getOrgStoragePublicPrefixes(orgId);
-    const matchesPrefix = prefixes.some((prefix) => filePath.startsWith(prefix));
-    if (!matchesPrefix) {
+    const canonicalPath = canonicalStoragePath(filePath);
+    const source =
+      await this._storageService.resolveAdapterForPathWithConfigId(
+        canonicalPath,
+        orgId,
+      );
+    const ownsPath =
+      typeof this._storageService.isOrgStoragePath === 'function'
+        ? await this._storageService.isOrgStoragePath(orgId, canonicalPath)
+        : true;
+    if (
+      !source ||
+      !ownsPath ||
+      !this._isInPlatformTenantNamespace(orgId, canonicalPath)
+    ) {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const destination =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+        { forWrite: true },
+      );
+    const sameProvider = source.configId === destination.configId;
+
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await (sameProvider
+        ? destination.adapter
+        : source.adapter
+      ).readFile(canonicalPath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
+    }
+
+    if (sameProvider) {
+      // Quota failures (402) are real billing responses, not missing objects — let
+      // them through unchanged instead of collapsing them into a 404.
+      await this._storageService.assertWithinQuota(
+        orgId,
+        buffer.length,
+        destination.configId,
+      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        configId: destination.configId,
+        path: canonicalPath,
+      };
+    }
+
+    // Cross-provider save: the object is only readable through its owning
+    // adapter, but the row's folder resolves to a different provider. Copy the
+    // bytes first so the persisted path is readable through the folder adapter
+    // and the destination provider's quota accounts for the new object.
+    await this._storageService.assertWithinQuota(
+      orgId,
+      buffer.length,
+      destination.configId,
+    );
+    const contentType = await resolveCopyContentType(buffer, filePath);
+    if (contentType && !STORED_ARTIFACT_ALLOWED_MIME.has(contentType)) {
+      this._logger.warn(
+        `save-media cross-provider copy rejected unsupported type ${contentType} for org=${orgId}`
+      );
+      throw new HttpException(
+        `Could not copy the file to the destination storage: unsupported type ${contentType}`,
+        502
+      );
+    }
+
+    let copiedPath: string;
+    try {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        buffer.length,
+        destination.configId
+      );
+      copiedPath = contentType
+        ? await destination.adapter.writeBuffer(buffer, contentType)
+        : await destination.adapter.writeBuffer(buffer);
+    } catch (err) {
+      // The export is already paid for and lives on the owning provider. If it
+      // cannot be copied (quota, permissions, provider outage), keep the row on
+      // that provider's root and tell the user where it went instead of losing
+      // the result behind a bare error.
+      const rootFolderId =
+        await this._storageService.getMountRootFolderId(
+          orgId,
+          source.configId
+        );
+      if (source.configId && !rootFolderId) {
+        this._logger.warn(
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not copy the file to the destination storage',
+          502
+        );
+      }
+
+      this._logger.warn(
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
+      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        configId: source.configId,
+        path: canonicalPath,
+        folderId: rootFolderId,
+        notice:
+          'This file could not be copied into the selected folder, so it was saved at its storage root instead.',
+      };
+    }
+
+    return {
+      buffer,
+      fileSize: buffer.length,
+      configId: destination.configId,
+      path: copiedPath,
+      cleanup: async () => {
+        try {
+          await destination.adapter.removeFile(copiedPath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+      removeSource: async () => {
+        let referenced: boolean;
+        try {
+          if (
+            typeof this._fileRepository.findAnyByStorageReference ===
+            'function'
+          ) {
+            referenced = Boolean(
+              await this._fileRepository.findAnyByStorageReference(
+                storagePathVariants(canonicalPath)
+              )
+            );
+          } else {
+            referenced = Boolean(
+              await this._fileRepository.findAnyByPath(orgId, canonicalPath)
+            );
+          }
+        } catch (err) {
+          // Fail safe: if we cannot prove the source is unreferenced, keep it.
+          this._logger.warn(
+            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+          );
+          return;
+        }
+        // A path backing any File row (including a trashed, restorable row) is
+        // still live data — only remove one-time exports no row points at.
+        if (referenced) return;
+        try {
+          await source.adapter.removeFile(canonicalPath);
+        } catch (err) {
+          this._logger.warn(
+            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${(err as Error).message}`
+          );
+        }
+      },
+    };
+  }
+
+  /**
+   * The platform local upload root and platform S3 bucket are shared by every
+   * organization, so a path under those deployment-wide roots must also carry
+   * the caller's tenant directory. Org-owned provider configs keep their own
+   * configured public URL.
+   */
+  private _isInPlatformTenantNamespace(orgId: string, filePath: string): boolean {
+    const roots: Array<{ root: string; tenantRoot: string }> = [];
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
+    if (frontendUrl) {
+      roots.push({
+        root: `${frontendUrl}/uploads/`,
+        tenantRoot: `${frontendUrl}/uploads/${orgId}/`,
+      });
+    }
+
+    const platform = getPlatformStorageConfig();
+    const platformS3Url =
+      platform.provider === 's3'
+        ? platform.publicUrl
+        : (process.env.S3_PUBLIC_URL || '');
+    const s3Base = platformS3Url.replace(/\/+$/, '');
+    if (s3Base) {
+      roots.push({
+        root: `${s3Base}/`,
+        tenantRoot: `${s3Base}/${orgId}/`,
+      });
+    }
+
+    return roots.every(
+      ({ root, tenantRoot }) =>
+        !filePath.startsWith(root) || filePath.startsWith(tenantRoot),
+    );
+  }
+
+  /**
+   * Remove an exported object whose save was refused, so a definitive refusal
+   * never leaves untracked bytes consuming org or provider quota. Only paths
+   * inside the caller's tenant storage namespace are eligible (the platform
+   * local/S3 root is shared by every org), and an object any File row — in any
+   * org — still references (live or trashed) is kept.
+   *
+   * Never throws: the caller must surface the original refusal, and a cleanup
+   * failure is a logged warning only.
+   */
+  async discardUntrackedStorageObject(
+    orgId: string,
+    filePath: string,
+    folderId?: string | null,
+  ): Promise<boolean> {
+    try {
+      const canonicalPath = canonicalStoragePath(filePath);
+      if (!canonicalPath) {
+        return false;
+      }
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      // Ownership and tenant confinement are judged on the adapter-resolved
+      // canonical spelling (WHATWG URL parsing trims C0/whitespace, collapses
+      // backslash/dot segments, and decodes/strips query+fragment), so an alias
+      // can neither claim a foreign object nor dodge the tenant namespace.
+      const owned = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+      if (!owned || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
+        return false;
+      }
+
+      // The same object is addressable through every public base the org owns
+      // (for example the legacy /uploads URL and the platform S3 public URL),
+      // so check persisted references under each equivalent owned spelling too.
+      const variants = storagePathVariants(filePath);
+      const trackingVariants = new Set(variants);
+      trackingVariants.add(canonicalPath);
+      for (const variant of [...trackingVariants]) {
+        for (const prefix of prefixes) {
+          if (!variant.startsWith(prefix)) {
+            continue;
+          }
+          const relativePath = variant.slice(prefix.length);
+          for (const targetPrefix of prefixes) {
+            trackingVariants.add(`${targetPrefix}${relativePath}`);
+          }
+        }
+      }
+
+      let tracked = await this._fileRepository.findAnyByStorageReference(
+        [...trackingVariants]
+      );
+      let owner: { adapter: IStorageAdapter } | null | undefined;
+      if (
+        typeof this._storageService.resolveAdapterForPathWithConfigId ===
+        'function'
+      ) {
+        owner = await this._storageService.resolveAdapterForPathWithConfigId(
+          canonicalPath,
+          orgId
+        );
+        if (owner === null) {
+          return false;
+        }
+      }
+      let adapter: IStorageAdapter | null = null;
+      let targetKey: string | undefined;
+      if (!tracked) {
+        adapter =
+          owner?.adapter ??
+          (await this._storageService.resolveAdapterForFolder(
+            folderId,
+            orgId
+          ));
+        targetKey = adapterStorageObjectKey(adapter, canonicalPath);
+      }
+      if (!tracked) {
+        // Existing rows may still persist a non-canonical alias spelling saved
+        // before paths were canonicalized on write, or address the same
+        // flat-key object through a different URL directory. Compare those
+        // rows by object-identity variants and the adapter-resolved key.
+        const referencedRows =
+          await this._fileRepository.findStorageReferencesByPrefixes(prefixes);
+        tracked =
+          referencedRows.find((row) => {
+            const references: string[] = [row.path, row.thumbnail].filter(
+              (value): value is string => typeof value === 'string' && !!value
+            );
+            const metadata =
+              row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+                ? (row.metadata as Record<string, unknown>)
+                : null;
+            if (typeof metadata?.generatedPosterUrl === 'string') {
+              references.push(metadata.generatedPosterUrl);
+            }
+            return references.some((reference) => {
+              if (
+                storagePathVariants(reference).some((variant) =>
+                  trackingVariants.has(variant)
+                )
+              ) {
+                return true;
+              }
+              return (
+                !!targetKey &&
+                adapterStorageObjectKey(adapter, reference) === targetKey
+              );
+            });
+          }) ?? null;
+      }
+      if (tracked) {
+        return false;
+      }
+
+      adapter ??=
+        owner?.adapter ??
+        (await this._storageService.resolveAdapterForFolder(
+          folderId,
+          orgId
+        ));
+      // Use the canonical spelling so adapters that expect WHATWG-normalized
+      // paths (local storage trims C0 and collapses backslash/dot segments)
+      // unlink the object importFromPath accepted, not a raw alias that fails.
+      await adapter.removeFile(canonicalPath);
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+      );
+      return false;
     }
   }
 
@@ -846,7 +2059,8 @@ export class FileService {
     const { adapter, configId } =
       await this._storageService.resolveAdapterForFolderWithConfigId(
         ownedFolderId,
-        orgId
+        orgId,
+        { forWrite: true }
       );
 
     const response = await safeFetch(data.url);
@@ -913,12 +2127,30 @@ export class FileService {
     if (!ALLOWED_MIME_TYPES.has(contentType)) {
       throw new HttpException(`File type not allowed: ${contentType}`, 415);
     }
+
+    let dimensions: { width: number; height: number } | undefined;
+    // Some sources mislabel TIFF bytes as image/png; writeBuffer re-sniffs the
+    // bytes, so decide from the bytes here too rather than trusting the header.
+    if ((await fromBuffer(buffer))?.mime === 'image/tiff') {
+      contentType = 'image/tiff';
+    }
+    if (contentType === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        contentType = 'image/png';
+        dimensions = { width: png.width, height: png.height };
+      } catch {
+        throw new HttpException('File type not allowed: image/tiff', 415);
+      }
+    }
+
     if (buffer.length > MAX_IMPORT_SIZE) {
       throw new HttpException('File too large (max 512 MB)', 413);
     }
 
     // Quota is checked once, against the bytes actually written — a converted
-    // SVG→PNG can be much larger than the download.
+    // SVG→PNG or TIFF→PNG can be much larger than the download.
     await this._storageService.assertWithinProviderQuota(
       adapter,
       orgId,
@@ -939,8 +2171,14 @@ export class FileService {
         path,
         type: mediaCategoryFromMime(contentType),
         folderId: ownedFolderId,
+        storageProviderId: configId,
         fileSize,
+        // The bytes were written to the folder's resolved provider: forward the
+        // destination so an entitled BYO import bypasses the hosted cap (and a
+        // platform/root import still enforces it).
+        storageConfigId: configId,
         metadata: {
+          ...(dimensions ? { dimensions } : {}),
           ...(data.source ? { source: data.source } : {}),
           ...(data.attribution ? { attribution: data.attribution } : {}),
           ...(data.aiDesigner

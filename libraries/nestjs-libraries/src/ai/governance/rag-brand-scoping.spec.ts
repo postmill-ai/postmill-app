@@ -2,7 +2,12 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RagService } from './rag.service';
 
 const redis = vi.hoisted(() => {
-  const value: any = { lpush: vi.fn().mockResolvedValue(1) };
+  const value: any = {
+    lpush: vi.fn().mockResolvedValue(1),
+    hvals: vi.fn().mockResolvedValue([]),
+    hexists: vi.fn().mockResolvedValue(0),
+    hdel: vi.fn().mockResolvedValue(0),
+  };
   value.duplicate = vi.fn(() => value);
   return value;
 });
@@ -13,6 +18,7 @@ const repository = {
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn(),
   findContentHash: vi.fn(),
+  allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   ensurePgvectorTable: vi.fn(),
   textSearchTerms: vi.fn(),
@@ -25,6 +31,10 @@ const brands = { getBrandStrict: vi.fn(), getBrandOwnedStrict: vi.fn() };
 const settingsManager = { getSettings: vi.fn() };
 const modelProvider = {
   embeddingModel: vi.fn().mockResolvedValue(null),
+  resolveEmbeddingModel: vi.fn().mockResolvedValue({
+    providerId: 'openai',
+    modelId: 'text-embedding-3-small',
+  }),
   resolveConfigForScope: vi.fn().mockResolvedValue({ providerId: 'openai', modelId: 'embed' }),
 };
 
@@ -35,7 +45,6 @@ const createService = () => new RagService(
   settingsManager as any,
   {} as any,
   { recordSpend: vi.fn(), checkBudget: vi.fn() } as any,
-  { get: vi.fn().mockResolvedValue(null) } as any,
   brands as any,
 );
 

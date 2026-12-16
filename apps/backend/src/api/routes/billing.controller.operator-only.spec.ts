@@ -20,6 +20,7 @@ const subscriptionService = {
 
 const payments = {
   refundCharges: vi.fn().mockResolvedValue({ ok: true }),
+  grantSubscription: vi.fn().mockResolvedValue(undefined),
 };
 
 const cancellation = {};
@@ -87,7 +88,7 @@ describe('BillingController — operator-only plan grants and refunds', () => {
       });
 
       expect(response.status).toBe(403);
-      expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+      expect(payments.grantSubscription).not.toHaveBeenCalled();
     });
 
     it('lets a super-admin grant a plan', async () => {
@@ -98,7 +99,7 @@ describe('BillingController — operator-only plan grants and refunds', () => {
       );
 
       expect(response.status).toBe(201);
-      expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      expect(payments.grantSubscription).toHaveBeenCalledWith(
         org.id,
         superAdmin.id,
         'AGENCY'
@@ -144,7 +145,7 @@ describe('BillingController — in-handler super-admin backstop', () => {
     await expect(
       controller.addSubscription({ subscription: 'AGENCY' } as any, owner, org)
     ).rejects.toMatchObject({ status: 403 });
-    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    expect(payments.grantSubscription).not.toHaveBeenCalled();
   });
 
   it('refuses refunds when the guard is bypassed', async () => {
@@ -164,7 +165,7 @@ describe('BillingController — in-handler super-admin backstop', () => {
       chargeIds: ['ch_2'],
     } as any);
 
-    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+    expect(payments.grantSubscription).toHaveBeenCalledWith(
       org.id,
       superAdmin.id,
       'PRO'

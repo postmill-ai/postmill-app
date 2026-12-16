@@ -13,7 +13,6 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { UploadModule } from '@postmill-ai/nestjs-libraries/upload/upload.module';
 import { OpenaiService } from '@postmill-ai/nestjs-libraries/openai/openai.service';
 import { ExtractContentService } from '@postmill-ai/nestjs-libraries/openai/extract.content.service';
-import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.service';
 import { PublicIntegrationsController } from '@postmill-ai/backend/public-api/routes/v1/public.integrations.controller';
 import { PublicAnalyticsV1Controller } from '@postmill-ai/backend/public-api/routes/v1/public.analytics.v1.controller';
 import { PublicCampaignController } from '@postmill-ai/backend/public-api/routes/public.campaign.controller';
@@ -52,7 +51,6 @@ const publicController = [
     PoliciesGuard,
     ChannelOAuthGuard,
     PermissionsService,
-    CodesService,
     IntegrationManager,
     AuthContextResolver,
     CsrfMiddleware,
@@ -103,12 +101,15 @@ export class PublicApiModule implements NestModule {
 
     // Auth is applied first (above) so the org is resolved before idempotency
     // keys are namespaced. Scope to the mutating public routes only.
+    // `POST public/v1/posts` is intentionally absent: its controller owns the
+    // key and `PostsService.validateAndCreatePost` dedups the create itself
+    // (payload-bound 409, 24h replay, pending claim held through the create).
+    // Running both layers would double-namespace the key.
     consumer
       .apply(this._idempotency)
       .forRoutes(
         { path: 'public/v1/upload', method: RequestMethod.POST },
         { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
-        { path: 'public/v1/posts', method: RequestMethod.POST },
         { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
         { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
         { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE },

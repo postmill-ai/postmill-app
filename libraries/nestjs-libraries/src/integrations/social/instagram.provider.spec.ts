@@ -56,18 +56,31 @@ describe('Instagram - comment capabilities', () => {
     });
   });
 
+  describe('Graph host selection', () => {
+    it('keeps Facebook-login comment APIs on graph.facebook.com', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(resp({ data: [], id: 'reply-1' }));
+      globalThis.fetch = fetchMock;
+
+      await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, mockIntegration);
+      await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
+
+      const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+      expect(urls).toHaveLength(2);
+      expect(urls.every((url) => url.startsWith('https://graph.facebook.com/'))).toBe(true);
+    });
+  });
+
   describe('fetchComments', () => {
     it('returns comments when API responds successfully', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue(resp({
         data: [
           {
             id: 'comment-1',
-            message: 'Great post!',
-            from: { id: 'user-1', name: 'John', picture: { data: { url: 'https://ex.com/pic.jpg' } } },
-            created_time: '2024-01-01T00:00:00.000Z',
+            text: 'Great post!',
+            from: { id: 'user-1', username: 'john' },
+            timestamp: '2024-01-01T00:00:00.000Z',
             like_count: 5,
-            reply_count: 1,
-            user_likes: true,
+            replies: { data: [{ id: 'reply-1' }] },
           },
         ],
         paging: { cursors: { after: 'next-cursor' } },
@@ -75,10 +88,13 @@ describe('Instagram - comment capabilities', () => {
       const result = await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, mockIntegration);
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0].platformCommentId).toBe('comment-1');
-      expect(result.comments[0].author.name).toBe('John');
+      expect(result.comments[0].author.name).toBe('john');
+      expect(result.comments[0].author.username).toBe('john');
       expect(result.comments[0].content).toBe('Great post!');
+      expect(result.comments[0].createdAt).toBe('2024-01-01T00:00:00.000Z');
       expect(result.comments[0].likeCount).toBe(5);
-      expect(result.comments[0].likedByMe).toBe(true);
+      expect(result.comments[0].replyCount).toBe(1);
+      expect(result.nextCursor).toBe('next-cursor');
     });
 
     it('includes cursor in URL when provided', async () => {
