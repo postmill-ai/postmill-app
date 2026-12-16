@@ -306,8 +306,12 @@ export function useUppyUploader(props: {
   // restriction so the client pre-check can never drift from the server pipe.
   useEffect(() => {
     fetch('/files/limits')
-      .then((res) => res.json())
-      .then((data: UploadLimits) => {
+      // `useFetch` resolves handled refusals with the raw Response. Parsing an
+      // error envelope as the limit table would poison limitsRef and make the
+      // next file check dereference missing categories, so keep the defaults.
+      .then((res) => (res.ok === false ? null : res.json()))
+      .then((data: UploadLimits | null) => {
+        if (!data) return;
         limitsRef.current = data;
         if (uppyRef.current) {
           // @ts-ignore
