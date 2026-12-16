@@ -298,6 +298,10 @@ export function useUppyUploader(props: {
   // upload starts so navigating to another folder mid-upload cannot move the
   // finished results out from under the view that hosts them.
   const batchFolderIdRef = useRef<string>(folderId ?? '');
+  // Folder each file was added from, keyed by its add order. Transloadit keeps
+  // the add order on every result but can drop the folder metadata from derived
+  // outputs, so this is the durable add-time source for those results.
+  const addOrderFolderRef = useRef(new Map<number, string | undefined>());
   const callbacksRef = useRef({
     onUploadSuccess,
     onFileUploadSuccess,
@@ -510,6 +514,7 @@ export function useUppyUploader(props: {
       }
       if (pendingFileIds.size > 0) return;
 
+      addOrderFolderRef.current.clear();
       releaseLockRef.current(lockOwner);
       if (awaitingEnd) {
         awaitingEnd = false;
@@ -588,6 +593,7 @@ export function useUppyUploader(props: {
       }
       localBatchFinishedRef.current = true;
       fileOrderIndex = 0;
+      addOrderFolderRef.current.clear();
       const persisted = sortedPersistedBodies();
       if (persisted.length > 0) {
         // Same contract as the Transloadit save path: record what already
@@ -636,9 +642,13 @@ export function useUppyUploader(props: {
     // batch `complete` path and by a successful per-file retry, which Uppy runs
     // without emitting `complete`.
     const saveTransloaditMedia = async (results: Record<string, any[]>) => {
+      // Prefer the per-result user_meta folder; derived results can drop it,
+      // so fall back to the folder recorded for that result's add order, then
+      // to the batch/current folder for results that predate this uploader instance.
       const toSave = collectTransloaditSaves(
         results,
-        batchFolderIdRef.current || undefined
+        batchFolderIdRef.current || undefined,
+        addOrderFolderRef.current
       );
 
       // Each result is saved on its own. A handled refusal (a 402 whose
@@ -1042,8 +1052,10 @@ export function useUppyUploader(props: {
       pendingFileIds.add(file.id);
       awaitingEnd = true;
       acquireLockRef.current(lockOwner);
+      const addedOrder = fileOrderIndex++; // Track original order for sorting after upload
+      addOrderFolderRef.current.set(addedOrder, folderIdRef.current || undefined);
       uppy.setFileMeta(file.id, {
-        addedOrder: fileOrderIndex++, // Track original order for sorting after upload
+        addedOrder,
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
         folderId: folderIdRef.current ?? '',

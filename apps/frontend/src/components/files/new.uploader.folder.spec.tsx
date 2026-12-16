@@ -387,4 +387,61 @@ describe('useUppyUploader Transloadit save-media folder', () => {
       },
     ]);
   });
+  it('uses the add-time folder for a metadata-less result after moving to another folder', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 1,
+      });
+    });
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('keeps a metadata-less root-added result at the root after moving into a folder', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 1,
+      });
+    });
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
 });

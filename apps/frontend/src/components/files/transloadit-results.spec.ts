@@ -64,4 +64,34 @@ describe('collectTransloaditSaves', () => {
       },
     ]);
   });
+
+  it('prefers the add-time folder recorded for a metadata-less result', () => {
+    const saves = collectTransloaditSaves(
+      { exported: [result({ addedOrder: '2' })] },
+      'folder-current',
+      new Map([[2, 'folder-a']])
+    );
+
+    expect(saves[0].folderId).toBe('folder-a');
+  });
+
+  it('keeps a metadata-less root-added result at the root', () => {
+    const saves = collectTransloaditSaves(
+      { exported: [result({ addedOrder: '2' })] },
+      'folder-current',
+      new Map([[2, undefined]])
+    );
+
+    expect(saves[0].folderId).toBeUndefined();
+  });
+
+  it('falls back to the current folder when a result has no add order', () => {
+    const saves = collectTransloaditSaves(
+      { exported: [{ url: 'https://cdn.test/a.png', name: 'a.png', user_meta: {} }] },
+      'folder-current',
+      new Map([[0, 'folder-zero']])
+    );
+
+    expect(saves[0].folderId).toBe('folder-current');
+  });
 });

@@ -25,21 +25,28 @@ type TransloaditResultItem = {
  */
 export function collectTransloaditSaves(
   results: Record<string, TransloaditResultItem[]> | null | undefined,
-  currentFolderId?: string
+  currentFolderId?: string,
+  addOrderFolders?: ReadonlyMap<number, string | undefined>
 ): TransloaditSaveMediaItem[] {
   const flattened = Object.values(results ?? {}).flatMap((stepResults) =>
     (stepResults ?? []).flatMap((item) => {
       const metaFolderId = item.user_meta?.folderId;
+      const metaOrder = item.user_meta?.addedOrder;
+      const order = +(metaOrder ?? 0);
       return [
         {
           name: item.url.split('/').pop() ?? '',
           originalName: item.name || '',
           path: item.url,
-          order: +(item.user_meta?.addedOrder ?? 0),
+          order,
           folderId:
             typeof metaFolderId === 'string'
               ? metaFolderId || undefined
-              : currentFolderId,
+              : metaOrder !== undefined &&
+                  metaOrder !== null &&
+                  addOrderFolders?.has(order)
+                ? addOrderFolders.get(order)
+                : currentFolderId,
         },
       ];
     })
