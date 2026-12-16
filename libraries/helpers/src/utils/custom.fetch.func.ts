@@ -27,17 +27,14 @@ export interface Params {
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
   /**
-   * Session/billing chokepoint, run before the response reaches the caller.
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
    *
    * Failure responses are passed as a clone so the handler may read the body
    * (the payment dialog renders the server's message) without consuming it
-   * for the caller.
-   *
-   * The boolean result is legacy and no longer withholds the response: the
-   * wrapper always settles once the handler finishes. A `false` result used to
-   * strand callers that awaited the request (for example an upload batch
-   * waiting on `/files/save-media` after the user chose "Move to billing"),
-   * leaving their lock and loading state raised.
+   * for the caller; successful responses are not cloned.
    */
   afterRequest?: (
     url: string,
@@ -83,21 +80,22 @@ export const customFetch = (
         : {}),
     });
 
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead.
     if (params?.afterRequest) {
-      // Hand the handler a copy of a failure: it may read the body (the
-      // billing dialog shows the server's message) and the caller must still
-      // be able to read the same body to explain the refusal. Success
-      // responses are left alone -- cloning a streamed download (exports go
-      // through this wrapper) would buffer it.
+      // Give the handler a copy of a failure so it can read the body (the
+      // billing dialog shows the server's message) while the caller still
+      // reads the original to explain the refusal. Success responses are left
+      // alone: cloning a streamed download (exports go through this wrapper)
+      // would buffer it.
       const observed = fetchRequest.ok ? fetchRequest : fetchRequest.clone();
       await params.afterRequest(url, options, observed);
     }
-
-    // Always settle with the response. A handled refusal (billing/trial
-    // dialog, redirect) must not withhold it: the old never-resolving promise
-    // left callers awaiting forever, so an upload batch never confirmed the
-    // rows that did persist and its composer lock/loading state stayed raised
-    // until reload. Callers check `res.ok` and reset their UI.
     return fetchRequest;
   };
 };

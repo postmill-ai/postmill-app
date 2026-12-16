@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { MediaStudioService, StudioGenerateParams } from './media-studio.service';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
@@ -49,6 +50,7 @@ function makeService() {
   const storage = {
     resolveAdapterForFolder: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
+    assertStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
 
   const fileService = {
@@ -216,6 +218,7 @@ describe('MediaStudioService', () => {
         'https://provider.test/out.png',
         undefined,
         undefined,
+        { rethrowStorageQuota: true },
       );
     });
 
@@ -293,6 +296,26 @@ describe('MediaStudioService', () => {
       );
     });
 
+    it('rethrows a storage-quota 402 from completion instead of turning it into a generic 500', async () => {
+      const { service, adapter, lifecycle } = makeService();
+      const quota = new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      );
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockRejectedValueOnce(quota);
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(quota);
+
+      // completeJob already marked the job failed before rethrowing.
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+    });
+
     it('rejects when the provider is not configured', async () => {
       const { service, orgSettings } = makeService();
       orgSettings.getConfigForProvider.mockResolvedValue({
@@ -348,6 +371,7 @@ describe('MediaStudioService', () => {
         'https://provider.test/a.png',
         metadata,
         undefined,
+        { rethrowStorageQuota: true },
       );
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledTimes(1);
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledWith(
@@ -589,6 +613,32 @@ describe('MediaStudioService', () => {
       expect(models).toEqual([]);
       expect(orgSettings.getConfigForProvider).not.toHaveBeenCalled();
       expect(resolution.resolveMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('generate storage admission', () => {
+    it('refuses before the billable provider call when the org has no hosted storage headroom', async () => {
+      const { service, storage, adapter, lifecycle } = makeService();
+      const refusal = new Error(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      );
+      storage.assertStorageHeadroom.mockRejectedValueOnce(refusal);
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toBe(refusal);
+
+      // The admission check runs before the job ledger row and the provider
+      // call: a full org is refused without spending a paid generation.
+      expect(storage.assertStorageHeadroom).toHaveBeenCalledWith('org-1');
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(adapter.generateImage).not.toHaveBeenCalled();
     });
   });
 

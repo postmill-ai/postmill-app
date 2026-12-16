@@ -64,6 +64,8 @@ export class MiniMaxMediaAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // The video_generation API exposes no aspect/size parameter.
+    videoOrientation: false,
   };
 
   private _headers(options?: MediaCredentialOptions): Record<string, string> {

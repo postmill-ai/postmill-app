@@ -26,6 +26,7 @@ import {
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { usePopoverEscape } from '@postmill-ai/frontend/components/ui/use-popover-escape';
 import {
   hashtagsToText,
   MAX_HASHTAG_SETS_PER_BRAND,
@@ -517,6 +518,8 @@ export const AiHashtags: FC<HashtagsProps> = (props) => {
     setOpen((value) => !value);
   };
 
+  usePopoverEscape(open, close);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
@@ -524,9 +527,6 @@ export const AiHashtags: FC<HashtagsProps> = (props) => {
       if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         setOpen(false);
       }
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
     };
     const onReflow = (event: Event) => {
       if (
@@ -538,16 +538,14 @@ export const AiHashtags: FC<HashtagsProps> = (props) => {
       setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
     window.addEventListener('resize', onReflow);
     window.addEventListener('scroll', onReflow, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', onReflow);
       window.removeEventListener('scroll', onReflow, true);
     };
-  }, [close, open]);
+  }, [open]);
 
   return (
     <div className="relative shrink-0">

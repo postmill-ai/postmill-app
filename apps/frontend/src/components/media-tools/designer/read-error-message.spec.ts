@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import i18next from '@postmill-ai/react/translation/i18next';
 import { readErrorMessage } from './read-error-message';
 
 const res = (body: unknown, status?: number) =>
@@ -6,6 +7,12 @@ const res = (body: unknown, status?: number) =>
 
 const badJsonRes = () =>
   ({ json: () => Promise.reject(new Error('not json')) }) as unknown as Response;
+
+const rateLimitedCopy = () =>
+  i18next.t(
+    'rate_limited',
+    'Too many requests. Please slow down and try again in a moment.'
+  );
 
 describe('readErrorMessage', () => {
   it('prefers the 409 { error } envelope', async () => {
@@ -52,7 +59,8 @@ describe('readErrorMessage', () => {
     ).resolves.toBe('Model "acme/slow-video" is not allowed');
   });
 
-  it('maps the framework throttler body to the user-facing rate-limit notice', async () => {
+  it('maps the framework throttler body to the localized rate-limit notice', async () => {
+    const expected = rateLimitedCopy();
     const throttled = await readErrorMessage(
       res(
         { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
@@ -61,13 +69,22 @@ describe('readErrorMessage', () => {
       'fallback'
     );
     expect(throttled).not.toContain('ThrottlerException');
-    expect(throttled).toMatch(/too many requests/i);
+    expect(throttled).toBe(expected);
 
-    const generic = await readErrorMessage(
+    const plain = await readErrorMessage(
       res({ statusCode: 429, message: 'Too Many Requests' }, 429),
       'fallback'
     );
-    expect(generic).toBe(throttled);
+    expect(plain).toBe(expected);
+  });
+
+  it('maps an error-only throttler envelope to the localized notice', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, error: 'ThrottlerException: Too Many Requests' }, 429),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
   });
 
   it('keeps a specific 429 reason instead of the generic notice', async () => {

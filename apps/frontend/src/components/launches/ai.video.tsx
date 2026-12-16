@@ -182,19 +182,24 @@ export const AiVideo: FC<{
   }, [loading, disabled, onChange, modals, t]);
 
   return (
-    <div className="relative">
-      <div
+    <div
+      className="relative"
+      title={
+        disabled
+          ? t(
+              'configure_video_provider',
+              'Configure a video provider in Settings → Media'
+            )
+          : undefined
+      }
+    >
+      <button
+        type="button"
         onClick={openVideoModal}
-        title={
-          disabled
-            ? t(
-                'configure_video_provider',
-                'Configure a video provider in Settings → Media'
-              )
-            : undefined
-        }
+        aria-label={t('ai_video_label', 'AI Video')}
+        disabled={disabled}
         className={clsx(
-          'h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
+          'border-0 h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
           disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
         )}
       >
@@ -234,7 +239,7 @@ export const AiVideo: FC<{
             {t('ai_video_label', 'AI Video')}
           </div>
         </div>
-      </div>
+      </button>
     </div>
   );
 };
