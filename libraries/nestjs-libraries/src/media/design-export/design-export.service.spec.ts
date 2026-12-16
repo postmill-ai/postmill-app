@@ -343,8 +343,10 @@ describe('DesignExportService.processExport', () => {
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
   });
 
-  it('fails cleanly when the payload TTL expired', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
+  it('fails cleanly when the payload TTL expired and notifies the initiator', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
     redisMock.get.mockResolvedValue(null);
 
     await service.processExport('job-1');
@@ -353,11 +355,25 @@ describe('DesignExportService.processExport', () => {
       status: 'failed',
       error: 'Export payload expired — please re-export the design',
     });
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Design export failed',
+        message: expect.stringContaining('payload expired'),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+      })
+    );
   });
 
   it('no-ops when another runner holds the claim', async () => {
-    const { service, aiSettings } = makeService({ job: pendingExportJob });
-    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1' });
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
+    primePayload({ organizationId: 'org-1', kind: 'design', sourceId: 'd1', userId: 'user-1' });
     // Claim SET NX loses (returns null).
     redisMock.set.mockImplementation(async (key: string) =>
       key === 'design-export:claim:job-1' ? null : 'OK'
@@ -366,6 +382,7 @@ describe('DesignExportService.processExport', () => {
     await service.processExport('job-1');
 
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('does not start the export when the pending→processing claim lost a race', async () => {
@@ -530,7 +547,8 @@ describe('DesignExportService.processExport', () => {
         link: '/files',
         // One member's job must not fan out to the whole org.
         targetUserIds: ['user-1'],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
       })
     );
@@ -561,6 +579,8 @@ describe('DesignExportService.processExport', () => {
         title: 'Design export failed',
         message: expect.stringMatching(/over the 1 GB export ceiling/),
         targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
         metadata: expect.objectContaining({ exportOutcome: 'failed' }),
       })
     );

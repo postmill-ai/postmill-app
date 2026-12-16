@@ -19,6 +19,7 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 import { Organization } from '@prisma/client';
+import { DESIGN_BULK_CREATE_OPERATION } from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -317,11 +318,14 @@ export class MediaJobsActivity {
             continue;
           }
           // The initiating member's poll is long gone by now; the sweep owns
-          // the user-facing outcome for a dead runner.
-          await this._designExportActivity.notifyExportFailed(
-            job,
-            'Export exceeded its wall-clock budget with no live runner'
-          );
+          // the user-facing outcome for a dead runner; Bulk Create jobs keep
+          // their own outcome notice path.
+          if (job.operation !== DESIGN_BULK_CREATE_OPERATION) {
+            await this._designExportActivity.notifyExportFailed(
+              job,
+              'Export exceeded its wall-clock budget with no live runner'
+            );
+          }
           result.processed++;
           result.failed++;
           this.logger.warn(`Design export ${job.id} failed: stuck in processing`);

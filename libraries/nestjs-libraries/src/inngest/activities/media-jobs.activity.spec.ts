@@ -419,6 +419,35 @@ describe('MediaJobsActivity', () => {
     expect(result.failed).toBe(0);
   });
 
+  it('leaves Bulk Create stuck-timeout notices to the Bulk Create path', async () => {
+    const { activity, aiSettings, designExportActivity } = makeActivity({
+      pending: [
+        {
+          id: 'bc1',
+          provider: 'design-export',
+          model: null,
+          status: 'processing',
+          organizationId: 'org-1',
+          userId: 'user-1',
+          operation: 'design-bulk-create',
+          updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        },
+      ],
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'bc1',
+      ['processing'],
+      'failed',
+      expect.objectContaining({ error: 'Export exceeded its wall-clock budget with no live runner' })
+    );
+    expect(designExportActivity.notifyExportFailed).not.toHaveBeenCalled();
+    expect(result.failed).toBe(1);
+  });
+
   it('processPollJob delegates to lifecycle.processJob', async () => {    const { activity, lifecycle } = makeActivity({});
 
     await activity.processPollJob('job-1');

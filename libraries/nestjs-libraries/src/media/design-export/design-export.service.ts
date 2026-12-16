@@ -549,7 +549,8 @@ export class DesignExportService {
         // Only the initiator — a media job is one member's action, not an org
         // wide event (same targeting rule as async AI media jobs).
         targetUserIds: [params.userId],
-        channels: { email: false, push: false, inApp: true },
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
       this._logger.warn(
@@ -578,9 +579,10 @@ export class DesignExportService {
 
   /** Announce a failed export. Also used by the media-jobs sweep. */
   async notifyExportFailed(
-    job: { id?: string; organizationId: string; userId?: string | null },
+    job: { id?: string; organizationId: string; userId?: string | null; operation?: string | null },
     error: string
   ): Promise<void> {
+    if (job.operation && job.operation !== 'design-export') return;
     await this._notifyExport({
       orgId: job.organizationId,
       userId: job.userId ?? undefined,
