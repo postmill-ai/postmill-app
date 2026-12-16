@@ -296,6 +296,17 @@ describe('OrganizationService', () => {
       mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
     });
 
+    it('rejects removing your own membership even as the owner', async () => {
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-owner', 'u-owner')
+      ).rejects.toMatchObject({
+        message: 'You cannot remove your own membership',
+        status: 403,
+      });
+      expect(mockRepo.getOrgsByUserId).not.toHaveBeenCalled();
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
+
     it('rejects deleting the sole owner', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
@@ -303,7 +314,7 @@ describe('OrganizationService', () => {
       mockRolesService.countOwners.mockResolvedValue(1);
 
       await expect(
-        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
       ).rejects.toThrow('Cannot remove the last owner');
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
@@ -328,7 +339,7 @@ describe('OrganizationService', () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([]);
 
       await expect(
-        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
       ).rejects.toMatchObject({ status: 404 });
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
@@ -340,7 +351,7 @@ describe('OrganizationService', () => {
       mockRolesService.countOwners.mockResolvedValue(2);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
@@ -351,7 +362,7 @@ describe('OrganizationService', () => {
       ]);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRolesService.countOwners).not.toHaveBeenCalled();
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');

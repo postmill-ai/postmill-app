@@ -841,6 +841,18 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   queued before the leave. The controller then moves the `showorg` cookie to the caller's next
   active organization, or clears it so the app lands on **No active workspace**.
 
+## Team membership mutations
+
+- `DELETE /settings/team/:id` requires `members:manage`, but that permission cannot target the
+  caller: `OrganizationService.deleteTeamMember` rejects `actorId === userId` with 403 before any
+  membership read, so clearing a bulk selection can never delete the caller or strand the
+  organization without an owner. There is no self-service leave flow: a member leaves an
+  organization only when another member with `members:manage` removes them, or by deleting their
+  account (`DELETE /user/me`).
+- The Team table offers row selection only for rows `canManageMember` allows (not yourself; owners
+  only when the actor is an owner), and Select all skips the rest. Bulk removal filters the
+  selection through the same predicate again before issuing any DELETE.
+
 ## Brand Kits and Knowledge isolation
 
 - Brand reads require `brands:read`; brand, font, template, and Knowledge mutations require the
