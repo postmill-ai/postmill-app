@@ -69,9 +69,7 @@ describe('frontend Sentry exception filtering', () => {
     expect(scrubbed.request.headers.cookie).toBe('[REDACTED]');
     expect(scrubbed.request.headers.authorization).toBe('[REDACTED]');
     expect(scrubbed.request.cookies).toBe('[REDACTED]');
-    expect(scrubbed.request.url).toBe(
-      'https://app.example.test/api?access_token=[REDACTED]&keep=1'
-    );
+    expect(scrubbed.request.url).toBe('https://app.example.test');
     expect(scrubbed.request.data).toContain('visible');
     expect(scrubbed.extra.refresh_token).toBe('[REDACTED]');
     expect(scrubbed.extra.nested.auth).toBe('[REDACTED]');
@@ -89,9 +87,7 @@ describe('frontend Sentry exception filtering', () => {
       },
     });
 
-    expect(breadcrumb.data.url).toBe(
-      'https://app.example.test/api?token=[REDACTED]&keep=1'
-    );
+    expect(breadcrumb.data.url).toBe('https://app.example.test');
     expect(breadcrumb.data.method).toBe('GET');
   });
 
@@ -109,7 +105,6 @@ describe('frontend Sentry exception filtering', () => {
     expect(log.message).not.toContain('raw-log-token');
     expect(log.message).toContain('[REDACTED]');
     expect(log.attributes['x-api-key']).toBe('[REDACTED]');
-    expect(log.attributes['http.url']).not.toContain('raw-log-query');
-    expect(log.attributes['http.url']).toContain('keep=1');
+    expect(log.attributes['http.url']).toBe('https://app.example.test');
   });
 });

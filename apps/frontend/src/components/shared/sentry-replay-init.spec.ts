@@ -99,9 +99,7 @@ describe('frontend Sentry Replay privacy', () => {
       },
     });
 
-    expect(frame.data.payload.description).toBe(
-      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=1'
-    );
+    expect(frame.data.payload.description).toBe('https://app.example.test');
     expect(frame.data.payload.data.previous).toBe(
       '/posts?token=[REDACTED]&page=2'
     );
