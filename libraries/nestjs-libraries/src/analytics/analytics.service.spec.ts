@@ -824,7 +824,7 @@ describe('AnalyticsService', () => {
   // getter spies in the AI budget spec): the native constructor and
   // get/setHours then produce zoned midnights regardless of the CI host zone.
   describe('UTC snapshot windows', () => {
-    const stubHostZone = (timeZone: string) => {
+    const stubHostZone = (timeZone: string, fixedNow?: number) => {
       const RealDate = Date;
       const formatter = new Intl.DateTimeFormat('en-US', {
         timeZone,
@@ -881,9 +881,13 @@ describe('AnalyticsService', () => {
       };
 
       class HostDate extends RealDate {
+        static now() {
+          return fixedNow ?? RealDate.now();
+        }
+
         constructor(...args: any[]) {
           if (args.length === 0) {
-            super();
+            super(fixedNow ?? RealDate.now());
           } else if (args.length === 1) {
             super(args[0]);
           } else {
@@ -1663,6 +1667,71 @@ describe('AnalyticsService', () => {
       }
     );
 
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', '2026-12-16', []],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', '2026-12-15', [{ date: '2026-12-16', total: 999 }]],
+    ] as const)(
+      'post-detail live fallback keeps the requested UTC days on a %s host',
+      async (timeZone, nowIso, expectedDay, extraRows) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.findPost as any).mockResolvedValue({
+          id: 'post1',
+          content: 'Hello world',
+          publishDate: d(2024, 1, 2),
+          integrationId: 'i1',
+          organizationId: 'org1',
+          deletedAt: null,
+          integration: {
+            id: 'i1',
+            name: 'Test Channel',
+            providerIdentifier: 'instagram',
+            picture: null,
+          },
+        });
+        (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue([]);
+        (postsService.checkPostAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [{ date: expectedDay, total: 100 }, ...extraRows],
+          },
+        ]);
+
+        const r = await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+        expect(r.metrics.impressions).toEqual([
+          { date: expectedDay, value: 100 },
+        ]);
+      }
+    );
+
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', [{ date: '2026-12-16', total: 42 }], '2026-12-16'],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', [{ date: '2026-12-15', total: 42 }, { date: '2026-12-16', total: 99 }], '2026-12-15'],
+    ] as const)(
+      'refreshChannel persists only requested UTC days on a %s host',
+      async (timeZone, nowIso, data, expectedDay) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (integrationService.checkAnalytics as any).mockResolvedValue([
+          { label: 'Likes', data },
+        ]);
+
+        const result = await service.refreshChannel(mockOrg as any, 'i1');
+
+        expect(result.persisted).toBe(1);
+        expect(analyticsRepository.upsertChannelSnapshot).toHaveBeenCalledTimes(1);
+        expect(
+          (analyticsRepository.upsertChannelSnapshot as any).mock.calls[0][0]
+        ).toMatchObject({
+          integrationId: 'i1',
+          metric: 'likes',
+          value: 42,
+          date: new Date(`${expectedDay}T00:00:00.000Z`),
+        });
+      }
+    );
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {
