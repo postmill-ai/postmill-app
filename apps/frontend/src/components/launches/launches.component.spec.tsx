@@ -68,6 +68,9 @@ const createMockCalendar = () => ({
   appliedFilterCount: 0,
   customRange: false,
   applyCustomRange: vi.fn(),
+  pauseStatus: null as any,
+  reloadCalendarView: vi.fn(),
+  reloadPauseStatus: vi.fn(),
 });
 let mockCalendar = createMockCalendar();
 
@@ -149,6 +152,9 @@ vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
 }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/launches/add.provider.component', () => ({
   useAddProvider: () => vi.fn(),
@@ -369,6 +375,34 @@ describe('Filters — visible calendar navigation and quick filters', () => {
     fireEvent.click(screen.getByRole('button', { name: 'All statuses' }));
     fireEvent.click(screen.getByRole('option', { name: 'Published' }));
     expect(mockCalendar.setListState).toHaveBeenCalledWith('published');
+  });
+
+  it('offers the held list while the organization is not paused', () => {
+    mockCalendar.pauseStatus = {
+      paused: false,
+      missedPosts: [
+        {
+          id: 'post-1',
+          kind: 'repeat',
+          content: 'Weekly series',
+          publishDate: '2030-01-01T00:00:00.000Z',
+          pausedAt: '2026-12-14T09:00:00.000Z',
+          intervalInDays: 7,
+          integration: {
+            name: 'Main',
+            providerIdentifier: 'x',
+            providerVersion: 'v1',
+          },
+        },
+      ],
+    };
+    render(<Filters />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Held posts/ }));
+
+    expect(mockOpenModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Held posts' })
+    );
   });
 
   it('keeps the drawer status control on the same shared handler', () => {

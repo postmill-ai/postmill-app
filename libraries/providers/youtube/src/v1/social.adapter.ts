@@ -35,6 +35,10 @@ import { metadata as providerMetadata } from './metadata';
 // the type from the publicly exported `GaxiosOptions`.
 type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 // Credential isolation (KAN-1082): google-auth-library's OAuth2Client keeps the
 // active credentials on the client INSTANCE, and googleapis reads them from that
 // same instance when it authorizes a request. A module-level (or otherwise
@@ -456,13 +460,40 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const youtubeClient = youtubeFor(this.channelClient(accessToken));
 
     try {
-      // Get all channels the user has access to
-      const response = await youtubeClient.channels.list({
-        part: ['snippet', 'contentDetails', 'statistics'],
-        mine: true,
-      });
+      // channels.list defaults to five results per page and exposes a
+      // nextPageToken. Follow every page so channels after the first one are
+      // not hidden from the connect selector.
+      const channels: youtube_v3.Schema$Channel[] = [];
+      const seenPageTokens = new Set<string>();
+      const seenChannelIds = new Set<string>();
+      let pageToken: string | undefined;
+      let pages = 0;
 
-      const channels = response.data.items || [];
+      do {
+        const response = await youtubeClient.channels.list({
+          part: ['snippet', 'contentDetails', 'statistics'],
+          mine: true,
+          maxResults: 50,
+          ...(pageToken ? { pageToken } : {}),
+        });
+
+        for (const channel of response.data.items || []) {
+          if (!channel.id || seenChannelIds.has(channel.id)) continue;
+          seenChannelIds.add(channel.id);
+          channels.push(channel);
+        }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
+        const nextPageToken = response.data.nextPageToken || undefined;
+        if (
+          !nextPageToken ||
+          nextPageToken === pageToken ||
+          seenPageTokens.has(nextPageToken)
+        ) {
+          break;
+        }
+        seenPageTokens.add(nextPageToken);
+        pageToken = nextPageToken;
+      } while (pageToken);
 
       return channels.map((channel) => ({
         id: channel.id!,
@@ -829,7 +860,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     cursor: string | undefined,
     _integration: Integration,
     clientInformation?: ClientInformation
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
       const youtubeClient = youtubeFor(
         this.channelClient(accessToken, clientInformation)
@@ -838,35 +869,159 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const response = await youtubeClient.commentThreads.list({
         part: ['snippet', 'replies'],
         videoId: postId,
-        maxResults: 50,
+        maxResults: 100,
         pageToken: cursor,
       });
 
-      const comments: SocialCommentDTO[] = (response.data.items || []).map(
-        (item: any) => {
-          const snippet = item.snippet?.topLevelComment?.snippet;
-          return {
-            platformCommentId: item.id,
-            author: {
-              id: snippet?.authorChannelId?.value || '',
-              name: snippet?.authorDisplayName || '',
-              username: snippet?.authorChannelUrl || '',
-              picture: snippet?.authorProfileImageUrl || '',
-            },
-            content: snippet?.textOriginal || '',
-            createdAt: snippet?.publishedAt || '',
-            likeCount: snippet?.likeCount || 0,
-            replyCount: item.snippet?.totalReplyCount || 0,
-          };
+      const mapComment = (
+        comment: any,
+        parentPlatformCommentId?: string,
+        replyCount?: number
+      ): SocialCommentDTO => {
+        const snippet = comment?.snippet;
+        return {
+          platformCommentId: comment?.id || '',
+          parentPlatformCommentId,
+          author: {
+            id: snippet?.authorChannelId?.value || '',
+            name: snippet?.authorDisplayName || '',
+            username: snippet?.authorChannelUrl || '',
+            picture: snippet?.authorProfileImageUrl || '',
+          },
+          content: snippet?.textOriginal || '',
+          createdAt: snippet?.publishedAt || '',
+          likeCount: snippet?.likeCount || 0,
+          ...(replyCount !== undefined ? { replyCount } : {}),
+        };
+      };
+
+      const comments: SocialCommentDTO[] = [];
+      const seenIds = new Set<string>();
+      const pushComment = (comment: SocialCommentDTO) => {
+        if (!comment.platformCommentId || seenIds.has(comment.platformCommentId)) {
+          return;
         }
-      );
+        seenIds.add(comment.platformCommentId);
+        comments.push(comment);
+      };
+      let complete = true;
+      // commentThreads.list embeds at most five replies per thread. The rest
+      // must be paged through comments.list(parentId) or they vanish from the
+      // authoritative set and get soft-deleted by reconciliation. The request
+      // budget is per fetchComments call so one large thread cannot consume the
+      // shared YouTube quota for every thread on the page.
+      const MAX_REPLY_REQUESTS = 20;
+      const REPLY_PAGE_SIZE = 100;
+      let replyRequests = 0;
 
-      const nextCursor =
-        response.data.nextPageToken || undefined;
+      for (const item of response.data.items || []) {
+        const topLevel = item.snippet?.topLevelComment;
+        const topLevelId = topLevel?.id || item.id || '';
+        if (!topLevelId) continue;
 
-      return { comments, nextCursor };
+        const totalReplies = Number(item.snippet?.totalReplyCount || 0);
+        pushComment(
+          mapComment({ ...topLevel, id: topLevelId }, undefined, totalReplies)
+        );
+
+        const inlineReplies: any[] = Array.isArray(item.replies?.comments)
+          ? item.replies.comments
+          : [];
+        for (const reply of inlineReplies) {
+          pushComment(mapComment(reply, topLevelId));
+        }
+
+        if (inlineReplies.length < totalReplies) {
+          let replyPageToken: string | undefined;
+          do {
+            if (replyRequests >= MAX_REPLY_REQUESTS) {
+              // The page is not a complete thread set, so reconciliation must
+              // be skipped rather than deleting replies we never fetched.
+              complete = false;
+              break;
+            }
+            replyRequests += 1;
+
+            const repliesResponse = await youtubeClient.comments.list({
+              part: ['snippet'],
+              parentId: topLevelId,
+              maxResults: REPLY_PAGE_SIZE,
+              pageToken: replyPageToken,
+            });
+
+            for (const reply of repliesResponse.data.items || []) {
+              pushComment(mapComment(reply, topLevelId));
+            }
+
+            replyPageToken = repliesResponse.data.nextPageToken || undefined;
+          } while (replyPageToken);
+        }
+      }
+
+      const nextCursor = response.data.nextPageToken || undefined;
+
+      return { comments, nextCursor, complete };
     } catch (err) {
       throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    try {
+      const youtubeClient = youtubeFor(
+        this.channelClient(accessToken, clientInformation)
+      );
+
+      // A root comment is created as a new thread; comments.insert only accepts
+      // a real parent comment ID and is reserved for replies.
+      const response = await youtubeClient.commentThreads.insert({
+        part: ['snippet'],
+        requestBody: {
+          snippet: {
+            videoId: postId,
+            topLevelComment: {
+              snippet: {
+                textOriginal: message,
+              },
+            },
+          },
+        },
+      });
+
+      const snippet = response.data.snippet?.topLevelComment?.snippet;
+
+      return {
+        platformCommentId: response.data.id || '',
+        author: {
+          id: snippet?.authorChannelId?.value || '',
+          name: snippet?.authorDisplayName || '',
+          username: snippet?.authorChannelUrl || '',
+          picture: snippet?.authorProfileImageUrl || '',
+        },
+        content: snippet?.textOriginal || message,
+        createdAt: snippet?.publishedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(
+        `YouTube createComment error: ${(err as Error)?.message || 'unknown'}`
+      );
+      return {
+        platformCommentId: '',
+        author: {
+          id: '',
+          name: '',
+          username: '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
     }
   }
 

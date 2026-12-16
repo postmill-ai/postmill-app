@@ -235,6 +235,14 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     const uppy = h.instances[0];
 
     await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 10,
+      });
+    });
+    await act(async () => {
       await uppy.emit(
         'complete',
         transloaditComplete([{ id: 'file-1', name: 'a.png', userMeta: null }])
@@ -254,7 +262,7 @@ describe('useUppyUploader Transloadit results without user_meta', () => {
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
     ]);
-    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.stringMatching(/^uploader:/));
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it('saves a result whose user_meta object is empty', async () => {

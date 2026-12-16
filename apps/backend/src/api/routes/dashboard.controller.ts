@@ -163,6 +163,7 @@ export class DashboardController {
       status: query.status,
       provider: query.provider,
       cursor: query.cursor,
+      designId: query.designId,
     });
   }
 

@@ -14,6 +14,48 @@ import { capitalize, sortBy } from 'lodash';
 const MAX_RETRIES = 5;
 
 /**
+ * The stable publish time for the current occurrence, as an ISO string.
+ * Repeat occurrences reuse the same Post row but must sign a new Nostr event,
+ * so the timestamp comes from the occurrence cursor (event data or the
+ * memoized get-post step) — never from the immutable row's publishDate.
+ */
+const toIsoString = (value: unknown): string | undefined => {
+  if (!value) {
+    return undefined;
+  }
+  const date = new Date(value as string | number | Date);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+};
+
+/**
+ * A provider can answer HTTP 200 yet reject the publication (e.g. Kick/Twitch
+ * chat set `is_sent: false`). Never let a failed response reach `updatePost` or
+ * the root published notification — fail the step instead so the post is marked
+ * ERROR and the failure is surfaced.
+ */
+const assertPublishResponsesAccepted = (
+  responses: any[] | undefined | null,
+  providerIdentifier: string
+) => {
+  const rejected = (responses || []).find((response) => {
+    const status = String(response?.status || '').toLowerCase();
+    return status === 'error' || status === 'failed';
+  });
+
+  if (rejected) {
+    throw new BadBodyError(
+      providerIdentifier,
+      '{}',
+      '',
+      rejected.error ||
+        `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+    );
+  }
+
+  return responses;
+};
+
+/**
  * A provider response is only a success if it carries a platform post id.
  * Without one we cannot build a release URL, and persisting PUBLISHED would
  * tell the user a post went live when the platform never confirmed it (see
@@ -75,7 +117,7 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 }, new Map<string, number>());
 
 const runPostPublish = (postActivity: PostActivity) =>
-  async ({ step, event, logger = console }: any) => {
+  async ({ step, event, runId, logger = console }: any) => {
     const {
       postId,
       organizationId,
@@ -168,6 +210,7 @@ const runPostPublish = (postActivity: PostActivity) =>
 
     const currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
+    const currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
     const claimed = await step.run('claim-publish', () =>
@@ -178,7 +221,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             currentRepeatGeneration,
             new Date(currentOccurrenceDate)
           )
-        : postActivity.claimForPublish(postId, organizationId)
+        : postActivity.claimForPublish(postId, organizationId, runId)
     );
     if (!claimed) {
       return;
@@ -259,16 +302,30 @@ const runPostPublish = (postActivity: PostActivity) =>
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
           if (i === 0) {
-            const result = await step.run('post-social', () =>
-              postActivity.postSocial(post.integration as Integration, [
-                postsList[i],
-              ])
-            );
+            // KAN-948: stamp the attempt immediately before the provider call,
+            // inside the existing step id so in-flight runs replay their memo.
+            // A run that dies before this point never reached the provider and
+            // is safe for stale recovery to re-queue.
+            const result = await step.run('post-social', async () => {
+              await postActivity.markPublishAttempt(
+                postsList[i].id,
+                organizationId
+              );
+              return postActivity.postSocial(
+                post.integration as Integration,
+                [postsList[i]],
+                currentOccurrenceIso
+              );
+            });
             // Empty result = the post was deleted after the claim; end the run
             // quietly (no update-post, no ERROR state, no failure notification).
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           } else {
             if (postsList[i].delay) {
@@ -289,13 +346,18 @@ const runPostPublish = (postActivity: PostActivity) =>
                   ? undefined
                   : postsResults[i - 1].postId,
                 post.integration,
-                [postsList[i]]
+                [postsList[i]],
+                currentOccurrenceIso
               )
             );
             // Same deleted-after-claim bail as post-social above.
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           }
 
@@ -400,7 +462,7 @@ const runPostPublish = (postActivity: PostActivity) =>
       // release id. This is NOT part of the publish try: if the write fails, the
       // write is retried under a fresh step id below instead of flipping the
       // live post to ERROR. The run must not fail here either: a failed run would
-      // leave the row PUBLISHING for the stale-claim recovery to republish.
+      // leave the row PUBLISHING for the stale-claim recovery to flag ERROR.
       try {
         await step.run('update-post', () =>
           postActivity.updatePost(
@@ -408,7 +470,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       } catch (err) {
@@ -418,8 +481,8 @@ const runPostPublish = (postActivity: PostActivity) =>
           }`
         );
         // A rethrown StepError is final in Inngest: the run would fail with the
-        // row left PUBLISHING, and resetStalePublishingToQueue would re-queue it
-        // for a second publish. Retry the write under a new step id instead
+        // row left PUBLISHING, and stale-claim recovery would flag it ERROR even
+        // though the post is live. Retry the write under a new step id instead
         // (fresh retry budget; only reached on this path, so replay-safe).
         await step.run('record-published', () =>
           postActivity.updatePost(
@@ -427,7 +490,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       }
@@ -536,11 +600,15 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
 
         try {
-          const firstCommentResult = await postActivity.postFirstComment(
-            postsResults[0].postId,
-            post.integration,
-            firstComment,
-            JSON.parse(post.settings || '{}')
+          const firstCommentResult = assertPublishResponsesAccepted(
+            await postActivity.postFirstComment(
+              postsResults[0].postId,
+              post.integration,
+              firstComment,
+              JSON.parse(post.settings || '{}'),
+              currentOccurrenceIso
+            ),
+            post.integration?.providerIdentifier ?? ''
           );
           const postedComment = Array.isArray(firstCommentResult)
             ? firstCommentResult[0]

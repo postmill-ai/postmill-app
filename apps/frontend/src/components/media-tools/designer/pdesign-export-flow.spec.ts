@@ -196,6 +196,24 @@ describe('runPdesignExport', () => {
     expect(download).not.toHaveBeenCalled();
   });
 
+  it('localizes a throttled enqueue body instead of leaking the framework string', async () => {
+    const fetchImpl = vi.fn(async () =>
+      response(429, { statusCode: 429, message: 'ThrottlerException: Too Many Requests' })
+    );
+    const { storage, download } = setup(fetchImpl);
+
+    let message = '';
+    try {
+      await runPdesignExport({ designId: 'd1', fetchImpl, download, poll: vi.fn(), storage });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+
+    expect(message).toMatch(/too many requests/i);
+    expect(message).not.toContain('ThrottlerException');
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it('rejects an enqueue response without a job id', async () => {
     const fetchImpl = vi.fn(async () => response(200, {}));
     const { storage, download } = setup(fetchImpl);

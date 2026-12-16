@@ -61,6 +61,7 @@ describe('IntegrationsController.setNickname channel egress', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
       egress
     );
 

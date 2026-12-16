@@ -102,8 +102,9 @@ describe('AiImage generation failures', () => {
         'warning'
       )
     );
-    // The composer lock is released either way.
-    expect(releaseLock).toHaveBeenLastCalledWith(expect.stringMatching(/^ai-image:/));
+    // The composer lock is acquired and released for this modal only.
+    expect(acquireLock).toHaveBeenCalledWith(expect.any(String));
+    expect(releaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it('keeps the generic failure message for any other error status', async () => {

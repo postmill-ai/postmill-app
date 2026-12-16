@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useEffect, useRef, useState } from 'react';
+import { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -32,13 +32,6 @@ const AiVideoModal: FC<{
   const lockOwner = useRef(createLockOwner('ai-video')).current;
   const [prompt, setPrompt] = useState('');
   const [polling, setPolling] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      releaseLock(lockOwner);
-      setLoading(false);
-    };
-  }, [releaseLock, lockOwner, setLoading]);
 
   const pollJob = useCallback(
     async (jobId: string): Promise<{ id: string; path: string } | null> => {

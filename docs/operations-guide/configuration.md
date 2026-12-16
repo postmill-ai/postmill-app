@@ -44,7 +44,7 @@ Setup import requires `USE_INNGEST=true`; validation and commit return `503` whe
 
 ## Email
 
-Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (users activate automatically).
+Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, Amazon SES, and SMTP. The active provider is selected globally via `EMAIL_PROVIDER`; unset/unknown → email is off (new LOCAL signups activate immediately and pending LOCAL accounts activate on their next successful login). Email is also treated as off unless `EMAIL_FROM_ADDRESS` and `EMAIL_FROM_NAME` are set and `USE_INNGEST=true` — the complete enqueue-and-send path required for activation mail.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -134,11 +134,13 @@ Browser and mobile push notifications are sent via Firebase Cloud Messaging (FCM
 
 ## AI Budget Enforcement
 
-AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced.
+AI budgets are configured per-organization in **Settings → AI**: an organization-wide ceiling (monthly/daily caps + alert threshold, from the card at the top of **Settings → AI → LLM Providers** or `PUT /settings/ai/budget`) and per-provider caps. Once a cap is reached, AI calls are refused with HTTP 429 (`org_budget_exceeded` for the organization-wide ceiling). The deployment-level kill switch below controls whether the caps are actually enforced. Monthly and daily windows are UTC (day start 00:00 UTC; month start 00:00 UTC on day 1) for both enforcement and the Usage tab, so a non-UTC server host does not reset caps early.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `AI_PROVIDER_BUDGET_ENFORCE` | `true` (unset = on) | When `true`, `BudgetService.checkBudget` enforces the organization-wide ceiling (`Organization.aiBudget*`) and the per-provider monthly/daily caps from `AIOrgProviderConfig`. When `false`, budget checks always allow the call (alerts and spend logging continue). Set to `false` to roll back enforcement during an incident without losing cap configuration or alerts. |
+| `AI_BUDGET_RESERVATION_USD` | `1` | Conservative USD headroom leased per in-flight AI call while its real spend is unknown; the lease is clamped to the remaining headroom, so a cap smaller than this still admits a call. Concurrent calls, on any instance, cannot allocate the same remaining headroom. Raise it if calls routinely cost more than the default; lower it to admit more parallel calls. |
+| `AI_BUDGET_RESERVATION_TTL_MS` | `1800000` (30 min) | How long an abandoned in-flight lease (crashed caller or provider hang) keeps counting against the cap before it is reclaimed. |
 
 ## API
 
@@ -159,7 +161,7 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
 | `RESTRICT_UPLOAD_DOMAINS` | — | Comma-separated hostnames (optional `host:port`) allowed as the origin of media attached to a post. When set, the URL host must match an entry exactly; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
-| `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies. It never suppresses the production fail-fast config exit. Never set in production |
+| `NOT_SECURED` | — | Dev-only toggle; set it to `true` or `1` to enable (`false`, `0`, or any other value leaves it off). With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies. It never suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
 
@@ -261,7 +263,7 @@ Settings → Template Store pairs one organization with a Postmill Templates org
 | `TEMPLATE_STORE_MAX_PART_BYTES` | `209715200` | Expected store part limit used to reject known source/projected/actual overages before credits or upload |
 | `TEMPLATE_STORE_MAX_SUBMISSION_BYTES` | `629145600` | Expected whole-submission limit and per-organization temporary-artifact cap |
 | `TEMPLATE_STORE_UPLOAD_TIMEOUT_MS` | `1800000` | Caller-owned event-driven upload deadline (30 minutes). Selling requires Inngest (`USE_INNGEST=true`); preflight and creation reject submissions when background jobs are unavailable |
-| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler does not claim it in time (30 minutes), whether the handler is missing or the queue is busy, with `handler_unavailable`; stops the redispatch loop until an operator re-syncs Inngest and resumes it |
+| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler makes no progress after this long (30 minutes) with `handler_unavailable`: an unconsumed `queued` intent (whether the handler is missing or the queue is busy), or a video intent still `rendering` after all its renders finished; a video intent with a render still running stays active. This stops the redispatch loop until an operator re-syncs Inngest and resumes it |
 
 The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
 
@@ -300,7 +302,7 @@ These env vars are used only when no enabled DB config exists for the provider.
 | `GITHUB_CLIENT_SECRET` | — | GitHub OAuth app client secret |
 | `YOUTUBE_CLIENT_ID` | — | Google OAuth login client ID. Also the platform channel app for YouTube posting (see below); Settings → Channels remains the per-org BYO override |
 | `YOUTUBE_CLIENT_SECRET` | — | Google OAuth login client secret (dual-use, same as above) |
-| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login only |
+| `NEYNAR_SECRET_KEY` | — | Farcaster (Neynar) login. Login is offered only when `NEYNAR_CLIENT_ID` (the Wrapcast channel client id, below) is also set |
 
 ## Channel OAuth apps (platform click-connect)
 
@@ -443,7 +445,8 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Wall-clock deadline for a `runContentPipeline` run |
 | `CONTENT_PIPELINE_AGENT_TIMEOUT_MS` | `120000` | Per-agent LLM dispatch deadline inside a `runContentPipeline` run |
 | `BACKEND_URL` | Server-side backend URL used by the MCP surface. Falls back to `NEXT_PUBLIC_BACKEND_URL` |
-| `MEDIA_MCP_AUDIT_LOG_PATH` | `/tmp/media-mcp-audit.log` | File path for the media-MCP audit logger |
+| `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage |
+| `MEDIA_MCP_MAX_BODY_BYTES` | `52428800` | Maximum `/media-mcp` request body size; larger requests get `413` before the pinned server buffers them |
 | `SENTRY_PROFILING` | Set to `1` to enable backend Node profiling in dev (production always profiles) |
 | `SENTRY_TRACES_SAMPLE_RATE` / `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE` | Production trace sample rates (see [Monitoring](#monitoring)); ignored in development, which always samples at `1.0` |
 | `FRONTEND_PROFILING` | Set to `1` to enable `Document-Policy: js-profiling` in dev |
@@ -456,7 +459,7 @@ Set any of these to `true` or `1` to disable the corresponding subsystem during 
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `CONFIG_CHECK_STRICT` | — | Fail fast on fatal-missing secrets even in dev |
+| `CONFIG_CHECK_STRICT` | — | Set to `true` or `1` to fail fast on fatal-missing secrets even in dev; `false` or `0` leaves it off |
 | `BACKEND_LISTEN_HOST` | (Node default) | Explicit bind host for the backend HTTP server (e.g. `0.0.0.0` to force IPv4 in CI/containers). Unset = Node's default bind address |
 | `COLLAB_SINGLE_INSTANCE` | `true` | Collaboration websocket keeps Yjs state in memory; must be `true` unless `COLLAB_REDIS_ADAPTER` is set |
 | `COLLAB_REDIS_ADAPTER` | — | Reserved for the future Yjs-over-Redis adapter |

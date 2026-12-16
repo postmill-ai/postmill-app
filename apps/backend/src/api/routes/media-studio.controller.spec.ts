@@ -26,6 +26,8 @@ import {
   AuthorizationActions,
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
+import { MediaBudgetFilter } from './media-budget.filter';
 
 const mockOrg = { id: 'org-1' } as any;
 const mockUser = { id: 'user-1' } as any;
@@ -128,5 +130,14 @@ describe('MediaStudioController — generate idempotency (3.2)', () => {
 
     expect(result).toEqual({ jobId: 'job-1', status: 'pending' });
     expect(studio.generate).toHaveBeenCalledTimes(1);
+  });
+
+  // KAN-1633: a budget refusal on the generic studio route — for any provider —
+  // must answer with the same 429 envelope as /media/replicate/run/*, not a 500.
+  it('attaches the budget-refusal filter to the generate handler', () => {
+    const filters =
+      Reflect.getMetadata(EXCEPTION_FILTERS_METADATA, MediaStudioController.prototype.generate) ?? [];
+
+    expect(filters).toContain(MediaBudgetFilter);
   });
 });

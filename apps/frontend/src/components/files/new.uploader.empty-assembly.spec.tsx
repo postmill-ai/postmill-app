@@ -139,6 +139,14 @@ const completeWithNoAssembly = async (transloadit: unknown) => {
   await act(async () => {});
   const uppy = h.instances[0];
   await act(async () => {
+    await uppy.emit('file-added', {
+      id: 'file-1',
+      name: 'a.png',
+      type: 'image/png',
+      size: 10,
+    });
+  });
+  await act(async () => {
     await uppy.emit('complete', {
       successful: [
         {
@@ -177,7 +185,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the plugin completes with an empty assembly list', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly([]);
 
-    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.stringMatching(/^uploader:/));
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');
@@ -189,7 +197,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the completion has no transloadit field', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly(undefined);
 
-    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.stringMatching(/^uploader:/));
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');

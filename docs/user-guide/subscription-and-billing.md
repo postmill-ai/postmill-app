@@ -33,7 +33,7 @@ Postmill uses four fixed plans. Prices and limits are defined in `libraries/nest
 
 Two resources are metered against the plan limits plus any active add-ons:
 
-- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap for that provider (BYO storage is unlimited).
+- **Hosted storage** — files stored in Postmill's local or cloud-backed storage count toward the plan's `storage_gb` cap. Connecting your own S3/R2/B2/IDrive bucket waives the hosted-storage cap only for files written into that connected bucket (BYO storage is unlimited); files you keep in Postmill-hosted storage — including the Files root and other unbound folders — still count toward the plan's cap.
 - **Video exports** — completed exports from the Designer timeline and media studios count toward the plan's `video_exports` cap.
 
 Both caps are **hard caps**: once you hit the limit, the action is blocked until you upgrade or buy an add-on. There are no automatic overages.
@@ -83,7 +83,7 @@ When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subs
 
 - **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
 - **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo. Undo cancels the scheduled downgrade with your payment provider and keeps renewal at your current plan.
-- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
+- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. While a cancellation is scheduled, plan changes are unavailable: resume the subscription first. No data is lost on cancellation — your posts, channels, and settings are preserved.
 
 ### Billing emails
 

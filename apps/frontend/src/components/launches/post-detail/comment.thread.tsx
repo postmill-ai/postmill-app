@@ -295,7 +295,9 @@ export const CommentThread: FC<CommentThreadProps> = ({
   const t = useT();
   const { data, error, isLoading, mutate } = useSocialComments(postId);
   const fetch = useFetch();
-  const canLike = data?.canLike !== false;
+  // Absent until the server says otherwise: providers that cannot like comments
+  // must never expose the action.
+  const canLike = data?.canLike === true;
   const canReply = data?.canReply !== false;
 
   // Cursor pagination: page 1 comes from SWR; "load more" appends extra pages.

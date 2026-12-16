@@ -277,6 +277,112 @@ describe('useLaunchStore', () => {
       ).toBe(false);
     });
   });
+
+  describe('composer lock ownership', () => {
+    it('keeps the lock while another owner still holds it', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-b');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-a', 'uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      store.getState().releaseLock('uploader-b');
+      expect(store.getState().locked).toBe(false);
+      expect(store.getState().lockedBy).toEqual([]);
+      expect(store.getState().hasPendingOperations()).toBe(false);
+    });
+
+    it('ignores a release from an owner whose lock was already reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().reset();
+      store.getState().acquireLock('uploader-b');
+
+      // A stale uploader A settling after the composer reset must not unlock B.
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+    });
+
+    it('is idempotent when the same owner acquires twice', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-a');
+      expect(store.getState().lockedBy).toEqual(['uploader-a']);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(false);
+    });
+  });
+
+  describe('append media reports whether it was delivered', () => {
+    const media = [{ id: 'media-1', path: '/media-1.png' }];
+
+    it('returns true and appends when the global post still exists', () => {
+      const store = useLaunchStore;
+      store.getState().setGlobalValue([
+        { id: 'post-1', key: 'post-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+
+      expect(
+        store.getState().appendGlobalValueMedia('post-key-1', media)
+      ).toBe(true);
+      expect(store.getState().global[0].media).toEqual(media);
+    });
+
+    it('returns false instead of silently dropping media after a reset', () => {
+      const store = useLaunchStore;
+      store.getState().setGlobalValue([
+        { id: 'post-1', key: 'post-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+      store.getState().reset();
+
+      expect(
+        store.getState().appendGlobalValueMedia('post-key-1', media)
+      ).toBe(false);
+      expect(store.getState().global).toEqual([]);
+    });
+
+    it('returns true only for an existing channel post', () => {
+      const store = useLaunchStore;
+      const int = integration('a');
+      store.getState().setAllIntegrations([int]);
+      store.getState().addInternalValue(0, int.id, [
+        { id: 'post-1', key: 'int-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+
+      expect(
+        store.getState().appendInternalValueMedia(int.id, 'int-key-1', media)
+      ).toBe(true);
+      expect(
+        store.getState().appendInternalValueMedia(int.id, 'missing-key', media)
+      ).toBe(false);
+      expect(
+        store.getState().appendInternalValueMedia('missing', 'int-key-1', media)
+      ).toBe(false);
+    });
+  });
+
+  describe('submissionPending', () => {
+    it('marks the payload as frozen and clears on reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().setSubmissionPending(true);
+      expect(store.getState().submissionPending).toBe(true);
+
+      store.getState().reset();
+      expect(store.getState().submissionPending).toBe(false);
+    });
+  });
 });
 
 
@@ -458,46 +564,5 @@ describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
     const global = store.getState().global;
     expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2']);
     expect(global.map((g) => g.content)).toEqual(['A', 'C']);
-  });
-});
-
-describe('composer lock ownership', () => {
-  it('stays locked until every acquiring owner releases', () => {
-    const store = useLaunchStore;
-
-    store.getState().acquireLock('uploader:a');
-    store.getState().acquireLock('uploader:b');
-    expect(store.getState().locked).toBe(true);
-    expect(store.getState().lockedBy).toEqual(['uploader:a', 'uploader:b']);
-
-    store.getState().releaseLock('uploader:a');
-    expect(store.getState().locked).toBe(true);
-    expect(store.getState().lockedBy).toEqual(['uploader:b']);
-
-    store.getState().releaseLock('uploader:b');
-    expect(store.getState().locked).toBe(false);
-    expect(store.getState().lockedBy).toEqual([]);
-  });
-
-  it('ignores a release from an owner that does not hold the lock', () => {
-    const store = useLaunchStore;
-
-    store.getState().acquireLock('uploader:a');
-    store.getState().releaseLock('uploader:b');
-
-    expect(store.getState().locked).toBe(true);
-    expect(store.getState().lockedBy).toEqual(['uploader:a']);
-  });
-
-  it('does not double-count a repeated acquisition by the same owner', () => {
-    const store = useLaunchStore;
-
-    store.getState().acquireLock('uploader:a');
-    store.getState().acquireLock('uploader:a');
-
-    expect(store.getState().lockedBy).toEqual(['uploader:a']);
-
-    store.getState().releaseLock('uploader:a');
-    expect(store.getState().locked).toBe(false);
   });
 });

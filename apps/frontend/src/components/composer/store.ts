@@ -57,16 +57,22 @@ interface StoreState {
   comments: boolean | 'no-media';
   locked: boolean;
   /**
-   * The operations currently holding the composer lock. A lock is held while
-   * at least one operation is in flight, and only the owner that acquired it
-   * may release it. `locked` stays true while any owner remains, so a
-   * completion, failure, or unmount in one uploader host cannot unlock another
-   * host whose media is still landing.
+   * Owners currently holding the composer lock. A lock is held while at least
+   * one upload/AI operation is in flight, and only the owner that acquired it
+   * may release it. The composer remains locked while any owner is present.
    */
   lockedBy: string[];
   hide: boolean;
+  submissionPending: boolean;
   acquireLock: (owner: string) => void;
   releaseLock: (owner: string) => void;
+  hasPendingOperations: () => boolean;
+  /**
+   * Set while the composer is assembling/submitting its payload. A media
+   * upload that finishes after that point can no longer be attached, so the
+   * editor surfaces it as a saved-to-Files notice instead of appending it.
+   */
+  setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -199,6 +205,7 @@ const initialState = {
   locked: false,
   lockedBy: [] as string[],
   hide: false,
+  submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
@@ -778,6 +785,11 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         locked: lockedBy.length > 0,
       };
     }),
+  hasPendingOperations: () => get().lockedBy.length > 0,
+  setSubmissionPending: (pending: boolean) =>
+    set((state) => ({
+      submissionPending: pending,
+    })),
   setHide: (hide: boolean) =>
     set((state) => ({
       hide: hide,

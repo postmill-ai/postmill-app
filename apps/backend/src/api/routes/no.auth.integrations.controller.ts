@@ -89,14 +89,16 @@ export class NoAuthIntegrationsController {
         organization
       );
 
-    // Direct-connect and browser-extension channels submit credentials to
+    // Direct-connect, browser-extension, and staged-code channels (Moltbook's
+    // agent API key, Warpcast's Neynar signer payload) submit credentials to
     // /integrations/social/:provider/credentials (a request body) before the
     // callback. Prefer that server-side one-time blob; fall back to the legacy
     // body payload so in-flight clients and the inline settings connect keep
     // working. Credentials are never read from the callback URL itself.
     if (
       integrationProvider.customFields ||
-      integrationProvider.isChromeExtension
+      integrationProvider.isChromeExtension ||
+      integrationProvider.usesStagedConnectCode
     ) {
       const storedCode =
         await this._integrationManager.consumeChannelCredentials(
@@ -522,13 +524,27 @@ export class NoAuthIntegrationsController {
       organizationId,
       integrationId
     );
-    if (!integration || integration.internalId !== internalId) {
+    if (
+      !integration ||
+      integration.deletedAt ||
+      integration.internalId !== internalId
+    ) {
       throw new HttpException('Integration not found', 404);
     }
 
+    // This refreshes an already-connected channel: resolve the stored provider
+    // version without the new-connection enablement gate, matching the other
+    // token-refresh paths. Skool has no env app, so the gated lookup would 404
+    // before authenticate ever ran.
     const integrationProvider =
-      await this._integrationManager.getSocialIntegration(provider);
-    if (!integrationProvider?.isChromeExtension) {
+      this._integrationManager.getSocialIntegrationUnchecked(
+        integration.providerIdentifier,
+        integration.providerVersion
+      );
+    if (!integrationProvider) {
+      throw new HttpException('Integration not found', 404);
+    }
+    if (!integrationProvider.isChromeExtension) {
       throw new HttpException('Not a Chrome extension integration', 400);
     }
 

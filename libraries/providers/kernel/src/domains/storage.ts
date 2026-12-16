@@ -23,11 +23,24 @@ export interface StorageCapability extends StorageUploadProvider {
   getUsageBytes(): Promise<bigint | null>;
   writeBuffer(buffer: Buffer, contentType?: string): Promise<string>;
   writeFileStream(path: string, contentType?: string): Promise<string>;
+  /** Adapter-resolved object identity (bucket key or disk path) for a path/URL or key. */
+  resolveStorageObjectKey?(pathOrKey: string): string | undefined;
   readFile(pathOrKey: string): Promise<Buffer>;
   readFileStream(pathOrKey: string): Promise<Readable>;
 }
 
-export type StorageMethodName = Exclude<keyof StorageCapability, 'type'>;
+type OptionalStorageMethodName = {
+  [K in keyof StorageCapability]-?: StorageCapability extends Required<
+    Pick<StorageCapability, K>
+  >
+    ? never
+    : K;
+}[keyof StorageCapability];
+
+export type StorageMethodName = Exclude<
+  keyof StorageCapability,
+  'type' | OptionalStorageMethodName
+>;
 
 /**
  * The twelve methods every `StorageCapability` must implement.

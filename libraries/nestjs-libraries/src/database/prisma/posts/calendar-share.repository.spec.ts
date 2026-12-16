@@ -149,20 +149,21 @@ describe('CalendarShareRepository', () => {
     expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
-  it('limits review candidates to pending campaign drafts', async () => {
+  it('limits review candidates to pending or unset campaign drafts', async () => {
     post.findMany.mockResolvedValue([]);
     await repository.listPendingReviewPosts(target('ALL'));
     expect(post.findMany.mock.calls[0][0].where).toMatchObject({
       organizationId: 'org-1',
       campaignId: { not: null },
       state: 'DRAFT',
-      approvalStatus: 'pending',
       deletedAt: null,
+      AND: [{ OR: [{ approvalStatus: 'pending' }, { approvalStatus: null }] }],
       OR: [
         { integrationId: null },
         { integration: { deletedAt: null, organizationId: 'org-1' } },
       ],
     });
+    expect(post.findMany.mock.calls[0][0].where).not.toHaveProperty('approvalStatus');
     expect(post.findMany.mock.calls[0][0].select).toMatchObject({
       id: true,
       campaignId: true,
@@ -181,18 +182,20 @@ describe('CalendarShareRepository', () => {
     expect(query.take).toBe(1000);
   });
 
-  it('atomically approves only a pending draft and records the client', async () => {
+  it('atomically approves only a pending or unset draft and records the client', async () => {
     const now = new Date();
     post.updateMany.mockResolvedValue({ count: 1 });
     await repository.transitionReview(target('CAMPAIGN'), 'post-1', 'approve', 'Client', null, now);
     const query = post.updateMany.mock.calls[0][0];
     expect(query.where).toMatchObject({
-      id: 'post-1', organizationId: 'org-1', campaignId: 'campaign-1', state: 'DRAFT', approvalStatus: 'pending',
+      id: 'post-1', organizationId: 'org-1', campaignId: 'campaign-1', state: 'DRAFT',
+      AND: [{ OR: [{ approvalStatus: 'pending' }, { approvalStatus: null }] }],
       OR: [
         { integrationId: null },
         { integration: { deletedAt: null, organizationId: 'org-1' } },
       ],
     });
+    expect(query.where).not.toHaveProperty('approvalStatus');
     expect(query.data).toMatchObject({
       approvalStatus: 'approved', approvedById: null, approvedAt: null,
       clientApprovedBy: 'Client', clientApprovedAt: now, clientChangesRequestedBy: null,
