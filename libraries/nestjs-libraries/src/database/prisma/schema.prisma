@@ -1923,6 +1923,13 @@ model AIMediaJob {
   // no backfill is required; existing rows default to "v1".
   version     String       @default("v1")
   inputJson   String?
+  // §6.2 crash-recovery: durable extra-artifact fan-out plan for a completed PRIMARY job.
+  // Written atomically with the terminal `completed` transition (before any sibling lands) so a
+  // mid-fan-out process death can be resumed by the sweep; cleared once the batch has been
+  // finalized. `extraBatchPending` is the sweep's filter — true only while a plan is outstanding,
+  // so the sweep never scans the much larger set of completed jobs.
+  extraArtifactsJson String?
+  extraBatchPending  Boolean      @default(false)
   idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -1937,6 +1944,7 @@ model AIMediaJob {
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
+  @@index([extraBatchPending, updatedAt])
   @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])

@@ -167,6 +167,7 @@ describe('FileRepository — design export artifacts', () => {
         path: true,
         thumbnail: true,
         folderId: true,
+        storageProviderId: true,
       },
     });
   });
@@ -192,6 +193,7 @@ describe('FileRepository — design export artifacts', () => {
         path: true,
         thumbnail: true,
         folderId: true,
+        storageProviderId: true,
       },
     });
   });

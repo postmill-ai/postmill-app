@@ -344,7 +344,7 @@ describe('DesignExportService.processExport', () => {
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
   });
 
-  it('fails cleanly when the payload TTL expired and notifies the initiator', async () => {
+  it('fails a genuinely expired payload through the pending→failed claim and notifies the initiator', async () => {
     const { service, aiSettings, notificationService } = makeService({
       job: { ...pendingExportJob, userId: 'user-1' },
     });
@@ -352,10 +352,14 @@ describe('DesignExportService.processExport', () => {
 
     await service.processExport('job-1');
 
-    expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
-      status: 'failed',
-      error: 'Export payload expired — please re-export the design',
-    });
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed',
+      { error: 'Export payload expired — please re-export the design' }
+    );
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
     expect(notificationService.notify).toHaveBeenCalledWith(
       expect.objectContaining({
         orgId: 'org-1',
@@ -368,6 +372,30 @@ describe('DesignExportService.processExport', () => {
         metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
       })
     );
+  });
+
+  it('does not fail a job another path already finished when the payload expired', async () => {
+    const { service, aiSettings, notificationService } = makeService({
+      job: { ...pendingExportJob, userId: 'user-1' },
+    });
+    redisMock.get.mockResolvedValue(null);
+    // The row moved off `pending` after our read — a runner that read the
+    // payload before the TTL expired completed it (or is still processing).
+    // The late expiry claim must lose and preserve that outcome.
+    aiSettings.claimMediaJobStatus.mockResolvedValueOnce(0);
+
+    await service.processExport('job-1');
+
+    expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      'org-1',
+      'job-1',
+      ['pending'],
+      'failed',
+      { error: 'Export payload expired — please re-export the design' }
+    );
+    // No unconditional write may overwrite the recorded terminal state.
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
   it('no-ops when another runner holds the claim', async () => {

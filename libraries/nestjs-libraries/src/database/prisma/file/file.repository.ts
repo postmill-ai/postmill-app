@@ -451,6 +451,7 @@ export class FileRepository {
         path: true,
         thumbnail: true,
         folderId: true,
+        storageProviderId: true,
       },
     });
   }
@@ -782,6 +783,7 @@ export class FileRepository {
         id: true,
         organizationId: true,
         folderId: true,
+        storageProviderId: true,
         path: true,
         thumbnail: true,
         metadata: true,

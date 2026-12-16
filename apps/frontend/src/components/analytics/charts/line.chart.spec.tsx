@@ -357,6 +357,26 @@ describe('LineChart', () => {
     expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
   });
 
+  it('keeps the disclosure before the table actions in DOM order', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 1 }]}
+        onPointClick={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(
+      toggle.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(action.tabIndex).toBe(0);
+  });
+
   it('opens the data table and drills into a point from its row action', () => {
     const onPointClick = vi.fn();
     render(

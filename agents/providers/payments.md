@@ -194,6 +194,9 @@ env table and `docs/operations-guide/subscriptions.md`.
 ## Invariants
 
 - Adapters never touch Prisma or `pricing.ts`; the orchestrator never calls a vendor SDK.
+- Add-on mutations are serialized by the orchestrator per organization + type and Stripe creates
+  carry an idempotency key. Duplicate add-on subscriptions left by the pre-serialization race are
+  never cancelled automatically; an operator reconciles them and any refund.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
 - Claim the ledger event id **before** any side effect, with a webhook processing lease; success clears the lease and a failed apply releases the claim (a thrown error must stay retryable). A duplicate of an in-flight claim answers a retryable 409, and an expired lease may be taken over.

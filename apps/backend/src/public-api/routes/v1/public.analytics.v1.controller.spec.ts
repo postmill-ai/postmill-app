@@ -921,6 +921,23 @@ describe('analytics cookie RBAC', () => {
     await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).rejects.toThrow(ForbiddenException);
     await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
   });
+  it.each(['api-key', 'oauth'])(
+    'enforces analytics:read for %s callers without permissions',
+    async (authSource) => {
+      await expect(
+        makeGuard([]).canActivate(makeContext('getShortLinks', authSource))
+      ).rejects.toThrow(ForbiddenException);
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'allows %s callers with analytics:read',
+    async (authSource) => {
+      await expect(
+        makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', authSource))
+      ).resolves.toBe(true);
+    }
+  );
 });
 
 describe('parseIntegrations', () => {

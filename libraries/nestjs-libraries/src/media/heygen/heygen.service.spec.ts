@@ -368,6 +368,57 @@ describe('HeyGenService', () => {
     expect(lifecycle.attachProviderJob).toHaveBeenNthCalledWith(2, 'job-2', 'translate:tr-fr', 'org-1');
   });
 
+  it('redacts the source URL before persisting translation job inputJson', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+    const signedUrl =
+      'https://signed-user:signed-pass@cdn.example.com:8443/private/video.mp4?X-Amz-Signature=secret-signature&X-Amz-Credential=secret-credential#secret-fragment';
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      url: signedUrl,
+      languages: ['Spanish'],
+      folderId: 'folder-1',
+    })).resolves.toEqual({ jobs: [{ language: 'Spanish', jobId: 'job-1' }], refusedLanguages: [] });
+
+    const inputJson = lifecycle.createPendingJob.mock.calls[0][0].inputJson as string;
+    expect(JSON.parse(inputJson)).toEqual({ source: 'https://cdn.example.com:8443', language: 'Spanish' });
+    expect(inputJson).not.toContain('signed-user');
+    expect(inputJson).not.toContain('signed-pass');
+    expect(inputJson).not.toContain('/private/video.mp4');
+    expect(inputJson).not.toContain('secret-signature');
+    expect(inputJson).not.toContain('secret-credential');
+    expect(inputJson).not.toContain('secret-fragment');
+    // HeyGen itself still receives the full URL so it can fetch the source.
+    expect(JSON.parse(mockSafeFetch.mock.calls[0][1].body).video.url).toBe(signedUrl);
+  });
+
+  it('redacts resolved file source URLs in translation job inputJson', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockImplementation((_url, init) => {
+      const language = JSON.parse(init.body).output_languages[0];
+      return Promise.resolve(json({ data: { video_translation_ids: [language === 'Spanish' ? 'tr-es' : 'tr-fr'] } }));
+    });
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      fileId: 'video-1',
+      languages: ['Spanish', 'French'],
+    })).resolves.toEqual({
+      jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+      refusedLanguages: [],
+    });
+
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(lifecycle.createPendingJob.mock.calls[0][0].inputJson)).toEqual({
+      source: 'https://cdn.postmill.example',
+      language: 'Spanish',
+    });
+    expect(JSON.parse(lifecycle.createPendingJob.mock.calls[1][0].inputJson)).toEqual({
+      source: 'https://cdn.postmill.example',
+      language: 'French',
+    });
+    expect(lifecycle.createPendingJob.mock.calls[0][0].inputJson).not.toContain('/source.mp4');
+  });
+
   it('retains successful translation jobs when another language fails to start', async () => {
     const { service, lifecycle } = makeService();
     mockSafeFetch

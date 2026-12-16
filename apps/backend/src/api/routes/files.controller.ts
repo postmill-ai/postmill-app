@@ -340,6 +340,9 @@ export class FilesController {
     @Body() body: SaveMediaDto
   ) {
     if (!body.name) {
+      // No File row will be created, so the export already written to storage
+      // must not be left behind as untracked bytes.
+      await this._discardUntrackedObjects(org.id, [body]);
       return false;
     }
     let imported;

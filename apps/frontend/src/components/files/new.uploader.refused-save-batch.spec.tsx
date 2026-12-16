@@ -307,7 +307,9 @@ describe('useUppyUploader refused save-media batch (KAN-2101)', () => {
 
     h.locked = true;
     await act(async () => {
-      await uppy.emit('complete', completeBatch(['a.png']));
+      await expect(
+        uppy.emit('complete', completeBatch(['a.png']))
+      ).rejects.toBeInstanceOf(Error);
     });
 
     expect(h.locked).toBe(false);
