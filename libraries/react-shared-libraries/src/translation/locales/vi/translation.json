@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Không thể xóa tệp",
   "failed_to_move_files": "Không thể di chuyển tệp",
   "failed_to_delete_campaign": "Không thể xóa chiến dịch",
-  "failed_to_update_campaign": "Không thể cập nhật chiến dịch"
+  "failed_to_update_campaign": "Không thể cập nhật chiến dịch",
+  "failed_to_save_webhook": "Không thể lưu webhook",
+  "failed_to_save_autopost": "Không thể lưu quy tắc đăng tự động",
+  "failed_to_connect_channel": "Không thể kết nối kênh"
 }

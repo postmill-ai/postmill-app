@@ -9200,5 +9200,8 @@
   "failed_to_delete_files": "Nie udało się usunąć plików",
   "failed_to_move_files": "Nie udało się przenieść plików",
   "failed_to_delete_campaign": "Nie udało się usunąć kampanii",
-  "failed_to_update_campaign": "Nie udało się zaktualizować kampanii"
+  "failed_to_update_campaign": "Nie udało się zaktualizować kampanii",
+  "failed_to_save_webhook": "Nie udało się zapisać webhooka",
+  "failed_to_save_autopost": "Nie udało się zapisać reguły automatycznego publikowania",
+  "failed_to_connect_channel": "Nie udało się połączyć kanału"
 }

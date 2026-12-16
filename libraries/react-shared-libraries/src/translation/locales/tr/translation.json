@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Dosyalar silinemedi",
   "failed_to_move_files": "Dosyalar taşınamadı",
   "failed_to_delete_campaign": "Kampanya silinemedi",
-  "failed_to_update_campaign": "Kampanya güncellenemedi"
+  "failed_to_update_campaign": "Kampanya güncellenemedi",
+  "failed_to_save_webhook": "Webhook kaydedilemedi",
+  "failed_to_save_autopost": "Otomatik gönderi kuralı kaydedilemedi",
+  "failed_to_connect_channel": "Kanal bağlanamadı"
 }

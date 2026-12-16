@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Dateien konnten nicht gelöscht werden",
   "failed_to_move_files": "Dateien konnten nicht verschoben werden",
   "failed_to_delete_campaign": "Kampagne konnte nicht gelöscht werden",
-  "failed_to_update_campaign": "Kampagne konnte nicht aktualisiert werden"
+  "failed_to_update_campaign": "Kampagne konnte nicht aktualisiert werden",
+  "failed_to_save_webhook": "Webhook konnte nicht gespeichert werden",
+  "failed_to_save_autopost": "Auto-Post-Regel konnte nicht gespeichert werden",
+  "failed_to_connect_channel": "Kanal konnte nicht verbunden werden"
 }

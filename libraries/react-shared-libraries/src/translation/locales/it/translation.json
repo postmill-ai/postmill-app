@@ -9030,5 +9030,8 @@
   "failed_to_delete_files": "Impossibile eliminare i file",
   "failed_to_move_files": "Impossibile spostare i file",
   "failed_to_delete_campaign": "Impossibile eliminare la campagna",
-  "failed_to_update_campaign": "Impossibile aggiornare la campagna"
+  "failed_to_update_campaign": "Impossibile aggiornare la campagna",
+  "failed_to_save_webhook": "Impossibile salvare il webhook",
+  "failed_to_save_autopost": "Impossibile salvare la regola di autopubblicazione",
+  "failed_to_connect_channel": "Impossibile connettere il canale"
 }

@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "파일을 삭제하지 못했습니다",
   "failed_to_move_files": "파일을 이동하지 못했습니다",
   "failed_to_delete_campaign": "캠페인을 삭제하지 못했습니다",
-  "failed_to_update_campaign": "캠페인을 업데이트하지 못했습니다"
+  "failed_to_update_campaign": "캠페인을 업데이트하지 못했습니다",
+  "failed_to_save_webhook": "웹훅을 저장하지 못했습니다",
+  "failed_to_save_autopost": "자동 게시 규칙을 저장하지 못했습니다",
+  "failed_to_connect_channel": "채널을 연결하지 못했습니다"
 }

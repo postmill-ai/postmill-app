@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Failed to delete files",
   "failed_to_move_files": "Failed to move files",
   "failed_to_delete_campaign": "Failed to delete campaign",
-  "failed_to_update_campaign": "Failed to update campaign"
+  "failed_to_update_campaign": "Failed to update campaign",
+  "failed_to_save_webhook": "Failed to save webhook",
+  "failed_to_save_autopost": "Failed to save autopost rule",
+  "failed_to_connect_channel": "Failed to connect channel"
 }

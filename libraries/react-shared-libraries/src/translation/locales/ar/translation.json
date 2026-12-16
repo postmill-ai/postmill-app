@@ -9362,5 +9362,8 @@
   "failed_to_delete_files": "تعذّر حذف الملفات",
   "failed_to_move_files": "تعذّر نقل الملفات",
   "failed_to_delete_campaign": "تعذّر حذف الحملة",
-  "failed_to_update_campaign": "تعذّر تحديث الحملة"
+  "failed_to_update_campaign": "تعذّر تحديث الحملة",
+  "failed_to_save_webhook": "تعذّر حفظ الويب هوك",
+  "failed_to_save_autopost": "تعذّر حفظ قاعدة النشر التلقائي",
+  "failed_to_connect_channel": "تعذّر ربط القناة"
 }

@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "无法删除文件",
   "failed_to_move_files": "无法移动文件",
   "failed_to_delete_campaign": "无法删除广告系列",
-  "failed_to_update_campaign": "无法更新广告系列"
+  "failed_to_update_campaign": "无法更新广告系列",
+  "failed_to_save_webhook": "无法保存 Webhook",
+  "failed_to_save_autopost": "无法保存自动发布规则",
+  "failed_to_connect_channel": "无法连接频道"
 }

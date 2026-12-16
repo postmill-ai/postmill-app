@@ -9192,5 +9192,8 @@
   "failed_to_delete_files": "Не удалось удалить файлы",
   "failed_to_move_files": "Не удалось переместить файлы",
   "failed_to_delete_campaign": "Не удалось удалить кампанию",
-  "failed_to_update_campaign": "Не удалось обновить кампанию"
+  "failed_to_update_campaign": "Не удалось обновить кампанию",
+  "failed_to_save_webhook": "Не удалось сохранить вебхук",
+  "failed_to_save_autopost": "Не удалось сохранить правило автопостинга",
+  "failed_to_connect_channel": "Не удалось подключить канал"
 }

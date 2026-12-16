@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Gagal menghapus file",
   "failed_to_move_files": "Gagal memindahkan file",
   "failed_to_delete_campaign": "Gagal menghapus kampanye",
-  "failed_to_update_campaign": "Gagal memperbarui kampanye"
+  "failed_to_update_campaign": "Gagal memperbarui kampanye",
+  "failed_to_save_webhook": "Gagal menyimpan webhook",
+  "failed_to_save_autopost": "Gagal menyimpan aturan autopost",
+  "failed_to_connect_channel": "Gagal menghubungkan saluran"
 }

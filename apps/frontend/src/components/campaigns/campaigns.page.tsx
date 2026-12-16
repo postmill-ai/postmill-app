@@ -159,9 +159,15 @@ export const CampaignsPage: FC = () => {
       try {
         const res = await fetch(`/campaigns/${id}`, { method: 'DELETE' });
         // A handled 402/403/429 resolves with the refusal Response; only claim
-        // the campaign was deleted after a 2xx.
+        // the campaign was deleted after a 2xx. A 429 already gets the shared
+        // localized notice from LayoutContext.afterRequest.
         if (!res.ok) {
-          toast.show(await readErrorMessage(res, t('failed_to_delete_campaign', 'Failed to delete campaign')), 'warning');
+          if (res.status !== 429) {
+            toast.show(
+              await readErrorMessage(res, t('failed_to_delete_campaign', 'Failed to delete campaign')),
+              'warning'
+            );
+          }
           return;
         }
         toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');

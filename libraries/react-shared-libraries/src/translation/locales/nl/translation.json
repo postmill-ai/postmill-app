@@ -9022,5 +9022,8 @@
   "failed_to_delete_files": "Bestanden verwijderen mislukt",
   "failed_to_move_files": "Bestanden verplaatsen mislukt",
   "failed_to_delete_campaign": "Campagne verwijderen mislukt",
-  "failed_to_update_campaign": "Campagne bijwerken mislukt"
+  "failed_to_update_campaign": "Campagne bijwerken mislukt",
+  "failed_to_save_webhook": "Webhook opslaan mislukt",
+  "failed_to_save_autopost": "Autopost-regel opslaan mislukt",
+  "failed_to_connect_channel": "Kanaal verbinden mislukt"
 }
