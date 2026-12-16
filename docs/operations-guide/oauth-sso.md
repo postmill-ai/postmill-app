@@ -387,8 +387,9 @@ OIDC sign-ins are exempt** (users authenticated by your identity provider still 
 **valid, unused invite** still admits the invitee. An invite is an explicit admission to the
 inviting organization, so when the invitee opens the invite link and registers with email/password
 or any enabled provider, the account is created in that organization; the same sign-up without an
-invite is still refused. Existing users can still log in. Otherwise, create new users through the
-Teams settings page.
+invite is still refused. The empty-instance exception is atomic: if several bootstrap attempts race,
+exactly one creates the first organization and the others are refused as registration-disabled.
+Existing users can still log in. Otherwise, create new users through the Teams settings page.
 
 ## Related
 

@@ -37,7 +37,7 @@ const build = (over: Partial<Record<string, any>> = {}) => {
     _subscriptionService: {},
     _channelEgressService: {
       resolve: vi.fn().mockResolvedValue(undefined),
-      run: vi.fn((_integration: any, operation: () => any) => operation()),
+      run: vi.fn(async (_integration: any, operation: () => any) => operation()),
     },
     _campaignsRepository: {},
     _postsRepository: { isDeleted: vi.fn().mockResolvedValue(false) },
@@ -962,6 +962,64 @@ describe('PostActivity provider acceptance guard', () => {
     await expect(
       activity.postFirstComment('root-id', integration, 'first comment')
     ).rejects.toThrow('Provider kick did not publish the post (status: error)');
+  });
+});
+
+describe('PostActivity._maybeAppendUtm query placement (KAN-1089)', () => {
+  it('adds UTM before the fragment and preserves it', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Install: https://example.com/guide#install',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      'Install: https://example.com/guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social#install'
+    );
+  });
+
+  it('tags URLs whose path or unrelated query merely contains utm_campaign', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'See https://example.com/blog/utm_campaign-guide and https://example.com/page?notutm_campaign=1',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toContain(
+      'https://example.com/blog/utm_campaign-guide?utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+    expect(result).toContain(
+      'https://example.com/page?notutm_campaign=1&utm_campaign=my-campaign&utm_source=x&utm_medium=social'
+    );
+  });
+
+  it('does not add a second utm_campaign when the query already has one', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const url = 'https://example.com/guide?utm_campaign=existing#install';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      `Read ${url}`,
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(`Read ${url}`);
   });
 });
 
