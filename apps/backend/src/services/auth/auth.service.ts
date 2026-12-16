@@ -85,6 +85,22 @@ export class AuthService {
     );
   }
 
+  private async newestActiveSessionId(
+    userId: string
+  ): Promise<string | undefined> {
+    return ((await this._userService.getUserSessions(userId)) ?? [])[0]?.id;
+  }
+
+  private async createActivationLink(
+    user: Pick<User, 'id' | 'email'>
+  ): Promise<string> {
+    const sessionId = await this.newestActiveSessionId(user.id);
+    return `<a href="${process.env.FRONTEND_URL}/auth/activate/${this.activationToken(
+      user,
+      sessionId
+    )}">Activate your account</a>`;
+  }
+
   async createSession(userId: string, ip: string, userAgent: string) {
     const refreshToken = this.generateRefreshToken();
     const tokenHash = this.hashToken(refreshToken);
@@ -249,6 +265,18 @@ export class AuthService {
           // either would let anonymous callers distinguish account existence.
           AuthChecker.hashPassword(body.password);
 
+          // A pending account cannot sign in until it activates, and older
+          // notices carried no activation link — the likeliest reason someone
+          // registers twice. Send a fresh activation link (purpose-scoped,
+          // short-lived, bound to the newest active session if there is one)
+          // so the notice can actually finish the registration. Register never
+          // creates a session for someone else's pending account. Activated
+          // accounts get no activation link.
+          const activationLink =
+            existingUser.activated === false
+              ? await this.createActivationLink(existingUser)
+              : null;
+
           const signInLink =
             addToOrg && typeof addToOrg !== 'boolean' && inviteToken
               ? `<a href="${process.env.FRONTEND_URL}/?org=${inviteToken}">Sign in to accept the invitation</a>`
@@ -258,7 +286,7 @@ export class AuthService {
             existingUser.email,
             'You already have a Postmill account',
             `<p>A registration was attempted with this email address, but you already have a Postmill account.</p>
-             <p>${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
+             <p>${activationLink ? `${activationLink}. ` : ''}${signInLink}. You can also <a href="${process.env.FRONTEND_URL}/auth/forgot">reset your password</a>. If this wasn't you, you can ignore this email.</p>`
           ).catch((err) => {
             Logger.warn(
               `Existing-account email failed: ${(err as Error)?.message ?? String(err)}`
@@ -742,9 +770,8 @@ export class AuthService {
       return true;
     }
 
-    const sessions = (await this._userService.getUserSessions(user.id)) ?? [];
     const sessionId =
-      sessions[0]?.id ??
+      (await this.newestActiveSessionId(user.id)) ??
       (await this.createSession(user.id, '', '')).sessionId;
 
     // Do NOT await the enqueue: only a pending account reaches this call, so

@@ -149,7 +149,7 @@ describe('AuthService (backend)', () => {
       revokeSession: vi.fn().mockResolvedValue(undefined),
       rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
       extendSession: vi.fn().mockResolvedValue({ count: 1 }),
-      getUserSessions: vi.fn(),
+      getUserSessions: vi.fn().mockResolvedValue([]),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
       revokeAllUserSessions: vi.fn().mockResolvedValue({ count: 3 }),
@@ -682,10 +682,11 @@ describe('AuthService (backend)', () => {
       expect(usersService.getUserByEmail).toHaveBeenCalledWith('new@example.com');
     });
 
-    it('returns a successful existing-account outcome, burns equivalent password work, and sends a notice', async () => {
+    it('returns a successful activated-account outcome, burns equivalent password work, and sends a notice with no activation link', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'new@example.com',
+        activated: true,
       });
 
       const result = await service.routeAuth(
@@ -707,9 +708,84 @@ describe('AuthService (backend)', () => {
         'You already have a Postmill account',
         expect.stringContaining('https://app.example.com/auth/forgot')
       );
+      expect(notificationService.sendEmail).not.toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.stringContaining('/auth/activate/')
+      );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('sends a fresh, session-bound activation link to a pending existing account', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        activated: false,
+      });
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(result).toEqual({
+        addedOrg: false,
+        jwt: '',
+        refreshToken: '',
+        existingAccount: true,
+        inviteError: undefined,
+      });
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'new@example.com',
+          activated: false,
+        }),
+        '7d'
+      );
+      expect(authCheckerMock.signPurposeJWT.mock.calls.at(-1)![1]).not.toHaveProperty(
+        'sid'
+      );
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      const html = notificationService.sendEmail.mock.calls[0][2];
+      expect(html).toContain(
+        'https://app.example.com/auth/activate/jwt:user-1'
+      );
+      expect(html).toContain('https://app.example.com/auth/forgot');
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+    });
+
+    it('reuses the newest active session for repeat pending-account notices', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        activated: false,
+      });
+      usersService.getUserSessions.mockResolvedValue([
+        { id: 'session-reg' },
+      ] as never);
+
+      for (let i = 0; i < 3; i++) {
+        await service.routeAuth(
+          Provider.LOCAL,
+          makeRegisterBody(),
+          'ip',
+          'ua'
+        );
+      }
+
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenLastCalledWith(
+        'activation',
+        expect.objectContaining({ id: 'user-1', sid: 'session-reg' }),
+        '7d'
+      );
     });
 
     it('keeps the explicit error for an existing email without an email provider', async () => {
