@@ -257,4 +257,20 @@ describe('walletAuthModule', () => {
 
     await expect(adapter.getUser(encoded(validPayload))).resolves.toBe(false);
   });
+
+  it('getUser fails closed when the signature belongs to another wallet', async () => {
+    const { adapter } = makeCapability();
+    const attacker = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const forgedSignature = nacl.sign.detached(
+      new TextEncoder().encode(validChallenge),
+      attacker.secretKey,
+    );
+    const code = encoded({
+      publicKey,
+      challenge: validChallenge,
+      signature: Buffer.from(forgedSignature).toString('hex'),
+    });
+
+    await expect(adapter.getUser(code)).resolves.toBe(false);
+  });
 });
