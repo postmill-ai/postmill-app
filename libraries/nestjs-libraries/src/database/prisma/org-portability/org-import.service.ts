@@ -25,7 +25,10 @@ import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encr
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
+import {
+  assertCustomRoleKey,
+  RolesService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { assertSupportedDesignerDocVersion } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.version';
 import { rewriteDocFileRefs, type FileRefRemap } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
@@ -759,6 +762,7 @@ export class OrgImportService {
     const roles: Record<string, unknown>[] = [];
     const assignments: Record<string, unknown>[] = [];
     for (const source of await readOrgDomainRows(extraction, 'customRoles')) {
+      assertCustomRoleKey(source.key);
       const roleId = maps.roles.get(source.id)!;
       const rolePermissions: { permission: { resource: string; action: string } }[] = [];
       roles.push({

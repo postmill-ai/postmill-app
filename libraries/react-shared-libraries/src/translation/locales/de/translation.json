@@ -694,6 +694,7 @@
   "billing_hosted_description": "Du wirst zu {{provider}} weitergeleitet, um das Abonnement zu bestätigen, und danach hierher zurückgebracht.",
   "billing_continue_with_provider": "Weiter mit {{provider}}",
   "billing_native_only": "Abonnements für diese Installation werden über den App Store verwaltet.",
+  "billing_managed_by_admin": "Wird von deinem Administrator verwaltet",
   "billing_managed_by_store": "Dein Abonnement wird über den App Store auf deinem Telefon verwaltet.",
   "billing_manage_in_store": "Abonnement verwalten",
   "billing_resubscribe_after_end": "Du kannst erneut abonnieren, sobald der aktuelle Zeitraum endet.",
@@ -4251,6 +4252,7 @@
   "design_save_conflict_version_name": "Vor Konfliktspeicherung",
   "design_saved": "Design gespeichert",
   "saved_as_template": "Als Vorlage gespeichert",
+  "new_template_created_original_unavailable": "Die ursprüngliche Vorlage ist nicht mehr verfügbar, daher wurde eine neue Vorlage erstellt.",
   "failed_to_save_as_template": "Konnte nicht als Vorlage gespeichert werden",
   "could_not_add_media_to_timeline": "Medien konnten nicht zur Zeitleiste hinzugefügt werden",
   "discard_unsaved_changes_confirm": "Nicht gespeicherte Änderungen verwerfen? Dein aktuelles Design wird ersetzt.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "{{count}} veröffentlichte Veröffentlichung endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
   "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
   "transcript_label": "Transkript",
-  "transcript_empty": "Es wurde keine Sprache erkannt"
+  "transcript_empty": "Es wurde keine Sprache erkannt",
+  "telegram_bot_webhook_conflict": "Dieser Bot empfängt bereits Chatnachrichten in einem anderen Workspace oder einer anderen Bereitstellung. Telegram erlaubt einem Bot entweder Chat-Updates oder das Posten in einen Kanal, nicht beides. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
+  "telegram_bot_in_use_by_channel": "Dieser Bot ist bereits als Posting-Kanal in einem anderen Workspace oder einer anderen Bereitstellung verbunden. Chat benötigt einen eigenen Bot. Erstelle für den Chat einen separaten Bot mit @BotFather.",
+  "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather."
 }

@@ -59,6 +59,8 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 `GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
 
+A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
+
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
@@ -75,7 +77,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running returns `409`, including after the client disconnected from the first request. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally.
+Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running returns `409`, including after the client disconnected from the first request. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally. On `POST /public/v1/posts`, keys longer than 200 characters return `400`.
 
 ## Posts
 
