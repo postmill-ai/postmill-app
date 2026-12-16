@@ -544,9 +544,23 @@ describe('AiSettingsRepository', () => {
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
         where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending', 'processing'] } },
-        data: { status: 'landing' },
+        data: { status: 'landing', updatedAt: expect.any(Date) },
       });
       expect(count).toBe(1);
+    });
+
+    it('writes terminal fields in the same conditional update when provided', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'failed', {
+        error: 'swept',
+        inputJson: '[]',
+      });
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['processing'] } },
+        data: { error: 'swept', inputJson: '[]', status: 'failed', updatedAt: expect.any(Date) },
+      });
     });
 
     it('returns 0 when the row is no longer in an eligible status (lost claim)', async () => {

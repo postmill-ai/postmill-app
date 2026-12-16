@@ -672,8 +672,21 @@ export class AiSettingsService {
   }
 
   // §3.1: atomic status-transition claim — see AiSettingsRepository.claimMediaJobStatus.
-  claimMediaJobStatus(organizationId: string, id: string, from: string[], to: string) {
-    return this._repository.claimMediaJobStatus(organizationId, id, from, to);
+  // `extra` is written in the same conditional UPDATE, so terminal error/artifact
+  // fields land with the status flip instead of racing a second write.
+  claimMediaJobStatus(
+    organizationId: string,
+    id: string,
+    from: string[],
+    to: string,
+    extra?: {
+      artifactUrl?: string | null;
+      error?: string | null;
+      inputJson?: string | null;
+      folderId?: string | null;
+    },
+  ) {
+    return this._repository.claimMediaJobStatus(organizationId, id, from, to, extra);
   }
 
   getPendingMediaJobs(limit = 100) {

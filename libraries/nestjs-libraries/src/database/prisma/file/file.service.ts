@@ -180,6 +180,10 @@ export class FileService {
     return this._fileRepository.findSubmissionFileByJob(org, jobId);
   }
 
+  getFilesByJobId(org: string, jobId: string) {
+    return this._fileRepository.findFilesByJobId(org, jobId);
+  }
+
   hardDeleteFileRecord(org: string, id: string) {
     return this._fileRepository.hardDelete(org, id);
   }
@@ -301,6 +305,7 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      jobId?: string;
     }
   ) {
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);

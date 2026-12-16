@@ -750,7 +750,13 @@ export class AiMediaService {
     orgId: string,
     url: string,
     namePrefix: string,
-    options: { internal?: 'design-asset' } = {},
+    options: {
+      internal?: 'design-asset';
+      source?: string;
+      jobId?: string;
+      /** Run the paid storage write + File insert under the caller's fence/lease. */
+      writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -761,24 +767,31 @@ export class AiMediaService {
     // file save below checks again with the same bytes; passing them also lets
     // the row carry a size for cloud URLs, which cannot be stat()-ed.
     await this._storageService.assertWithinQuota(orgId, bytes.length);
-    const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
-    try {
-      const saved = await this._fileService.saveFile(
-        orgId,
-        fileName,
-        path,
-        fileName,
-        undefined,
-        bytes.length,
-        { internal: options.internal },
-      );
-      return { id: saved.id, path: saved.path, name: saved.name };
-    } catch (err) {
-      // The object is already written; a failed row save must not leave it orphaned.
-      await adapter.removeFile(path).catch(() => undefined);
-      throw err;
-    }
+    const persist = async () => {
+      const path = await adapter.writeBuffer(bytes, mime);
+      try {
+        const saved = await this._fileService!.saveFile(
+          orgId,
+          fileName,
+          path,
+          fileName,
+          undefined,
+          bytes.length,
+          {
+            internal: options.internal,
+            ...(options.source ? { source: options.source } : {}),
+            ...(options.jobId ? { jobId: options.jobId } : {}),
+          },
+        );
+        return { id: saved.id, path: saved.path, name: saved.name };
+      } catch (err) {
+        // The object is already written; a failed row save must not leave it orphaned.
+        await adapter.removeFile(path).catch(() => undefined);
+        throw err;
+      }
+    };
+    return options.writeGuard ? options.writeGuard(persist) : persist();
   }
 
   async listVoicesCached(
