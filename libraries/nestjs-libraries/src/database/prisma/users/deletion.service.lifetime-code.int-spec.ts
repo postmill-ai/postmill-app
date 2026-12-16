@@ -63,6 +63,7 @@ function makeServices(prisma: PrismaClient) {
   );
   const deletion = new DeletionService(asService, {
     create: async () => ({}),
+    createInTransaction: async () => ({}),
   } as any);
   return { payments, deletion };
 }
