@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UsersRepository } from './users.repository';
 
-describe('UsersRepository.activateUser', () => {
+describe('UsersRepository.activateUserWithPassword', () => {
   const updateMany = vi.fn();
   let repository: UsersRepository;
 
@@ -17,15 +17,15 @@ describe('UsersRepository.activateUser', () => {
 
   it('flips only a still-pending row and reports the winner', async () => {
     updateMany.mockResolvedValue({ count: 1 });
-    await expect(repository.activateUser('user-1')).resolves.toBe(true);
+    await expect(repository.activateUserWithPassword('user-1', 'new-password')).resolves.toBe(true);
     expect(updateMany).toHaveBeenCalledWith({
-      where: { id: 'user-1', activated: false },
-      data: { activated: true },
+      where: { id: 'user-1', activated: false, providerName: 'LOCAL' },
+      data: { activated: true, password: expect.any(String) },
     });
   });
 
   it('reports false when another request already flipped the row', async () => {
     updateMany.mockResolvedValue({ count: 0 });
-    await expect(repository.activateUser('user-1')).resolves.toBe(false);
+    await expect(repository.activateUserWithPassword('user-1', 'new-password')).resolves.toBe(false);
   });
 });

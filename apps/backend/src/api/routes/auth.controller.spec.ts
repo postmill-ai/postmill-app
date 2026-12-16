@@ -708,9 +708,25 @@ describe('AuthController — F1 behavioural tests', () => {
       });
       const res = mockResponse();
 
-      await controller.activate('activation-code', 'visitor-1', res);
+      await controller.activate(
+        {
+          code: 'activation-code',
+          password: 'new-password',
+          repeatPassword: 'new-password',
+          datafast_visitor_id: 'visitor-1',
+        },
+        res,
+        '1.2.3.4',
+        'agent'
+      );
 
-      expect(activate).toHaveBeenCalledWith('activation-code', 'visitor-1');
+      expect(activate).toHaveBeenCalledWith(
+        'activation-code',
+        'new-password',
+        'visitor-1',
+        '1.2.3.4',
+        'agent'
+      );
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ can: true });
       expect(res.cookie).toHaveBeenCalledWith(
@@ -1028,7 +1044,17 @@ describe('AuthController — F1 behavioural tests', () => {
       });
       const res = mockResponse();
 
-      await controller.activate('code', 'visitor', res);
+      await controller.activate(
+        {
+          code: 'code',
+          password: 'new-password',
+          repeatPassword: 'new-password',
+          datafast_visitor_id: 'visitor',
+        } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
 
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ can: false, reason });
@@ -1041,7 +1067,17 @@ describe('AuthController — F1 behavioural tests', () => {
       });
       const res = mockResponse();
 
-      await controller.activate('code', 'visitor', res);
+      await controller.activate(
+        {
+          code: 'code',
+          password: 'new-password',
+          repeatPassword: 'new-password',
+          datafast_visitor_id: 'visitor',
+        } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
 
       expect(res.cookie).toHaveBeenCalledWith('auth', 'activation-jwt', expect.any(Object));
       expect(res.header).toHaveBeenCalledWith('onboarding', 'true');
@@ -1060,7 +1096,17 @@ describe('AuthController — F1 behavioural tests', () => {
       });
       const res = mockResponse();
 
-      await controller.activate('code', 'visitor', res);
+      await controller.activate(
+        {
+          code: 'code',
+          password: 'new-password',
+          repeatPassword: 'new-password',
+          datafast_visitor_id: 'visitor',
+        } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
 
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ can: false, reason });

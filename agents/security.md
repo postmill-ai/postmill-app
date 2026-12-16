@@ -215,6 +215,16 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   not await the enqueue; failures are logged without changing the response.
   Specs: `auth.controller.spec.ts`, `auth.service.spec.ts`.
 
+- **Activation chooses the password.** `POST /auth/activate` must carry a new
+  password (`ActivateUserDto`), and `activateUserWithPassword` writes its hash and
+  `activated: true` in one update. The password stored when a LOCAL account was
+  registered is never trusted or preserved: a pending account can be created by
+  someone who does not own the mailbox (KAN-864), so the password they chose must
+  stop working as soon as the mailbox owner completes the emailed link. The
+  activation page is a set-password form; it does not activate on page load.
+  Specs: `auth.service.spec.ts`, `users.repository.activation.spec.ts`,
+  `after.activate.spec.tsx`.
+
 ## JWT
 
 - Verification pins `algorithms: ['HS256']` — no `alg: none` / algorithm confusion.
@@ -238,8 +248,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Activation links are signed with `purpose: 'activation'` and a 7-day `exp`, and
   carry the newest active session id (`sid`) when there is one. `activate` accepts
   that purpose or a legacy
-  purpose-free pending-activation link; reset, session and malformed tokens return
-  the invalid-link result before any user lookup or session signing.
+  purpose-free pending-activation link, requires a new password in the same request,
+  and returns the invalid-link result for reset, session and malformed tokens before
+  any user lookup or session signing.
 - **Session verification rejects non-session shapes**, not just the `purpose` claim
   (`AuthService.isSessionPayload`): the pre-purpose reset link shape (`{ id, expires }`) and the
   pending-activation shape (`activated: false`) are rejected by `AuthContextResolver` and therefore

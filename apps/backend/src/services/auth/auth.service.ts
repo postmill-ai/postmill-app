@@ -692,7 +692,13 @@ export class AuthService {
     );
   }
 
-  async activate(code: string, tracking: string) {
+  async activate(
+    code: string,
+    password: string,
+    tracking: string,
+    ip = '',
+    userAgent = ''
+  ) {
     // A malformed/garbage code is a client error (truncated link, bot probe),
     // not a 500 — verifyJWT throws JsonWebTokenError, which would otherwise
     // surface as an unhandled 500 + Sentry event.
@@ -720,6 +726,14 @@ export class AuthService {
       return null;
     }
 
+    // The link proves mailbox ownership; the password is the only credential the
+    // person who clicked it chooses. Never activate with whatever was stored at
+    // registration — that may have been set by someone pre-registering the
+    // address (KAN-864).
+    if (!password) {
+      return false;
+    }
+
     if (user.id && !user.activated) {
       // The activation token identifies the account by id: the email may have
       // been reused by a newly registered user after this account was deleted.
@@ -732,7 +746,10 @@ export class AuthService {
       if (getUserAgain.activated) {
         return false;
       }
-      const activated = await this._userService.activateUser(user.id);
+      const activated = await this._userService.activateUserWithPassword(
+        user.id,
+        password
+      );
       if (!activated) {
         return false;
       }
@@ -750,7 +767,8 @@ export class AuthService {
         ? await getValidSession(this._userService, user.id, user.sid)
         : null;
       const sessionId =
-        session?.id ?? (await this.createSession(user.id, '', '')).sessionId;
+        session?.id ??
+        (await this.createSession(user.id, ip, userAgent)).sessionId;
       // Sign from the fresh DB row, NOT the verified token payload: the
       // payload carries exp/iat, and jsonwebtoken's sign({expiresIn}) hard-
       // throws when exp is already present — re-signing the verified payload

@@ -142,7 +142,7 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
-      activateUser: vi.fn().mockResolvedValue(true),
+      activateUserWithPassword: vi.fn().mockResolvedValue(true),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
@@ -2242,10 +2242,13 @@ describe('AuthService (backend)', () => {
         expiresAt: dayjs().add(30, 'day').toDate(),
       });
 
-      const result = await service.activate('code', 'visitor-1');
+      const result = await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
       expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
       expect(usersService.createSession).not.toHaveBeenCalled();
       expect(result).toBe('jwt:user-1');
@@ -2268,8 +2271,48 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      expect(await service.activate('code', 'visitor-1')).toBe('jwt:user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBe('jwt:user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
+    });
+
+    it('replaces the password stored before activation so the old one cannot sign in', async () => {
+      // KAN-864: the pending account may have been created by someone who does
+      // not own the mailbox, with a password of their choosing. Activation is
+      // the mailbox owner's first proof of control, so it must overwrite —
+      // never preserve — that pre-activation password.
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+        password: 'hash-of-attacker-password',
+      });
+
+      await service.activate('code', 'victim-chosen-password', 'visitor-1');
+
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'victim-chosen-password'
+      );
+    });
+
+    it('refuses to activate without a password', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        purpose: 'activation',
+      });
+
+      expect(await service.activate('code', '', 'visitor-1')).toBe(false);
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('rejects a real session token used as an activation code', async () => {
@@ -2286,9 +2329,9 @@ describe('AuthService (backend)', () => {
         RealAuthService.verifyJWT(token)
       );
 
-      expect(await service.activate(code, 'visitor-1')).toBeNull();
+      expect(await service.activate(code, 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -2300,9 +2343,9 @@ describe('AuthService (backend)', () => {
         purpose: 'password_reset',
       });
 
-      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('rejects a real forgot-signed reset token without another user lookup or session', async () => {
@@ -2338,10 +2381,10 @@ describe('AuthService (backend)', () => {
         RealAuthService.verifyJWT(token)
       );
 
-      expect(await service.activate(resetToken!, 'visitor-1')).toBeNull();
+      expect(await service.activate(resetToken!, 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserByEmail).not.toHaveBeenCalled();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
@@ -2355,7 +2398,7 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getSessionById).not.toHaveBeenCalled();
       expect(usersService.createSession).toHaveBeenCalledWith(
@@ -2383,7 +2426,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getSessionById).toHaveBeenCalledWith('session-revoked');
       expect(usersService.createSession).toHaveBeenCalledWith(
@@ -2403,12 +2446,15 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+      await expect(service.activate('code', 'new-password', 'visitor-1')).resolves.toBe(
         'jwt:user-1'
       );
 
       expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
@@ -2422,8 +2468,8 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ activated: true });
 
-      expect(await service.activate('code', 'visitor-1')).toBe(false);
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBe(false);
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('returns the invalid-link result when the user was deleted after the link was sent', async () => {
@@ -2434,8 +2480,8 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue(null);
 
-      expect(await service.activate('code', 'visitor-1')).toBeNull();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBeNull();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
@@ -2444,10 +2490,10 @@ describe('AuthService (backend)', () => {
         throw new Error('jwt malformed');
       });
 
-      expect(await service.activate('garbage', 'visitor-1')).toBeNull();
+      expect(await service.activate('garbage', 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserByEmail).not.toHaveBeenCalled();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -2460,7 +2506,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
@@ -2484,7 +2530,7 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
 
-      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+      await expect(service.activate('code', 'new-password', 'visitor-1')).resolves.toBe(
         'jwt:user-1'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
@@ -2503,7 +2549,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       const subjects = notificationService.sendEmail.mock.calls.map(
         (c) => c[0]
@@ -2520,7 +2566,7 @@ describe('AuthService (backend)', () => {
         purpose: 'activation',
       });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
@@ -2541,14 +2587,14 @@ describe('AuthService (backend)', () => {
       const firstUpdate = new Promise<boolean>((resolve) => {
         completeFirstUpdate = resolve;
       });
-      usersService.activateUser
+      usersService.activateUserWithPassword
         .mockImplementationOnce(() => firstUpdate)
         .mockResolvedValueOnce(false);
 
-      const first = service.activate('code', 'visitor-1');
-      const second = service.activate('code', 'visitor-1');
+      const first = service.activate('code', 'new-password', 'visitor-1');
+      const second = service.activate('code', 'new-password', 'visitor-1');
       await vi.waitFor(() => {
-        expect(usersService.activateUser).toHaveBeenCalledTimes(2);
+        expect(usersService.activateUserWithPassword).toHaveBeenCalledTimes(2);
       });
       completeFirstUpdate(true);
 
@@ -2580,10 +2626,13 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       notificationService.sendEmail.mockRejectedValue(new Error('smtp down'));
 
-      const result = await service.activate('code', 'visitor-1');
+      const result = await service.activate('code', 'new-password', 'visitor-1');
 
       expect(result).toBe('jwt:user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
     });
   });
 
