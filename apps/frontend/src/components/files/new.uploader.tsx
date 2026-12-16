@@ -352,7 +352,7 @@ export function useUppyUploader(props: {
   // notice when the host is gone (or can no longer accept the batch).
   // `notifyPerFile` is only for the Transloadit save path, where this is the
   // first per-file callback; local uploads already fired it from upload-success.
-  const deliverSavedMedia = async (
+  const deliverSavedMedia = (
     savedMedia: any[],
     notifyPerFile = false
   ) => {
@@ -366,10 +366,10 @@ export function useUppyUploader(props: {
     try {
       if (notifyPerFile) {
         for (const savedFile of savedMedia) {
-          await callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          callbacksRef.current.onFileUploadSuccess?.(savedFile);
         }
       }
-      await callbacksRef.current.onUploadSuccess(savedMedia);
+      callbacksRef.current.onUploadSuccess(savedMedia);
     } catch {
       // The host is mounted but could not accept the batch. The media rows are
       // already persisted, so fall back to the same sticky Files notice.
@@ -750,7 +750,7 @@ export function useUppyUploader(props: {
         // Never confirm an empty batch: the host treats the callbacks as proof
         // that at least one result reached Files.
         if (savedRows.length > 0) {
-          await deliverSavedMedia(savedRows, true);
+          deliverSavedMedia(savedRows, true);
         }
         return;
       }
@@ -758,7 +758,7 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
-      await deliverSavedMedia(sortedSuccessful.map((p) => p.response.body));
+      deliverSavedMedia(sortedSuccessful.map((p) => p.response.body));
     });
     uppy.on('upload-success', (file, response) => {
       // @ts-ignore

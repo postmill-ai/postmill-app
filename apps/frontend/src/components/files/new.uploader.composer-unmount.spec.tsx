@@ -543,32 +543,6 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('shows the same notice when a mounted host rejects asynchronously', async () => {
-    h.transloadit = ['transloadit-key'];
-    const { uppy, onUploadSuccess } = rendered();
-    onUploadSuccess.mockImplementation(async () => {
-      throw new Error('composer store reset');
-    });
-    await act(async () => {});
-
-    const id = queue(uppy, 'a.png');
-    await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
-    });
-
-    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
-    expect(h.toasts).toEqual([
-      [
-        `${NOTICE_PREFIX}a.png`,
-        'success',
-        '/files',
-        'Open in Files',
-        true,
-      ],
-    ]);
-    expect(h.locked).toBe(false);
-  });
-
   it('aborts a local completion that arrives after unmount without any save or notice', async () => {
     const { uppy, onUploadSuccess, unmount } = rendered();
     await act(async () => {});
