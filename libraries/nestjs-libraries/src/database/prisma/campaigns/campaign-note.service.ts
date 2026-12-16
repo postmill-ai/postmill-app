@@ -228,7 +228,7 @@ export class CampaignNoteService {
         });
       } catch (err) {
         this._logger.warn(
-          `campaign-note notify failed for recipient ${recipient}: ${err?.message}`
+          `campaign-note notify failed for recipient ${recipient}: ${(err as Error)?.message ?? String(err)}`
         );
       }
     }
