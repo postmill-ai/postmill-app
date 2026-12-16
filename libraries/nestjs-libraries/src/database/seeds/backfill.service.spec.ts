@@ -758,6 +758,28 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     expect(AuthService.fixedDecryption(update.data.token)).toBe('secret-token');
   });
 
+  it('continues re-encrypting later rows when a selected row vanishes before the write', async () => {
+    const first = encryptLegacyCbc('first-secret');
+    const second = encryptLegacyCbc('second-secret');
+    const delegate = makeDelegate([
+      { id: 'int-1', token: first },
+      { id: 'int-2', token: second },
+    ]);
+    delegate.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(
+      runStep(makeReencryptDb({ integration: delegate })),
+    ).resolves.toBeUndefined();
+
+    expect(delegate.updateMany).toHaveBeenCalledTimes(2);
+    expect(delegate.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'int-2', token: second },
+      data: { token: expect.stringMatching(/^v2:/) },
+    });
+  });
+
   it('treats an undecryptable Integration.token as legacy plaintext and encrypts it as-is', async () => {
     const delegate = makeDelegate([{ id: 'int-2', token: 'plain-raw-token' }]);
     await runStep(makeReencryptDb({ integration: delegate }));
@@ -1310,6 +1332,43 @@ describe('BackfillService — zero-size file backfill outside transactions', () 
 
       expect(file.findFirst).toHaveBeenCalledTimes(1);
       expect(file.updateMany).not.toHaveBeenCalled();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('continues to later zero-size files when a row vanishes at write time', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kan824-'));
+    try {
+      const p1 = join(dir, 'one.bin');
+      const p2 = join(dir, 'two.bin');
+      await writeFile(p1, Buffer.alloc(7));
+      await writeFile(p2, Buffer.alloc(9));
+      const file = {
+        findMany: vi
+          .fn()
+          .mockResolvedValueOnce([
+            { id: 'file-1', path: p1 },
+            { id: 'file-2', path: p2 },
+          ])
+          .mockResolvedValue([]),
+        findFirst: vi.fn().mockResolvedValue({ metadata: {} }),
+        updateMany: vi
+          .fn()
+          .mockResolvedValueOnce({ count: 0 })
+          .mockResolvedValueOnce({ count: 1 }),
+      };
+      const db = { file, $transaction: vi.fn() };
+
+      await expect(
+        (new BackfillService({} as never) as any).backfillFileSize(db),
+      ).resolves.toBeUndefined();
+
+      expect(file.updateMany).toHaveBeenCalledTimes(2);
+      expect(file.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: 'file-2', fileSize: 0, deletedAt: null },
+        data: { fileSize: 9, metadata: { fileSize: 9 } },
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -2689,6 +2748,120 @@ describe('BackfillService — reconciliation writes use compare-and-set', () => 
     expect(tx.orgShortLinkConfig.updateMany).toHaveBeenCalledWith({
       where: { id: 'sl-2', name: null },
       data: { name: 'slug' },
+    });
+  });
+});
+
+describe('BackfillService — loop backfills continue past vanished rows', () => {
+  const firstRowGone = () =>
+    vi.fn().mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+  it('keeps assigning roles to later user organizations after one is gone', async () => {
+    const tx = {
+      appRole: {
+        findMany: vi.fn().mockResolvedValue([
+          { key: 'owner', id: 'r-owner' },
+          { key: 'member', id: 'r-member' },
+        ]),
+      },
+      userOrganization: {
+        groupBy: vi.fn().mockResolvedValue([{ organizationId: 'org-1' }]),
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'uo-1', roleId: null },
+          { id: 'uo-2', roleId: null },
+        ]),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillUserOrganizationRoles(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.userOrganization.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'uo-2', roleId: null },
+      data: { roleId: 'r-member' },
+    });
+  });
+
+  it('keeps fingerprinting later storage configs after one is gone', async () => {
+    const config = (id: string, key: string) => ({
+      id,
+      organizationId: 'org-1',
+      type: 'S3',
+      region: 'us-east-1',
+      bucket: 'bucket',
+      endpoint: null,
+      credentials: encryptCredentials({ accessKeyId: key }),
+    });
+    const tx = {
+      storageProviderConfig: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([config('s-1', 'AKIA-one'), config('s-2', 'AKIA-two')]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillStorageProviderFingerprints(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.storageProviderConfig.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 's-2', accountFingerprint: null },
+      data: { accountFingerprint: accountFingerprint('S3', 'AKIA-two') },
+    });
+  });
+
+  it('keeps naming later short-link configs after one is gone', async () => {
+    const config = (id: string) => ({
+      id,
+      organizationId: 'org-1',
+      name: null,
+      identifier: 'bitly',
+      version: 'v1',
+      accountFingerprint: 'already-set',
+      credentials: 'credentials',
+    });
+    const tx = {
+      orgShortLinkConfig: {
+        findMany: vi
+          .fn()
+          .mockResolvedValue([config('l-1'), config('l-2')]),
+        findFirst: vi.fn().mockResolvedValue(null),
+        updateMany: firstRowGone(),
+      },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillShortLinkConfigs(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.orgShortLinkConfig.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'l-2', name: null },
+      data: { name: 'bitly' },
+    });
+  });
+
+  it('keeps rewriting later double-encoded file metadata after one is gone', async () => {
+    const raw1 = JSON.stringify({ a: 1 });
+    const raw2 = JSON.stringify({ b: 2 });
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([
+        { id: 'f-1', metadata: raw1 },
+        { id: 'f-2', metadata: raw2 },
+      ]),
+      file: { updateMany: firstRowGone() },
+    };
+
+    const service = new BackfillService({} as never);
+    await expect(
+      (service as any).backfillFileMetadataJson(tx),
+    ).resolves.toBeUndefined();
+    expect(tx.file.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'f-2', metadata: { equals: raw2 } },
+      data: { metadata: { b: 2 } },
     });
   });
 });
