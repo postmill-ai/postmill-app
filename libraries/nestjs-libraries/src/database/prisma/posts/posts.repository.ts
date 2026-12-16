@@ -2327,6 +2327,8 @@ export class PostsRepository {
    * without one — carry no stored approval status. The campaign UI and the
    * scheduling gate already treat those as pending, so the dashboard must too;
    * a plain (non-campaign) draft has no approval flow and stays excluded.
+   * Drafts attached to soft-deleted campaigns are also excluded because those
+   * campaigns are no longer listed or actionable under /campaigns.
    */
   private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
     return {
@@ -2339,6 +2341,12 @@ export class PostsRepository {
           OR: [
             { integrationId: null },
             { integration: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          OR: [
+            { campaignId: null },
+            { campaign: { deletedAt: null, organizationId: orgId } },
           ],
         },
         {
