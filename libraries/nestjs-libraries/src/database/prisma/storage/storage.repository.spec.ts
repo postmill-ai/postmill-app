@@ -125,7 +125,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: 'cloud-1',
         },
       });
@@ -169,7 +168,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: { in: [null, 'local-1'] },
         },
       });
@@ -193,7 +191,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: 'local-1',
         },
       });
@@ -256,10 +253,11 @@ describe('StorageRepository', () => {
       const call = mockModel.file.findMany.mock.calls[0][0];
       expect(call.where).toEqual({
         organizationId: 'org-1',
-        deletedAt: null,
         storageProviderId: 'cloud-1',
       });
       expect(call.where).not.toHaveProperty('folder');
+      // KAN-2276: trashed rows still hold bytes on the source and must migrate.
+      expect(call.where).not.toHaveProperty('deletedAt');
     });
   });
 

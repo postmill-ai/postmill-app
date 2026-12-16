@@ -128,9 +128,11 @@ export class StorageRepository {
           : { in: [null, source.id] }
         : source.id;
 
+    // Trashed rows still hold bytes on the source backend and count toward
+    // deleteConfig's countFilesByProvider, so migration must move them too
+    // (KAN-2276). They keep their deletedAt state and remain restorable.
     return {
       organizationId: orgId,
-      deletedAt: null,
       storageProviderId,
     };
   }
