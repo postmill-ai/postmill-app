@@ -576,6 +576,10 @@ export class FileService {
     return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
   }
 
+  findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
+    return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
+  }
+
   // ── Folder Operations ────────────────────────────────────────
 
   async createFolder(org: string, data: {
