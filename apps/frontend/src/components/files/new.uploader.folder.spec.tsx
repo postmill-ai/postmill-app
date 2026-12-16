@@ -212,6 +212,14 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     const { onUploadSuccess } = renderUploader('folder-1');
     await act(async () => {});
     const uppy = h.instances[0];
+    await act(async () => {
+      await uppy.emit('file-added', {
+        id: 'file-1',
+        name: 'a.png',
+        type: 'image/png',
+        size: 10,
+      });
+    });
 
     await act(async () => {
       await uppy.emit(
@@ -237,6 +245,34 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     renderUploader(null);
     await act(async () => {});
     const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: '' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('keeps an explicit root upload at the root after the uploader opens a folder', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // The empty metadata folder is the add-time answer (library root). A
+    // folder opened while the assembly runs must not re-file it. Flush the
+    // rerender first so the completion handler sees the new open folder.
+    await act(async () => {
+      rerender({ folderId: 'folder-1' });
+    });
 
     await act(async () => {
       await uppy.emit(
