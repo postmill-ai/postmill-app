@@ -697,6 +697,7 @@
   "billing_hosted_description": "Verrai reindirizzato a {{provider}} per approvare l'abbonamento e poi riportato qui.",
   "billing_continue_with_provider": "Continua con {{provider}}",
   "billing_native_only": "Gli abbonamenti di questa installazione sono gestiti tramite lo store dell'app mobile.",
+  "billing_managed_by_admin": "Gestito dal tuo amministratore",
   "billing_managed_by_store": "Il tuo abbonamento è gestito tramite lo store delle app del tuo telefono.",
   "billing_manage_in_store": "Gestisci abbonamento",
   "billing_resubscribe_after_end": "Potrai abbonarti di nuovo al termine del periodo corrente.",
@@ -4254,6 +4255,7 @@
   "design_save_conflict_version_name": "Prima del salvataggio in conflitto",
   "design_saved": "Design salvato",
   "saved_as_template": "Salvato come modello",
+  "new_template_created_original_unavailable": "Il modello originale non è più disponibile, quindi è stato creato un nuovo modello.",
   "failed_to_save_as_template": "Impossibile salvare come modello",
   "could_not_add_media_to_timeline": "Impossibile aggiungere il contenuto multimediale alla timeline",
   "discard_unsaved_changes_confirm": "Vuoi scartare le modifiche non salvate? Il design attuale verrà sostituito.",
@@ -8580,5 +8582,8 @@
   "remote_delete_confirmation_many": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "remote_delete_confirmation_other": "Elimina definitivamente {{count}} pubblicazioni pubblicate da Postmill e da ogni piattaforma supportata. Questa azione non può essere annullata.",
   "transcript_label": "Trascrizione",
-  "transcript_empty": "Non è stato rilevato alcun parlato"
+  "transcript_empty": "Non è stato rilevato alcun parlato",
+  "telegram_bot_webhook_conflict": "Questo bot riceve già messaggi di chat in un altro workspace o deployment. Telegram consente a un bot di ricevere aggiornamenti chat oppure di pubblicare in un canale, non entrambi. Crea un bot separato con @BotFather per questo canale.",
+  "telegram_bot_in_use_by_channel": "Questo bot è già connesso come canale di pubblicazione in un altro workspace o deployment. La chat ha bisogno di un proprio bot. Crea un bot separato con @BotFather per la chat.",
+  "telegram_bot_in_use_by_comms": "Questo bot riceve già messaggi di chat in questo o un altro workspace. Questo canale ha bisogno di un proprio bot. Crea un bot separato con @BotFather per questo canale."
 }

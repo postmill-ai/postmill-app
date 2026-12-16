@@ -17,6 +17,7 @@ import { DiscordDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
@@ -43,6 +44,10 @@ function isThreadAlreadyExistsError(error: unknown): boolean {
 
 export class DiscordProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(DiscordProvider.name);
+  // Bot user ids keyed by the client-information object, which is reused for
+  // every page of one sync sweep. This avoids one extra `/users/@me` request
+  // per page without retaining the bot token as a long-lived map key.
+  private readonly botUserIds = new WeakMap<object, string>();
   override maxConcurrentJob = 5; // Discord has generous rate limits for webhook posting
   identifier = 'discord';
   name = 'Discord';
@@ -276,7 +281,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -288,7 +293,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
@@ -373,7 +378,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
         attachments: firstPost.media?.map((p, index) => ({
           id: index,
           description: `Picture ${index}`,
-          filename: p.path.split('/').pop(),
+          filename: stripUrlQuery(p.path).split('/').pop(),
         })),
       })
     );
@@ -385,7 +390,7 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       form.append(
         `files[${index}]`,
         await loadMedia.blob(),
-        media.path.split('/').pop()
+        stripUrlQuery(media.path).split('/').pop()
       );
       index++;
     }
@@ -616,6 +621,29 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // Discord stores the guild id as `Integration.internalId`, but messages the
+  // bot posts carry the bot's *user* id as author. Ask `/users/@me` with the bot
+  // token so sync can tell our own messages apart from customers' (and from
+  // other bots in the thread). A failed lookup throws: returning the page
+  // unflagged would import the bot's own replies as incoming comments, fire
+  // `comment.new` and AI-classify them before a later sweep could correct it.
+  private async getBotUserId(
+    botToken: string,
+    clientInformation?: ClientInformation
+  ): Promise<string> {
+    const cached = clientInformation && this.botUserIds.get(clientInformation);
+    if (cached) return cached;
+    const me = (await (
+      await this.fetch('https://discord.com/api/users/@me', {
+        headers: { Authorization: `Bot ${botToken}` },
+      })
+    ).json()) as any;
+    const id = me?.id ? String(me.id) : '';
+    if (!id) throw new Error('Discord returned no bot user id');
+    if (clientInformation) this.botUserIds.set(clientInformation, id);
+    return id;
+  }
+
   async fetchComments(
     id: string,
     accessToken: string,
@@ -750,6 +778,23 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
           throw new Error(
             `Discord comment sync stopped after ${channelPages} channel pages without finding a comment`
           );
+        }
+      }
+
+      // Discord addresses the guild by `internalId` while our messages carry
+      // the bot's user id, so the author-id matcher in comment sync can never
+      // match them. Look the bot identity up only when a page actually holds a
+      // bot-authored message, then flag exactly our own messages. Another
+      // bot's message stays incoming.
+      if (comments.some((comment) => comment.raw?.author?.bot === true)) {
+        const botUserId = await this.getBotUserId(botToken, clientInformation);
+        for (const comment of comments) {
+          if (
+            comment.raw?.author?.bot === true &&
+            String(comment.raw?.author?.id) === botUserId
+          ) {
+            comment.isOwn = true;
+          }
         }
       }
 

@@ -137,6 +137,7 @@ describe('AuthService (backend)', () => {
       getUser: vi.fn(),
       getToken: vi.fn(),
       generateLink: vi.fn(),
+      consumeToken: vi.fn().mockResolvedValue(undefined),
       postRegistration: vi.fn().mockResolvedValue(undefined),
     };
     providerManager = {
@@ -854,6 +855,56 @@ describe('AuthService (backend)', () => {
       ).rejects.toThrow('Invalid provider token');
     });
 
+    it('consumes a single-use provider credential before resolving the account', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: 'wallet-payload' }),
+        'ip',
+        'ua'
+      );
+
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+    });
+
+    it('rejects a replayed provider credential without opening a session', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      providerInstance.consumeToken.mockRejectedValueOnce(
+        new Error('Wallet login challenge was already used or expired')
+      );
+
+      await expect(
+        service.routeAuth(
+          Provider.WALLET,
+          makeRegisterBody({ providerToken: 'wallet-payload' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('does not require consumeToken for reuse-based providers', async () => {
+      delete (providerInstance as any).consumeToken;
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: 'token-1' }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-1');
+    });
+
     it('rejects new provider users when registration is disabled', async () => {
       process.env.DISABLE_REGISTRATION = 'true';
       organizationService.getCount.mockResolvedValue(1);
@@ -1397,7 +1448,7 @@ describe('AuthService (backend)', () => {
         email: 'x@example.com',
         sid: 'session-1',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.getSessionById.mockResolvedValue({
         id: 'session-1',
         userId: 'user-1',
@@ -1407,6 +1458,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.activate('code', 'visitor-1');
 
+      expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
       expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
       expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
       expect(usersService.createSession).not.toHaveBeenCalled();
@@ -1427,7 +1479,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
       await service.activate('code', 'visitor-1');
@@ -1449,7 +1501,7 @@ describe('AuthService (backend)', () => {
         email: 'x@example.com',
         sid: 'session-revoked',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.getSessionById.mockResolvedValue({
         id: 'session-revoked',
         userId: 'user-1',
@@ -1476,13 +1528,13 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       await expect(service.activate('code', 'visitor-1')).resolves.toBe(
         'jwt:user-1'
       );
 
+      expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
       expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
@@ -1495,10 +1547,23 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ activated: true });
+      usersService.getUserById.mockResolvedValue({ activated: true });
 
       expect(await service.activate('code', 'visitor-1')).toBe(false);
       expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('returns the invalid-link result when the user was deleted after the link was sent', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'deleted-user',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue(null);
+
+      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
     it('distinguishes a malformed code from an already-active account', async () => {
@@ -1517,7 +1582,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       await service.activate('code', 'visitor-1');
 
@@ -1540,7 +1605,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
       await service.activate('code', 'visitor-1');
 
@@ -1569,7 +1634,7 @@ describe('AuthService (backend)', () => {
         activated: false,
         email: 'x@example.com',
       });
-      usersService.getUserByEmail.mockResolvedValue({ id: 'user-1', activated: false });
+      usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       notificationService.sendEmail.mockRejectedValue(new Error('smtp down'));
 
       const result = await service.activate('code', 'visitor-1');
@@ -1758,6 +1823,64 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
         expect.objectContaining({ sid: 'session-1' })
       );
+    });
+
+    it('checkExists consumes a single-use credential before signing the session', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      await service.checkExists('WALLET', 'code');
+
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+      expect(authCheckerMock.signJWT).toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a replayed wallet payload with a recoverable 400 and no jwt', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      providerInstance.consumeToken.mockRejectedValueOnce(
+        new Error('Wallet login challenge was already used or expired')
+      );
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists leaves the credential for the register hop when the account is new', async () => {
+      providerInstance.getToken.mockResolvedValue('wallet-payload');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'wallet_pk',
+        email: 'wallet_pk',
+      });
+      usersService.getUserByProvider.mockResolvedValue(null);
+
+      expect(await service.checkExists('WALLET', 'code')).toEqual({
+        token: 'wallet-payload',
+        userId: undefined,
+        addedOrg: false,
+      });
+      // /auth/register consumes it when it creates the account.
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {
+      providerInstance.getToken.mockResolvedValue('');
+
+      await expect(service.checkExists('WALLET', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
     it('checkExists returns the provider token when no account exists yet', async () => {

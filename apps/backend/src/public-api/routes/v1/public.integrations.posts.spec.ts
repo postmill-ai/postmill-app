@@ -125,6 +125,37 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
   });
 
+  it('exposes every destination and keeps releaseURL a single valid URL', async () => {
+    const releaseURL =
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/';
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' }, releaseURL },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURL).toBe(
+      'https://www.reddit.com/r/a/comments/1/post/'
+    );
+    expect(res.posts[0].releaseURLs).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
+    ]);
+  });
+
+  it('returns a one-entry releaseURLs for a single destination and none without a URL', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'one', integration: { id: 'int-1' }, releaseURL: 'https://x.com/a/status/1' },
+      { id: 'none', integration: { id: 'int-1' }, releaseURL: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURLs).toEqual(['https://x.com/a/status/1']);
+    expect(res.posts[1]).not.toHaveProperty('releaseURLs');
+    expect(res.posts[1].releaseURL).toBeNull();
+  });
+
   it('omits channel-less drafts from the stable public response', async () => {
     const { ctrl } = makeWithPosts([
       { id: 'post-1', integration: { id: 'int-1' } },
@@ -269,6 +300,49 @@ describe('PublicIntegrationsController.createPost — 4.2d disabled-channel guar
     });
     await ctrl.createPost(org, body('schedule'));
     expect(postsService.validateAndCreatePost).toHaveBeenCalled();
+  });
+
+  // KAN-715: the documented Idempotency-Key used to be ignored entirely.
+  it('forwards the Idempotency-Key header to the service', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody, 'key-1');
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      'key-1'
+    );
+  });
+
+  it('passes undefined when the header is absent', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody);
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      undefined
+    );
   });
 });
 
