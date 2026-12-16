@@ -224,10 +224,10 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
   });
 
   it('keeps the create form open and shows the server refusal when POST /autopost is refused', async () => {
-    let listRequests = 0;
+    let createListRequests = 0;
     mocks.fetchFn.mockImplementation((url: string, options?: RequestInit) => {
       if (url === '/autopost' && !options?.method) {
-        listRequests += 1;
+        createListRequests += 1;
         return Promise.resolve(response(200, []));
       }
       if (url === '/autopost' && options?.method === 'POST') {
@@ -280,7 +280,7 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
     );
     expect(mocks.closeAll).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue('New blog')).toBeTruthy();
-    expect(listRequests).toBe(1);
+    expect(createListRequests).toBe(1);
   });
 });
 
