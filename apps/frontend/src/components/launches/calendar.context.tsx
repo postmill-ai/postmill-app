@@ -510,7 +510,12 @@ export const CalendarWeekProvider: FC<{
   });
   const campaigns = useMemo(
     () =>
-      (campaignList || []).map((c: any) => ({ id: c.id, name: c.name, color: c.color })),
+      // Shared SWR key: a non-array error envelope must not crash on `.map`.
+      (Array.isArray(campaignList) ? campaignList : []).map((c: any) => ({
+        id: c.id,
+        name: c.name,
+        color: c.color,
+      })),
     [campaignList]
   );
   const { data: tagsData } = useSWR('/posts/tags', loadTags, {
