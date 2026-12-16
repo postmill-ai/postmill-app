@@ -282,7 +282,6 @@ export const CompactReplicate: FC<{
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelId: selectedModel.id,
-          versionId: selectedModel.versionId || undefined,
           input,
           operation: operationForCategory(categoryDef),
           folderId: null,

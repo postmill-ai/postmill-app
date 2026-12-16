@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrandPanel } from './brand-panel';
 import { addBrandLogo, applyBrandColor, applyBrandFont } from './brand-actions';
 import { createDesignerStore } from '../designer.store';
@@ -12,6 +12,7 @@ afterEach(cleanup);
 
 const fetchMock = vi.fn();
 const swrMock = vi.fn();
+const permissions = vi.hoisted(() => ({ isAdmin: true }));
 const swrData = vi.hoisted(() => ({
   results: [] as Array<{ id: string; path: string; name: string }>,
   stickerResults: [] as Array<{ id: string; path: string; name: string }>,
@@ -50,7 +51,7 @@ const brandKit = vi.hoisted(() => ({
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ orgId: 'org-1', role: 'owner' }),
+  useUser: () => ({ orgId: 'org-1', role: 'membership-role-id' }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -58,7 +59,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({ isResolved: true, isAdmin: permissions.isAdmin, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
 vi.mock('swr', () => ({
@@ -73,14 +74,24 @@ vi.mock('./use-brand-fonts', () => ({
   useUploadCustomFont: () => ({ uploadMany: vi.fn(), uploading: false }),
   fontServerRenderable: () => true,
 }));
+const pickerMocks = vi.hoisted(() => ({
+  options: [] as Array<Record<string, any>>,
+}));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: (options: Record<string, any>) => {
+    pickerMocks.options.push(options);
+    return { open: vi.fn(), element: null };
+  },
 }));
 vi.mock('./brand-actions', () => ({
   addBrandLogo: vi.fn(),
   applyBrandColor: vi.fn(),
   applyBrandFont: vi.fn(),
 }));
+
+beforeEach(() => {
+  pickerMocks.options.length = 0;
+});
 
 describe('BrandPanel mode descriptions', () => {
   it('explains General Mode and the default brand without changing selection', () => {
@@ -118,6 +129,37 @@ describe('BrandPanel visual role persistence', () => {
     expect(body.logoFileIds).toEqual([{ fileId: 'f1', role: 'main' }, 'f2']);
     expect(body.fontFamilies).toEqual(['Legacy Sans']);
     expect(body.enforcement).toEqual({ enabled: true });
+  });
+});
+
+
+describe('BrandPanel admin override permissions', () => {
+  beforeEach(() => {
+    activeBrand.enforcement.enabled = true;
+  });
+
+  afterEach(() => {
+    permissions.isAdmin = true;
+    activeBrand.enforcement.enabled = false;
+  });
+
+  it.each(['owner', 'admin'])('shows the override to an %s with admin permission', () => {
+    const store = createDesignerStore();
+    store.getState().setBrandEnforcement(true);
+    render(<BrandPanel store={store} />);
+
+    const override = screen.getByRole('checkbox', { name: 'Admin override — allow save/export' });
+    fireEvent.click(override);
+    expect(store.getState().brandAdminOverride).toBe(true);
+  });
+
+  it('hides the override from an editor without admin permission', () => {
+    permissions.isAdmin = false;
+    const store = createDesignerStore();
+    store.getState().setBrandEnforcement(true);
+    render(<BrandPanel store={store} />);
+
+    expect(screen.queryByRole('checkbox', { name: 'Admin override — allow save/export' })).toBeNull();
   });
 });
 
@@ -249,5 +291,36 @@ describe('BrandPanel active-page selection', () => {
     fireEvent.click(font);
     expect(applyBrandColor).toHaveBeenCalledWith(store, '#112233');
     expect(applyBrandFont).toHaveBeenCalledWith(store, 'Legacy Sans');
+  });
+});
+
+describe('BrandPanel intro/outro videos', () => {
+  beforeEach(() => {
+    brandKit.activeBrand = activeBrand;
+    fetchMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
+  });
+
+  const pickerFor = (title: string) =>
+    pickerMocks.options.find((options) => options.title === title)!;
+
+  it.each([
+    ['Intro video', 'introFileId'],
+    ['Outro video', 'outroFileId'],
+  ] as const)('mints the %s before saving its file id', async (title, slot) => {
+    render(<BrandPanel store={createDesignerStore()} />);
+
+    expect(pickerFor(title)).toMatchObject({ kinds: ['video'], requireFile: true });
+
+    const onSelect = pickerFor(title).onSelect as (item: Record<string, unknown>) => Promise<void>;
+    await act(async () => {
+      await onSelect({
+        source: 'file', url: '/uploads/clip.mp4', fileId: 'imported-video',
+        width: 1920, height: 1080, type: 'video',
+      });
+    });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/brands/brand-1', expect.objectContaining({ method: 'PUT' })));
+    const [, init] = fetchMock.mock.calls.at(-1)!;
+    expect(JSON.parse(init.body)).toMatchObject({ [slot]: 'imported-video' });
   });
 });

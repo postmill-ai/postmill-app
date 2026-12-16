@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   upload: vi.fn(),
   toast: vi.fn(),
   picks: vi.fn(),
+  permissions: { isAdmin: true },
+  brandViolations: [] as Array<{ key: string; text: string }>,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -29,8 +31,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
     );
   return { useT: () => translate };
 });
-vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => null,
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin }),
 }));
 vi.mock('@postmill-ai/frontend/components/composer/store', () => {
   const state: any = {
@@ -79,7 +81,7 @@ vi.mock('./export-format', async (importOriginal) => ({
 }));
 vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
 vi.mock('./panels/use-brand-fonts', () => ({ useBrandFonts: () => [] }));
-vi.mock('./brand-compliance', () => ({ getBrandViolations: () => [] }));
+vi.mock('./brand-compliance', () => ({ getBrandViolations: () => mocks.brandViolations }));
 vi.mock('./design-preflight', () => ({
   analyzeDesignerPreflight: () => ({ findings: [], unassessed: { contrast: 0, text: 0, geometry: 0 } }),
 }));
@@ -166,6 +168,8 @@ const startVideoRender = () => {
 };
 
 beforeEach(() => {
+  mocks.permissions.isAdmin = true;
+  mocks.brandViolations = [];
   mocks.fetch.mockReset().mockImplementation(async () => ({ ok: true, json: async () => [] }));
   mocks.render.mockReset().mockImplementation(async (_doc, output, format, quality, scale) => ({
     blob: new Blob([output.id]),
@@ -207,6 +211,43 @@ describe('ExportDialog previews', () => {
 
     rerender(dialog());
     await waitFor(() => expect(mocks.render).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('ExportDialog brand override permissions', () => {
+  beforeEach(() => {
+    mocks.brandViolations = [{ key: 'off_brand', text: 'Off-brand element' }];
+  });
+
+  const renderBrandOverrideDialog = async () => {
+    const store = makeSingleOutputStore();
+    store.getState().setBrandEnforcement(true);
+    await act(async () => {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+        </SWRConfig>,
+      );
+    });
+    return store;
+  };
+
+  it.each(['owner', 'admin'])('shows the override to an %s with admin permission', async () => {
+    const store = await renderBrandOverrideDialog();
+
+    const override = screen.getByRole('checkbox', { name: 'Admin override — allow export' });
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
+    fireEvent.click(override);
+    expect(store.getState().brandAdminOverride).toBe(true);
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', false);
+  });
+
+  it('hides the override from an editor without admin permission', async () => {
+    mocks.permissions.isAdmin = false;
+    await renderBrandOverrideDialog();
+
+    expect(screen.queryByRole('checkbox', { name: 'Admin override — allow export' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Next: Choose Folder' })).toHaveProperty('disabled', true);
   });
 });
 
@@ -899,6 +940,52 @@ describe('ExportDialog video render recovery', () => {
     completeFirst = true;
 
     expect(await screen.findByText('1 of 2 renders completed', undefined, { timeout: 3000 })).toBeTruthy();
+  });
+});
+
+describe('ExportDialog video render billing', () => {
+  it('leaves the in-progress state after a 402 response', async () => {
+    const store = createDesignerStore(400, 400);
+    store.setState({
+      designName: 'Summer Launch',
+      doc: {
+        version: 14,
+        mode: 'video',
+        outputs: [{
+          id: 'video-output', formatId: 'custom', name: 'Square', width: 400, height: 400,
+          fps: 30, durationMs: 2000, tracks: [],
+        }],
+      } as any,
+    });
+    mocks.fetch.mockImplementation(async (url: string) => {
+      if (url === '/media/designs/render-video') {
+        return {
+          ok: false,
+          status: 402,
+          json: async () => ({ message: 'Your plan has reached its video export limit.' }),
+        };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <ExportDialog store={store} initialAction="save" onClose={vi.fn()} />
+      </SWRConfig>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Choose Folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Export 1 file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Render' }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(
+      'Your plan has reached its video export limit.',
+      'warning',
+    ));
+    expect(screen.queryByRole('button', { name: 'Enqueuing...' })).toBeNull();
+    expect(screen.queryByText('Processing video render...')).toBeNull();
+    expect(screen.getByText('Render Failed')).toBeTruthy();
+    expect(screen.getByText('Your plan has reached its video export limit.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false);
   });
 });
 

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NotEnoughScopes, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { SlackProvider } from './social.adapter';
 
 const integration = { name: 'Postmill', picture: '' } as any;
@@ -32,6 +32,7 @@ const jsonResponse = (body: Record<string, unknown>) =>
   }) as Response;
 
 beforeEach(() => {
+  vi.stubEnv('FRONTEND_URL', 'https://app.postmill.example');
   // The kernel's BadBody/RefreshToken proxies construct the port-injected
   // classes, so every test that can throw them needs the ports wired.
   setSocialFetchPorts({
@@ -151,6 +152,10 @@ describe('SlackProvider.channels', () => {
     expect(error).not.toBeInstanceOf(TestBadBodyError);
     expect((error as Error).message).toBe('Slack channels failed: ratelimited');
   });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('SlackProvider.deletePost failures', () => {
@@ -339,6 +344,155 @@ describe('SlackProvider chat.postMessage failures', () => {
   });
 });
 
+// Slack echoes the granted scopes comma-separated; grant exactly what the
+// adapter requires so this stays valid when the scope list changes.
+const SLACK_SCOPES = new SlackProvider().scopes.join(',');
+
+const successfulOauth = (overrides: Record<string, unknown> = {}) => ({
+  ok: true,
+  access_token: 'xoxb-secret-token',
+  team: { id: 'T123' },
+  bot_user_id: 'B123',
+  scope: SLACK_SCOPES,
+  ...overrides,
+});
+
+describe('SlackProvider.authenticate', () => {
+  it('returns an authorization error when the code exchange is rejected', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValue(jsonResponse({ ok: false, error: 'invalid_code' }));
+
+    await expect(
+      provider.authenticate({ code: 'expired', codeVerifier: 'v' }),
+    ).resolves.toBe('Slack authorization failed: invalid_code');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an authorization error when users.info fails', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(jsonResponse(successfulOauth()))
+      .mockResolvedValueOnce(
+        jsonResponse({ ok: false, error: 'user_not_found' }),
+      );
+
+    const result = await provider.authenticate({
+      code: 'code',
+      codeVerifier: 'v',
+    });
+
+    expect(result).toBe('Slack authorization failed: user_not_found');
+    expect(result).not.toContain('xoxb-secret-token');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a clear error for a malformed success response', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse(successfulOauth({ team: undefined })),
+    );
+
+    await expect(
+      provider.authenticate({ code: 'code', codeVerifier: 'v' }),
+    ).resolves.toBe('Slack authorization failed: invalid_response');
+  });
+
+  it('returns the connected account for a successful exchange', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(jsonResponse(successfulOauth()))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ok: true,
+          user: {
+            name: 'slackbot',
+            real_name: 'Slack Bot',
+            profile: { image_original: 'https://ex.com/pic.jpg' },
+          },
+        }),
+      );
+
+    await expect(
+      provider.authenticate({ code: 'code', codeVerifier: 'v' }),
+    ).resolves.toEqual({
+      id: 'T123',
+      name: 'Slack Bot',
+      accessToken: 'xoxb-secret-token',
+      refreshToken: 'null',
+      expiresIn: expect.any(Number),
+      picture: 'https://ex.com/pic.jpg',
+      username: 'slackbot',
+    });
+  });
+});
+
+describe('SlackProvider OAuth scopes', () => {
+  it('requests history access for public and private conversations', () => {
+    const provider = new SlackProvider();
+
+    expect(provider.scopes).toEqual(
+      expect.arrayContaining(['channels:history', 'groups:history']),
+    );
+  });
+});
+
+describe('SlackProvider.post', () => {
+  it('stores the conversation id returned by chat.postMessage', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch')
+      .mockResolvedValueOnce({ json: async () => ({ ok: true }) } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ ts: '1700000000.000100', channel: 'C_STORED' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ permalink: 'https://example.slack.com/archives/C_STORED/p1700000000000100' }),
+      } as Response);
+
+    const [result] = await provider.post(
+      'T_TEAM',
+      'token',
+      [{
+        id: 'post-1',
+        message: 'Hello',
+        settings: { __type: 'slack', channel: 'C_ALIAS' },
+      }],
+      { name: 'Postmill', picture: '' } as any,
+    );
+
+    expect(result).toMatchObject({
+      postId: '1700000000.000100',
+      settings: { __type: 'slack', channel: 'C_STORED' },
+    });
+  });
+
+  it('keeps the stored channel when chat.postMessage omits one', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch')
+      .mockResolvedValueOnce({ json: async () => ({ ok: true }) } as Response)
+      .mockResolvedValueOnce({
+        json: async () => ({ ts: '1700000000.000100' }),
+      } as Response)
+      .mockResolvedValueOnce({ json: async () => ({}) } as Response);
+
+    const [result] = await provider.post(
+      'T_TEAM',
+      'token',
+      [{
+        id: 'post-1',
+        message: 'Hello',
+        settings: { __type: 'slack', channel: 'C_STORED' },
+      }],
+      { name: 'Postmill', picture: '' } as any,
+    );
+
+    expect(result.settings).toEqual({ __type: 'slack', channel: 'C_STORED' });
+  });
+});
+
 describe('SlackProvider.fetchComments', () => {
   it('throws for an HTTP-200 API error payload', async () => {
     const provider = new SlackProvider();
@@ -347,7 +501,15 @@ describe('SlackProvider.fetchComments', () => {
     );
 
     await expect(
-      provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
+      provider.fetchComments(
+        'T_TEAM',
+        'token',
+        'post-id',
+        undefined,
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      ),
     ).rejects.toThrow('Slack comment fetch failed');
   });
 
@@ -358,7 +520,15 @@ describe('SlackProvider.fetchComments', () => {
     );
 
     await expect(
-      provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any),
+      provider.fetchComments(
+        'T_TEAM',
+        'token',
+        'post-id',
+        undefined,
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      ),
     ).resolves.toEqual({ comments: [], nextCursor: undefined });
   });
 
@@ -376,10 +546,153 @@ describe('SlackProvider.fetchComments', () => {
       }),
     } as Response);
 
-    const result = await provider.fetchComments('channel', 'token', 'post-id', undefined, {} as any);
+    const result = await provider.fetchComments(
+      'channel', 'token', 'post-id', undefined, {} as any, undefined, { channel: 'channel' }
+    );
 
     expect(result.comments).toHaveLength(2);
     expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
     expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+  });
+
+  it('keeps replies under the root and never imports the root itself', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        messages: [
+          {
+            type: 'message',
+            ts: '1700000000.000100',
+            thread_ts: '1700000000.000100',
+            text: 'Root post',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000200',
+            thread_ts: '1700000000.000100',
+            text: 'First reply',
+            user: 'U1',
+          },
+        ],
+      }),
+    } as Response);
+
+    const result = await provider.fetchComments(
+      'T_TEAM',
+      'token',
+      '1700000000.000100',
+      undefined,
+      {} as any,
+      undefined,
+      { channel: 'C_STORED' },
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://slack.com/api/conversations.replies?channel=C_STORED&ts=1700000000.000100&limit=100',
+      expect.anything(),
+    );
+    expect(result.comments).toHaveLength(1);
+    expect(result.comments[0]).toMatchObject({
+      platformCommentId: '1700000000.000200',
+      content: 'First reply',
+    });
+    expect(result.comments[0].parentPlatformCommentId).toBeUndefined();
+  });
+
+  it('excludes the root and sibling replies when polling a thread-child post', async () => {
+    const provider = new SlackProvider();
+    // Defensive: if Slack returns the whole thread for a reply's ts, none of it belongs to the reply.
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({
+        ok: true,
+        messages: [
+          {
+            type: 'message',
+            ts: '1700000000.000100',
+            thread_ts: '1700000000.000100',
+            text: 'Root post',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000200',
+            thread_ts: '1700000000.000100',
+            text: 'Scheduled thread post',
+            user: 'U1',
+          },
+          {
+            type: 'message',
+            ts: '1700000000.000300',
+            thread_ts: '1700000000.000100',
+            text: 'Reply to the thread',
+            user: 'U2',
+          },
+        ],
+      }),
+    } as Response);
+
+    const result = await provider.fetchComments(
+      'T_TEAM',
+      'token',
+      '1700000000.000200',
+      undefined,
+      {} as any,
+      undefined,
+      { channel: 'C_STORED' },
+    );
+
+    expect(result.comments).toEqual([]);
+  });
+
+  it('reports missing history scopes so the channel can be reconnected', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ ok: false, error: 'missing_scope' }),
+    } as Response);
+
+    await expect(
+      provider.fetchComments(
+        'T_TEAM',
+        'token',
+        'post-id',
+        undefined,
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      ),
+    ).rejects.toBeInstanceOf(NotEnoughScopes);
+  });
+});
+
+describe('SlackProvider.replyToComment', () => {
+  it('posts to the stored conversation id instead of the team id', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ ok: true, ts: '1700000000.000200' }),
+    } as Response);
+
+    await provider.replyToComment(
+      'T_TEAM',
+      'token',
+      '1700000000.000100',
+      '1700000000.000100',
+      'Thanks!',
+      { name: 'Postmill', picture: '' } as any,
+      undefined,
+      { channel: 'C_STORED' },
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://slack.com/api/chat.postMessage',
+      expect.objectContaining({
+        body: JSON.stringify({
+          channel: 'C_STORED',
+          thread_ts: '1700000000.000100',
+          text: 'Thanks!',
+          username: 'Postmill',
+          icon_url: '',
+        }),
+      }),
+    );
   });
 });

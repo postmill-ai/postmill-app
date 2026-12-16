@@ -9,7 +9,7 @@ import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
-import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import { redactUrlForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 
 function getFfmpegPath(): string {
   try {
