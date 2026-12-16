@@ -1032,14 +1032,6 @@ export class AnalyticsOverviewService {
       .subtract(daysBack, 'day')
       .startOf('day')
       .toDate();
-    // Live provider data is date-only, so keep the calendar-day window KAN-802
-    // compares.
-    const liveToDate = dayjs().endOf('day').toDate();
-    const liveFromDate = dayjs()
-      .subtract(daysBack, 'day')
-      .startOf('day')
-      .toDate();
-
     let snapshots = await this.analyticsRepository.getPostDetailSnapshots(org.id, postId, fromDate, toDate);
 
     if (snapshots.length === 0) {
@@ -1063,8 +1055,9 @@ export class AnalyticsOverviewService {
             providerData,
             org.id,
             integrationMap,
-            liveFromDate,
-            liveToDate,
+            fromDate,
+            toDate,
+            true,
           );
           if (liveRows.length > 0) {
             snapshots = liveRows.map((r) => ({
@@ -1143,18 +1136,21 @@ export class AnalyticsOverviewService {
       );
     }
 
-    const fromDate = dayjs()
+    // Snapshot rows are @db.Date (UTC calendar days); refresh the UTC day window.
+    const fromDate = dayjs
+      .utc()
       .subtract(REFRESH_WINDOW_DAYS, 'day')
       .startOf('day')
       .toDate();
-    const toDate = dayjs().endOf('day').toDate();
+    const toDate = dayjs.utc().endOf('day').toDate();
 
     const rows = this.liveFallback.convertLiveToSnapshots(
       { [integrationId]: Array.isArray(data) ? data : [] },
       org.id,
       { [integrationId]: integration.providerIdentifier },
       fromDate,
-      toDate
+      toDate,
+      true
     );
 
     // R4.2: chunked concurrency instead of ~240 sequential upserts per click.

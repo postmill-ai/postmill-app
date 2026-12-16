@@ -123,7 +123,8 @@ export class AnalyticsLiveFallbackService {
     orgId: string,
     integrationMap: Record<string, string>,
     from: Date,
-    to: Date
+    to: Date,
+    utcDayWindow = false
   ) {
     const rows: {
       organizationId: string;
@@ -133,12 +134,13 @@ export class AnalyticsLiveFallbackService {
       date: Date;
     }[] = [];
 
-    // Callers build `from`/`to` as *local* start and end of day. Provider
-    // datapoints are date-only strings, stamped as UTC midnight below, so the
-    // window must be compared as calendar days — an instant compare drops the
-    // first day west of UTC and adds it east of UTC.
-    const fromDay = dayjs(from).format('YYYY-MM-DD');
-    const toDay = dayjs(to).format('YYYY-MM-DD');
+    // Provider datapoints are date-only strings, stamped as UTC midnight below.
+    // Overview callers pass *local* start/end of the display days, so compare
+    // calendar days in the host zone by default; callers whose windows are UTC
+    // days (post detail, channel refresh) opt into UTC day strings.
+    const dayOf = utcDayWindow ? dayjs.utc : dayjs;
+    const fromDay = dayOf(from).format('YYYY-MM-DD');
+    const toDay = dayOf(to).format('YYYY-MM-DD');
 
     for (const [integrationId, data] of Object.entries(providerData)) {
       if (!data) continue;
