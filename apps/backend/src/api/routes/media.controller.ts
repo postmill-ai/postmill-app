@@ -298,10 +298,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string,
     isPicturePrompt = false
   ) {
-    const url = await this._generateImageUrl(org, prompt, isPicturePrompt);
+    const url = await this._generateImageUrl(org, prompt, isPicturePrompt, user?.id);
     const dataUrl = await this._aiMediaService.urlToBase64Image(url);
     return { output: dataUrl };
   }
@@ -315,7 +316,8 @@ export class MediaController {
   private async _generateImageUrl(
     org: Organization,
     prompt: string,
-    isPicturePrompt: boolean
+    isPicturePrompt: boolean,
+    userId?: string
   ): Promise<string> {
     try {
       if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -342,7 +344,7 @@ export class MediaController {
           );
         }
       }
-      return await this._aiDefaults.textToImage(org.id, finalPrompt);
+      return await this._aiDefaults.textToImage(org.id, finalPrompt, userId ? { userId } : undefined);
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -369,7 +371,7 @@ export class MediaController {
     // `_generateImageUrl` is the billing boundary: once it resolves, the org
     // has paid for an image and every later failure must leave a durable
     // record for the requester instead of only a transient error.
-    const url = await this._generateImageUrl(org, prompt, true);
+    const url = await this._generateImageUrl(org, prompt, true, user?.id);
     let output: string;
     try {
       output = await this._aiMediaService.urlToBase64Image(url);
@@ -534,10 +536,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async imageToImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
     try {
-      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl) };
+      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl, user.id) };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -780,6 +783,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async textToSpeech(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('text') text: string,
     @Body('voice') voice?: string,
     @Body('instructions') instructions?: string,
@@ -788,7 +792,13 @@ export class MediaController {
     if (!text?.trim()) {
       throw new BadRequestException('Text is required');
     }
-    return this._aiMediaService.textToSpeechAndSave(text, { orgId: org.id, voice, instructions, provider });
+    return this._aiMediaService.textToSpeechAndSave(text, {
+      orgId: org.id,
+      userId: user.id,
+      voice,
+      instructions,
+      provider,
+    });
   }
 
   /**
@@ -823,6 +833,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToText(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
@@ -831,6 +842,7 @@ export class MediaController {
     const audio = await this._downloadSpeechAudio(audioUrl);
     const text = await this._aiMediaService.speechToText(audio, {
       orgId: org.id,
+      userId: user.id,
       // An explicit transcribe request also files the transcript under documents/;
       // storing it emits a persistent "ready in Files" notice (see storeTranscript).
       persistTranscript: true,
@@ -843,13 +855,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToTextWords(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id, userId: user.id });
   }
 
   private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {

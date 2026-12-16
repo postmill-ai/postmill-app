@@ -1253,6 +1253,7 @@ export class MediaJobLifecycleService {
     provider: string;
     text: string;
     segments?: { start: number; end: number; text: string }[];
+    userId?: string;
   }): Promise<StoredArtifact> {
     const metadata: Record<string, unknown> = {
       provider: params.provider,
@@ -1271,23 +1272,29 @@ export class MediaJobLifecycleService {
     });
 
     // Best-effort: a failed notice must never lose an already-stored transcript.
-    try {
-      await this._notificationService.notify({
-        orgId: params.organizationId,
-        category: 'media',
-        title: 'Transcript ready',
-        message: 'Your transcript is ready in Files.',
-        link: '/files',
-        metadata: {
-          mediaId: stored.mediaId,
-          path: stored.path,
-          provider: params.provider,
-          operation: 'stt',
-        },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Transcript notification failed: ${(err as Error).message}`);
+    // Personal artifact notices are addressed to the requester only — never the
+    // whole organization; system-triggered stores without a requester stay silent.
+    if (params.userId) {
+      try {
+        await this._notificationService.notify({
+          orgId: params.organizationId,
+          category: 'media',
+          title: 'Transcript ready',
+          message: 'Your transcript is ready in Files.',
+          link: '/files',
+          metadata: {
+            mediaId: stored.mediaId,
+            path: stored.path,
+            provider: params.provider,
+            operation: 'stt',
+          },
+          targetUserIds: [params.userId],
+          inAppTargetUserId: params.userId,
+          channels: { email: false, push: false, inApp: true },
+        });
+      } catch (err) {
+        this._logger.warn(`Transcript notification failed: ${(err as Error).message}`);
+      }
     }
 
     return stored;
@@ -1811,6 +1818,7 @@ export class MediaJobLifecycleService {
         ...(extra?.link ? { link: extra.link } : {}),
         metadata: { ...extra?.metadata, mediaJobId: job.id, operation: job.operation },
         targetUserIds: targets,
+        ...(targets.length === 1 ? { inAppTargetUserId: targets[0] } : {}),
         channels: { email: false, push: false, inApp: true },
       });
     } catch (err) {

@@ -277,7 +277,7 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a red apple');
+    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a red apple', { userId: user.id });
     expect(result).toMatchObject({ id: 'file-1', path: '/uploads/image.png' });
   });
 

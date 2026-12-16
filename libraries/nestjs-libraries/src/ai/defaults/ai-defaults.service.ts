@@ -398,9 +398,18 @@ export class AiDefaultsService {
   // The success path (a default IS configured) is unchanged — `AiMediaService` still
   // re-resolves internally for the actual provider/model.
 
-  async textToImage(orgId: string, prompt: string, opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal }) {
+  async textToImage(
+    orgId: string,
+    prompt: string,
+    opts?: { aspect?: 'square' | 'wide' | 'tall'; signal?: AbortSignal; userId?: string },
+  ) {
     await this._requireMedia(orgId, 'text-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, aspect: opts?.aspect, signal: opts?.signal });
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      aspect: opts?.aspect,
+      signal: opts?.signal,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
+    });
   }
 
   async textToVideoResult(
@@ -426,9 +435,13 @@ export class AiDefaultsService {
     return (await this.textToVideoResult(orgId, prompt, opts)).artifact;
   }
 
-  async textToSpeech(orgId: string, text: string, opts?: { voice?: string }) {
+  async textToSpeech(orgId: string, text: string, opts?: { voice?: string; userId?: string }) {
     await this._requireMedia(orgId, 'text-to-speech');
-    return this._aiMediaService.textToSpeech(text, { orgId, voice: opts?.voice });
+    return this._aiMediaService.textToSpeech(text, {
+      orgId,
+      voice: opts?.voice,
+      ...(opts?.userId ? { userId: opts.userId } : {}),
+    });
   }
 
   async textToMusic(
@@ -440,32 +453,48 @@ export class AiDefaultsService {
     return this._aiMediaService.generateAudio(prompt, { orgId, ...context });
   }
 
-  async imageUpscale(orgId: string, imageUrl: string) {
+  async imageUpscale(orgId: string, imageUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'image-upscale');
-    return this._aiMediaService.upscaleImage(imageUrl, { orgId });
+    return this._aiMediaService.upscaleImage(imageUrl, {
+      orgId,
+      ...(userId ? { userId } : {}),
+    });
   }
 
-  async imageBgRemove(orgId: string, imageUrl: string) {
+  async imageBgRemove(orgId: string, imageUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'image-bg-remove');
-    return this._aiMediaService.removeBackground(imageUrl, { orgId });
+    return this._aiMediaService.removeBackground(imageUrl, {
+      orgId,
+      ...(userId ? { userId } : {}),
+    });
   }
 
-  async imageInpaint(orgId: string, imageUrl: string, maskUrl: string, prompt: string) {
+  async imageInpaint(orgId: string, imageUrl: string, maskUrl: string, prompt: string, userId?: string) {
     await this._requireMedia(orgId, 'image-inpaint');
-    return this._aiMediaService.inpaintImage(imageUrl, maskUrl, prompt, { orgId });
+    return this._aiMediaService.inpaintImage(imageUrl, maskUrl, prompt, {
+      orgId,
+      ...(userId ? { userId } : {}),
+    });
   }
 
-  async imageFocalPoint(orgId: string, imageUrl: string) {
+  async imageFocalPoint(orgId: string, imageUrl: string, userId?: string) {
     // Focal-point detection uses the AI vision default, not a media default.
     await this._require('ai', 'vision', orgId);
-    return this._aiMediaService.detectFocalPoint(imageUrl, { orgId });
+    return this._aiMediaService.detectFocalPoint(imageUrl, {
+      orgId,
+      ...(userId ? { userId } : {}),
+    });
   }
 
   // ── Media utilities (pending new pipelines) ─────────────────────────────────
 
-  async imageToImage(orgId: string, prompt: string, imageUrl: string) {
+  async imageToImage(orgId: string, prompt: string, imageUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'image-to-image');
-    return this._aiMediaService.generateImage(prompt, { orgId, sourceUrl: imageUrl });
+    return this._aiMediaService.generateImage(prompt, {
+      orgId,
+      sourceUrl: imageUrl,
+      ...(userId ? { userId } : {}),
+    });
   }
 
   async imageToVideoResult(
@@ -552,9 +581,11 @@ export class AiDefaultsService {
     });
   }
 
-  async videoCaption(orgId: string, videoUrl: string) {
+  async videoCaption(orgId: string, videoUrl: string, userId?: string) {
     await this._requireMedia(orgId, 'video-caption');
-    return this._aiMediaService.captionVideo(orgId, videoUrl);
+    return userId
+      ? this._aiMediaService.captionVideo(orgId, videoUrl, { userId })
+      : this._aiMediaService.captionVideo(orgId, videoUrl);
   }
 
   async videoBackground(

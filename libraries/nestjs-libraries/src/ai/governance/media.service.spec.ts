@@ -1109,7 +1109,7 @@ describe('AiMediaService', () => {
       }),
     });
 
-    it('records a persistent in-app notification pointing at Files after saving the audio', async () => {
+    it('records a persistent in-app notification addressed to the requester after saving the audio', async () => {
       const adapter = makeAdapter('elevenlabs', { tts: true }, {
         textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
       });
@@ -1124,7 +1124,7 @@ describe('AiMediaService', () => {
         notification,
       );
 
-      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1' });
+      const result = await service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' });
 
       expect(result).toEqual({
         id: 'file-1',
@@ -1143,9 +1143,36 @@ describe('AiMediaService', () => {
             path: '/uploads/voiceover.mp3',
             operation: 'tts',
           },
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { email: false, push: false, inApp: true },
         }),
       );
+    });
+
+    it('skips the notice rather than creating an org-wide row when no requester is known', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const notification = { notify: vi.fn().mockResolvedValue(undefined) };
+      const { service } = setup(
+        [adapter],
+        undefined,
+        undefined,
+        undefined,
+        storage(),
+        fileService(),
+        notification,
+      );
+
+      await expect(
+        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+      ).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/voiceover.mp3',
+        name: 'voiceover-1.mp3',
+      });
+      expect(notification.notify).not.toHaveBeenCalled();
     });
 
     it('still returns the saved file when the notification fails', async () => {
@@ -1166,7 +1193,7 @@ describe('AiMediaService', () => {
       );
 
       await expect(
-        service.textToSpeechAndSave('hello', { orgId: 'org-1' }),
+        service.textToSpeechAndSave('hello', { orgId: 'org-1', userId: 'user-1' }),
       ).resolves.toEqual({
         id: 'file-1',
         path: '/uploads/voiceover.mp3',
@@ -1413,7 +1440,10 @@ describe('AiMediaService', () => {
       });
       const { service, lifecycle } = setup([adapter]);
 
-      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+      const result = await service.speechToText(Buffer.from('audio'), {
+        orgId: 'org-1',
+        userId: 'user-1',
+      });
 
       expect(result).toBe('the transcript');
       expect(lifecycle.storeTranscript).not.toHaveBeenCalled();
@@ -1432,6 +1462,7 @@ describe('AiMediaService', () => {
       const result = await service.speechToText(Buffer.from('audio'), {
         orgId: 'org-1',
         persistTranscript: true,
+        userId: 'user-1',
       });
 
       expect(result).toBe('the transcript');
@@ -1439,6 +1470,7 @@ describe('AiMediaService', () => {
         organizationId: 'org-1',
         provider: 'deepgram',
         text: 'the transcript',
+        userId: 'user-1',
       });
       // The completed queue row must reference the stored document, or its Copy /
       // To composer actions fetch nothing and warn "Could not load transcript".
@@ -1649,6 +1681,30 @@ describe('AiMediaService', () => {
       await expect(service.removeBackground('https://x/img.png', { orgId: 'org-1' })).rejects.toThrow('boom');
       await expect(service.removeBackground('https://x/img.png', { orgId: 'org-1' })).rejects.not.toThrow(
         CapabilityNotAvailable,
+      );
+    });
+  });
+
+  describe('video edit job attribution', () => {
+    it('forwards the requesting user into pending upscale and background-removal jobs', async () => {
+      const adapter = makeAdapter(
+        'replicate',
+        { video: true, videoBg: true, videoUpscale: true },
+        {
+          upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'up-job-1' }),
+          removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'bg-job-1' }),
+        },
+      );
+      const { service, lifecycle } = setup([adapter]);
+
+      await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-upscale' }),
+      );
+
+      await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1', userId: 'user-1' });
+      expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', userId: 'user-1', operation: 'video-bg' }),
       );
     });
   });

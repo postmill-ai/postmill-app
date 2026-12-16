@@ -108,8 +108,8 @@ describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
     it('image-to-image delegates (org, prompt, imageUrl) and returns { url }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.imageToImage(org, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
-      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png');
+      const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
+      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', 'user-1');
       expect(res).toEqual({ url: 'https://cdn/out.png' });
     });
 
@@ -427,9 +427,9 @@ describe('MediaController — Designer AI-media routes', () => {
     it('generate-image returns { output: <base64 dataUrl> }', async () => {
       const { controller, aiDefaults, aiMediaService } = build();
 
-      const res = await controller.generateImage(org, 'a cat');
+      const res = await controller.generateImage(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
       expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png');
       expect(res).toEqual({ output: 'data:image/png;base64,abc' });
     });
@@ -557,7 +557,8 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiDefaults.lowReasoningText).toHaveBeenCalled();
       expect(aiDefaults.textToImage).toHaveBeenCalledWith(
         'org-1',
-        'a vivid cat\nOriginal request: a cat'
+        'a vivid cat\nOriginal request: a cat',
+        { userId: 'user-1' },
       );
     });
 
@@ -569,7 +570,7 @@ describe('MediaController — Designer AI-media routes', () => {
       await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed);
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
     });
 
     it('falls back to the original prompt when the rewrite fails', async () => {
@@ -579,7 +580,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
       const res = await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
@@ -686,10 +687,11 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      const res = await controller.textToSpeech(org, 'hello world', 'coral', 'warm and slow');
+      const res = await controller.textToSpeech(org, user, 'hello world', 'coral', 'warm and slow');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: 'warm and slow',
       });
@@ -700,10 +702,11 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      await controller.textToSpeech(org, 'hello world', 'coral', undefined, 'elevenlabs');
+      await controller.textToSpeech(org, user, 'hello world', 'coral', undefined, 'elevenlabs');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: undefined,
         provider: 'elevenlabs',
@@ -712,7 +715,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('rejects an empty script', async () => {
       const { controller } = build();
-      await expect(controller.textToSpeech(org, '   ')).rejects.toMatchObject({
+      await expect(controller.textToSpeech(org, user, '   ')).rejects.toMatchObject({
         status: HttpStatus.BAD_REQUEST,
       });
     });
@@ -871,7 +874,7 @@ describe('MediaController — budget refusal wiring', () => {
     // The refusal escapes the handler untouched — no route-level wrapping — so
     // the registered filter is what decides the response.
     await expect(
-      controller.speechToText(org, 'https://cdn.example/a.mp3'),
+      controller.speechToText(org, user, 'https://cdn.example/a.mp3'),
     ).rejects.toBe(refusal);
 
     const { host, status, json } = makeHost();
