@@ -783,16 +783,6 @@ export const Editor: FC<{
       'warning'
     );
   }, [toaster, t]);
-  const notifyMediaSavedWithoutDestination = useCallback(() => {
-    toaster.show(
-      t(
-        'media_uploaded_to_files_not_attached',
-        "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again."
-      ),
-      'warning'
-    );
-  }, [toaster, t]);
-
   // Some hosts (the thread finisher) intentionally have no media destination
   // and a host's append handler can fail after the upload has already persisted
   // the File row. Surface the media instead of losing it silently: toast +
@@ -941,10 +931,15 @@ export const Editor: FC<{
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
       if (mediaDisabled) {
-        // The uploader has already persisted the file to Files, so the
-        // notice must point there instead of inviting a duplicate upload.
-        notifyMediaSavedWithoutDestination();
-        uppy.clear();
+        // The uploader has already persisted the file to Files, so surface it
+        // with the same durable notice as an unattachable append: toast,
+        // inline status, and persistent in-app notification. Clear the
+        // completed queue even if showing the notice fails.
+        try {
+          void notifySavedToFiles(result);
+        } finally {
+          uppy.clear();
+        }
         return;
       }
       const files = Array.isArray(result) ? result : [];

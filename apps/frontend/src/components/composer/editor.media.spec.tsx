@@ -117,8 +117,6 @@ vi.mock('@postmill-ai/frontend/components/signature', () => ({
 const file = { name: 'photo.png', size: 12, type: 'image/png' } as File;
 const warning =
   "Media can't be added to this field. Add it to your post instead.";
-const savedNotice =
-  "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again.";
 
 const renderEditor = (props: React.ComponentProps<typeof Editor>) =>
   render(
@@ -198,7 +196,7 @@ describe('Editor media uploads', () => {
     expect(mocks.show).toHaveBeenCalledWith(warning, 'warning');
   });
 
-  it('never throws when an upload completes without an append handler', () => {
+  it('surfaces a completed upload with a durable Files notice when no append handler exists', async () => {
     // No explicit disableMedia: a missing appendImages must be treated as
     // disabled on its own, so a future caller cannot repeat the original throw.
     renderEditor({});
@@ -207,10 +205,29 @@ describe('Editor media uploads', () => {
       mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
     ).not.toThrow();
     expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
+    ).toBe('/files');
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['saved'] }),
+      })
+    );
   });
 
-  it('says a completed upload was saved to Files when it cannot be attached', () => {
+  it('surfaces a completed upload with a durable Files notice when media is disabled', async () => {
     const appendImages = vi.fn();
     renderEditor({ disableMedia: true, appendImages });
 
@@ -218,7 +235,23 @@ describe('Editor media uploads', () => {
 
     expect(appendImages).not.toHaveBeenCalled();
     expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['saved'] }),
+      })
+    );
   });
 
   it('uploads and appends media when the field supports it', () => {
