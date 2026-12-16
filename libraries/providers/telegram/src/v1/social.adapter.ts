@@ -19,6 +19,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import { Integration } from '@prisma/client';
 import striptags from 'striptags';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { ClientInformation, runSocialDelete, splitReleaseIds, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
@@ -318,7 +319,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       }
       //get mime type to pass contentType to telegram api.
       //some photos and videos might not pass telegram api restrictions, so they are sent as documents instead of returning errors
-      const mimeType = mime.getType(mediaUrl); // Detect MIME type
+      // Read the extension from the URL path: mime.getType inspects the whole
+      // string, so a query string would hide it and send the photo as a
+      // document.
+      const mimeType = mime.getType(stripUrlQuery(mediaUrl)); // Detect MIME type
       let mediaType: 'photo' | 'video' | 'document';
 
       if (mimeType?.startsWith('image/')) {
@@ -333,7 +337,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         type: mediaType,
         media: mediaUrl,
         fileOptions: {
-          filename: media.path.split('/').pop(),
+          filename: stripUrlQuery(media.path).split('/').pop(),
           contentType: mimeType || 'application/octet-stream',
         },
       };

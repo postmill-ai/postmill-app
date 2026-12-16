@@ -1,6 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+// Media bytes come through readOrFetch (safeFetch for URLs, readFileSync for
+// local-storage paths) — stub it at the module boundary.
+const readOrFetchMock = vi.fn(async () => Buffer.from('media-bytes'));
+vi.mock('@postmill-ai/helpers/utils/read.or.fetch', () => ({
+  readOrFetch: (...args: unknown[]) => readOrFetchMock(...args),
+}));
+
+// Keep real sharp call sites observable; the chain is only used for stills.
+vi.mock('sharp', () => ({
+  default: vi.fn(() => ({
+    toFormat: vi.fn(function (this: any) {
+      return this;
+    }),
+    resize: vi.fn(function (this: any) {
+      return this;
+    }),
+    toBuffer: vi.fn().mockResolvedValue(Buffer.from('resized-image')),
+  })),
+}));
+
+import sharp from 'sharp';
 import { LINKEDIN_API_VERSION, LinkedinProvider } from './linkedin-base';
 
 describe('LinkedinProvider.fetchComments', () => {
@@ -751,5 +772,18 @@ describe('LinkedinProvider comment creation IDs', () => {
     );
 
     expect(result.platformCommentId).toBe(headerId || 'comment-body-id');
+  });
+});
+
+describe('LinkedinProvider.prepareMediaBuffer', () => {
+  it('uploads an animated GIF as-is when its URL has a query string', async () => {
+    const provider = new LinkedinProvider();
+
+    const buffer = await (provider as any).prepareMediaBuffer(
+      'https://host/anim.gif?x=1'
+    );
+
+    expect(sharp).not.toHaveBeenCalled();
+    expect(buffer.toString()).toBe('media-bytes');
   });
 });

@@ -15,7 +15,10 @@ import { safeFetch, SocialAbstract, runSocialDelete } from '@postmill-ai/provide
 import { createHash, randomBytes } from 'crypto';
 import mime from 'mime-types';
 import { Integration } from '@prisma/client';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 
@@ -338,7 +341,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         }
         const arrayBuffer = await mediaResponse.arrayBuffer();
 
-        const slash = media.path.split('/').at(-1);
+        // Read the filename from the URL path, not the whole string: a query
+        // string would otherwise become part of the upload name and MIME
+        // lookup.
+        const slash = stripUrlQuery(media.path).split('/').at(-1);
 
         const blob = new Blob([arrayBuffer], {
           type: mime.lookup(slash!) || 'application/octet-stream',
