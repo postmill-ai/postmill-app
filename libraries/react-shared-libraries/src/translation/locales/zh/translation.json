@@ -963,6 +963,7 @@
   "no_templates": "尚未创建任何帖子模板",
   "templates_empty_hint": "帖子模板可让您将渠道、内容和媒体组合保存在一起，以便在创建新帖子时快速重复使用。",
   "failed_loading_templates": "加载模板失败",
+  "failed_loading_integrations": "加载集成失败",
   "template_saved": "模板保存成功",
   "template_save_failed": "保存模板失败",
   "template_deleted": "模板删除成功",

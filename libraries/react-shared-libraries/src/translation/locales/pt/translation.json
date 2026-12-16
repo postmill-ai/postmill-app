@@ -966,6 +966,7 @@
   "no_templates": "Nenhum modelo de publicação criado ainda",
   "templates_empty_hint": "Os modelos de publicação permitem salvar grupos de canais, conteúdo e mídia juntos para que você possa reutilizá-los rapidamente ao criar novas publicações.",
   "failed_loading_templates": "Falha ao carregar os modelos",
+  "failed_loading_integrations": "Falha ao carregar as integrações",
   "template_saved": "Modelo salvo com sucesso",
   "template_save_failed": "Falha ao salvar o modelo",
   "template_deleted": "Modelo excluído com sucesso",

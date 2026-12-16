@@ -975,6 +975,7 @@
   "no_templates": "لم يتم إنشاء أي قوالب منشورات بعد",
   "templates_empty_hint": "تتيح لك قوالب المنشورات حفظ مجموعات من القنوات والمحتوى والوسائط معًا حتى تتمكن من إعادة استخدامها بسرعة عند إنشاء منشورات جديدة.",
   "failed_loading_templates": "فشل تحميل القوالب",
+  "failed_loading_integrations": "فشل تحميل التكاملات",
   "template_saved": "تم حفظ القالب بنجاح",
   "template_save_failed": "فشل حفظ القالب",
   "template_deleted": "تم حذف القالب بنجاح",

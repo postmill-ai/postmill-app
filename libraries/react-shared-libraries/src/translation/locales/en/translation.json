@@ -973,6 +973,7 @@
   "no_templates": "No post templates created yet",
   "templates_empty_hint": "Post templates let you save groups of channels, content and media together so you can quickly reuse them when creating new posts.",
   "failed_loading_templates": "Failed to load templates",
+  "failed_loading_integrations": "Failed to load integrations",
   "template_saved": "Template saved successfully",
   "template_save_failed": "Failed to save template",
   "template_deleted": "Template deleted successfully",

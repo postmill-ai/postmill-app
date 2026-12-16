@@ -963,6 +963,7 @@
   "no_templates": "Belum ada templat postingan",
   "templates_empty_hint": "Templat postingan memungkinkan Anda menyimpan grup kanal, konten, dan media bersama-sama sehingga dapat dengan cepat digunakan kembali saat membuat postingan baru.",
   "failed_loading_templates": "Gagal memuat templat",
+  "failed_loading_integrations": "Gagal memuat integrasi",
   "template_saved": "Templat berhasil disimpan",
   "template_save_failed": "Gagal menyimpan templat",
   "template_deleted": "Templat berhasil dihapus",
