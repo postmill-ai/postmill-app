@@ -23,6 +23,8 @@ import { Readable } from 'stream';
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
+  /** Destination storage config for the folder (null = platform/root). */
+  configId: string | null;
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -434,20 +436,30 @@ export class FileService {
       pageNumber?: number;
       sourceDesignName?: string;
       mimeType?: string;
+      /**
+       * Destination storage config resolved from the folder. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     }
   ) {
+    const { storageConfigId, ...metadata } = options ?? {};
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._storageService.withHostedStorageQuota(org, fileSize ?? 0, (tx) =>
-      this._fileRepository.saveFile(
-        org,
-        fileName,
-        filePath,
-        originalName,
-        ownedFolderId,
-        fileSize,
-        options,
-        tx
-      )
+    return this._storageService.withHostedStorageQuota(
+      org,
+      fileSize ?? 0,
+      (tx) =>
+        this._fileRepository.saveFile(
+          org,
+          fileName,
+          filePath,
+          originalName,
+          ownedFolderId,
+          fileSize,
+          metadata,
+          tx
+        ),
+      storageConfigId
     );
   }
 
@@ -540,10 +552,19 @@ export class FileService {
       folderId?: string | null;
       fileSize?: number;
       metadata?: Record<string, unknown>;
+      /**
+       * Destination storage config resolved by the writer. Omitted/null for
+       * platform writes, which always stay metered against the hosted cap.
+       */
+      storageConfigId?: string | null;
     },
   ) {
-    return this._storageService.withHostedStorageQuota(org, data.fileSize ?? 0, (tx) =>
-      this._fileRepository.saveGeneratedMedia(org, data, tx)
+    const { storageConfigId, ...media } = data;
+    return this._storageService.withHostedStorageQuota(
+      org,
+      data.fileSize ?? 0,
+      (tx) => this._fileRepository.saveGeneratedMedia(org, media, tx),
+      storageConfigId
     );
   }
 
@@ -922,7 +943,14 @@ export class FileService {
 
   async bulkSave(
     org: string,
-    items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
+    items: Array<{
+      name: string;
+      path: string;
+      originalName?: string;
+      fileSize?: number;
+      folderId?: string;
+      storageConfigId?: string | null;
+    }>
   ) {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
     // lock, so Promise.all would just queue N transactions on that lock while
@@ -936,7 +964,8 @@ export class FileService {
           item.path,
           item.originalName,
           item.folderId,
-          item.fileSize
+          item.fileSize,
+          { storageConfigId: item.storageConfigId }
         )
       );
     }
@@ -979,10 +1008,11 @@ export class FileService {
       throw new HttpException('Invalid storage path', 400);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      folderId,
-      orgId,
-    );
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
     let buffer: Buffer;
     try {
       buffer = await adapter.readFile(filePath);
@@ -994,8 +1024,8 @@ export class FileService {
     }
     // Quota failures (402) are real billing responses, not missing objects — let
     // them through unchanged instead of collapsing them into a 404.
-    await this._storageService.assertWithinQuota(orgId, buffer.length);
-    return { buffer, fileSize: buffer.length };
+    await this._storageService.assertWithinQuota(orgId, buffer.length, configId);
+    return { buffer, fileSize: buffer.length, configId };
   }
 
   /**
