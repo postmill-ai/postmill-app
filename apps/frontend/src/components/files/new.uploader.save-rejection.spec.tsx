@@ -161,16 +161,18 @@ const completeBatch = (names: string[]) => ({
 
 const renderUploader = () => {
   const onUploadSuccess = vi.fn();
+  const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
   renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
+      onFileUploadSuccess,
       onStart: vi.fn(),
       onEnd,
       allowedFileTypes: 'image/*',
     })
   );
-  return { uppy: h.instances[0], onUploadSuccess, onEnd };
+  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -240,13 +242,18 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
       return response(savedMedia(name));
     });
 
-    const { uppy, onUploadSuccess, onEnd } = renderUploader();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
     await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
     expect(h.locked).toBe(true);
     await runBatch(uppy, ['a.png', 'b.png']);
 
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' })
+    );
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' }),
@@ -333,7 +340,7 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
         })
     );
 
-    const { uppy, onUploadSuccess } = renderUploader();
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png', 'c.png']);
@@ -345,6 +352,9 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
       await completed;
     });
 
+    expect(
+      onFileUploadSuccess.mock.calls.map(([row]) => row.id)
+    ).toEqual(['media-a.png', 'media-c.png']);
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
       expect.objectContaining({ id: 'media-c.png' }),
@@ -369,12 +379,17 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
       return response(savedMedia(name));
     });
 
-    const { uppy, onUploadSuccess, onEnd } = renderUploader();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
+      renderUploader();
     await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png', 'c.png']);
     await runBatch(uppy, ['a.png', 'b.png', 'c.png']);
 
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-c.png', path: '/uploads/c.png' })
+    );
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-c.png', path: '/uploads/c.png' }),
@@ -388,12 +403,15 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
   });
 
   it('confirms a fully successful batch without a warning', async () => {
-    const { uppy, onUploadSuccess } = renderUploader();
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await act(async () => {});
 
     addFiles(uppy, ['a.png', 'b.png']);
     await runBatch(uppy, ['a.png', 'b.png']);
 
+    expect(
+      onFileUploadSuccess.mock.calls.map(([row]) => row.id)
+    ).toEqual(['media-a.png', 'media-b.png']);
     expect(onUploadSuccess).toHaveBeenCalledWith([
       expect.objectContaining({ id: 'media-a.png' }),
       expect.objectContaining({ id: 'media-b.png' }),
