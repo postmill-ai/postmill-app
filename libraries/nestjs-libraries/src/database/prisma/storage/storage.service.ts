@@ -1512,9 +1512,23 @@ export class StorageService {
     }
 
     return {
-      adapter: await this.getBaseAdapterForOrg(orgId),
+      adapter: await this.getBaseAdapterForOrg(orgId, true),
       configId: null,
     };
+  }
+
+  /**
+   * Folder id that represents a provider's storage root. `null` is the base
+   * provider's library root; `undefined` means the config has no mount folder,
+   * so it cannot be used as a fallback destination.
+   */
+  async getMountRootFolderId(
+    orgId: string,
+    configId: string | null
+  ): Promise<string | null | undefined> {
+    if (!configId) return null;
+    const folder = await this._storageRepository.findMountFolder(orgId, configId);
+    return folder?.id ?? undefined;
   }
 
   // Resolve the storage adapter for a given folder by walking the parentId

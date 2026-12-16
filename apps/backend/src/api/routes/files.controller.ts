@@ -296,36 +296,43 @@ export class FilesController {
     if (!body.name) {
       return false;
     }
+    let imported;
     try {
-      const imported = await this._fileService.importFromPath(
+      imported = await this._fileService.importFromPath(
         org.id,
         body.path,
         body.folderId
       );
-      try {
-        return await this._fileService.saveFile(
-          org.id,
-          body.name,
-          imported.path ?? body.path,
-          body.originalName || undefined,
-          body.folderId,
-          imported.fileSize,
-          ...(imported.configId !== undefined
-            ? [{ storageConfigId: imported.configId }]
-            : [])
-        );
-      } catch (err) {
-        // A cross-provider import copied the bytes into the folder's provider;
-        // if the row cannot be written, do not leave the copy behind.
-        await imported.cleanup?.();
-        throw err;
-      }
     } catch (err) {
       // The Transloadit export is already written to storage before this route
       // runs. A refused save (quota, folder ownership, DB error) must not leave
       // that paid object behind as untracked bytes. Best-effort: the helper only
       // removes org-owned paths no File row references, and the original
       // refusal always surfaces.
+      await this._discardUntrackedObjects(org.id, [body]);
+      throw err;
+    }
+    // A failed cross-provider copy keeps the row at the owning provider's root
+    // and returns the destination folder (null = library root) plus a notice.
+    const folderId =
+      imported.folderId !== undefined ? imported.folderId : body.folderId;
+    try {
+      const saved = await this._fileService.saveFile(
+        org.id,
+        body.name,
+        imported.path ?? body.path,
+        body.originalName || undefined,
+        folderId ?? undefined,
+        imported.fileSize,
+        ...(imported.configId !== undefined
+          ? [{ storageConfigId: imported.configId }]
+          : [])
+      );
+      return imported.notice ? { ...saved, notice: imported.notice } : saved;
+    } catch (err) {
+      // A cross-provider import copied the bytes into the folder's provider;
+      // if the row cannot be written, do not leave the copy behind.
+      await imported.cleanup?.();
       await this._discardUntrackedObjects(org.id, [body]);
       throw err;
     }
@@ -557,6 +564,10 @@ export class FilesController {
             ...(imported.configId !== undefined
               ? { storageConfigId: imported.configId }
               : {}),
+            ...(imported.folderId !== undefined
+              ? { folderId: imported.folderId }
+              : {}),
+            ...(imported.notice ? { notice: imported.notice } : {}),
             ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
           };
         })

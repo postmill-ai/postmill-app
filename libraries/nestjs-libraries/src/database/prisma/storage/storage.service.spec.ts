@@ -2258,6 +2258,83 @@ describe('StorageService — operator-selected S3 base', () => {
     ]);
   });
 
+
+  it('resolves the provider that owns a stored path', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      region: 'auto',
+      publicUrl: 'https://cdn.byo.example',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const owner = await service.resolveAdapterForPathWithConfigId(
+      'https://cdn.byo.example/org-1/result.png',
+      'org-1',
+    );
+
+    expect(owner).toEqual({ adapter: adapterMock, configId: 'r2-1' });
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' }),
+    );
+  });
+
+  it('resolves a platform-base path to the base adapter', async () => {
+    const service = makeStorageService(makeRepo());
+
+    const owner = await service.resolveAdapterForPathWithConfigId(
+      'https://postmill.fsn1.your-objectstorage.com/org-1/result.png',
+      'org-1',
+    );
+
+    expect(owner).toEqual({ adapter: adapterMock, configId: null });
+  });
+
+  it('returns null for a path outside every org-owned prefix', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://evil.example.com/org-1/result.png',
+        'org-1',
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it('resolves a provider mount root for fallback saves', async () => {
+    const repo = makeRepo({
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-root-1' }),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.getMountRootFolderId('org-1', 'r2-1'),
+    ).resolves.toBe('mount-root-1');
+    await expect(
+      service.getMountRootFolderId('org-1', null),
+    ).resolves.toBeNull();
+    expect(repo.findMountFolder).toHaveBeenCalledWith('org-1', 'r2-1');
+  });
+
+  it('reports an unmounted provider as having no fallback root', async () => {
+    const repo = makeRepo({
+      findMountFolder: vi.fn().mockResolvedValue(null),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.getMountRootFolderId('org-1', 'r2-1'),
+    ).resolves.toBeUndefined();
+  });
+
+
   it('does not treat another org\'s directory as an org-owned prefix', async () => {
     const service = makeStorageService(makeRepo());
     const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
@@ -2267,6 +2344,7 @@ describe('StorageService — operator-selected S3 base', () => {
         'https://app.postmill.ai/uploads/org-2/2026/01/15/secret.png'.startsWith(prefix),
       ),
     ).toBe(false);
+
   });
 
   it('resolves the provider that owns a stored path', async () => {

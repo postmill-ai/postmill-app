@@ -1033,4 +1033,37 @@ describe('FilesController', () => {
       })).rejects.toThrow('At most 100 file ids may be requested');
     });
   });
+  describe('saveMedia fallback notice', () => {
+    it('files a failed cross-provider copy at the owner root and returns its notice', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'source-mount-root',
+        notice: 'Saved at its storage root instead.',
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      const result = await controller.saveMedia(org, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'folder-1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://cdn.example.com/uploads/asset.png',
+        undefined,
+        'source-mount-root',
+        4,
+      );
+      expect(result).toEqual({
+        id: 'file-1',
+        notice: 'Saved at its storage root instead.',
+      });
+    });
+  });
+
 });

@@ -31,6 +31,14 @@ export interface ImportFromPathResult {
   /** Path to record on the File row. Differs from the request when the bytes
    * had to be copied into the destination folder's storage provider. */
   path: string;
+  /**
+   * Folder to file the row in when it differs from the requested folder. Set
+   * only by the fallback that keeps the row at the owning provider's root.
+   * `null` means the library root (the base provider's root).
+   */
+  folderId?: string | null;
+  /** User-facing notice explaining a fallback destination. */
+  notice?: string;
   /** Best-effort removal of a copied object when the File row cannot be saved. */
   cleanup?: () => Promise<void>;
 }
@@ -1315,8 +1323,10 @@ export class FileService {
       path: string;
       originalName?: string;
       fileSize?: number;
-      folderId?: string;
+      folderId?: string | null;
       storageConfigId?: string | null;
+      /** User-facing notice explaining a fallback destination. */
+      notice?: string;
       /** Remove a cross-provider copy if this item's row cannot be saved. */
       cleanup?: () => Promise<void>;
     }>
@@ -1330,17 +1340,16 @@ export class FileService {
     const errors: unknown[] = [];
     for (const item of items) {
       try {
-        saved.push(
-          await this.saveFile(
-            org,
-            item.name,
-            item.path,
-            item.originalName,
-            item.folderId,
-            item.fileSize,
-            { storageConfigId: item.storageConfigId }
-          )
+        const row = await this.saveFile(
+          org,
+          item.name,
+          item.path,
+          item.originalName,
+          item.folderId ?? undefined,
+          item.fileSize,
+          { storageConfigId: item.storageConfigId }
         );
+        saved.push(item.notice ? { ...row, notice: item.notice } : row);
       } catch (err) {
         await item.cleanup?.();
         errors.push(err);
@@ -1444,24 +1453,48 @@ export class FileService {
       buffer.length,
       destination.configId,
     );
-    await this._storageService.assertWithinProviderQuota(
-      destination.adapter,
-      orgId,
-      buffer.length,
-      destination.configId
-    );
 
     let copiedPath: string;
     try {
+      await this._storageService.assertWithinProviderQuota(
+        destination.adapter,
+        orgId,
+        buffer.length,
+        destination.configId
+      );
       copiedPath = await destination.adapter.writeBuffer(buffer);
     } catch (err) {
+      // The export is already paid for and lives on the owning provider. If it
+      // cannot be copied (quota, permissions, provider outage), keep the row on
+      // that provider's root and tell the user where it went instead of losing
+      // the result behind a bare error.
+      const rootFolderId =
+        await this._storageService.getMountRootFolderId(
+          orgId,
+          source.configId
+        );
+      if (source.configId && !rootFolderId) {
+        this._logger.warn(
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not copy the file to the destination storage',
+          502
+        );
+      }
+
       this._logger.warn(
-        `save-media cross-provider copy failed for org=${orgId}: ${(err as Error).message}`
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
       );
-      throw new HttpException(
-        'Could not copy the file to the destination storage',
-        502
-      );
+      return {
+        buffer,
+        fileSize: buffer.length,
+        configId: source.configId,
+        path: canonicalPath,
+        folderId: rootFolderId,
+        notice:
+          'This file could not be copied into the selected folder, so it was saved at its storage root instead.',
+      };
     }
 
     return {

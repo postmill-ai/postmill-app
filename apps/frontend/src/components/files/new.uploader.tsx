@@ -803,6 +803,12 @@ export function useUppyUploader(props: {
             if (!file?.id || !file?.path) {
               return { status: 'refused' as const, name, order };
             }
+            // The server falls back to the owning provider's root when it
+            // cannot copy an export into the selected folder; surface its
+            // notice instead of silently filing the row elsewhere.
+            if (file.notice) {
+              toastRef.current.show(file.notice, 'warning');
+            }
 
             savedCount += 1;
             return { status: 'saved' as const, file, order };
