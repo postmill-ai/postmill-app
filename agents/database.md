@@ -113,13 +113,15 @@ deployment, must be idempotent anyway (write only rows still in the legacy state
 throw on missing targets (`updateMany`, not `update`). A step that performs slow per-row work
 (FS/network or crypto) must use `_runOneTimeStepOutsideTransaction(label, fn)` instead: Prisma's
 interactive transaction has a 5 s default timeout and would abort it (P2028) on every boot. Precedents:
-`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. Reconciliation steps (the default) also
-repair rows an older binary still running during a rolling deploy can produce in an old shape: for
-example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool cookie rows (or flags
-them `refreshNeeded`, keeping the stored value, when they cannot be verified). Register that step
-**after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not a signed JWT and
-must be rewritten by the legacy step first. `tools/db` is for operator-invoked one-shots that a
-runbook names.
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. A one-time step that only emits events
+uses `_runOneTimeSideEffect(label, fn)` instead: it uses the same `backfill:<label>` ledger key,
+runs outside a transaction, and writes the marker only after `fn` resolves. Reconciliation steps
+(the default) also repair rows an older binary still running during a rolling deploy can produce in
+an old shape: for example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool
+cookie rows (or flags them `refreshNeeded`, keeping the stored value, when they cannot be verified).
+Register that step **after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not
+a signed JWT and must be rewritten by the legacy step first. Keep `legacy secret re-encryption` the
+last one-time step. `tools/db` is for operator-invoked one-shots that a runbook names.
 
 ## Rollback
 

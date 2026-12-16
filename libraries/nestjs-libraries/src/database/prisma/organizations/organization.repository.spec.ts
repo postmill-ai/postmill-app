@@ -26,9 +26,11 @@ const mockUserOrg = {
     create: vi.fn(),
     findUnique: vi.fn(),
     findFirst: vi.fn(),
+    findMany: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
     count: vi.fn(),
+    updateMany: vi.fn(),
   },
 };
 const mockUser = {
@@ -888,6 +890,60 @@ describe('OrganizationRepository', () => {
 
       expect(userOrgModel.count).not.toHaveBeenCalled();
       expect(userOrgModel.delete).toHaveBeenCalled();
+    });
+  });
+
+  describe('disableExcessNonOwnerUsers', () => {
+    beforeEach(() => {
+      appRoleModel.findMany.mockResolvedValue([{ id: 'role-owner' }]);
+    });
+
+    it('considers only enabled non-owner memberships for retention', async () => {
+      // An already-disabled row is not returned by the query, so it cannot
+      // consume the first retention slot and push active members out.
+      userOrgModel.findMany.mockResolvedValue([
+        { id: 'active-a' },
+        { id: 'active-b' },
+        { id: 'active-c' },
+      ]);
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          roleId: { notIn: ['role-owner'] },
+          disabled: false,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['active-c'] } },
+        data: { disabled: true },
+      });
+    });
+
+    it('disables nothing when enabled memberships fit the allowance', async () => {
+      userOrgModel.findMany.mockResolvedValue([
+        { id: 'active-a' },
+        { id: 'active-b' },
+      ]);
+
+      await repository.disableExcessNonOwnerUsers('org-1', 3);
+
+      expect(userOrgModel.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('disables every enabled non-owner membership when only the owner is kept', async () => {
+      userOrgModel.findMany.mockResolvedValue([{ id: 'active-a' }]);
+
+      await repository.disableExcessNonOwnerUsers('org-1', 1);
+
+      expect(userOrgModel.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['active-a'] } },
+        data: { disabled: true },
+      });
     });
   });
 });

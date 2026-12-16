@@ -15,11 +15,31 @@ import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
 } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.constants';
+import {
+  inngest,
+  isInngestEnabled,
+} from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import {
   ConvertedPng,
   convertTiffToPng,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import {
+  pickPostCounters,
+  POST_COUNTER_METRICS,
+  MASTODON_FAMILY_PROVIDERS,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+
+// Providers whose pre-KAN-1136 channel analytics stored a lifetime or
+// multi-day range total on a single day. Their stored rows are rebuilt by the
+// one-off 90-day backfill below rather than deleted.
+const CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS = [
+  'x',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'tiktok',
+];
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
@@ -257,6 +277,24 @@ export class BackfillService {
       true,
       true,
     );
+    // KAN-1136 upgrades: rebuild the daily channel flow points written by the
+    // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
+    // existing 90-day per-integration backfill (idempotent upserts) once. X and
+    // TikTok emit explicit zeroes for empty window days, so the re-run
+    // overwrites the inflated rows; rows older than 90 days keep their values.
+    if (isInngestEnabled()) {
+      await this._runOneTimeSideEffect(
+        'channel analytics attribution backfill',
+        () => this.enqueueChannelAnalyticsAttributionBackfill(),
+      );
+    }
+    await this._runStep(
+      'Mastodon favourites into post lastLikes',
+      (tx) => this.backfillMastodonFavouriteLikes(tx),
+      true,
+      false,
+      15 * 60_000,
+    );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
     await this._runOneTimeStepOutsideTransaction(
@@ -333,6 +371,64 @@ export class BackfillService {
           `${flagged} flagged for reconnect (${rows.length} non-v2: rows scanned)`,
       );
     }
+  }
+
+  // One-time side effect (event emission) that must not run inside the
+  // backfill transaction. The ledger marker is written only after the action
+  // completes, so an enqueue failure is retried on the next boot.
+  private async _runOneTimeSideEffect(
+    label: string,
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    try {
+      if (await this._ledger.wasApplied(key)) return;
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+    }
+    try {
+      await fn();
+      try {
+        await this._ledger.markApplied(key);
+      } catch {
+        // Ledger write failure must not fail the boot; the step simply re-runs next time.
+      }
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "${label}" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`
+      );
+    }
+  }
+
+  private async enqueueChannelAnalyticsAttributionBackfill(): Promise<void> {
+    const integrations = await this.prisma.integration.findMany({
+      where: {
+        type: 'social',
+        providerIdentifier: {
+          in: CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS,
+        },
+        deletedAt: null,
+      },
+      select: { id: true, organizationId: true },
+    });
+
+    for (const integration of integrations) {
+      await inngest.send({
+        // Stable id: a boot retried after a partial enqueue is deduplicated.
+        id: `analytics-attribution-backfill:${integration.id}`,
+        name: 'analytics/backfill',
+        data: {
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+        },
+      });
+    }
+
+    this._logger.log(
+      `Channel analytics attribution backfill enqueued for ${integrations.length} integration(s)`
+    );
   }
 
   // v1.0.0 cut-over guard: AuthService.fixedDecryption is GCM-only now — any
@@ -455,6 +551,7 @@ export class BackfillService {
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
     ledgerInTransaction = false,
+    timeout?: number,
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime && (await this._wasApplied(key))) return;
@@ -468,7 +565,7 @@ export class BackfillService {
           await tx.migrationLedger.create({ data: { key } });
         }
         await fn(tx);
-      });
+      }, timeout ? { timeout } : undefined);
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
       if (oneTime && !ledgerInTransaction) await this._markApplied(key);
@@ -1531,6 +1628,82 @@ export class BackfillService {
     }
 
     return { updated, failed };
+  }
+
+  /**
+   * Mastodon-family providers have always stored favourites snapshots as the
+   * canonical `favorites` metric, but `Post.lastLikes` only read
+   * likes/reactions. The analytics sweep now resolves favourites, but it only
+   * revisits the last 30 days, so older posts would keep an empty counter for
+   * every consumer that reads the denormalized column. This one-off pass
+   * recomputes the counter from already-stored snapshots — no provider calls —
+   * and only fills posts whose `lastLikes` is still unset.
+   */
+  private async backfillMastodonFavouriteLikes(tx: Prisma.TransactionClient) {
+    const batchSize = 500;
+    let cursor: string | undefined;
+    let repaired = 0;
+
+    for (;;) {
+      const posts = await tx.post.findMany({
+        where: {
+          lastLikes: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          integration: {
+            providerIdentifier: { in: MASTODON_FAMILY_PROVIDERS },
+          },
+        },
+        select: { id: true, lastLikes: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+
+      if (posts.length === 0) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+
+      const snapshots = await tx.postAnalyticsSnapshot.findMany({
+        where: {
+          postId: { in: posts.map((post) => post.id) },
+          metric: { in: POST_COUNTER_METRICS },
+        },
+        orderBy: { date: 'desc' },
+        select: { postId: true, metric: true, value: true },
+      });
+
+      const latestByPost: Record<string, Record<string, number>> = {};
+      for (const snapshot of snapshots) {
+        const latest = (latestByPost[snapshot.postId] ??= {});
+        if (!(snapshot.metric in latest)) {
+          latest[snapshot.metric] = snapshot.value;
+        }
+      }
+
+      for (const post of posts) {
+        // A stored 0 is a valid counter; only fill posts that were never set.
+        if (post.lastLikes !== null && post.lastLikes !== undefined) continue;
+        const metrics = latestByPost[post.id];
+        if (!metrics) continue;
+        const { likes } = pickPostCounters(metrics);
+        if (likes === undefined) continue;
+        const { count } = await tx.post.updateMany({
+          where: { id: post.id, lastLikes: null },
+          data: { lastLikes: likes },
+        });
+        repaired += count;
+      }
+
+      if (posts.length < batchSize) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+      cursor = posts[posts.length - 1].id;
+    }
   }
 
   /**
