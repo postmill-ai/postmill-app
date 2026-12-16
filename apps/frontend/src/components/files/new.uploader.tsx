@@ -288,14 +288,14 @@ export type { UploadedFile } from './upload.types';
 
 export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
-  onUploadSuccess: (files: UploadedFile[]) => void;
+  onUploadSuccess: (files: UploadedFile[]) => void | Promise<void>;
   /**
    * Transloadit completion with the saved rows and the files the server
    * refused. When set, the host owns failure messaging so it can combine the
    * destination and the refused files in one notice instead of racing toasts.
    */
   onUploadFinished?: (savedFiles: UploadedFile[], failures: UploadFailure[]) => void;
-  onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
+  onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void | Promise<void>;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
   onEnd: () => void;
@@ -548,6 +548,57 @@ export function useUppyUploader(props: {
     // Remember what has already been handed to the host so a later batch's
     // completion cannot deliver the same saved media twice.
     const deliveredFileIds = new Set<string>();
+
+    const notifyHostDeliveryFailed = (savedMedia: any[]) => {
+      const names = savedMedia
+        .map((file) => file?.originalName || file?.name)
+        .filter(
+          (name): name is string =>
+            typeof name === 'string' && name.trim().length > 0
+        );
+      const shown = names.slice(0, 3);
+      const remaining = names.length - shown.length;
+      const namedFiles = shown.length
+        ? `${shown.join(', ')}${remaining > 0 ? ` (+${remaining})` : ''}`
+        : tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+            count: savedMedia.length,
+          });
+      toastRef.current.show(
+        `${tRef.current('saved_to_files', 'Saved to Files')}: ${namedFiles}`,
+        'warning',
+        '/files',
+        tRef.current('open_in_files', 'Open in Files')
+      );
+    };
+
+    const deliverFileToHost = (savedFile: any, file?: UploadFile) => {
+      try {
+        const pending =
+          file !== undefined
+            ? callbacksRef.current.onFileUploadSuccess?.(savedFile, file)
+            : callbacksRef.current.onFileUploadSuccess?.(savedFile);
+        if (pending && typeof pending.then === 'function') {
+          Promise.resolve(pending).catch(() => {
+            if (savedFile) notifyHostDeliveryFailed([savedFile]);
+          });
+        }
+      } catch {
+        if (savedFile) notifyHostDeliveryFailed([savedFile]);
+      }
+    };
+
+    const deliverBatchToHost = (savedMedia: any[]) => {
+      try {
+        const pending = callbacksRef.current.onUploadSuccess(savedMedia);
+        if (pending && typeof pending.then === 'function') {
+          Promise.resolve(pending).catch(() => {
+            if (savedMedia.length > 0) notifyHostDeliveryFailed(savedMedia);
+          });
+        }
+      } catch {
+        if (savedMedia.length > 0) notifyHostDeliveryFailed(savedMedia);
+      }
+    };
 
     // The composer lock belongs to this uploader, not to whatever is still
     // visible in Uppy. A completed batch can leave files behind for thumbnail
@@ -1495,13 +1546,19 @@ export function useUppyUploader(props: {
         notifySavedMediaWithoutHost(saved, completedFiles, failedFiles);
         return saved.length;
       }
-      try {
-        if (notifyPerFile) {
-          for (const savedFile of saved) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+      if (notifyPerFile) {
+        for (const savedFile of saved) {
+          try {
+            await callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          } catch (error) {
+            if (rethrowOnError) throw error;
+            notifyHostDeliveryFailed([savedFile]);
           }
         }
-        await callbacksRef.current.onUploadSuccess(saved);
+      }
+      let pendingBatch: void | Promise<void>;
+      try {
+        pendingBatch = callbacksRef.current.onUploadSuccess(saved);
       } catch (error) {
         if (rethrowOnError) throw error;
         // The rows persisted, so keep a dismissible notice that points at
@@ -1515,6 +1572,15 @@ export function useUppyUploader(props: {
           tRef.current('open_in_files', 'Open in Files'),
           true
         );
+        return saved.length;
+      }
+      if (pendingBatch && typeof pendingBatch.then === 'function') {
+        try {
+          await pendingBatch;
+        } catch (error) {
+          if (rethrowOnError) throw error;
+          notifyHostDeliveryFailed(saved);
+        }
       }
       return saved.length;
     };
@@ -1777,9 +1843,9 @@ export function useUppyUploader(props: {
               .filter((candidate) => retriedFileIds.includes(candidate.id));
             if (hostVisible()) {
               for (const savedFile of saved.savedRows) {
-                callbacksRef.current.onFileUploadSuccess?.(savedFile);
+                deliverFileToHost(savedFile);
               }
-              callbacksRef.current.onUploadSuccess(saved.savedRows);
+              deliverBatchToHost(saved.savedRows);
             } else {
               notifySavedMediaWithoutHost(saved.savedRows, retriedFiles, [
                 ...saved.refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
@@ -2013,7 +2079,7 @@ export function useUppyUploader(props: {
             if (canCombineNotice) {
               if (hostVisible()) {
                 for (const savedFile of savedRows) {
-                  callbacksRef.current.onFileUploadSuccess?.(savedFile);
+                  deliverFileToHost(savedFile);
                 }
                 await callbacksRef.current.onUploadFinished?.(
                   savedRows,
@@ -2189,7 +2255,7 @@ export function useUppyUploader(props: {
           );
         if (hostVisible()) {
           for (const savedFile of savedRows) {
-            callbacksRef.current.onFileUploadSuccess?.(savedFile, file);
+            deliverFileToHost(savedFile, file);
           }
         } else if (savedRows.length > 0) {
           notifySavedMediaWithoutHost(savedRows, [file], [
@@ -2240,7 +2306,7 @@ export function useUppyUploader(props: {
       });
       if (transloaditRef.current.length === 0) {
         if (hostVisible()) {
-          callbacksRef.current.onFileUploadSuccess?.(response.body, file);
+          deliverFileToHost(response.body, file);
         }
         // Uppy's single-file retryUpload never emits `complete`, so the batch
         // completion callback would never see a saved retry. Forward the saved
@@ -2250,7 +2316,7 @@ export function useUppyUploader(props: {
           removeSuccessfulFiles([file.id]);
           if (response.body?.id) {
             if (hostVisible()) {
-              callbacksRef.current.onUploadSuccess([response.body]);
+              deliverBatchToHost([response.body]);
             } else {
               notifySavedMediaWithoutHost([response.body], [file]);
             }
