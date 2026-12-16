@@ -1056,6 +1056,7 @@ describe('NotificationService', () => {
       await service.notifyGeneratedImageSaved('org-1', 'user-1', {
         id: 'file 1',
         name: 'generated-123.png',
+        path: 'http://localhost/uploads/generated-123.png',
       });
 
       expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -1064,7 +1065,12 @@ describe('NotificationService', () => {
         link: '/files?fileId=file%201',
         targetUserIds: ['user-1'],
         inAppTargetUserId: 'user-1',
-        metadata: { fileId: 'file 1', name: 'generated-123.png', source: 'generated-image' },
+        metadata: {
+          fileId: 'file 1',
+          name: 'generated-123.png',
+          path: 'http://localhost/uploads/generated-123.png',
+          source: 'generated-image',
+        },
         channels: { email: false, push: false, inApp: true, comms: false },
       }));
       expect(notifySpy.mock.calls[0][0].message).toContain('generated-123.png');

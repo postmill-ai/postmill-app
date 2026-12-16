@@ -797,13 +797,14 @@ export class NotificationService {
   /**
    * A synchronous generation endpoint saved its output to Files. The caller's
    * request may already be gone (the panel unmounted or the tab navigated
-   * away), so the in-app row is the only durable proof the paid image landed.
-   * Links straight to the file so `/files` deep-links open its preview.
+   * away), so this in-app row is the only durable proof that the paid image
+   * landed. It links straight to the file, so `/files?fileId=<id>` opens the
+   * exact preview instead of a generic library landing.
    */
   async notifyGeneratedImageSaved(
     orgId: string,
     userId: string,
-    file: { id: string; name: string }
+    file: { id: string; name: string; path?: string }
   ) {
     await this.notify({
       orgId,
@@ -811,7 +812,12 @@ export class NotificationService {
       title: 'Your generated image is ready',
       message: `${file.name} was saved to Files.`,
       link: `/files?fileId=${encodeURIComponent(file.id)}`,
-      metadata: { fileId: file.id, name: file.name, source: 'generated-image' },
+      metadata: {
+        fileId: file.id,
+        name: file.name,
+        path: file.path,
+        source: 'generated-image',
+      },
       targetUserIds: [userId],
       inAppTargetUserId: userId,
       channels: { email: false, push: false, inApp: true, comms: false },

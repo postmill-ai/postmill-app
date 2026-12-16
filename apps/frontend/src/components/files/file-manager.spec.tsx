@@ -611,6 +611,26 @@ describe('FileManager file deep links', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('opens a linked file even when it is not on the current grid page', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: FILES }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: [], pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1');
+    expect(window.location.search).toBe('');
+  });
+
   it('opens the linked preview when an ordinary re-render happens before the lookup resolves', async () => {
     navigation.search = '?fileId=f1';
     window.history.replaceState(null, '', '/files?fileId=f1');
