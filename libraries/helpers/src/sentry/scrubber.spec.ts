@@ -34,9 +34,7 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.headers.referer).toBe(
-      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
-    );
+    expect(event.request.headers.referer).toBe('https://app.example.test');
   });
 
   it('redacts cookies, auth and refresh_token from request data', () => {
@@ -97,9 +95,7 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.url).toBe(
-      'https://app.example.test/api/posts?token=[REDACTED]&keep=1'
-    );
+    expect(event.request.url).toBe('https://app.example.test');
     expect(event.request.query_string).toBe(
       'refresh_token=[REDACTED]&page=2'
     );
@@ -168,7 +164,7 @@ describe('shared Sentry scrubber', () => {
       clientSecret: '[REDACTED]',
       secretSettings: '[REDACTED]',
       credentials: '[REDACTED]',
-      tokenUrl: 'https://issuer.example.test/token',
+      tokenUrl: 'https://issuer.example.test',
       publicKey: 'public-key-value',
       tokenCount: 12,
       keep: 'visible',
@@ -269,12 +265,8 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.url).toBe(
-      'https://app.example.test/auth/activate/[REDACTED]'
-    );
-    expect(event.request.headers.referer).toBe(
-      'https://app.example.test/auth/forgot/[REDACTED]?x=1'
-    );
+    expect(event.request.url).toBe('https://app.example.test');
+    expect(event.request.headers.referer).toBe('https://app.example.test');
     expect(breadcrumb.data).toEqual({
       from: '/auth/forgot/[REDACTED]',
       to: '/auth/activate/[REDACTED]',
@@ -365,16 +357,14 @@ describe('shared Sentry scrubber', () => {
       message: 'x'.repeat(600),
     });
 
-    expect(breadcrumb.data.url).toBe(
-      'https://app.example.test/api?token=[REDACTED]&keep=1'
-    );
+    expect(breadcrumb.data.url).toBe('https://app.example.test');
     expect(breadcrumb.data.from).toBe('/a?code=[REDACTED]');
     expect(breadcrumb.data.method).toBe('GET');
     expect(breadcrumb.message).toHaveLength(500);
   });
 
   it.each(['http', 'fetch'])(
-    'redacts OAuth secrets from the http.query of Sentry %s breadcrumbs',
+    'drops the split http.query of Sentry %s breadcrumbs',
     (category) => {
       const breadcrumb = scrubBreadcrumb({
         category,
@@ -386,9 +376,11 @@ describe('shared Sentry scrubber', () => {
         },
       });
 
-      expect(breadcrumb.data['http.query']).toBe(
-        '?client_id=123&code=[REDACTED]&state=[REDACTED]&keep=visible'
-      );
+      expect(breadcrumb.data['http.query']).toBeUndefined();
+      expect(breadcrumb.data.url).toBe('https://graph.facebook.com');
+      expect(breadcrumb.data.status_code).toBe(200);
+      expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
+      expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
     }
   );
 
@@ -424,9 +416,7 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(frame.data.payload.description).toBe(
-      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
-    );
+    expect(frame.data.payload.description).toBe('https://app.example.test');
     expect(frame.data.payload.data.previous).toBe(
       '/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&page=2'
     );
@@ -454,9 +444,7 @@ describe('shared Sentry scrubber', () => {
     expect(frame.data.payload.message).toBe(
       'slow click on /posts?access_token=[REDACTED]&keep=1'
     );
-    expect(frame.data.payload.data.url).toBe(
-      'https://app.example.test/integrations/social/x?token=[REDACTED]&keep=1'
-    );
+    expect(frame.data.payload.data.url).toBe('https://app.example.test');
     expect(frame.data.payload.data.route).toBe(
       '/integrations/social/x?code=[REDACTED]'
     );
