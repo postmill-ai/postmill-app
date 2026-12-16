@@ -134,9 +134,22 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
       return;
     }
     try {
-      const { success, url: newUrl } = await (await fetch(`/autopost/send?url=${encodeURIComponent(u)}`, {
+      const res = await fetch(`/autopost/send?url=${encodeURIComponent(u)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-      })).json();
+      });
+      // The shared fetch returns the response on 4xx/5xx instead of throwing.
+      // A refusal envelope has no `success`, so parsing it unconditionally
+      // reported an invalid RSS feed instead of the server's refusal (or threw
+      // into an empty catch when the 402 dialog had already spent the body).
+      if (!res.ok) {
+        setValid('');
+        toast.show(
+          await readErrorMessage(res, t('error_occurred', 'An error occurred. Please try again.')),
+          'warning'
+        );
+        return;
+      }
+      const { success, url: newUrl } = await res.json();
       if (!success) {
         setValid('');
         toast.show(t('rss_feed_invalid', 'Could not use this RSS feed'), 'warning');
@@ -146,7 +159,8 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
       setValid(u);
       setLastUrl(newUrl);
     } catch {
-      /** empty **/
+      setValid('');
+      toast.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
     }
   }, [fetch, form, toast, t]);
 
