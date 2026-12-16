@@ -927,10 +927,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async finishTrial(customerRef: string): Promise<void> {
     const baseSub = (await this._listSubscriptions(customerRef, { status: 'trialing' })).find(
-      (f) => !f.metadata?.addon,
+      (f) => f.status === 'trialing' && !f.metadata?.addon,
     );
     if (!baseSub) {
-      throw new Error('No trialing base subscription found');
+      // The trial already ended at Stripe but the webhook that clears
+      // `Organization.isTrialing` has not landed yet — there is nothing left to
+      // finish, so treat a repeat request as a no-op.
+      return;
     }
     await this.stripe.subscriptions.update(baseSub.id, { trial_end: 'now' });
   }

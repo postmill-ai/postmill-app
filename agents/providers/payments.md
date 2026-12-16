@@ -207,6 +207,9 @@ env table and `docs/operations-guide/subscriptions.md`.
   `providerSubscriptionRef` (or legacy `identifier`) before mutating it. A delayed event for a
   replaced subscription is logged and ignored — never allowed to delete, overwrite, or downgrade
   the org's current subscription.
+- `finishTrial` is idempotent: when the customer has no trialing base subscription (the trial ended
+  at the vendor before the webhook cleared the org's trial flag), the adapter no-ops. A repeated
+  `/billing/finish-trial` must never 500.
 - Stripe metadata keys (`service`, `billing`, `period`, `uniqueId`, `userId`, `ud`, `addon`,
   `pendingTier`) are a wire contract with live subscriptions — do not rename. Because metadata
   updates preserve unspecified keys, an upgrade must delete `pendingTier` (empty string on
