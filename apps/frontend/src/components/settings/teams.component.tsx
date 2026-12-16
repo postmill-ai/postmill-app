@@ -21,11 +21,11 @@ import { DataTable, StatusPill, AvatarCell } from '@postmill-ai/frontend/compone
 import { useRoles, RoleItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/roles/manage-roles.modal';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import {
   getTeamMemberStatus,
   type TeamMemberStatus,
 } from '@postmill-ai/frontend/components/settings/team-status';
-import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const PAGE_SIZE = 25;
 
@@ -101,10 +101,10 @@ export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
     });
-    // useFetch resolves a handled refusal (billing 402, 403, 429) as a non-OK
-    // Response instead of throwing. Parsing that envelope as `{ url }` toasted
-    // "Invitation link sent" (or copied `undefined`) for an invite the server
-    // never created. A 429 already gets the shared localized notice.
+    // The shared fetch resolves handled refusals (billing 402, ordinary 403,
+    // 429) with a non-OK Response, so parsing the body unconditionally would
+    // read the error envelope as `{ url }` and claim the invite was sent.
+    // A 429 already gets the shared localized rate-limit notice.
     if (!res.ok) {
       if (res.status !== 429) {
         toast.show(
@@ -114,7 +114,7 @@ export const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
       }
       return;
     }
-    const { url } = await res.json().catch(() => ({} as any));
+    const { url } = await res.json();
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else {
@@ -197,8 +197,8 @@ export const TeamsComponent = () => {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
   });
 
-  const members = useMemo(() => {
-    if (!data) return [];
+  const { members, totalMembers, currentPage } = useMemo(() => {
+    if (!data) return { members: [], totalMembers: 0, currentPage: 0 };
     let list = data.map((m, idx) => ({ ...m, _sortIdx: idx }));
 
     if (search) {
@@ -214,11 +214,15 @@ export const TeamsComponent = () => {
       list.sort((a, b) => (a.user.profile?.name || a.user.email).localeCompare(b.user.profile?.name || b.user.email));
     }
 
-    const start = page * PAGE_SIZE;
-    return list.slice(start, start + PAGE_SIZE);
+    const totalMembers = list.length;
+    const currentPage = Math.min(page, Math.max(0, Math.ceil(totalMembers / PAGE_SIZE) - 1));
+    const start = currentPage * PAGE_SIZE;
+    return {
+      members: list.slice(start, start + PAGE_SIZE),
+      totalMembers,
+      currentPage,
+    };
   }, [data, search, roleFilter, sortBy, page]);
-
-  const totalPages = data ? Math.ceil((data.length || 0) / PAGE_SIZE) : 0;
 
   const openInvite = useCallback(() => {
     modals.openModal({
@@ -416,8 +420,8 @@ export const TeamsComponent = () => {
               keyExtractor={(m: any) => m.user.id}
               selectedIds={Array.from(selected)}
               onSelectionChange={(ids) => setSelected(new Set(ids))}
-              page={page + 1}
-              total={data.length}
+              page={currentPage + 1}
+              total={totalMembers}
               limit={PAGE_SIZE}
               onPageChange={(p) => setPage(p - 1)}
             />

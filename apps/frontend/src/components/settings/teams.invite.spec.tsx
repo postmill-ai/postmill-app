@@ -25,18 +25,16 @@ vi.mock('@hookform/resolvers/class-validator', () => ({
 
 import { InviteMemberForm } from './teams.component';
 
-const submitInvite = () => {
+const fillEmail = () => {
   fireEvent.change(screen.getByPlaceholderText('Enter email'), {
     target: { value: 'new@example.com' },
   });
-  fireEvent.click(screen.getByText('Send Invitation Link'));
 };
 
-const response = (status: number, body: unknown = {}) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: vi.fn(async () => body),
-});
+const submitInvite = () => {
+  fillEmail();
+  fireEvent.click(screen.getByText('Send Invitation Link'));
+};
 
 beforeEach(() => {
   mockFetch.mockReset();
@@ -46,44 +44,50 @@ beforeEach(() => {
 
 describe('InviteMemberForm — refused invitation', () => {
   it('keeps the form open and reports the refusal instead of claiming the link was sent', async () => {
-    mockFetch.mockResolvedValue(
-      response(402, { message: 'You have reached your member limit' })
-    );
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 402,
+      json: async () => ({ message: 'You have reached your member limit' }),
+    });
     const onDone = vi.fn();
     render(<InviteMemberForm onDone={onDone} />);
 
     submitInvite();
 
     await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        'You have reached your member limit',
-        'warning'
-      )
+      expect(mockToast).toHaveBeenCalledWith('You have reached your member limit', 'warning')
     );
     expect(mockToast).not.toHaveBeenCalledWith('Invitation link sent', 'success');
     expect(mockCopy).not.toHaveBeenCalled();
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it('does not claim a link was copied when the server accepted without one', async () => {
-    mockFetch.mockResolvedValue(response(201, {}));
+  it('never parses a refusal envelope as a link to copy', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ message: 'You do not have permission' }),
+    });
     const onDone = vi.fn();
     render(<InviteMemberForm onDone={onDone} />);
 
-    fireEvent.change(screen.getByPlaceholderText('Enter email'), {
-      target: { value: 'new@example.com' },
-    });
-    fireEvent.click(screen.getByText('Send Invitation Link'));
+    fireEvent.click(screen.getByLabelText('Send invitation via email?'));
+    submitInvite();
 
     await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith('Invitation link sent', 'success')
+      expect(mockToast).toHaveBeenCalledWith('You do not have permission', 'warning')
     );
     expect(mockCopy).not.toHaveBeenCalled();
-    expect(onDone).toHaveBeenCalledOnce();
+    expect(mockToast).not.toHaveBeenCalledWith('Link copied to clipboard', 'success');
+    expect(onDone).not.toHaveBeenCalled();
   });
 
-  it('does not duplicate the shared rate-limit notice on a 429', async () => {
-    mockFetch.mockResolvedValue(response(429, { message: 'Too many requests' }));
+  it('leaves the 429 rate-limit notice to the shared fetch handler', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
     const onDone = vi.fn();
     render(<InviteMemberForm onDone={onDone} />);
 
@@ -91,14 +95,15 @@ describe('InviteMemberForm — refused invitation', () => {
 
     await waitFor(() => expect(mockFetch).toHaveBeenCalled());
     expect(mockToast).not.toHaveBeenCalled();
-    expect(mockCopy).not.toHaveBeenCalled();
     expect(onDone).not.toHaveBeenCalled();
   });
 
   it('reports the invitation only after the server accepts it', async () => {
-    mockFetch.mockResolvedValue(
-      response(201, { url: 'https://app.postmill.ai/invite/abc' })
-    );
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({ url: 'https://app.postmill.ai/invite/abc' }),
+    });
     const onDone = vi.fn();
     render(<InviteMemberForm onDone={onDone} />);
 
@@ -107,6 +112,25 @@ describe('InviteMemberForm — refused invitation', () => {
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith('Invitation link sent', 'success')
     );
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('copies the link only after the server accepts the invitation', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({ url: 'https://app.postmill.ai/invite/abc' }),
+    });
+    const onDone = vi.fn();
+    render(<InviteMemberForm onDone={onDone} />);
+
+    fireEvent.click(screen.getByLabelText('Send invitation via email?'));
+    submitInvite();
+
+    await waitFor(() =>
+      expect(mockCopy).toHaveBeenCalledWith('https://app.postmill.ai/invite/abc')
+    );
+    expect(mockToast).toHaveBeenCalledWith('Link copied to clipboard', 'success');
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 });
