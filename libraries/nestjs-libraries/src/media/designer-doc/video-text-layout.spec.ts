@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCanvas } from 'canvas';
 import { applyTextReveal } from './text-reveal';
-import { drawVideoText, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
+import { drawVideoText, layoutCaptionWords, layoutVideoText, videoTextLayoutSource } from './video-text-layout';
 import { stripExportsNamespace } from '../design-render/frame-renderer-script';
 
 const tenPx = (text: string) => [...text].length * 10;
@@ -27,6 +27,100 @@ describe('layoutVideoText', () => {
       '',
       'b',
     ]);
+  });
+});
+
+describe('layoutCaptionWords', () => {
+  it('keeps an oversized first word unsplit and reports it as overflow', () => {
+    const layout = layoutCaptionWords([{ word: 'abcdefgh' }], 40, 100, 10, tenPx);
+    expect(layout.words).toEqual([
+      {
+        word: 'abcdefgh', x: 0, y: 0, width: 80, fontSize: 10,
+        paintedLeft: 0, paintedRight: 80, paintedTop: 0, paintedBottom: 10,
+      },
+    ]);
+    expect(layout.contentWidth).toBe(80);
+    expect(layout.contentHeight).toBe(10);
+    expect(layout.paintedLeft).toBe(0);
+    expect(layout.paintedRight).toBe(80);
+    expect(layout.overflowX).toBe(true);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('wraps only after the line holds a word, using caption line height', () => {
+    const layout = layoutCaptionWords(
+      [{ word: 'one' }, { word: 'two' }, { word: 'three' }],
+      65,
+      100,
+      10,
+      tenPx
+    );
+    expect(layout.words.map((word) => [word.word, word.x, word.y])).toEqual([
+      ['one', 0, 0],
+      ['two', 0, 13.5],
+      ['three', 0, 27],
+    ]);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(false);
+  });
+
+  it('reports the painted top of a first-line scaled word above the authored box', () => {
+    const layout = layoutCaptionWords([{ word: 'a', scale: 1.18 }], 100, 20, 10, tenPx);
+    const word = layout.words[0];
+    expect(word.fontSize).toBeCloseTo(11.8);
+    // The renderer grows a word from its baseline, so it paints 1.8px above.
+    expect(word.paintedTop).toBeCloseTo(-1.8);
+    expect(word.paintedBottom).toBeCloseTo(10);
+    expect(layout.paintedTop).toBeCloseTo(-1.8);
+    expect(layout.paintedBottom).toBeCloseTo(10);
+    expect(layout.contentHeight).toBe(10);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(true);
+  });
+
+  it('includes background and stroke ink in the painted extent', () => {
+    const layout = layoutCaptionWords(
+      [{ word: 'a', background: true }, { word: 'b' }],
+      100,
+      20,
+      10,
+      tenPx,
+      { strokeWidth: 4 }
+    );
+    // Word "a": background starts 2px above the glyph top and ends 2px below
+    // it; the 4px stroke adds 2px either side. Word "b" has only the stroke.
+    expect(layout.words[0].paintedLeft).toBe(-2);
+    expect(layout.words[0].paintedRight).toBe(12);
+    expect(layout.words[0].paintedTop).toBe(-2);
+    expect(layout.words[0].paintedBottom).toBe(12);
+    expect(layout.words[1].paintedLeft).toBe(18);
+    expect(layout.words[1].paintedRight).toBe(32);
+    expect(layout.words[1].paintedTop).toBe(-2);
+    expect(layout.words[1].paintedBottom).toBe(12);
+    expect(layout.paintedLeft).toBe(-2);
+    expect(layout.paintedRight).toBe(32);
+    expect(layout.paintedTop).toBe(-2);
+    expect(layout.paintedBottom).toBe(12);
+    expect(layout.overflowX).toBe(true);
+    expect(layout.overflowY).toBe(true);
+  });
+
+  it('reports a line below the authored box and measures scaled words', () => {
+    const layout = layoutCaptionWords(
+      [
+        { word: 'a' },
+        { word: 'b', scale: 1.18 },
+        { word: 'c' },
+      ],
+      25,
+      20,
+      10,
+      (text, size) => [...text].length * size
+    );
+    expect(layout.words[1]).toMatchObject({ word: 'b' });
+    expect(layout.words[1].fontSize).toBeCloseTo(11.8);
+    expect(layout.overflowX).toBe(false);
+    expect(layout.overflowY).toBe(true);
   });
 });
 

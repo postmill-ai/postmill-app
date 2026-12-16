@@ -313,9 +313,13 @@ const CalendarColumn: FC<{
             'success'
           );
         }
-        if (item.group || item.interval || action === 'schedule') {
-          reloadCalendarView();
-        }
+        // Drop the optimistic date only after the server-authoritative data is
+        // back. Keeping it afterwards would mask a later date edit (or a
+        // re-undated draft) until the whole calendar provider remounted. Pass
+        // the date this drop set so a slower earlier drop cannot clear a newer
+        // override for the same post.
+        await reloadCalendarView();
+        clearDateOverride(item.id, targetDate.utc().toISOString());
       } catch {
         // Network error — useFetch does not throw for HTTP status, so this is a
         // genuine connection failure. Revert the optimistic move.
@@ -376,21 +380,11 @@ const CalendarColumn: FC<{
     params.set('timezone', timezone);
     if (activeBrandId) params.set('brandId', activeBrandId);
 
-    if (set?.content) {
-      try {
-        const parsedSet = JSON.parse(set.content);
-        if (parsedSet?.posts?.[0]?.value?.[0]?.content) {
-          params.set(
-            'content',
-            encodeURIComponent(parsedSet.posts[0].value[0].content)
-          );
-        }
-      } catch {
-        // Malformed Set.content — fall back to opening the composer with no prefill.
-      }
-    }
-
-    if (signature?.id && !set) {
+    if (set?.id) {
+      // The composer page loads the full Set by id (channels, repeat interval,
+      // media). Passing only the first value's text dropped the rest.
+      params.set('set', set.id);
+    } else if (signature?.id && !set) {
       params.set('content', encodeURIComponent('\n' + signature.content));
     }
 

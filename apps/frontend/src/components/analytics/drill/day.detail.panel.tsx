@@ -3,19 +3,41 @@
 import { FC } from 'react';
 import { DayDetailResponse } from '../utils';
 import { Drawer } from '../kit/drawer';
+import { ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { formatAnalyticsDate } from '../date-range';
 
 interface DayDetailPanelProps {
   data?: DayDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
 }
 
-export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose }) => {
+export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, error, open, onClose, onRetry }) => {
   const t = useT();
-  if (!data) return null;
+  if (!data) {
+    if (!error) return null;
+    const title = t('day_drill_fetch_failed', 'Failed to fetch day drill');
+    return (
+      <Drawer open={open} onClose={onClose} ariaLabel={title}>
+        <ErrorState title={title} onRetry={onRetry} />
+      </Drawer>
+    );
+  }
+
+  const formatValue = (value: number) => {
+    if (data.format === 'percent') return value.toFixed(1) + '%';
+    if (data.format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(value);
+    }
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
 
   return (
     <Drawer open={open} onClose={onClose} ariaLabel={data.label || data.metric}>
@@ -33,7 +55,7 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
 
         <div className="p-[20px] space-y-[20px]">
           <div className="text-[40px] font-semibold leading-tight tabular-nums">
-            {new Intl.NumberFormat().format(Math.round(data.value))}
+            {formatValue(data.value)}
           </div>
 
           {data.byChannel.length > 0 && (
@@ -50,7 +72,7 @@ export const DayDetailPanel: FC<DayDetailPanelProps> = ({ data, open, onClose })
                       className="flex-1"
                     />
                     <span className="text-[14px] font-semibold tabular-nums">
-                      {new Intl.NumberFormat().format(Math.round(ch.value))}
+                      {formatValue(ch.value)}
                     </span>
                   </div>
                 ))}

@@ -9,15 +9,18 @@ import { defaultDesignName } from './design-name';
  * Focal detection is an async vision call; the store only consumes its
  * promise. Default to a never-resolving promise (jsdom's Image never fires
  * onload, so this mirrors the unmocked behavior) — focal tests set
- * `focalMock.result` per case. A plain factory function (not vi.fn) so
+ * `focalMock.result` per case, or `focalMock.pending` to hold the promise open
+ * across a format/page switch. A plain factory function (not vi.fn) so
  * restoreAllMocks in other describes can't neuter the default.
  */
 const focalMock = vi.hoisted(() => ({
   result: null as { x: number; y: number } | null,
+  pending: null as Promise<{ x: number; y: number }> | null,
 }));
 vi.mock('./reflow', () => ({
   detectFocalPoint: (src: string) => {
     void src;
+    if (focalMock.pending) return focalMock.pending;
     return focalMock.result
       ? Promise.resolve(focalMock.result)
       : new Promise<{ x: number; y: number }>(() => {});
@@ -109,6 +112,40 @@ describe('createDesignerStore', () => {
     expect(state.isDirty).toBe(false);
     expect(state.designName).toBe(defaultDesignName(state.doc.outputs[0].name));
     expect(state.isUserNamed).toBe(false);
+  });
+
+  it('marks accepted guide mutations dirty without adding history', () => {
+    const store = createDesignerStore();
+    const historyLength = store.getState().history.length;
+    const output = () => store.getState().doc.outputs[0] as DesignerOutput;
+
+    store.getState().addGuide('x', 100);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([100]);
+
+    store.getState().markSaved();
+    store.getState().moveGuide('x', 0, 200);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([200]);
+
+    store.getState().markSaved();
+    store.getState().moveGuide('x', 0, null);
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides?.x).toEqual([]);
+
+    store.getState().markSaved();
+    store.getState().addGuide('y', 300);
+    store.getState().markSaved();
+    store.getState().clearGuides();
+    expect(store.getState().isDirty).toBe(true);
+    expect(output().guides).toEqual({ x: [], y: [] });
+    expect(store.getState().history).toHaveLength(historyLength);
+
+    store.getState().markSaved();
+    const doc = store.getState().doc;
+    store.getState().moveGuide('x', 0, 400);
+    expect(store.getState().doc).toBe(doc);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('marks the design as user-named only on an explicit rename', () => {
@@ -792,6 +829,7 @@ describe('rich-text output reflow', () => {
 describe('format-local element insertion', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   const makeElement = (type: 'text' | 'image' | 'shape', id: string) => ({
@@ -1293,6 +1331,30 @@ describe('format-local element insertion', () => {
     expect(outputs[1].children).toHaveLength(1);
     expect(outputs[2].children).toHaveLength(2);
     expect(outputs[2].children[1].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it('keeps a late focal point on the insertion output after a format switch', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = storeWithLinkedAndIndependentOutputs();
+    store.getState().setCurrentOutput(0);
+
+    store.getState().addElement(makeElement('image', 'switched-image'));
+    // The insert seeded a linked copy on output 1. Switch to the independent
+    // output before detection resolves.
+    store.getState().setCurrentOutput(2);
+    resolveFocal({ x: 0.2, y: 0.8 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const outputs = store.getState().doc.outputs;
+    expect(outputs[0].children).toHaveLength(2);
+    expect(outputs[0].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    expect(outputs[1].children).toHaveLength(2);
+    expect(outputs[1].children[1].focalPoint).toEqual({ x: 0.2, y: 0.8 });
+    // The format the user switched to is untouched.
+    expect(outputs[2].children).toHaveLength(1);
   });
 });
 
@@ -1816,6 +1878,21 @@ describe('video track management', () => {
     expect(vo(store).tracks[0].name).toBe('B-roll');
   });
 
+  it('renameTrack ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().renameTrack(0, trackId, 'B-roll');
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renameTrack(0, trackId, '  B-roll  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
+  });
+
   it('setTrackMuted persists the flag and is undoable', () => {
     const store = videoStore();
     store.getState().addTrack(0, 'audio');
@@ -1870,6 +1947,34 @@ describe('moveClips — cross-track drop', () => {
     store.getState().undo();
     expect(vo(store).tracks[0].clips).toHaveLength(1);
     expect(vo(store).tracks[1].clips).toHaveLength(0);
+  });
+
+  it('refuses a move whose freeze tail would run past the output', () => {
+    const store = videoStore();
+    const source = vo(store).tracks[0].id;
+    store.getState().addTrack(0, 'video');
+    const target = vo(store).tracks[1].id;
+    store.getState().addClip(0, source, {
+      id: 'c1', startMs: 0, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    // The base end (10000) fits, but the visible tail reaches 12000.
+    expect(
+      store.getState().moveClips(0, [
+        { trackId: source, clipId: 'c1', toTrackId: target, startMs: 6000, endMs: 10000 },
+      ])
+    ).toBe(false);
+
+    // Last legal landing keeps the tail flush with the output end.
+    expect(
+      store.getState().moveClips(0, [
+        { trackId: source, clipId: 'c1', toTrackId: target, startMs: 4000, endMs: 8000 },
+      ])
+    ).toBe(true);
+    const landed = vo(store).tracks[1].clips[0];
+    expect(landed.startMs).toBe(4000);
+    expect(landed.endMs).toBe(8000);
+    expect(landed.freezeAtMs).toBe(2000);
   });
 
   it('creates the target track when newTrackType is given, still one entry', () => {
@@ -2479,6 +2584,68 @@ describe('track lock / hide, markers, and timeline view prefs', () => {
     expect(vo(store).tracks[0].clips).toHaveLength(1);
   });
 
+  it('updateClipSilent refuses every clip write on a locked track until it is unlocked', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 0, endMs: 4000, src: 'v.mp4', x: 10, rotation: 0, opacity: 1,
+    } as never);
+    store.getState().setTrackLocked(0, trackId, true);
+    const historyBefore = store.getState().historyIndex;
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { x: 40, opacity: 0.5 })).toBe(false);
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { text: 'blocked' })).toBe(false);
+    store.getState().updateClip(0, trackId, 'c1', { rotation: 45 });
+
+    const lockedClip = vo(store).tracks[0].clips[0];
+    expect(lockedClip).toMatchObject({ x: 10, opacity: 1, rotation: 0 });
+    expect(lockedClip.text).toBeUndefined();
+    expect(store.getState().historyIndex).toBe(historyBefore);
+
+    store.getState().setTrackLocked(0, trackId, false);
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { x: 40, opacity: 0.5 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0]).toMatchObject({ x: 40, opacity: 0.5 });
+  });
+
+  it('does not propagate an Inspector edit to a linked clip on a locked track of another format', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 0, endMs: 4000, src: 'v.mp4', opacity: 1,
+    } as never);
+    store.getState().addOutput({ formatId: 'short', name: 'Short', width: 1080, height: 1920 });
+    const linkedOutput = () =>
+      store.getState().doc.outputs[1] as import('./designer.store').VideoOutput;
+    store.getState().setTrackLocked(1, linkedOutput().tracks[0].id, true);
+    store.getState().setCurrentOutput(0);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { opacity: 0.3 })).toBe(true);
+
+    expect(vo(store).tracks[0].clips[0].opacity).toBe(0.3);
+    expect(linkedOutput().tracks[0].clips[0].opacity).toBe(1);
+  });
+
+  it('applyMagicGrabClip refuses to split a clip on a locked track', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'photo', startMs: 0, endMs: 4000, src: '/photo.png',
+    } as never);
+    store.getState().setTrackLocked(0, trackId, true);
+    const historyBefore = store.getState().historyIndex;
+    const before = vo(store).tracks[0].clips[0];
+
+    expect(store.getState().applyMagicGrabClip(
+      { outputIndex: 0, trackId, clipId: 'photo' },
+      { ...before, src: '/background.png' },
+      { ...before, id: '', src: '/photo.png', maskSrc: '/subject-mask.png' },
+    )).toBe(false);
+
+    expect(vo(store).tracks).toHaveLength(1);
+    expect(vo(store).tracks[0].clips[0].src).toBe('/photo.png');
+    expect(store.getState().historyIndex).toBe(historyBefore);
+  });
+
   it('removeClips skips only the locked-track refs in a mixed selection', () => {
     const store = videoStore();
     const t1 = vo(store).tracks[0].id;
@@ -2518,6 +2685,20 @@ describe('track lock / hide, markers, and timeline view prefs', () => {
 
     store.getState().undo();
     expect(vo(store).markers?.some((m) => m.id === id1)).toBe(true);
+  });
+
+  it('renameMarker ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = videoStore();
+    const markerId = store.getState().addMarker(0, 1000, 'Hook')!;
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renameMarker(0, markerId, '  Hook  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('removing the last marker clears the field (doc stays additive-clean)', () => {
@@ -2607,18 +2788,133 @@ describe('multi-page outputs (doc v8)', () => {
     expect(store.getState().currentPage).toBe(1);
   });
 
-  it('reorderPage moves page 1 into the extras', () => {
+  it('reorderPage moves page 1 into the extras and tracks the viewed page', () => {
     const store = createDesignerStore();
     addTextEl(store, 'First');
     store.getState().addPage('Second');
 
     store.getState().reorderPage(0, 1);
     const out = store.getState().doc.outputs[0] as any;
+    // Page 1 ("First") travelled into the extras; the empty page 2 now holds
+    // the base slot.
     expect(out.children).toHaveLength(0);
+    expect(out.pages).toHaveLength(1);
     expect(out.pages[0].children[0].text).toBe('First');
-    // The page pointer is index-stable: it followed nothing (page 2 was
-    // viewed, and only the MOVED page would have been followed).
+    // Page 2 was viewed; moving page 1 past it shifts its index down to 0, so
+    // the same page — now the base slot — stays selected.
+    expect(store.getState().currentPage).toBe(0);
+  });
+
+  // Three pages: page 1 "Base", page 2 "B", page 3 "C". Returns a reader that
+  // resolves a page index to its text so tests assert on the page, not an index.
+  const threePages = () => {
+    const store = createDesignerStore();
+    addTextEl(store, 'Base');
+    store.getState().addPage('B');
+    addTextEl(store, 'B');
+    store.getState().addPage('C');
+    addTextEl(store, 'C');
+    const textAt = (pageNumber: number) => {
+      const out = store.getState().doc.outputs[0] as any;
+      const children =
+        pageNumber === 0 ? out.children : out.pages?.[pageNumber - 1]?.children;
+      return children?.[0]?.text;
+    };
+    return { store, textAt };
+  };
+
+  it('reorderPage keeps the edited page selected when a neighbour moves past it', () => {
+    // Move C earlier past B while B is edited: B (index 1) shifts to 2 and
+    // stays selected — the edit target must not slide onto C.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(1);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(2);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('B');
+
+    // Move B later past C while C is edited: C (index 2) shifts to 1 and
+    // stays selected.
+    const later = threePages();
+    later.store.getState().setCurrentPage(2);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(1);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('C');
+  });
+
+  it('reorderPage follows the edited page when it is the page being moved', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1);
+
+    // Move B itself to the end — the selection follows it.
+    store.getState().reorderPage(1, 2);
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('reorderPage leaves the edited page alone when the move does not cross it', () => {
+    // Move B later while page 1 ("Base") is edited: the move never crosses it.
+    const later = threePages();
+    later.store.getState().setCurrentPage(0);
+    later.store.getState().reorderPage(1, 2);
+    expect(later.store.getState().currentPage).toBe(0);
+    expect(later.textAt(later.store.getState().currentPage)).toBe('Base');
+
+    // Move B earlier while page 1 is edited: the move starts after it.
+    const earlier = threePages();
+    earlier.store.getState().setCurrentPage(0);
+    earlier.store.getState().reorderPage(2, 1);
+    expect(earlier.store.getState().currentPage).toBe(0);
+    expect(earlier.textAt(earlier.store.getState().currentPage)).toBe('Base');
+  });
+
+  it('keeps the edited page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(1); // editing B
+
+    store.getState().reorderPage(1, 2); // B moves to the end
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().undo();
     expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('B');
+  });
+
+  it('keeps the edited page selected through undo and redo when a neighbour crosses it', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(2); // editing C
+
+    store.getState().reorderPage(1, 2); // B moves past C
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(1);
+    expect(textAt(store.getState().currentPage)).toBe('C');
+  });
+
+  it('keeps the edited base page selected through undo and redo of a reorder', () => {
+    const { store, textAt } = threePages();
+    store.getState().setCurrentPage(0); // editing the base page
+
+    store.getState().reorderPage(0, 2); // base moves to the end
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().undo();
+    expect(store.getState().currentPage).toBe(0);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
+
+    store.getState().redo();
+    expect(store.getState().currentPage).toBe(2);
+    expect(textAt(store.getState().currentPage)).toBe('Base');
   });
 
   it('renamePage only touches extras; page 1 keeps the output name', () => {
@@ -2628,6 +2924,22 @@ describe('multi-page outputs (doc v8)', () => {
     expect((store.getState().doc.outputs[0] as any).pages[0].name).toBe('Cover variant');
     store.getState().renamePage(0, 'Nope');
     expect((store.getState().doc.outputs[0] as any).name).not.toBe('Nope');
+    store.getState().renamePage(1, `  ${'a'.repeat(250)}  `);
+    expect((store.getState().doc.outputs[0] as any).pages[0].name).toHaveLength(200);
+  });
+
+  it('renamePage ignores an unchanged trimmed name without dirtying or adding history', () => {
+    const store = createDesignerStore();
+    store.getState().addPage('Cover variant');
+    store.getState().markSaved();
+    const before = store.getState();
+
+    store.getState().renamePage(1, '  Cover variant  ');
+
+    expect(store.getState().doc).toBe(before.doc);
+    expect(store.getState().history).toBe(before.history);
+    expect(store.getState().historyIndex).toBe(before.historyIndex);
+    expect(store.getState().isDirty).toBe(false);
   });
 
   it('clamps currentPage when outputs change under it', () => {
@@ -2688,6 +3000,7 @@ describe('multi-page outputs (doc v8)', () => {
 describe('multi-page resize, variants, and focal detection', () => {
   afterEach(() => {
     focalMock.result = null;
+    focalMock.pending = null;
   });
 
   // Bottom-right anchored shape: reflow pins it to the new canvas corner, so
@@ -2783,6 +3096,34 @@ describe('multi-page resize, variants, and focal detection', () => {
     expect(out.children).toHaveLength(0);
     expect(out.pages[0].children).toHaveLength(1);
     expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+  });
+
+  it('image inserted on page 2 keeps its focal point after switching formats', async () => {
+    let resolveFocal!: (fp: { x: number; y: number }) => void;
+    focalMock.pending = new Promise((resolve) => {
+      resolveFocal = resolve;
+    });
+    const store = createDesignerStore();
+    store.getState().addOutput({ formatId: 'x-post', name: 'Wide', width: 1200, height: 675 });
+    store.getState().setCurrentOutput(0);
+    store.getState().addPage(); // currentPage = 1 on output 0
+
+    store.getState().addElement({
+      id: '', type: 'image', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: 'https://example.com/page-two-switched.png',
+    });
+    // Switch formats before detection resolves — the write must still land on
+    // page 2 of the output the element was inserted on.
+    store.getState().setCurrentOutput(1);
+    resolveFocal({ x: 0.25, y: 0.75 });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const out = store.getState().doc.outputs[0] as any;
+    expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.25, y: 0.75 });
+    const variant = store.getState().doc.outputs[1] as any;
+    expect(variant.children).toHaveLength(0);
+    expect(variant.pages).toBeUndefined();
   });
 
   it('page-1 image insert still propagates the focal point to linked copies on other outputs', async () => {
@@ -3022,6 +3363,122 @@ describe('updateClipSilent timing rules', () => {
     const clip = vo(store).tracks[0].clips[0];
     expect(clip.startMs).toBe(500);
     expect(clip.endMs).toBe(2000);
+  });
+
+  it('shifts an overflowing move back so its freeze tail stays in bounds', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    // Requested [7000,10000] is visible through 12000 in a 10000ms output.
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { startMs: 7000, endMs: 10000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    // Shifted left as a whole: base duration (3000) and freeze tail preserved.
+    expect(clip.startMs).toBe(5000);
+    expect(clip.endMs).toBe(8000);
+    expect(clip.freezeAtMs).toBe(2000);
+  });
+
+  it('keeps the base duration when the requested move ends past the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { startMs: 8000, endMs: 11000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([5000, 8000, 2000]);
+  });
+
+  it('clamps an end trim at the last base end that still fits the freeze tail', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'c1', startMs: 1000, endMs: 4000, freezeAtMs: 2000,
+    } as never);
+
+    expect(
+      store.getState().updateClipSilent(0, trackId, 'c1', { endMs: 9000 })
+    ).toBe(true);
+    const clip = vo(store).tracks[0].clips[0];
+    expect(clip.startMs).toBe(1000);
+    expect(clip.endMs).toBe(8000);
+    expect(clip.freezeAtMs).toBe(2000);
+  });
+
+  it('clamps a freeze that would overrun the output', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 8000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+  });
+
+  it('clamps a freeze that would run into the next clip on the track', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 9000, endMs: 10_000 } as never);
+
+    // 2000ms fits before the output end, but only 1000ms before clip b.
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(1000);
+  });
+
+  it('rejects a freeze when the next clip starts at the base end', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 4000, endMs: 8000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'a', { freezeAtMs: 4000 })).toBe(true);
+    // No room past the base end — the freeze is cleared rather than allowed
+    // to cover the next clip.
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('accepts a valid freeze and clears it with undefined', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'c1', startMs: 4000, endMs: 6000 } as never);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: 2000 })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBe(2000);
+
+    expect(store.getState().updateClipSilent(0, trackId, 'c1', { freezeAtMs: undefined })).toBe(true);
+    expect(vo(store).tracks[0].clips[0].freezeAtMs).toBeUndefined();
+  });
+
+  it('keeps the freeze when a move drag passes the next clip', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 0, endMs: 2000, freezeAtMs: 1000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 5000, endMs: 6000 } as never);
+    // per-tick silent writes, as handlePointerMove does
+    for (const s of [1000, 2500, 3000, 4000, 6500]) {
+      store.getState().updateClipSilent(0, trackId, 'a', { startMs: s, endMs: s + 2000 });
+    }
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([6500, 8500, 1000]);
+  });
+
+  it('keeps the freeze when an edge trim goes out and back', () => {
+    const store = videoStore();
+    const trackId = vo(store).tracks[0].id;
+    store.getState().addClip(0, trackId, { id: 'a', startMs: 1000, endMs: 4000, freezeAtMs: 2000 } as never);
+    store.getState().addClip(0, trackId, { id: 'b', startMs: 8000, endMs: 10_000 } as never);
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 7000 });
+    store.getState().updateClipSilent(0, trackId, 'a', { startMs: 1000, endMs: 4000 });
+    const clip = vo(store).tracks[0].clips.find((c) => c.id === 'a')!;
+    expect([clip.startMs, clip.endMs, clip.freezeAtMs]).toEqual([1000, 4000, 2000]);
   });
 
   it('still rejects a degenerate (zero-length) clip', () => {
@@ -3340,6 +3797,7 @@ describe('preset preview isolation', () => {
       expect(photo.mask).toBeUndefined();
     } finally {
       focalMock.result = null;
+      focalMock.pending = null;
     }
   });
 
@@ -3578,6 +4036,36 @@ describe('freeze review regressions', () => {
     expect(store.getState().history).toHaveLength(unfrozenHistoryLength + 1);
     store.getState().undo();
     expect((store.getState().doc.outputs[0] as import('./designer.store').VideoOutput).tracks).toHaveLength(1);
+  });
+
+  it('commits a video output replacement with its new selection in one guarded edit', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as import('./designer.store').VideoOutput;
+    const trackId = output.tracks[0].id;
+    const updated = {
+      ...output,
+      tracks: [{
+        ...output.tracks[0],
+        clips: [{ id: 'kept', startMs: 0, endMs: 1000 }],
+      }],
+    } as import('./designer.store').VideoOutput;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(true);
+    expect(store.getState().selectedClip).toEqual({ outputIndex: 0, trackId, clipId: 'kept' });
+    expect(store.getState().selectedClips).toEqual([{ trackId, clipId: 'kept' }]);
+    expect(store.getState().selectedIds).toEqual([]);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+
+    store.getState().setSelectedClips([]);
+    store.getState().setOutputFrozen(0, true);
+    const frozenBefore = store.getState().doc;
+    const frozenHistoryLength = store.getState().history.length;
+    expect(store.getState().commitVideoOutput(0, updated, 'Freeze frame', { trackId, clipId: 'kept' })).toBe(false);
+    expect(store.getState().doc).toBe(frozenBefore);
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().history).toHaveLength(frozenHistoryLength);
   });
 
   it('rejects symbol-master edits referenced by a frozen output', () => {
@@ -3835,6 +4323,79 @@ describe('static clipboard paste placement', () => {
   });
 });
 
+describe('product-scene and reflow-group references on paste and duplicate', () => {
+  const addScenePair = (store: ReturnType<typeof createDesignerStore>) => {
+    store.getState().addElement({
+      id: 'scene-background', name: 'AI product background', type: 'image',
+      src: '/background.png', x: 0, y: 0, width: 1080, height: 1080,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1', productSceneProductId: 'scene-product',
+    });
+    store.getState().addElement({
+      id: 'scene-product', name: 'Product', type: 'image',
+      src: '/product.png', x: 340, y: 340, width: 400, height: 400,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      productSceneId: 'scene-1',
+    });
+  };
+
+  it('remaps a same-size pasted background to the pasted product', () => {
+    const store = createDesignerStore(1080, 1080);
+    addScenePair(store);
+    store.getState().setSelectedIds(['scene-background', 'scene-product']);
+    store.getState().copySelection();
+
+    store.getState().paste();
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const pasted = children.filter((child) => child.id !== 'scene-background' && child.id !== 'scene-product');
+    expect(pasted).toHaveLength(2);
+    const pastedBackground = pasted.find((child) => child.productSceneProductId)!;
+    const pastedProduct = pasted.find((child) => child.id !== pastedBackground.id)!;
+    expect(pastedBackground.productSceneProductId).toBe(pastedProduct.id);
+    expect(pastedBackground.productSceneProductId).not.toBe('scene-product');
+    expect(children.find((child) => child.id === 'scene-background')?.productSceneProductId)
+      .toBe('scene-product');
+  });
+
+  it('drops a pasted background product link when its product is not pasted, like duplicate', () => {
+    const store = createDesignerStore(1080, 1080);
+    addScenePair(store);
+    store.getState().setSelectedIds(['scene-background']);
+    store.getState().copySelection();
+
+    store.getState().paste();
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const pastedBackground = children.find(
+      (child) => child.id !== 'scene-background' && child.id !== 'scene-product'
+    )!;
+    expect(pastedBackground.productSceneProductId).toBeUndefined();
+    expect(children.find((child) => child.id === 'scene-background')?.productSceneProductId)
+      .toBe('scene-product');
+  });
+
+  it('gives copies of elements that shared a reflow group one new group id', () => {
+    const store = createDesignerStore();
+    for (const id of ['grouped-one', 'grouped-two']) {
+      store.getState().addElement({
+        id, type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+        groupId: 'reflow-group',
+      });
+    }
+
+    store.getState().duplicateElements(['grouped-one', 'grouped-two']);
+
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const copies = children.filter((child) => child.id !== 'grouped-one' && child.id !== 'grouped-two');
+    expect(copies).toHaveLength(2);
+    expect(copies[0].groupId).toBeTruthy();
+    expect(copies[1].groupId).toBe(copies[0].groupId);
+    expect(copies[0].groupId).not.toBe('reflow-group');
+  });
+});
+
 describe('frozen output read-only clipboard actions', () => {
   it('copies clips and animation while still rejecting paste mutations', () => {
     const store = createDesignerStore();
@@ -4029,6 +4590,92 @@ describe('exact page and output duplication', () => {
     expect(store.getState().doc.outputs).toHaveLength(1);
   });
 
+  it('remaps product-scene background references when duplicating pages and formats', () => {
+    const { store, source } = staticStore();
+    const sceneChildren = (prefix: string): DesignerElement[] => [
+      {
+        id: `${prefix}-product`, type: 'image', src: '/product.png', productSceneId: 'scene',
+        x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false,
+      },
+      {
+        id: `${prefix}-background`, type: 'image', src: '/background.png', productSceneId: 'scene',
+        productSceneProductId: `${prefix}-product`, x: 0, y: 0, width: 400, height: 300,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      },
+    ];
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...source,
+        children: sceneChildren('first'),
+        pages: [{ ...source.pages![0], children: sceneChildren('second') }],
+      }],
+    });
+
+    store.getState().duplicatePage(0);
+    const duplicatedPage = (store.getState().doc.outputs[0] as DesignerOutput).pages![0].children;
+    const pageProduct = duplicatedPage.find((element) => !element.productSceneProductId)!;
+    const pageBackground = duplicatedPage.find((element) => element.productSceneProductId)!;
+    expect(pageBackground.productSceneProductId).toBe(pageProduct.id);
+
+    expect(store.getState().duplicateOutput(0)).toBe(true);
+    const duplicatedOutput = store.getState().doc.outputs[1] as DesignerOutput;
+    for (const children of [duplicatedOutput.children, ...duplicatedOutput.pages!.map((page) => page.children)]) {
+      const product = children.find((element) => !element.productSceneProductId)!;
+      const background = children.find((element) => element.productSceneProductId)!;
+      expect(background.productSceneProductId).toBe(product.id);
+    }
+  });
+
+  it('remaps or removes product-scene references during direct element duplication', () => {
+    const store = createDesignerStore();
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...output,
+        children: [
+          { id: 'scene-group', type: 'group', x: 0, y: 0, width: 0, height: 0, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-product', parentId: 'scene-group', type: 'image', src: '/product.png', productSceneId: 'scene', x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-background', parentId: 'scene-group', type: 'image', src: '/background.png', productSceneId: 'scene', productSceneProductId: 'scene-product', x: 0, y: 0, width: 400, height: 300, rotation: 0, opacity: 1, locked: false, hidden: false },
+        ],
+      }],
+    });
+
+    store.getState().duplicateElements(['scene-group']);
+    const copiedGroupId = store.getState().selectedIds[0];
+    const copies = (store.getState().doc.outputs[0] as DesignerOutput).children
+      .filter((element) => element.parentId === copiedGroupId);
+    const copiedProduct = copies.find((element) => !element.productSceneProductId)!;
+    const copiedBackground = copies.find((element) => element.productSceneProductId)!;
+    expect(copiedBackground.productSceneProductId).toBe(copiedProduct.id);
+
+    store.getState().duplicateElements([copiedBackground.id]);
+    const backgroundOnlyCopy = (store.getState().doc.outputs[0] as DesignerOutput).children.at(-1)!;
+    expect(backgroundOnlyCopy.productSceneProductId).toBeUndefined();
+  });
+
+  it('remaps product-scene references between separately selected ungrouped elements', () => {
+    const store = createDesignerStore();
+    const output = store.getState().doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...store.getState().doc,
+      outputs: [{
+        ...output,
+        children: [
+          { id: 'scene-background', type: 'image', src: '/background.png', productSceneId: 'scene', productSceneProductId: 'scene-product', x: 0, y: 0, width: 400, height: 300, rotation: 0, opacity: 1, locked: false, hidden: false },
+          { id: 'scene-product', type: 'image', src: '/product.png', productSceneId: 'scene', x: 20, y: 30, width: 100, height: 120, rotation: 0, opacity: 1, locked: false, hidden: false },
+        ],
+      }],
+    });
+
+    store.getState().duplicateElements(['scene-background', 'scene-product']);
+    const [copiedBackgroundId, copiedProductId] = store.getState().selectedIds;
+    const copiedBackground = (store.getState().doc.outputs[0] as DesignerOutput).children
+      .find((element) => element.id === copiedBackgroundId);
+    expect(copiedBackground?.productSceneProductId).toBe(copiedProductId);
+  });
+
   it.each([true, false])('duplicates video tracks, timing, styles, markers and groups without reflow (linked=%s)', (linkContent) => {
     const store = createDesignerStore();
     const source = {
@@ -4197,6 +4844,82 @@ describe('motion path versioning and trim contract', () => {
 });
 
 describe('duplication review regressions', () => {
+  it('copies a selected group subtree once when select-all includes its members', () => {
+    const store = createDesignerStore();
+    for (const id of ['grouped-one', 'grouped-two']) {
+      store.getState().addElement({
+        id, type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+        rotation: 0, opacity: 1, locked: false, hidden: false,
+      });
+    }
+    store.getState().groupSelection(['grouped-one', 'grouped-two']);
+    const children = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    const originalIds = new Set(children.map((child) => child.id));
+    expect(children.filter((child) => child.type === 'shape')).toHaveLength(2);
+
+    store.getState().duplicateElements(children.map((child) => child.id));
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(children.length * 2);
+    const copies = after.filter((child) => !originalIds.has(child.id));
+    const copiedGroup = copies.find((child) => child.type === 'group')!;
+    const copiedShapes = copies.filter((child) => child.type === 'shape');
+    expect(copiedGroup).toBeTruthy();
+    expect(copiedShapes).toHaveLength(2);
+    for (const copy of copiedShapes) expect(copy.parentId).toBe(copiedGroup.id);
+  });
+
+  it('copies a self-parented group instead of skipping it as its own descendant', () => {
+    const store = createDesignerStore();
+    const group = (id: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addElement({ ...group('g'), parentId: 'g' } as any);
+    store.getState().addElement({
+      id: 's', type: 'shape', shape: 'rect', x: 100, y: 100, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId: 'g',
+    });
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['g']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when only one group is selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
+  it('copies a group cycle once when both groups are selected', () => {
+    const store = createDesignerStore();
+    const group = (id: string, parentId: string) => ({
+      id, type: 'group' as const, x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false, parentId,
+    });
+    store.getState().addElement(group('a', 'b') as any);
+    store.getState().addElement(group('b', 'a') as any);
+    const before = (store.getState().doc.outputs[0] as DesignerOutput).children.length;
+
+    store.getState().duplicateElements(['a', 'b']);
+
+    const after = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(after).toHaveLength(before + 2);
+  });
+
   it.each(['image', 'video'] as const)('inserts a %s duplicate immediately after a non-last source', (mode) => {
     const store = createDesignerStore();
     if (mode === 'video') store.getState().setMode('video');
@@ -4405,6 +5128,107 @@ describe('format rename and removal history', () => {
 });
 
 
+describe('output and clip selection reconciliation', () => {
+  const videoStore = () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'custom-b', name: 'B', width: 1280, height: 720 });
+    store.getState().addOutput({ formatId: 'custom-c', name: 'C', width: 640, height: 360 });
+    store.getState().setCurrentOutput(0);
+    return store;
+  };
+
+  const selectClip = (store: ReturnType<typeof createDesignerStore>, outputIndex: number, clipId = 'clip') => {
+    store.getState().setCurrentOutput(outputIndex);
+    const track = store.getState().doc.outputs[outputIndex].tracks[0];
+    store.getState().addClip(outputIndex, track.id, {
+      id: clipId, startMs: 0, endMs: 1000, src: '/movie.mp4',
+    } as never);
+    const selection = { outputIndex, trackId: track.id, clipId };
+    store.getState().setSelectedClip(selection);
+    return selection;
+  };
+
+  const expectClipSelectionCleared = (store: ReturnType<typeof createDesignerStore>) => {
+    expect(store.getState().selectedClip).toBeNull();
+    expect(store.getState().selectedClips).toEqual([]);
+  };
+
+  it('preserves the active format after earlier removal, chooses a neighbor after active removal, and clears clips', () => {
+    const store = videoStore();
+    selectClip(store, 1);
+
+    store.getState().removeOutput(0);
+
+    expect(store.getState().currentOutput).toBe(0);
+    expect(store.getState().doc.outputs[0].name).toBe('B');
+    expectClipSelectionCleared(store);
+
+    selectClip(store, 0, 'second-clip');
+    store.getState().removeOutput(0);
+
+    expect(store.getState().currentOutput).toBe(0);
+    expect(store.getState().doc.outputs[0].name).toBe('C');
+    expectClipSelectionCleared(store);
+  });
+
+  it('clears primary and multi-clip selection when switching outputs', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+
+    store.getState().setCurrentOutput(1);
+
+    expectClipSelectionCleared(store);
+  });
+
+  it('clears clip selection when trusted replacement removes the selected clip', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+    const doc = store.getState().doc;
+
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: doc.outputs.map((output, index) => index === 0
+        ? { ...output, tracks: output.tracks.map((track) => ({ ...track, clips: [] })) }
+        : output),
+    });
+
+    expectClipSelectionCleared(store);
+  });
+
+  it('keeps a surviving clip selected through undo, redo, and history jumps', () => {
+    const store = videoStore();
+    const selection = selectClip(store, 0);
+    const selectedRef = { trackId: selection.trackId, clipId: selection.clipId };
+    const clipHistoryIndex = store.getState().historyIndex;
+    store.getState().updateClip(0, selection.trackId, selection.clipId, { opacity: 0.5 });
+
+    store.getState().undo();
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+
+    store.getState().redo();
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+
+    store.getState().jumpToHistory(clipHistoryIndex);
+
+    expect(store.getState().selectedClip).toEqual(selection);
+    expect(store.getState().selectedClips).toEqual([selectedRef]);
+  });
+
+  it('drops a clip selection when history navigation removes the clip', () => {
+    const store = videoStore();
+    selectClip(store, 0);
+
+    store.getState().undo();
+
+    expectClipSelectionCleared(store);
+  });
+});
+
 describe('unique output names', () => {
   it('deduplicates custom add, resize, and rename names while preserving the length cap', () => {
     const store = createDesignerStore();
@@ -4428,6 +5252,24 @@ describe('unique output names', () => {
     const duplicateLongName = store.getState().doc.outputs.at(-1)?.name;
     expect(duplicateLongName).toHaveLength(200);
     expect(duplicateLongName?.endsWith(' 2')).toBe(true);
+
+    expect(store.getState().duplicateOutput(4)).toBe(true);
+    const duplicatedFormatName = store.getState().doc.outputs.at(-1)?.name;
+    expect(duplicatedFormatName).toHaveLength(200);
+    expect(duplicatedFormatName?.endsWith(' 3')).toBe(true);
+  });
+
+  it('duplicates an output with no name without throwing and names the copy', () => {
+    const store = createDesignerStore();
+    const doc = structuredClone(store.getState().doc);
+    delete (doc.outputs[0] as { name?: string }).name;
+    store.setState({ doc });
+
+    expect(store.getState().duplicateOutput(0)).toBe(true);
+    const outputs = store.getState().doc.outputs;
+    expect(outputs).toHaveLength(2);
+    expect(outputs[1].name).toBeTruthy();
+    expect(outputs[1].name).not.toBe(outputs[0].name);
   });
 });
 

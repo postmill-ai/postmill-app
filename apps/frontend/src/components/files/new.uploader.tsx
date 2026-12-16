@@ -1,7 +1,7 @@
 'use client';
 import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
-import Uppy, { BasePlugin, UploadResult, UppyFile } from '@uppy/core';
+import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { getUppyUploadPlugin } from '@postmill-ai/react/helpers/uppy.upload';
@@ -11,7 +11,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
-import { uniqBy } from 'lodash';
+import { collectTransloaditSaves } from './transloadit-results';
 import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
@@ -148,6 +148,10 @@ const uploadValidationError = (
       fileSize: formatBytes(file.size || 0),
       category: categoryLabel,
       maxSize: formatBytes(uploadMaxBytesFor(fileType, limits)),
+      // File names are user text and the info banner renders them as text,
+      // so i18next escaping would only show entities (a&amp;b) instead of
+      // the literal name.
+      interpolation: { escapeValue: false },
     }
   );
 };
@@ -187,8 +191,8 @@ export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
 }
 
 export function useUppyUploader(props: {
-  // @ts-ignore
-  onUploadSuccess: (result: UploadResult) => void;
+  /** Saved file rows for the completed batch (local upload or Transloadit). */
+  onUploadSuccess: (result: any[]) => void;
   onFileUploadSuccess?: (savedFile: any, file?: UploadFile) => void;
   onFileUploadError?: (file: UploadFile, message: string) => void;
   onStart: () => void;
@@ -260,6 +264,21 @@ export function useUppyUploader(props: {
   tRef.current = t;
 
   const uppyRef = useRef<Uppy | null>(null);
+  // Set while the owning component is unmounted (thread item deleted, channel
+  // switched, composer closed). Cancels any in-flight upload and makes late
+  // Uppy callbacks no-ops instead of appending media somewhere else.
+  const disposedRef = useRef(false);
+
+  useEffect(() => {
+    // Reset on setup so React StrictMode's mount/cleanup/remount cycle does not
+    // leave the instance permanently disposed.
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+      uppyRef.current?.cancelAll();
+      setLockedRef.current(false);
+    };
+  }, []);
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -284,11 +303,54 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // Successful files can stay in Uppy while thumbnail generation finishes.
+    // Remember what has already been handed to the host so a later batch's
+    // completion cannot deliver the same saved media twice.
+    const deliveredFileIds = new Set<string>();
+
+    // Release the caller's loading state when a selection has nothing left to
+    // upload, so it is not left spinning until an empty run finishes.
+    const releaseIdle = () => {
+      setLockedRef.current(false);
+      callbacksRef.current.onEnd();
+      fileOrderIndex = 0;
+    };
 
     const uppy = new Uppy({
       autoProceed: true,
       restrictions: {
         maxFileSize: DEFAULT_LIMITS.maxBytes,
+      },
+      // `autoProceed` schedules a run for every batch Uppy accepted, even when
+      // the `file-added` handler removed all of its files. A run with no files
+      // still reaches the uploader pre-processors: Transloadit would POST an
+      // assembly with num_expected_upload_files=0 and watch it run. Refuse such
+      // a run before any pre-processor executes.
+      onBeforeUpload: (files: Record<string, UploadFile>) => {
+        const queued = Object.values(files);
+        const currentUploads = uppy.getState().currentUploads;
+        const inFlight = new Set(
+          Object.values(currentUploads).flatMap((upload: any) => upload.fileIDs)
+        );
+        // A file's `progress.uploadStarted` stays null while a provider
+        // pre-processor (e.g. the Transloadit assembly handshake) is creating
+        // the upload, so `currentUploads` is what identifies files that already
+        // belong to an in-flight run.
+        const waiting = queued.filter(
+          (file) =>
+            file.progress?.uploadStarted == null && !inFlight.has(file.id)
+        );
+        if (waiting.length > 0) {
+          return true;
+        }
+        // Nothing is left to start. If no run is in flight either, release the
+        // caller's loading state immediately instead of waiting for an empty
+        // run. Otherwise the in-flight run owns the lock and will release it
+        // when it completes.
+        if (Object.keys(currentUploads).length === 0) {
+          releaseIdle();
+        }
+        return false;
       },
       onBeforeFileAdded: (file: UploadFile, files: Record<string, UploadFile>) => {
         if (Object.hasOwn(files, file.id)) return false;
@@ -326,31 +388,6 @@ export function useUppyUploader(props: {
       uppy.once('thumbnail:all-generated' as any, remove);
     };
 
-    uppy.addPreProcessor((fileIDs) => {
-      return new Promise<void>((resolve, reject) => {
-        const files = uppy.getFiles();
-        for (const file of files) {
-          if (!fileIDs.includes(file.id)) continue;
-          const message = uploadValidationError(
-            file,
-            allowedFileTypesRef.current,
-            limitsRef.current,
-            transloaditRef.current,
-            tRef.current
-          );
-          if (!message) continue;
-
-          const error = new Error(message);
-          uppy.log(message, 'error');
-          uppy.info(message, 'error', 5000);
-          toastRef.current.show(message, 'warning');
-          uppy.removeFile(file.id);
-          return reject(error);
-        }
-        resolve();
-      });
-    });
-
     const { plugin, options } = getUppyUploadPlugin(
       transloaditRef.current.length > 0 ? 'transloadit' : 'local',
       fetchRef.current,
@@ -367,8 +404,29 @@ export function useUppyUploader(props: {
         quality: 1,
       });
     }
-    // Set additional metadata when a file is added
+    // Per-file validation belongs on `file-added`, not in a pre-processor.
+    // A pre-processor rejection is a whole-run error in Uppy, so one rejected
+    // file would abort the run and the error handler would clear the other
+    // valid files queued with it.
     uppy.on('file-added', (file) => {
+      if (!validateBeforeAddRef.current) {
+        const message = uploadValidationError(
+          file,
+          allowedFileTypesRef.current,
+          limitsRef.current,
+          transloaditRef.current,
+          tRef.current
+        );
+        if (message) {
+          uppy.log(message, 'error');
+          uppy.info(message, 'error', 5000);
+          toastRef.current.show(message, 'warning');
+          // Remove only this file. Rejecting the upload run instead would let
+          // Uppy's whole-run error clear every other file queued with it.
+          uppy.removeFile(file.id);
+          return;
+        }
+      }
       setLockedRef.current(true);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
@@ -378,6 +436,7 @@ export function useUppyUploader(props: {
       });
     });
     uppy.on('error', () => {
+      if (disposedRef.current) return;
       if (!preserveFilesOnErrorRef.current) {
         setTimeout(() => uppy.clear(), 0);
         setLockedRef.current(false);
@@ -386,6 +445,7 @@ export function useUppyUploader(props: {
       callbacksRef.current.onEnd();
     });
     uppy.on('upload-start', () => {
+      if (disposedRef.current) return;
       callbacksRef.current.onStart();
     });
     uppy.on('upload-retry', (file) => {
@@ -413,63 +473,183 @@ export function useUppyUploader(props: {
       callbacksRef.current.onFileUploadError?.(file, message);
     });
     uppy.on('complete', async (result) => {
-      removeSuccessfulFiles([...result.successful].map((file) => file.id));
+      // The owning editor can be gone by the time a slow upload finishes
+      // (deleted item, channel switch, composer close). Never deliver media to
+      // a store entry that no longer represents this upload.
+      if (disposedRef.current) return;
+      // Uppy retries every file that still carries an error when a later batch
+      // starts. When that retry succeeds and the new batch has files of its
+      // own, Uppy discards the retry result and `complete` only carries the new
+      // batch. Reconcile those successes from Uppy's state so their saved media
+      // is delivered instead of being left unattached for another retry.
+      const completedIds = new Set(result.successful.map((file) => file.id));
+      const failedIds = new Set((result.failed ?? []).map((file) => file.id));
+      // Files in another active upload are not retries from an earlier batch.
+      const activeUploadFileIds = new Set(
+        Object.values(uppy.getState().currentUploads ?? {}).flatMap(
+          (upload: any) => upload?.fileIDs ?? []
+        )
+      );
+      const retriedSuccessful =
+        transloaditRef.current.length === 0
+          ? Object.values(uppy.getState().files).filter(
+              (file: any) =>
+                !completedIds.has(file.id) &&
+                !failedIds.has(file.id) &&
+                !activeUploadFileIds.has(file.id) &&
+                !deliveredFileIds.has(file.id) &&
+                !file.error &&
+                file.progress?.uploadComplete
+            )
+          : [];
+      const successfulFiles = [...result.successful, ...retriedSuccessful];
+      for (const file of successfulFiles) {
+        deliveredFileIds.add(file.id);
+      }
+
+      removeSuccessfulFiles(successfulFiles.map((file) => file.id));
 
       callbacksRef.current.onEnd();
+      // Rejecting every file in a selection leaves Uppy with an empty upload
+      // run. It still emits `complete` with no files, which must not be
+      // reported as a successful batch or read as a Transloadit assembly.
+      if (!result.successful.length && !(result.failed?.length ?? 0)) {
+        if (uppy.getFiles().length === 0) {
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+        }
+        return;
+      }
       // Sort results by original add order to maintain file sequence
-      const sortedSuccessful = [...result.successful].sort((a, b) => {
+      const sortedSuccessful = successfulFiles.sort((a, b) => {
         const orderA = +((a.meta as any)?.addedOrder ?? 0);
         const orderB = +((b.meta as any)?.addedOrder ?? 0);
         return orderA - orderB;
       });
 
       if (transloaditRef.current.length > 0) {
+        // The Transloadit plugin records one assembly per upload, but a
+        // completion can arrive with an empty list (for example when no
+        // assembly was created). There is nothing to save; release the lock
+        // instead of dereferencing an absent assembly and leaving the composer
+        // locked forever.
         // @ts-ignore
-        const allRes = result.transloadit[0].results;
-        const toSave = uniqBy<{ name: string; originalName: string; path: string; order: number }>(
-          // @ts-ignore
-          Object.values(allRes).flatMap((p: any[]) => {
-            return p.flatMap((item) => ({
-              name: item.url.split('/').pop(),
-              originalName: item.name || '',
-              path: item.url,
-              order: +item.user_meta.addedOrder,
-            }));
-          }),
-          (item) => item.name
+        const allRes = result.transloadit?.[0]?.results;
+        if (!allRes) {
+          setLockedRef.current(false);
+          fileOrderIndex = 0;
+          toastRef.current.show(
+            tRef.current('upload_failed', 'Upload failed'),
+            'warning'
+          );
+          return;
+        }
+        const toSave = collectTransloaditSaves(
+          allRes,
+          folderIdRef.current || undefined
         );
 
-        const loadAllMedia = (
-          await Promise.all(
-            toSave.map(async ({ name, path, originalName, order }) => ({
-              file: await (
-                await fetchRef.current('/files/save-media', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    originalName,
-                    path,
-                  }),
-                })
-              ).json(),
-              order,
-            }))
-          )
-        )
-          .sort((a, b) => {
-            return a.order - b.order;
-          })
-          .map((p) => p.file);
+        // Each result is saved on its own. A handled refusal (a 402 whose
+        // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
+        // NO_WORKSPACE redirect) settles with the server's JSON error
+        // envelope. Parsing that envelope and forwarding it would append a
+        // media row without `id`/`path` to the composer — previews read
+        // `path` and the post payload requires both, so the post is rejected
+        // until the user removes it. Keep only rows that actually persisted
+        // and name the refused files in a warning.
+        const settledResults = await Promise.allSettled(
+          toSave.map(async ({ name, path, originalName, order, folderId }) => {
+            const response = await fetchRef.current('/files/save-media', {
+              method: 'POST',
+              body: JSON.stringify({
+                name,
+                originalName,
+                path,
+                // Without the folder the server files the row at the
+                // library root, so refreshing the open folder never shows
+                // the completed upload. A root upload omits the field so
+                // the server keeps its existing root behavior.
+                ...(folderId ? { folderId } : {}),
+              }),
+            });
 
+            if (!response.ok) {
+              return { name, order, file: null };
+            }
+
+            const file = await response.json();
+            // A saved row always carries an id and a path. Anything else is
+            // not safe for the composer to render or post.
+            if (!file?.id || !file?.path) {
+              return { name, order, file: null };
+            }
+
+            return { name, order, file };
+          })
+        );
+
+        // Settle every save independently: a rejected request for one file
+        // must not discard rows the server already persisted for the others.
+        const saveResults = settledResults.map((result, index) =>
+          result.status === 'fulfilled'
+            ? result.value
+            : { name: toSave[index].name, order: toSave[index].order, file: null }
+        );
+
+        const savedRows = saveResults
+          .flatMap((result) =>
+            result.file ? [{ file: result.file, order: result.order }] : []
+          )
+          .sort((a, b) => a.order - b.order)
+          .map((row) => row.file);
+
+        const refusedNames = saveResults
+          .flatMap((result) => (result.file ? [] : [result.name]));
+
+        if (disposedRef.current) return;
         setLockedRef.current(false);
         fileOrderIndex = 0;
-        for (const savedFile of loadAllMedia) {
-          callbacksRef.current.onFileUploadSuccess?.(savedFile);
+
+        // Warn before invoking host callbacks so a throwing callback cannot
+        // suppress the only signal that part of the batch was not saved.
+        if (refusedNames.length > 0) {
+          const refused = refusedNames.join(', ');
+          toastRef.current.show(
+            toSave.length > 1
+              ? tRef.current(
+                  'upload_save_partial',
+                  'Saved {{saved}} of {{total}} files. Could not save: {{files}}',
+                  {
+                    saved: savedRows.length,
+                    total: toSave.length,
+                    files: refused,
+                    interpolation: { escapeValue: false },
+                  }
+                )
+              : tRef.current(
+                  'upload_save_failed',
+                  'Could not save the uploaded media "{{file}}".',
+                  {
+                    file: refused,
+                    interpolation: { escapeValue: false },
+                  }
+                ),
+            'warning'
+          );
         }
-        callbacksRef.current.onUploadSuccess(loadAllMedia);
+
+        // Never confirm an empty batch: the host treats the callbacks as proof
+        // that at least one result reached Files.
+        if (savedRows.length > 0) {
+          for (const savedFile of savedRows) {
+            callbacksRef.current.onFileUploadSuccess?.(savedFile);
+          }
+          callbacksRef.current.onUploadSuccess(savedRows);
+        }
         return;
       }
 
+      if (disposedRef.current) return;
       setLockedRef.current(false);
       fileOrderIndex = 0;
       callbacksRef.current.onUploadSuccess(sortedSuccessful.map((p) => p.response.body));

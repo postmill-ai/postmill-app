@@ -8,6 +8,7 @@ export const STILL_IMAGE_DRAG_MIME = 'application/x-postmill-still-image';
 
 const kinds = new Set<DesignerMediaKind>(['image', 'sticker', 'vector', 'icon', 'video', 'audio']);
 const mediaTypes = new Set(['image', 'video', 'audio']);
+const stockTypes = new Set(['photo', 'vector', 'video', 'sticker', 'icon', 'audio']);
 
 export const mediaItemFromStockSelection = (item: StockMediaSelection): MediaSelectorItem => ({
   source: 'stock',
@@ -18,6 +19,8 @@ export const mediaItemFromStockSelection = (item: StockMediaSelection): MediaSel
   type: item.type,
   name: item.name,
   stockSource: item.source,
+  id: item.id,
+  stockType: item.stockType,
   attribution: item.attribution,
   downloadLocation: item.downloadLocation,
 });
@@ -108,6 +111,10 @@ export const readStockMediaDrag = (
         thumbnail: optionalString(item.thumbnail),
         name: optionalString(item.name),
         stockSource: optionalString(item.stockSource),
+        id: optionalString(item.id),
+        stockType: typeof item.stockType === 'string' && stockTypes.has(item.stockType)
+          ? item.stockType as MediaSelectorItem['stockType']
+          : undefined,
         attribution: item.attribution && typeof item.attribution === 'object' && !Array.isArray(item.attribution)
           ? item.attribution as Record<string, unknown>
           : undefined,

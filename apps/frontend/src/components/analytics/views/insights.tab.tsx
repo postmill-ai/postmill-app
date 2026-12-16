@@ -42,7 +42,7 @@ export const InsightsTab: FC<InsightsTabProps> = ({
   const handleContentStatus = useCallback(
     (status: InsightsContentStatus) => {
       if (validSection) return;
-      if (status !== 'empty') {
+      if (status === 'content') {
         onSectionChange(activeSection);
         return;
       }
@@ -76,7 +76,7 @@ export const InsightsTab: FC<InsightsTabProps> = ({
           key,
           label: labels[key],
           id: `insights-${key}-tab`,
-          panelId: `insights-${key}`,
+          panelId: key === activeSection ? `insights-${key}` : undefined,
         }))}
         activeKey={activeSection}
         onSelect={handleSelect}

@@ -13,6 +13,7 @@ import {
 import { layerActions } from './layer-actions';
 import { deselectAllLayers, selectAllLayers } from './selection-actions';
 import { buildShapeElement } from './tool-draw';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from './group-selection';
 import { addShapeClipToTimeline } from './add-media-to-timeline';
 import {
   alignmentFrame,
@@ -38,6 +39,13 @@ export type DesignerMenu =
 export interface DesignerAction {
   id: string;
   label: string | (() => string);
+  /**
+   * Optional stable i18n key for a label whose text changes with state (e.g.
+   * Last Filter naming the filter it will re-run). Without it `actionLabelKey`
+   * derives the key from the resolved label, which produces a locale-dependent
+   * key for dynamic labels and silently falls back to English.
+   */
+  labelKey?: string | (() => string);
   menu: DesignerMenu;
   /** Groups items into a flyout sub-menu (e.g. 'New', 'Align', 'Arrange', 'Upscale'). */
   submenu?: string;
@@ -138,6 +146,8 @@ export interface DesignerActionCtx {
   onFilter: (id: string) => void;
   onLastFilter: () => void;
   hasLastFilter: () => boolean;
+  /** i18n key for the current Last Filter label (no filter vs the applied one). */
+  lastFilterKey: () => string;
   lastFilterLabel: () => string;
   /** Discard a layer's non-destructive filter recipe, keeping the pixels. */
   onFlattenFilters: () => void;
@@ -152,6 +162,9 @@ export interface DesignerActionCtx {
 
 const resolveLabel = (a: DesignerAction): string =>
   typeof a.label === 'function' ? a.label() : a.label;
+
+const resolveLabelKey = (a: DesignerAction): string | undefined =>
+  typeof a.labelKey === 'function' ? a.labelKey() : a.labelKey;
 
 export const actionLabel = resolveLabel;
 
@@ -223,6 +236,8 @@ const slugLabel = (s: string): string =>
  * site (menu-bar.tsx / command-palette.tsx) via `t(actionLabelKey(action), actionLabel(action))`.
  */
 export const actionLabelKey = (a: DesignerAction): string => {
+  const explicit = resolveLabelKey(a);
+  if (explicit) return explicit;
   const label = resolveLabel(a);
   return REUSED_ACTION_LABEL_KEYS[label] ?? `designer_action_${a.id.replace(/-/g, '_')}_${slugLabel(label)}`;
 };
@@ -340,18 +355,22 @@ export const useDesignerActions = (
      * Align against a frame: the selection's own bounding box when more than
      * one element is selected (Figma-style), the canvas when exactly one is.
      */
-    const alignSelected = (fn: (el: DesignerElement, frame: { x: number; y: number; width: number; height: number }) => Partial<DesignerElement>) => {
+    const alignSelected = (fn: (el: SelectionGeometryTarget, frame: { x: number; y: number; width: number; height: number }) => Partial<DesignerElement>) => {
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
-      const selected = st.selectedIds
-        .map((id) => pageEls.find((c) => c.id === id))
-        .filter((e): e is DesignerElement => !!e);
-      const frame = alignmentFrame(selected, out);
-      st.selectedIds.forEach((id) => {
-        const el = pageEls.find((c) => c.id === id);
-        if (el) st.updateElement(id, fn(el, frame));
-      });
+      const targets = selectionGeometryTargets(pageEls, st.selectedIds);
+      const frame = alignmentFrame(targets, out);
+      let updated = false;
+      for (const target of targets) {
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          fn(target, frame),
+          (id, updates) => st.updateElement(id, updates),
+        ) || updated;
+      }
+      if (updated) st.pushHistory('align_layers');
     };
 
     /**
@@ -362,13 +381,20 @@ export const useDesignerActions = (
       const st = store.getState();
       const out = st.doc.outputs[st.currentOutput] as DesignerOutput;
       const pageEls = pageChildren(out, st.currentPage);
-      const boxes = st.selectedIds
-        .map((id) => pageEls.find((c) => c.id === id))
-        .filter((e): e is DesignerElement => !!e)
-        .map((e) => ({ id: e.id, x: e.x, y: e.y, width: e.width, height: e.height }));
-      const moves = distribute(boxes, mode);
-      for (const [id, patch] of Object.entries(moves)) st.updateElement(id, patch);
-      st.pushHistory('distribute');
+      const targets = selectionGeometryTargets(pageEls, st.selectedIds);
+      const moves = distribute(targets, mode);
+      let updated = false;
+      for (const target of targets) {
+        const update = moves[target.id];
+        if (!update) continue;
+        updated = applySelectionTargetGeometry(
+          pageEls,
+          target,
+          update,
+          (id, patch) => st.updateElement(id, patch),
+        ) || updated;
+      }
+      if (updated) st.pushHistory('distribute');
     };
 
     const a: DesignerAction[] = [
@@ -419,7 +445,7 @@ export const useDesignerActions = (
       // ---------------- Filter ----------------
       // Generated from the descriptor table so the menu and the implementations
       // cannot drift; each family becomes a submenu, as Photoshop lays them out.
-      { id: 'filter-last', label: ctx.lastFilterLabel, menu: 'filter', group: 'last', shortcut: '⌃⌘F', keywords: ['last filter', 'repeat'], enabled: () => ctx.hasLastFilter() && ctx.canEditPixels(), run: ctx.onLastFilter },
+      { id: 'filter-last', label: ctx.lastFilterLabel, labelKey: ctx.lastFilterKey, menu: 'filter', group: 'last', shortcut: '⌃⌘F', keywords: ['last filter', 'repeat'], enabled: () => ctx.hasLastFilter() && ctx.canEditPixels(), run: ctx.onLastFilter },
       { id: 'filter-flatten', label: 'Flatten Filters', menu: 'filter', group: 'last', keywords: ['flatten', 'rasterize', 'smart filters'], enabled: () => ctx.hasSmartFilters(), run: ctx.onFlattenFilters },
       // With nothing selected the whole family list renders grey and reads as
       // broken. In image mode, say what's missing instead — one enabled,

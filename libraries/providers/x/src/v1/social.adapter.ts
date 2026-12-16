@@ -1,4 +1,10 @@
-import { TweetV2, TwitterApi } from 'twitter-api-v2';
+import {
+  TweetV2,
+  TwitterApi,
+  type ITwitterApiClientPlugin,
+  type TwitterApiTokens,
+  type TwitterResponse,
+} from 'twitter-api-v2';
 import { createHmac, randomBytes } from 'crypto';
 import {
   AnalyticsData,
@@ -27,7 +33,10 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
@@ -212,7 +221,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
     const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
     const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -247,7 +256,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
     const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
     const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -299,7 +308,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
     const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
     const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -338,7 +347,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
     });
@@ -365,7 +374,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const startingClient = new TwitterApi({
+    const startingClient = this.twitterApi({
       appKey,
       appSecret,
       accessToken: oauth_token,
@@ -407,9 +416,71 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  // twitter-api-v2 only speaks through Node's https.request and exposes no
+  // dispatcher/fetch option. When a per-channel VPN dispatcher is active,
+  // install a pre-request plugin that hands the library's already-signed
+  // request to SocialAbstract.fetch(), which applies the VPN dispatcher plus the
+  // usual SSRF, timeout and retry posture. With no dispatcher the client is
+  // constructed exactly as before (direct egress, unchanged behaviour).
+  private twitterApi(tokens: TwitterApiTokens): TwitterApi {
+    const dispatcher = this.getVpnDispatcher();
+    if (!dispatcher) {
+      return new TwitterApi(tokens);
+    }
+
+    const plugin: ITwitterApiClientPlugin = {
+      onBeforeRequestConfig: async ({ client, params }) => {
+        const maker = client as unknown as {
+          getHttpRequestArgs: (request: typeof params) => {
+            url: URL;
+            method: string;
+            headers: Record<string, string>;
+            body?: BodyInit | null;
+          };
+        };
+        const request = maker.getHttpRequestArgs(params);
+        const response = await this.fetch(
+          request.url.toString(),
+          {
+            method: request.method,
+            headers: request.headers,
+            body: request.body ?? undefined,
+          },
+          this.identifier
+        );
+        return this.toTwitterResponse(response, request.url.href);
+      },
+    };
+
+    return new TwitterApi(tokens, { plugins: [plugin] });
+  }
+
+  private async toTwitterResponse(
+    response: Response,
+    href: string
+  ): Promise<TwitterResponse<any>> {
+    const raw = await response.text();
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    let data: any;
+    if (contentType.includes('json')) {
+      data = raw ? JSON.parse(raw) : undefined;
+    } else if (href.startsWith('https://api.x.com/oauth/')) {
+      // OAuth 1.0a request/access-token endpoints answer form-urlencoded.
+      data = Object.fromEntries(new URLSearchParams(raw));
+    } else {
+      data = raw || undefined;
+    }
+
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+    return { data, headers };
+  }
+
   private async getClient(accessToken: string, appKey: string, appSecret: string) {
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
-    return new TwitterApi({
+    return this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -475,6 +546,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       await Promise.all(
         postDetails.flatMap((p) =>
           p?.media?.flatMap(async (m) => {
+            // The query string is not part of the filename: a `clip.mp4?x=1`
+            // URL must be sniffed (and uploaded) as a video.
+            const mediaPath = m.path ? stripUrlQuery(m.path) : '';
             return {
               id: await this.runInConcurrent(
                 async () =>
@@ -482,7 +556,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                     hasExtension(m.path, 'mp4')
                       ? Buffer.from(await readOrFetch(m.path))
                       : await sharp(await readOrFetch(m.path), {
-                          animated: lookup(m.path) === 'image/gif',
+                          animated: lookup(mediaPath) === 'image/gif',
                         })
                           .resize({
                             width: 1000,
@@ -490,7 +564,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                           .gif()
                           .toBuffer(),
                     {
-                      media_type: (lookup(m.path) || '') as any,
+                      media_type: (lookup(mediaPath) || '') as any,
                     }
                   ),
                 true
@@ -821,7 +895,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -913,7 +987,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -988,7 +1062,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = token.split(':');
     const appKey = integration ? getOrgCredential(integration.organizationId, 'x', 'clientId') || '' : '';
     const appSecret = integration ? getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '' : '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -1022,7 +1096,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // fetchComments uses v2.search (Recent Search), which only returns posts
+    // from the last seven days. Older replies can therefore never be part of a
+    // response, so sync must not reconcile deletions from it.
+    return { read: true, reply: true, like: true, readWindowDays: 7 };
   }
 
   async fetchComments(
@@ -1041,7 +1118,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       const result = await client.v2.search(
         `conversation_id:${postId}`,
         {
-          'tweet.fields': ['author_id', 'created_at', 'public_metrics', 'conversation_id'],
+          'tweet.fields': [
+            'author_id',
+            'created_at',
+            'public_metrics',
+            'conversation_id',
+            'referenced_tweets',
+          ],
           'user.fields': ['username', 'name', 'profile_image_url'],
           expansions: ['author_id'],
           max_results: 100,
@@ -1059,11 +1142,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',

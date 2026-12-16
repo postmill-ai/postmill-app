@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Organization, User } from '@prisma/client';
+import { createHash } from 'crypto';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -168,8 +169,18 @@ export class DashboardService {
     return `dashboard:summary:${orgId}:${userId}`;
   }
 
-  private _attentionCacheKey(orgId: string, userId: string) {
-    return `dashboard:attention:${orgId}:${userId}`;
+  private _attentionCacheKey(
+    orgId: string,
+    userId: string,
+    permittedKinds: AttentionKind[],
+    timezone?: string,
+  ) {
+    const permissionHash = createHash('sha256')
+      .update(JSON.stringify([...permittedKinds].sort()))
+      .digest('hex');
+    // "today" in schedule-gaps depends on the zone, so a payload computed for
+    // one zone must not be served to a viewer in another.
+    return `dashboard:attention:${orgId}:${userId}:${permissionHash}:${timezone || 'UTC'}`;
   }
 
   async getSummary(
@@ -266,7 +277,7 @@ export class DashboardService {
       aiProviderActive: !!aiConfig,
       mediaProviderActive,
       storageProviderActive,
-      teamMembers: team?.users?.length ?? 0,
+      teamMembers: team?.users?.filter((u) => !u.disabled).length ?? 0,
     };
   }
 
@@ -455,7 +466,12 @@ export class DashboardService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string,
   ): Promise<DashboardAttentionResponse> {
-    const cacheKey = this._attentionCacheKey(orgId, userId);
+    const cacheKey = this._attentionCacheKey(
+      orgId,
+      userId,
+      permittedKinds,
+      timezone,
+    );
 
     try {
       const cached = await this._redisService.get(cacheKey);

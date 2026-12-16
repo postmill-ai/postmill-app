@@ -52,13 +52,37 @@ export const SelectCurrent: FC<{
         label: t('all_channels', 'All channels'),
         onClick: () => selectTab('global'),
       },
-      ...selectedIntegrations.map(({ integration }) => ({
-        key: integration.id,
-        label: `${getChannelPlatformName(integration)} · ${integration.name}`,
-        onClick: () => selectTab(integration.id),
-      })),
+      ...selectedIntegrations.map(({ integration }) => {
+        const platform = getChannelPlatformName(integration);
+        const label = `${platform} · ${integration.name}`;
+        const validation = providerValidation[integration.id];
+        const error =
+          validation?.valid === false
+            ? validation.errors[0] ||
+              t('please_fix_your_settings', 'Please fix your settings')
+            : null;
+        return {
+          key: integration.id,
+          // The ⋮ menu renders `label` and is built before `renderItem`, so the
+          // required-field marker has to live on the item itself too.
+          label: error ? (
+            <span className="flex items-center gap-[6px]">
+              <span
+                aria-hidden="true"
+                data-validation-indicator={integration.id}
+                className="h-[6px] w-[6px] shrink-0 rounded-full bg-dangerText"
+              />
+              <span>{label}</span>
+            </span>
+          ) : (
+            label
+          ),
+          ariaLabel: error ? `${label} · ${error}` : label,
+          onClick: () => selectTab(integration.id),
+        };
+      }),
     ],
-    [selectTab, selectedIntegrations, t],
+    [providerValidation, selectTab, selectedIntegrations, t],
   );
 
   return (
@@ -91,7 +115,12 @@ export const SelectCurrent: FC<{
           ariaLabel={t('more_channels', 'More channels')}
           listAriaLabel={t('post_channels', 'Post channels')}
           className="min-w-0 flex-1"
-          renderItem={(item, { active, slotProps }) => {
+          // The remove badge sits 5px above each 56px channel tile and its focus
+          // ring reaches 9px above it; the track clips vertical overflow, so
+          // pad the track and pull the same amount back out to keep the bar's
+          // height. Without this the top of the badge (and its ring) is cut.
+          trackClassName="py-[10px] -my-[10px]"
+          renderItem={(item, { active, slotProps, tabProps }) => {
             if (item.key === 'global') {
               return (
                 <button
@@ -103,6 +132,7 @@ export const SelectCurrent: FC<{
                   data-tooltip-content={t('all_channels', 'All channels')}
                   onClick={item.onClick}
                   {...slotProps}
+                  {...tabProps}
                   className={clsx(
                     'me-[6px] flex h-[56px] w-[56px] lg:custom:h-[44px] lg:custom:w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0 text-textColor',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
@@ -146,6 +176,7 @@ export const SelectCurrent: FC<{
                   data-tooltip-id="tooltip"
                   data-tooltip-content={tooltip}
                   onClick={item.onClick}
+                  {...tabProps}
                   className={clsx(
                     'relative flex h-full w-full cursor-pointer items-center justify-center rounded-[10px] border bg-newBgColorInner p-0',
                     active ? 'border-btnPrimary' : 'border-newTableBorder',
@@ -179,14 +210,14 @@ export const SelectCurrent: FC<{
                     event.preventDefault();
                     void removeChannel(integration);
                   }}
-                  className="absolute -top-[5px] inset-s-[-5px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute -top-[5px] inset-s-[4px] z-10 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
                 />
                 <IsGlobal id={integration.id} />
                 {invalid && (
                   <span
                     aria-hidden="true"
                     data-validation-indicator={item.key}
-                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                    className="absolute bottom-0 inset-s-0 h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
                   />
                 )}
               </div>
@@ -227,7 +258,7 @@ export const IsGlobal: FC<{ id: string }> = ({ id }) => {
         'no_longer_global_mode',
         'No longer in global mode',
       )}
-      className="absolute -top-[3px] inset-e-[-3px] h-[10px] w-[10px] rounded-full bg-btnPrimary"
+      className="absolute top-0 inset-e-0 h-[10px] w-[10px] rounded-full bg-btnPrimary"
     />
   );
 };

@@ -36,13 +36,13 @@ export const ComposerMediaPreview: FC<{
   const mediaDirectory = useMediaDirectory();
   const modals = useModals();
   const t = useT();
+  const previewLabel = t('media_preview', 'Media preview');
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const openPreview = () => {
     setPreviewOpen(true);
     const name =
-      media.path.split(/[?#]/, 1)[0].split('/').pop() ||
-      t('media_preview', 'Media preview');
+      media.path.split(/[?#]/, 1)[0].split('/').pop() || previewLabel;
     const file: FileItem = {
       id: media.id,
       name,
@@ -62,6 +62,7 @@ export const ComposerMediaPreview: FC<{
 
     modals.openModal({
       title: '',
+      ariaLabel: previewLabel,
       closeOnClickOutside: true,
       closeOnEscape: true,
       withCloseButton: true,
@@ -89,33 +90,41 @@ export const ComposerMediaPreview: FC<{
     />
   );
 
-  if (href) {
-    return (
-      <a
-        href={href}
-        style={style}
-        className={clsx('relative block min-w-0', className)}
-        aria-label={t('open_media_preview', 'Open media preview')}
-        onClick={(event) => {
-          event.preventDefault();
-          openPreview();
-        }}
-        onAuxClick={(event) => event.preventDefault()}
-      >
-        {mediaElement}
-      </a>
-    );
-  }
+  const openLabel = t('open_media_preview', 'Open media preview');
 
   return (
-    <div className={clsx('relative h-full min-w-0 flex-1', className)}>
+    <div
+      className={clsx(
+        'relative min-w-0',
+        href ? 'block' : 'h-full flex-1',
+        className,
+      )}
+      style={style}
+      data-testid="composer-media-preview"
+    >
       {mediaElement}
-      <button
-        type="button"
-        aria-label={t('open_media_preview', 'Open media preview')}
-        onClick={openPreview}
-        className="absolute inset-0 h-full w-full cursor-pointer bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-btnPrimary"
-      />
+      {href ? (
+        // The click target sits above the media but below the video control bar
+        // (z-10), so play/mute/scrub never activate the link and the controls
+        // stay outside the anchor instead of being nested interactive content.
+        <a
+          href={href}
+          aria-label={openLabel}
+          onClick={(event) => {
+            event.preventDefault();
+            openPreview();
+          }}
+          onAuxClick={(event) => event.preventDefault()}
+          className="absolute inset-0 z-[1] cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-btnPrimary"
+        />
+      ) : (
+        <button
+          type="button"
+          aria-label={openLabel}
+          onClick={openPreview}
+          className="absolute inset-0 h-full w-full cursor-pointer bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-btnPrimary"
+        />
+      )}
     </div>
   );
 };

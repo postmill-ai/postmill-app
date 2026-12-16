@@ -9,6 +9,7 @@ import { GenerateImageTool } from '../generate.image.tool';
 import { UploadFromUrlTool } from '../upload.from.url.tool';
 import { DesignerDesignTool } from '../designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
 
@@ -70,6 +71,7 @@ describe('agent tool characterization', () => {
 
   it('IntegrationValidationTool returns a validation schema', async () => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x', 'linkedin']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
         identifier: 'x',
@@ -110,6 +112,7 @@ describe('agent tool characterization', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi.fn().mockReturnValue({
         x: [{ methodName: 'search', description: 'Search', dataSchema: [] }],
@@ -121,7 +124,10 @@ describe('agent tool characterization', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      refreshIntegrationService as any
+      refreshIntegrationService as any,
+      {
+        resolve: vi.fn().mockResolvedValue(undefined),
+      } as any
     );
 
     const result = await executeTool(tool, {
@@ -142,7 +148,7 @@ describe('agent tool characterization', () => {
   });
 
   it('IntegrationTriggerTool denies without an access context', async () => {
-    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any);
+    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any, {} as any);
 
     await expect(
       executeTool(tool, {
@@ -174,19 +180,15 @@ describe('agent tool characterization', () => {
         },
       ]),
       createPost: vi.fn().mockResolvedValue([{ postId: 'post-1', integration: 'x' }]),
+      enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
     };
     const guardrailService = {
       checkOutput: vi.fn().mockImplementation((content: string) => Promise.resolve(content)),
     };
-    const subscriptionService = {
-      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
-      getSubscription: vi.fn().mockResolvedValue(null),
-    };
     const tool = new IntegrationSchedulePostTool(
       postsService as any,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
     const result = await executeTool(tool, {
@@ -243,8 +245,10 @@ describe('agent tool characterization', () => {
       textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
     };
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/image.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
       }),
     };
     const fileService = {
@@ -253,10 +257,14 @@ describe('agent tool characterization', () => {
         path: '/uploads/image.png',
       }),
     };
+    const notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+    };
     const tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
-      storageService as any
+      storageService as any,
+      notificationService as any
     );
 
     const result = await executeTool(tool, {
@@ -274,6 +282,7 @@ describe('agent tool characterization', () => {
     vi.mocked(fromBuffer).mockResolvedValue({ ext: 'png', mime: 'image/png' });
 
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         uploadFile: vi.fn().mockResolvedValue({
           originalname: 'upload.png',
@@ -347,12 +356,17 @@ describe('agent tool characterization', () => {
         path: '/uploads/preview.png',
       }),
     };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
     const tool = new DesignerDesignTool(
       designerDocService,
       designService as any,
       designRenderService as any,
-      storageService as any,
-      fileService as any
+      previewService
     );
 
     const result = await executeTool(tool, {

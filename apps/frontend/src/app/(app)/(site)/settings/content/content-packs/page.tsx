@@ -9,6 +9,8 @@ export default function Page() {
   return (
     <SettingsGate
       allow={permissions.isResolved ? permissions.hasPermission('media-config', 'manage') : undefined}
+      error={permissions.isError}
+      onRetry={permissions.refresh}
     >
       <ContentPacksTab />
     </SettingsGate>

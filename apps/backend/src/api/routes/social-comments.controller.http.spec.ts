@@ -7,17 +7,58 @@ import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.g
 import { SocialCommentsController } from './social-comments.controller';
 
 const getSavedReplies = vi.fn();
+const getInbox = vi.fn();
+const parseInboxFilters = vi.fn();
+const getInboxUnreadCount = vi.fn();
+const getComments = vi.fn();
+const getUnreadCount = vi.fn();
 const getEffectivePermissions = vi.fn();
 const record = vi.fn();
+
+const postId = 'cmpz4vjqd0000ol7p9t6ofk10';
 
 @Controller('/posts')
 class TestSocialCommentsController extends SocialCommentsController {
   constructor() {
-    super({ getSavedReplies } as any);
+    super({
+      getSavedReplies,
+      getInbox,
+      parseInboxFilters,
+      getInboxUnreadCount,
+      getComments,
+      getUnreadCount,
+    } as any);
   }
 }
 
-describe('Saved replies HTTP authorization', () => {
+const commentReadRoutes = [
+  {
+    name: 'GET /posts/inbox',
+    path: '/posts/inbox',
+    serviceMethod: getInbox,
+    response: { comments: [], nextCursor: undefined },
+  },
+  {
+    name: 'GET /posts/inbox/unread-count',
+    path: '/posts/inbox/unread-count',
+    serviceMethod: getInboxUnreadCount,
+    response: { unreadCount: 3 },
+  },
+  {
+    name: 'GET /posts/:id/social-comments',
+    path: `/posts/${postId}/social-comments`,
+    serviceMethod: getComments,
+    response: { comments: [], nextCursor: undefined, unreadCount: 0 },
+  },
+  {
+    name: 'GET /posts/:id/social-comments/unread-count',
+    path: `/posts/${postId}/social-comments/unread-count`,
+    serviceMethod: getUnreadCount,
+    response: { unreadCount: 5 },
+  },
+];
+
+describe('Social comments query HTTP authorization', () => {
   let app: INestApplication;
   let baseUrl: string;
 
@@ -53,33 +94,69 @@ describe('Saved replies HTTP authorization', () => {
       permissions: ['posts:read'],
     });
     getSavedReplies.mockResolvedValue([{ id: 'reply-1', content: 'Saved reply' }]);
+    parseInboxFilters.mockReturnValue({});
+    getInbox.mockResolvedValue({ comments: [], nextCursor: undefined });
+    getInboxUnreadCount.mockResolvedValue({ unreadCount: 3 });
+    getComments.mockResolvedValue({
+      comments: [],
+      nextCursor: undefined,
+      unreadCount: 0,
+    });
+    getUnreadCount.mockResolvedValue({ unreadCount: 5 });
     record.mockResolvedValue(undefined);
   });
 
   afterAll(async () => app.close());
 
-  it('rejects a custom role without comments:read', async () => {
-    const response = await fetch(`${baseUrl}/posts/inbox/saved-replies`);
+  describe('saved replies', () => {
+    it('rejects a custom role without comments:read', async () => {
+      const response = await fetch(`${baseUrl}/posts/inbox/saved-replies`);
 
-    expect(response.status).toBe(403);
-    expect(getSavedReplies).not.toHaveBeenCalled();
-    expect(record).toHaveBeenCalledWith(
-      expect.objectContaining({ resource: 'comments:read' })
-    );
-  });
-
-  it('returns saved replies when the role has comments:read', async () => {
-    getEffectivePermissions.mockResolvedValue({
-      role: 'custom',
-      permissions: ['comments:read'],
+      expect(response.status).toBe(403);
+      expect(getSavedReplies).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({ resource: 'comments:read' })
+      );
     });
 
-    const response = await fetch(`${baseUrl}/posts/inbox/saved-replies`);
+    it('returns saved replies when the role has comments:read', async () => {
+      getEffectivePermissions.mockResolvedValue({
+        role: 'custom',
+        permissions: ['comments:read'],
+      });
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual([
-      { id: 'reply-1', content: 'Saved reply' },
-    ]);
-    expect(getSavedReplies).toHaveBeenCalledWith('org-1', undefined);
+      const response = await fetch(`${baseUrl}/posts/inbox/saved-replies`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([
+        { id: 'reply-1', content: 'Saved reply' },
+      ]);
+      expect(getSavedReplies).toHaveBeenCalledWith('org-1', undefined);
+    });
+  });
+
+  describe.each(commentReadRoutes)('$name', (route) => {
+    it('rejects a custom role without comments:read or comments:manage', async () => {
+      const response = await fetch(`${baseUrl}${route.path}`);
+
+      expect(response.status).toBe(403);
+      expect(route.serviceMethod).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledWith(
+        expect.objectContaining({ resource: 'comments:read' })
+      );
+    });
+
+    it('allows a cookie session whose role has comments:read', async () => {
+      getEffectivePermissions.mockResolvedValue({
+        role: 'custom',
+        permissions: ['comments:read'],
+      });
+
+      const response = await fetch(`${baseUrl}${route.path}`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(route.response);
+      expect(route.serviceMethod).toHaveBeenCalled();
+    });
   });
 });

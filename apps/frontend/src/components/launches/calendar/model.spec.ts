@@ -113,4 +113,17 @@ describe('calendar card model', () => {
     expect(calendarPostStatus(post('published', 'g', '2030-01-01T10:00:00Z', 'PUBLISHED'))).toBe('PUBLISHED');
     expect(calendarPostStatus(post('failed', 'g', '2030-01-01T10:00:00Z', 'ERROR'))).toBe('FAILED');
   });
+
+  it('schedules future repeats without changing the published original', () => {
+    const original = post('repeat', 'g', '2026-12-08T10:00:00Z', 'PUBLISHED');
+    original.intervalInDays = 7;
+    const future = {
+      ...original,
+      publishDate: '2026-12-15T10:00:00Z' as unknown as Date,
+    };
+    const now = new Date('2026-12-10T12:00:00Z');
+
+    expect(calendarPostStatus(future, now)).toBe('SCHEDULED');
+    expect(calendarPostStatus(original, now)).toBe('PUBLISHED');
+  });
 });

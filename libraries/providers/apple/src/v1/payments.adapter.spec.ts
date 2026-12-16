@@ -137,6 +137,83 @@ describe('verifyPurchase', () => {
     expect(lib.getAllSubscriptionStatuses).toHaveBeenCalledWith('otx_1');
   });
 
+  it('builds state from the status API current transaction, not a replayed older receipt', async () => {
+    const oldReceipt = tx({
+      productId: 'postmill.agency.monthly',
+      expiresDate: Date.parse('2025-02-01T00:00:00Z'),
+      offerType: 1,
+      offerDiscountType: 'FREE_TRIAL',
+    });
+    const currentTransaction = tx({
+      productId: 'postmill.starter.monthly',
+      expiresDate: Date.parse('2031-03-01T00:00:00Z'),
+    });
+    lib.decodeTransaction.mockImplementation(async (jws: string) => {
+      if (jws === 'old-jws') return oldReceipt;
+      if (jws === 'current-jws') return currentTransaction;
+      throw new Error(`unexpected jws ${jws}`);
+    });
+    lib.decodeRenewal.mockResolvedValue({ autoRenewStatus: 1, autoRenewProductId: 'postmill.starter.monthly' });
+    lib.getAllSubscriptionStatuses.mockResolvedValue({
+      data: [{
+        lastTransactions: [{
+          originalTransactionId: 'otx_1',
+          status: 1,
+          signedTransactionInfo: 'current-jws',
+          signedRenewalInfo: 'ri-jws',
+        }],
+      }],
+    });
+
+    const events = await adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'old-jws' } });
+
+    expect(events).toEqual([
+      {
+        type: 'subscription.activated',
+        customerRef: 'otx_1',
+        orgIdHint: ORG,
+        state: {
+          tier: 'STARTER',
+          period: 'MONTHLY',
+          status: 'active',
+          identifier: 'otx_1',
+          providerSubscriptionRef: 'otx_1',
+          isTrialing: false,
+          cancelAt: null,
+          pendingTier: null,
+          expiresAt: new Date('2031-03-01T00:00:00Z'),
+          trialEndsAt: null,
+          currentPeriodEnd: new Date('2031-03-01T00:00:00Z'),
+        },
+      },
+    ]);
+  });
+
+  it('fails closed when the status API omits the current signed transaction', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue({
+      data: [{ lastTransactions: [{ originalTransactionId: 'otx_1', status: 1, signedRenewalInfo: 'ri-jws' }] }],
+    });
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /no current signed transaction/,
+    );
+  });
+
+  it('rejects a status transaction for another subscription or app', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(1, { signedTransactionInfo: 'other-jws' }));
+    lib.decodeTransaction.mockImplementation(async (jws: string) =>
+      jws === 'other-jws' ? tx({ originalTransactionId: 'otx_other' }) : tx(),
+    );
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /another subscription or app/,
+    );
+    lib.decodeTransaction.mockImplementation(async (jws: string) =>
+      jws === 'other-jws' ? tx({ bundleId: 'other.app' }) : tx(),
+    );
+    await expect(adapter.verifyPurchase({ orgId: ORG, payload: { jws: 'x' } })).rejects.toThrow(
+      /another subscription or app/,
+    );
+  });
+
   it('rejects a token for another org, another bundle, a missing jws, or a failed signature', async () => {
     await expect(adapter.verifyPurchase({ orgId: 'someone-else', payload: { jws: 'x' } })).rejects.toBeInstanceOf(PaymentsWebhookVerificationError);
     lib.decodeTransaction.mockImplementation(async () => tx({ bundleId: 'other.app' }));
@@ -230,6 +307,32 @@ describe('receiveWebhook (App Store Server Notifications V2)', () => {
     expect((await deliver({ notificationType: 'REFUND', notificationUUID: 'n5', data: data(5) })).events[0].type).toBe('subscription.canceled');
     expect((await deliver({ notificationType: 'REFUND', notificationUUID: 'n5b', data: data(1) })).events[0].type).toBe('subscription.updated');
     expect(await deliver({ notificationType: 'TEST', notificationUUID: 'n6' })).toEqual({ eventId: 'n6', eventType: 'TEST', events: [] });
+  });
+
+  it('a stale DID_RENEW replayed after a newer failure reports the live state, leaving grace set', async () => {
+    // The notification is the old Apple-signed renewal (its payload still says
+    // active), but the subscription has since moved to billing retry. It must
+    // not look like a recovery, or the orchestrator clears the open grace.
+    lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(3)); // BILLING_RETRY → past_due
+    const stale = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-stale', data: data(1) });
+    expect(stale.events).toEqual([
+      { type: 'payment.succeeded', customerRef: 'otx_1', amountCents: 2999, currency: 'usd', isAddon: false, providerSubscriptionRef: 'otx_1', subscriptionStatus: 'past_due' },
+    ]);
+  });
+
+  it('falls back to the signed transaction expiry when the live lookup reports no subscription', async () => {
+    lib.getAllSubscriptionStatuses.mockResolvedValue({ data: [] });
+    lib.decodeTransaction.mockImplementation(async () => tx({ expiresDate: Date.parse('2020-01-01T00:00:00Z') }));
+    const stale = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-expired', data: data(1) });
+    expect(stale.events).toEqual([
+      { type: 'payment.succeeded', customerRef: 'otx_1', amountCents: 2999, currency: 'usd', isAddon: false, providerSubscriptionRef: 'otx_1', subscriptionStatus: 'past_due' },
+    ]);
+
+    // A genuine renewal has an unexpired signed transaction, so it still recovers.
+    lib.decodeTransaction.mockImplementation(async () => tx());
+    const genuine = await deliver({ notificationType: 'DID_RENEW', notificationUUID: 'n-genuine', data: data(1) });
+    expect(genuine.events[0]).toMatchObject({ type: 'payment.succeeded', subscriptionStatus: 'active' });
+    expect(genuine.events.some((event: any) => event.type === 'subscription.updated')).toBe(true);
   });
 
   it('ignores sandbox notifications for orgs outside the sandbox allowlist', async () => {
@@ -349,8 +452,22 @@ describe('orchestrator hooks', () => {
   it('fetchSubscriptionState reads the live status and manageUrl is the store page', async () => {
     lib.getAllSubscriptionStatuses.mockResolvedValue(statuses(3));
     expect((await adapter.fetchSubscriptionState({ customerRef: 'otx_1' }))?.status).toBe('past_due');
-    lib.getAllSubscriptionStatuses.mockRejectedValue(new Error('down'));
+    lib.getAllSubscriptionStatuses.mockResolvedValue({ data: [] });
     expect(await adapter.fetchSubscriptionState({ customerRef: 'otx_1' })).toBeNull();
     expect(await adapter.manageUrl()).toBe('https://apps.apple.com/account/subscriptions');
+  });
+
+  it('fetchSubscriptionState surfaces a lookup outage instead of reporting no state', async () => {
+    lib.getAllSubscriptionStatuses.mockRejectedValue(new Error('down'));
+    await expect(adapter.fetchSubscriptionState({ customerRef: 'otx_1' })).rejects.toThrow('down');
+  });
+
+  it('fetchSubscriptionState tries the sandbox environment when production is unavailable', async () => {
+    process.env.APPLE_IAP_ALLOW_SANDBOX = 'true';
+    lib.decodeTransaction.mockImplementation(async (_jws: string, env: string) => tx({ environment: env }));
+    lib.getAllSubscriptionStatuses
+      .mockRejectedValueOnce(new Error('production down'))
+      .mockResolvedValueOnce(statuses(1));
+    expect((await adapter.fetchSubscriptionState({ customerRef: 'otx_1' }))?.status).toBe('active');
   });
 });

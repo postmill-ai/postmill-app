@@ -11,7 +11,8 @@ export interface DomainConformanceFixtures {
 }
 
 export interface DomainConformanceCheck {
-  requiredMethods?: string[];
+  /** Method names the created capability must expose (readonly so domain-owned lists pass directly). */
+  requiredMethods?: readonly string[];
   capabilityKeys?: string[];
 }
 
@@ -136,7 +137,7 @@ export function runPaymentsConformance(
   const FLAG_METHODS: Record<string, string[]> = {
     portal: ['manageUrl'],
     proration: ['previewProration'],
-    addons: ['upsertAddon', 'cancelAddon', 'listAddonQuantities'],
+    addons: ['upsertAddon', 'cancelAddon', 'cancelAddons', 'listAddonQuantities'],
     refunds: ['refund'],
     chargesHistory: ['listCharges'],
     promoCodes: ['checkDiscount', 'applyDiscount'],

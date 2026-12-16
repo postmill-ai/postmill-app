@@ -10,6 +10,7 @@ import {
   SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
+import { BlueskyDto } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
@@ -35,7 +36,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { isSafePublicHttpsUrl } from '@postmill-ai/provider-kernel';
 import net from 'node:net';
 
@@ -204,7 +208,10 @@ async function uploadVideo(
     'https://video.bsky.app/xrpc/app.bsky.video.uploadVideo'
   );
   uploadUrl.searchParams.append('did', agent.session!.did);
-  uploadUrl.searchParams.append('name', videoPath.split('/').pop()!);
+  uploadUrl.searchParams.append(
+    'name',
+    stripUrlQuery(videoPath).split('/').pop()!
+  );
 
   const uploadResponse = await fetchImpl(uploadUrl.toString(), {
     method: 'POST',
@@ -286,6 +293,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // Bluesky has moderate rate limits
   identifier = 'bluesky';
   name = 'Bluesky';
+  dto = BlueskyDto;
   private readonly agentFetch: typeof globalThis.fetch = (input, init) =>
     this.fetch(
       typeof input === 'string'
@@ -326,7 +334,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     if (
       posts?.some(
         (p) =>
-          p?.some((a) => (a?.path?.indexOf?.('mp4') ?? -1) > -1) &&
+          p?.some((a) => hasExtension(a?.path, 'mp4')) &&
           (p?.length ?? 0) > 1
       )
     ) {
@@ -345,7 +353,7 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         key: 'service',
         label: 'Service',
         defaultValue: 'https://bsky.social',
-        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]{1,256}\\.[a-zA-Z]{2,6})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?)(\\/[^\\s]*)?$/`,
+        validation: `/^(https?:\\/\\/)?((([a-zA-Z0-9\\-_]+\\.)+[a-zA-Z]{2,63})|(([0-9]{1,3}\\.){3}[0-9]{1,3}))(:[0-9]{1,5})?(\\/[^\\s]*)?$/`,
         type: 'text' as const,
       },
       {
@@ -654,9 +662,11 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
   // `replies`). Flatten it so nested replies aren't dropped.
   private flattenBlueskyReplies(
     replies: any[],
+    rootPostId: string,
     out: SocialCommentDTO[] = [],
     depth = 0,
-    maxDepth = 6
+    maxDepth = 6,
+    ownDid?: string
   ): SocialCommentDTO[] {
     if (depth >= maxDepth) return out;
 
@@ -664,9 +674,13 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       const post = r?.post;
       if (!post) continue;
 
+      const parentUri = post.record?.reply?.parent?.uri;
       out.push({
         platformCommentId: post.uri,
-        parentPlatformCommentId: post.record?.reply?.parent?.uri || undefined,
+        // A reply straight to the synced post references the post as its
+        // parent; only replies to another reply are nested.
+        parentPlatformCommentId:
+          parentUri && parentUri !== rootPostId ? parentUri : undefined,
         author: {
           id: post.author?.did || '',
           name: post.author?.displayName || post.author?.handle || '',
@@ -679,11 +693,22 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         likeCount: post.likeCount,
         replyCount: post.replyCount,
         likedByMe: !!post.viewer?.like,
+        // A thread follow-up published by Postmill is not incoming customer
+        // work. The DID is the stable author identity; `internalId` also holds
+        // it, but the agent session is the authoritative connected account.
+        ...(ownDid && post.author?.did === ownDid ? { isOwn: true } : {}),
         raw: r,
       });
 
       if (Array.isArray(r.replies) && r.replies.length) {
-        this.flattenBlueskyReplies(r.replies, out, depth + 1, maxDepth);
+        this.flattenBlueskyReplies(
+          r.replies,
+          rootPostId,
+          out,
+          depth + 1,
+          maxDepth,
+          ownDid
+        );
       }
     }
 
@@ -708,7 +733,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
       // @ts-ignore
       const replies = thread.data.thread?.replies || [];
 
-      const comments = this.flattenBlueskyReplies(replies);
+      const ownDid = agent.session?.did || integration.internalId;
+      const comments = this.flattenBlueskyReplies(replies, postId, [], 0, 6, ownDid);
 
       return { comments };
     } catch (err) {
@@ -814,31 +840,20 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
         await agent.like(commentId, commentCid);
         return { liked: true };
       } else {
-        // Page through likes — the caller's like may not be on the first page.
-        // Most likes are recent; cap at 5 pages to bound API cost.
-        const myDid = agent.session?.did;
-        let likesCursor: string | undefined;
-        for (let page = 0; page < 5; page++) {
-          const likes = await agent.app.bsky.feed.getLikes({
-            uri: commentId,
-            cursor: likesCursor,
-          });
+        // The authenticated thread view already carries this account's like
+        // record, so resolve it directly instead of paging a like listing that
+        // can be arbitrarily long (KAN-1226). Report the unlike only after
+        // deleteLike resolves, or when Bluesky reports the account has no like.
+        const thread = await agent.getPostThread({
+          uri: commentId,
+          depth: 0,
+          parentHeight: 0,
+        });
 
-          // @ts-ignore
-          const myLike = likes.data.likes?.find(
-            // @ts-ignore
-            (l: any) => l.actor?.did === myDid
-          );
-
-          if (myLike) {
-            // @ts-ignore
-            await agent.deleteLike(myLike.uri);
-            break;
-          }
-
-          // @ts-ignore
-          likesCursor = likes.data.cursor;
-          if (!likesCursor) break;
+        // @ts-ignore
+        const myLike: string | undefined = thread.data.thread.post?.viewer?.like;
+        if (myLike) {
+          await agent.deleteLike(myLike);
         }
 
         return { liked: false };
@@ -1035,24 +1050,50 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<SocialPublishedPost[]> {
     const agent = await this.getAgent(integration);
-    const response = await agent.app.bsky.feed.getAuthorFeed({
-      actor: id,
-      limit: Math.min(limit, 100),
-      filter: 'posts_no_replies',
-    });
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
 
-    return (response.data.feed || [])
-      .filter((item: any) => {
+    while (posts.length < limit && !reachedDateBoundary) {
+      const response = await agent.app.bsky.feed.getAuthorFeed({
+        actor: id,
+        limit: Math.min(limit, 100),
+        filter: 'posts_no_replies',
+        ...(cursor ? { cursor } : {}),
+      });
+
+      for (const item of response.data.feed || []) {
         const post = item.post;
-        const publishedAt = dayjs(post?.record?.createdAt);
-        return (
-          post?.uri &&
-          !item.reason &&
-          !post.record?.reply &&
-          publishedAt.isValid() &&
-          !publishedAt.isBefore(dayjs(since))
-        );
-      })
+        const publishedAt = dayjs(post?.record?.createdAt as string | undefined);
+        const repostIndexedAt = item.reason && 'indexedAt' in item.reason
+          ? item.reason.indexedAt
+          : undefined;
+        const repostedAt = typeof repostIndexedAt === 'string'
+          ? dayjs(repostIndexedAt)
+          : undefined;
+        if (repostedAt?.isValid() && repostedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (!post?.uri || item.reason || post.record?.reply || !publishedAt.isValid()) {
+          continue;
+        }
+        if (publishedAt.isBefore(dayjs(since))) {
+          reachedDateBoundary = true;
+          break;
+        }
+        posts.push(item);
+        if (posts.length === limit) break;
+      }
+
+      const nextCursor = response.data.cursor;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return posts
       .slice(0, limit)
       .map((item: any) => {
         const post = item.post;

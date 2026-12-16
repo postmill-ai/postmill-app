@@ -136,7 +136,7 @@ const MediaMessage: React.FC<{
       closeOnClickOutside: true,
       closeOnEscape: true,
       withCloseButton: true,
-      classNames: { modal: 'w-[100%] max-w-[900px] text-textColor' },
+      classNames: { modal: 'w-[100%] max-w-[min(900px,calc(100vw-24px))] text-textColor' },
       children: (close) => <MediaLightbox item={item} close={close} />,
       size: 'lg',
     });

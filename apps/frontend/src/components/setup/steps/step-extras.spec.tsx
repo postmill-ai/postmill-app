@@ -32,6 +32,21 @@ describe('StepExtras', () => {
     window.sessionStorage.clear();
   });
 
+  it('lets each section header grow to fit its title and description', () => {
+    render(<StepExtras />);
+    // The shared Button defaults to a fixed 40px height. The header carries a
+    // title and a description that wraps at mobile widths, so it must opt out
+    // of that height or the text spills outside the section card.
+    for (const name of [/AI images & video/, /Content packs/, /Advanced \(optional\)/]) {
+      const header = screen.getByRole('button', { name });
+      expect(header.className).toContain('h-auto!');
+      expect(header.className).toContain('min-h-[40px]');
+      expect(header.className).toContain('px-[16px]!');
+      const inner = header.firstElementChild as HTMLElement;
+      expect(inner.className).toContain('justify-between!');
+    }
+  });
+
   it('lazy-mounts optional panels only while expanded', () => {
     render(<StepExtras />);
     expect(screen.queryByTestId('media-providers')).toBeNull();
@@ -40,11 +55,17 @@ describe('StepExtras', () => {
 
     const mediaToggle = screen.getByRole('button', { name: /AI images & video/ });
     expect(mediaToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(mediaToggle.getAttribute('aria-controls')).toBeNull();
     fireEvent.click(mediaToggle);
     expect(screen.getByTestId('media-providers')).toBeDefined();
     expect(mediaToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(mediaToggle.getAttribute('aria-controls')).toBe(
+      'setup-extra-ai-media',
+    );
+    expect(document.getElementById('setup-extra-ai-media')).not.toBeNull();
     fireEvent.click(mediaToggle);
     expect(screen.queryByTestId('media-providers')).toBeNull();
+    expect(mediaToggle.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Content packs/ }));
     expect(screen.getByTestId('content-packs')).toBeDefined();

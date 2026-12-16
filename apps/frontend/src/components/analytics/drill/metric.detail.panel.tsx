@@ -5,26 +5,40 @@ import { MetricDetailResponse, MetricMover } from '../utils';
 import { AreaChart } from '../charts/area.chart';
 import { CHART_PALETTE } from '../kit/palette';
 import { Drawer } from '../kit/drawer';
+import { ErrorState } from '../kit/states';
 import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 interface MetricDetailPanelProps {
   data?: MetricDetailResponse;
+  error?: Error;
   open: boolean;
   onClose: () => void;
+  onRetry?: () => void;
 }
 
-export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onClose }) => {
+export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, error, open, onClose, onRetry }) => {
   const t = useT();
-  if (!data) return null;
+  if (!data) {
+    if (!error) return null;
+    const title = t('metric_drill_fetch_failed', 'Failed to fetch metric drill');
+    return (
+      <Drawer open={open} onClose={onClose} ariaLabel={title}>
+        <ErrorState title={title} onRetry={onRetry} />
+      </Drawer>
+    );
+  }
 
   const isPositive = (data.percentageChange ?? 0) >= 0;
 
-  const displayTotal = (() => {
-    if (data.format === 'percent') return data.total.toFixed(1) + '%';
-    if (data.format === 'currency') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(data.total);
-    return new Intl.NumberFormat().format(Math.round(data.total));
-  })();
+  const formatValue = (value: number) => {
+    if (data.format === 'percent') return value.toFixed(1) + '%';
+    if (data.format === 'currency') return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const changeSuffix = data.format === 'percent' ? 'pp' : '%';
+  const displayTotal = formatValue(data.total);
 
   const renderMovers = (movers: MetricMover[], direction: 'up' | 'down') => (
     <div>
@@ -49,7 +63,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
             <span className="tabular-nums font-medium">
               {m.percentageChange === null
                 ? '—'
-                : `${direction === 'up' ? '+' : ''}${m.percentageChange.toFixed(1)}%`}
+                : `${direction === 'up' ? '+' : ''}${m.percentageChange.toFixed(1)}${changeSuffix}`}
             </span>
           </div>
         );
@@ -108,7 +122,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                       className="flex-1"
                     />
                     <span className="text-[14px] font-semibold tabular-nums">
-                      {new Intl.NumberFormat().format(Math.round(ch.value || 0))}
+                      {formatValue(ch.value || 0)}
                     </span>
                   </div>
                 ))}
@@ -145,7 +159,7 @@ export const MetricDetailPanel: FC<MetricDetailPanelProps> = ({ data, open, onCl
                           size={14}
                         />
                         <span>·</span>
-                        {new Intl.NumberFormat().format(Math.round(post.value))}
+                        {formatValue(post.value)}
                       </div>
                     </div>
                   );

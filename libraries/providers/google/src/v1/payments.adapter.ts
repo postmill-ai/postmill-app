@@ -467,8 +467,15 @@ export class GooglePaymentsAdapter implements PaymentsCapability {
   async fetchSubscriptionState(input: { customerRef: string }): Promise<NormalizedSubscriptionState | null> {
     try {
       return this._toState(input.customerRef, await this._readPurchase(input.customerRef));
-    } catch {
-      return null;
+    } catch (err) {
+      // Play's own verdict on the token (400/404/410) means there is no live
+      // state to read. A 5xx/quota/network failure is a verification outage —
+      // never report it as null (a successful skip) or the dunning webhook is
+      // ledgered and the grace window is lost.
+      if (err instanceof PaymentsWebhookVerificationError) {
+        return null;
+      }
+      throw err;
     }
   }
 

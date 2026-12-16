@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AiSettingsRepository } from './ai-settings.repository';
+import { AiSettingsRepository, CreateMediaJobData } from './ai-settings.repository';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
 import { AIProviderAdapter } from '@postmill-ai/nestjs-libraries/ai/ai-provider.interface';
@@ -31,6 +31,10 @@ const toOrgAiBudget = (row: {
 });
 
 const roundUsd = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+/** Lower is preferred when several versions of one provider exist. */
+const configPreference = (config: any) =>
+  (config.isActive ? 0 : 2) + (config.enabled === true ? 0 : 1);
 
 const reconcileUsdCents = (values: number[], total: number) => {
   if (!values.length) return [];
@@ -270,6 +274,10 @@ export class AiSettingsService {
   }
 
   async getUsageSummary(organizationId: string) {
+    // Keep these windows in UTC so the Usage headline and breakdowns reset with
+    // the budget guard (`ai/governance/budget.service.ts`, which uses server
+    // time; production runs with TZ=UTC). Do not switch one side to an
+    // org/viewer time zone without changing the other in the same release.
     const now = dayjs.utc();
     const startOfMonth = now.startOf('month').toDate();
     const startOfDay = now.startOf('day').toDate();
@@ -345,16 +353,46 @@ export class AiSettingsService {
       providerDayMap.set(row.provider, current);
     }
 
-    const activeConfigs = (providerConfigs ?? []).filter((config: any) => config.isActive);
-    const activeProviders = new Set(activeConfigs.map((config: any) => config.identifier));
+    // One row per provider identifier. Multiple versions can share an identifier;
+    // prefer the row budgeting resolves: active first, then enabled.
+    const configByIdentifier = new Map<string, any>();
+    for (const config of providerConfigs ?? []) {
+      const existing = configByIdentifier.get(config.identifier);
+      if (!existing || configPreference(config) < configPreference(existing)) {
+        configByIdentifier.set(config.identifier, config);
+      }
+    }
+
+    const providersWithSpend = new Set([
+      ...providerMonthMap.keys(),
+      ...providerDayMap.keys(),
+    ]);
+    // An active provider is shown unless it was switched off. Non-active
+    // providers only get their own row when they are enabled and have a cap or
+    // spend — otherwise they are disabled/removed and belong in the
+    // `__other__` bucket. A switched-off Primary keeps `isActive` so that
+    // re-enabling restores it, but it no longer serves calls.
+    const usageConfigs = Array.from(configByIdentifier.values()).filter((config: any) => {
+      if (config.isActive) return config.enabled !== false;
+      const hasCap =
+        config.budgetMonthlyCap != null || config.budgetDailyCap != null;
+      return (
+        config.enabled === true &&
+        (hasCap || providersWithSpend.has(config.identifier))
+      );
+    });
+
+    const listedProviders = new Set(
+      usageConfigs.map((config: any) => config.identifier),
+    );
     const removedMonthly = Array.from(providerMonthMap.entries())
-      .filter(([provider]) => !activeProviders.has(provider))
+      .filter(([provider]) => !listedProviders.has(provider))
       .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
     const removedDaily = Array.from(providerDayMap.entries())
-      .filter(([provider]) => !activeProviders.has(provider))
+      .filter(([provider]) => !listedProviders.has(provider))
       .reduce((sum, [, sums]) => sum + sums.costUsd, 0);
     const providerRows = [
-      ...activeConfigs.map((config: any) => ({
+      ...usageConfigs.map((config: any) => ({
         provider: config.identifier as string,
         monthlySpendRaw: providerMonthMap.get(config.identifier)?.costUsd ?? 0,
         dailySpendRaw: providerDayMap.get(config.identifier)?.costUsd ?? 0,
@@ -571,23 +609,16 @@ export class AiSettingsService {
 
   // ── AIMediaJob ──
 
-  createMediaJob(data: {
-    organizationId: string;
-    userId?: string;
-    provider: string;
-    operation: string;
-    status?: string;
-    artifactUrl?: string;
-    provenance?: string;
-    costUsd?: number;
-    creditType?: string;
-    error?: string;
-    folderId?: string | null;
-    model?: string | null;
-    version?: string | null;
-    inputJson?: string | null;
-  }) {
+  createMediaJob(data: CreateMediaJobData) {
     return this._repository.createMediaJob(data);
+  }
+
+  createMediaJobIdempotently(data: CreateMediaJobData & { idempotencyKey: string }) {
+    return this._repository.createMediaJobIdempotently(data);
+  }
+
+  getMediaJobByIdempotencyKey(organizationId: string, idempotencyKey: string) {
+    return this._repository.getMediaJobByIdempotencyKey(organizationId, idempotencyKey);
   }
 
   updateMediaJob(
@@ -647,6 +678,21 @@ export class AiSettingsService {
 
   getPendingMediaJobs(limit = 100) {
     return this._repository.getPendingMediaJobs(limit);
+  }
+
+  // Completed chargeable local renders still owing a usage credit.
+  getUnmeteredCompletedRenderJobs(limit = 100) {
+    return this._repository.getUnmeteredCompletedRenderJobs(limit);
+  }
+
+  // Flag a pending chargeable render as owing a usage credit (idempotent).
+  markMediaJobCreditDue(id: string) {
+    return this._repository.markMediaJobCreditDue(id);
+  }
+
+  // Clear the credit-due flag once the credit is durably recorded (idempotent).
+  clearMediaJobCreditDue(organizationId: string, id: string) {
+    return this._repository.clearMediaJobCreditDue(organizationId, id);
   }
 
   // §3.1 crash-recovery: reset jobs stranded in the transient `landing` state (a crash

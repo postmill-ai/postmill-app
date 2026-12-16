@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { ChromiumFrameCaptureService } from './chromium-frame-capture.service';
 import type { FrameCaptureProgress } from './chromium-frame-capture.service';
 import { hasVolumeKeyframes } from '../designer-doc/keyframes';
@@ -17,6 +18,11 @@ import {
   volumeEnvelopeExpr,
 } from './volume-envelope';
 import type { VideoClip, VideoOutput, VideoTrack } from './design-render.types';
+
+// 1.7: hard ceiling for a single downloaded audio source (an audio clip, or
+// the audio track of a video clip). Mirrors the Designer render-asset and
+// merge caps; audio was previously unbounded.
+export const MAX_AUDIO_SOURCE_BYTES = 500 * 1024 * 1024;
 
 function getFfmpegPath(): string {
   try {
@@ -71,6 +77,48 @@ function getClipDuration(clip: VideoClip): number {
 
 function getEffectiveEnd(clip: VideoClip): number {
   return clip.endMs + (clip.freezeAtMs || 0);
+}
+
+const ATEMPO_MIN = 0.5;
+const ATEMPO_MAX = 2;
+/**
+ * Hard cap on the number of filters in one atempo chain. The supported tempo
+ * range (0.1–10) needs at most four, so this only trips for invalid input that
+ * slipped past composition validation — where an unbounded loop would otherwise
+ * grow the filter array until the process runs out of memory.
+ */
+const MAX_ATEMPO_FILTERS = 8;
+
+/**
+ * Convert one playback tempo into a bounded atempo filter chain (atempo only
+ * accepts 0.5–2 per instance). Reject non-finite/non-positive tempos instead of
+ * looping forever: a negative or Infinite `remaining` never reaches the range.
+ * Exported for unit testing.
+ */
+export function atempoChain(tempo: number): number[] {
+  if (!Number.isFinite(tempo) || tempo <= 0) {
+    throw new Error(`Invalid audio tempo ${String(tempo)}`);
+  }
+  if (tempo >= ATEMPO_MIN && tempo <= ATEMPO_MAX) return [tempo];
+
+  const chain: number[] = [];
+  let remaining = tempo;
+  while (remaining > ATEMPO_MAX) {
+    if (chain.length >= MAX_ATEMPO_FILTERS) {
+      throw new Error(`Audio tempo ${tempo} needs too many atempo filters`);
+    }
+    chain.push(ATEMPO_MAX);
+    remaining /= ATEMPO_MAX;
+  }
+  while (remaining < ATEMPO_MIN) {
+    if (chain.length >= MAX_ATEMPO_FILTERS) {
+      throw new Error(`Audio tempo ${tempo} needs too many atempo filters`);
+    }
+    chain.push(ATEMPO_MIN);
+    remaining /= ATEMPO_MIN;
+  }
+  chain.push(remaining);
+  return chain;
 }
 
 /**
@@ -342,6 +390,11 @@ export class FfmpegVideoEncoderService {
         const timelineDuration = effectiveEnd - clip.startMs;
         if (timelineDuration <= 0) continue;
         if (!clip.src) continue;
+        // A Freeze Frame hold (speed 0) contributes no audio: the preview never
+        // creates a media element for it, so exporting its source audio for the
+        // hold's duration would break preview/export parity. The timeline keeps
+        // the hold's duration as silence.
+        if (clip.speed === 0) continue;
 
         const isAudioTrack = track.type === 'audio';
         // A base volume of 0 no longer silences the clip when volume keyframes
@@ -429,23 +482,9 @@ export class FfmpegVideoEncoderService {
 
       if (clip.reverse) filterParts.push('areverse');
       if (tempo && tempo !== 1) {
-        // atempo range is 0.5-2.0; chain if needed.
-        if (tempo >= 0.5 && tempo <= 2) {
-          filterParts.push(`atempo=${tempo}`);
-        } else {
-          const chain: number[] = [];
-          let remaining = tempo;
-          while (remaining > 2) {
-            chain.push(2);
-            remaining /= 2;
-          }
-          while (remaining < 0.5) {
-            chain.push(0.5);
-            remaining /= 0.5;
-          }
-          chain.push(remaining);
-          filterParts.push(...chain.map((v) => `atempo=${v}`));
-        }
+        // atempo range is 0.5-2.0; chain if needed. Invalid tempos throw
+        // rather than looping forever (see atempoChain).
+        filterParts.push(...atempoChain(tempo).map((v) => `atempo=${v}`));
       }
 
       // Volume: constant when the clip carries no volume keyframes, otherwise
@@ -561,7 +600,19 @@ export class FfmpegVideoEncoderService {
     if (!res.ok) {
       throw new Error(`Audio download failed (${res.status}): ${url}`);
     }
-    const buffer = Buffer.from(await res.arrayBuffer());
+    // Content-Length is advisory (absent on chunked responses, spoofable), so
+    // it is only an early-out. Stream the body with a hard byte cap and abort
+    // as soon as it is crossed instead of buffering an unbounded body.
+    const tooLargeReason = `Audio download exceeds the 500 MB limit: ${url}`;
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > MAX_AUDIO_SOURCE_BYTES) {
+      throw new Error(tooLargeReason);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_AUDIO_SOURCE_BYTES,
+      tooLargeReason,
+    );
     const ext = this.guessAudioExt(url, res.headers.get('content-type') || '');
     const filePath = path.join(tmpDir, `audio-${index}.${ext}`);
     fs.writeFileSync(filePath, buffer);

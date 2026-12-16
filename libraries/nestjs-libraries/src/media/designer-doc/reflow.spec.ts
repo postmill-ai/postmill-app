@@ -2037,4 +2037,27 @@ describe('seeded layout repair', () => {
     expect(icon.height).toBe(47);
     expect(icon.width! / body.fontSize!).toBeCloseTo(64 / 40, 1);
   });
+
+  it('keeps an authored offset between identical text layers when seeding', () => {
+    const base = { rotation: 0, opacity: 1, locked: false, hidden: false };
+    const elements = [
+      {
+        ...base, id: 'headline', originId: 'headline', type: 'text', text: 'Headline',
+        fontSize: 100, x: 100, y: 54, width: 800, height: 130,
+      },
+      {
+        ...base, id: 'shadow', originId: 'shadow', type: 'text', text: 'Headline',
+        fontSize: 100, x: 100, y: 65, width: 800, height: 130,
+      },
+    ] as DesignerElement[];
+
+    const [headline, shadow] = seedChildren(
+      elements,
+      { width: 1080, height: 1080 },
+      { width: 1080, height: 1080, formatId: 'custom' },
+      (el) => el.originId
+    );
+
+    expect(shadow.y! - headline.y!).toBe(11);
+  });
 });

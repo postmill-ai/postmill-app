@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { Readable } from 'stream';
+import { BadRequestException, HttpException, Logger } from '@nestjs/common';
+
+const mockSafeFetch = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
+}));
+
 import { FileService } from './file.service';
+import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -17,6 +25,7 @@ function makeModel() {
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
@@ -44,26 +53,28 @@ function makeRepo(model = makeModel()) {
   return { fileRepo, model };
 }
 
-function makeService(fileRepo: FileRepository) {
+function makeService(
+  fileRepo: FileRepository,
+  adapterOverrides: Record<string, unknown> = {}
+) {
+  const adapter = {
+    getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+    writeBuffer: vi.fn().mockResolvedValue('path'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+    ...adapterOverrides,
+  };
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue({
-      getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-      readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-      writeBuffer: vi.fn().mockResolvedValue('path'),
-      removeFile: vi.fn().mockResolvedValue(undefined),
-    }),
+    withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
+    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: {
-        getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-        readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-        writeBuffer: vi.fn().mockResolvedValue('path'),
-        removeFile: vi.fn().mockResolvedValue(undefined),
-      },
+      adapter,
       configId: null,
     }),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
   return new FileService(fileRepo, storageService as any);
 }
@@ -107,6 +118,254 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
     });
+  });
+
+  it('still drops the row when the local object is already gone (ENOENT)', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+      code: 'ENOENT',
+    });
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(missing),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it('still drops the row when MediaLocker reports the object already absent', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    const service = makeService(fileRepo, {
+      removeFile: vi
+        .fn()
+        .mockRejectedValue(new Error('MediaLocker object not found for key "file-1.png"')),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a transient provider outage', new Error('503 SlowDown')],
+    ['an authorization denial', Object.assign(new Error('Access Denied'), { code: 'AccessDenied' })],
+    ['an unknown 404 that is not a missing object', Object.assign(new Error('bucket not found'), { $metadata: { httpStatusCode: 404 } })],
+  ])('returns 502 and preserves the row on %s', async (_label, failure) => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(failure),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).rejects.toMatchObject({
+      status: 502,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — retention hard-purge', () => {
+  const cutoff = new Date('2026-09-01T00:00:00Z');
+
+  function makePurgeService(
+    removeFile: ReturnType<typeof vi.fn>,
+    resolveAdapterForFolder = vi.fn().mockResolvedValue({ removeFile })
+  ) {
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    const storageService = { resolveAdapterForFolder };
+    const service = new FileService(fileRepo, storageService as any);
+    return { service, model, resolveAdapterForFolder };
+  }
+
+  it('removes each storage object before hard-deleting the expired row', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFolder } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: 'folder-1',
+          path: 'org-1/a.png',
+        },
+        {
+          id: 'f2',
+          organizationId: 'org-2',
+          folderId: null,
+          path: 'https://cdn.example.com/b.png',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
+
+    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(1, 'folder-1', 'org-1');
+    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(2, null, 'org-2');
+    expect(removeFile).toHaveBeenNthCalledWith(1, 'org-1/a.png');
+    expect(removeFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/b.png');
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: 'f2',
+        organizationId: 'org-2',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('keeps the row when the storage delete fails so the next sweep can retry', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('storage down'))
+      .mockResolvedValueOnce(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        { id: 'f2', organizationId: 'org-1', folderId: null, path: 'b.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f2',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it.each([
+    ['MediaLocker wrong bucket', new Error('Bucket not found')],
+    ['misrouted media base URL', new Error('Route GET:/api/media/file not found')],
+    [
+      'S3 missing bucket',
+      Object.assign(new Error('The specified bucket does not exist'), {
+        Code: 'NoSuchBucket',
+      }),
+    ],
+  ])(
+    'keeps the row when the storage delete fails with %s',
+    async (_label, failure) => {
+      const removeFile = vi.fn().mockRejectedValue(failure);
+      const { service, model } = makePurgeService(removeFile);
+      model.file.findMany
+        .mockResolvedValueOnce([
+          { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        ])
+        .mockResolvedValue([]);
+      model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+      expect(model.file.deleteMany).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips a row restored before its object is touched', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFolder } =
+      makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.findFirst.mockResolvedValue(null);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('treats an already-missing storage object as a successful purge', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a row restored before the destructive write', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+  });
+
+  it('advances the id cursor past a full page that failed to purge', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const removeFile = vi.fn().mockRejectedValue(new Error('storage down'));
+    const { service, model } = makePurgeService(removeFile);
+    const fullPage = Array.from({ length: 500 }, (_, i) => ({
+      id: `f-${String(i).padStart(3, '0')}`,
+      organizationId: 'org-1',
+      folderId: null,
+      path: `p-${i}.png`,
+    }));
+    model.file.findMany
+      .mockResolvedValueOnce(fullPage)
+      .mockResolvedValueOnce([]);
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(model.file.findMany).toHaveBeenCalledTimes(2);
+    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: {
+          deletedAt: { not: null, lt: cutoff },
+          id: { gt: 'f-499' },
+        },
+      })
+    );
+    warn.mockRestore();
   });
 });
 
@@ -505,6 +764,48 @@ describe('FileService — cross-provider move', () => {
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
   });
 
+  it('a failed DB repoint removes the untracked destination and keeps the source', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('a cleanup failure on a failed repoint does not mask the DB error', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    dstAdapter.removeFile.mockRejectedValue(new Error('cleanup denied'));
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('bulkMove: same-provider files batch-move with no byte transfer', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockImplementation(({ where }: any) =>
@@ -569,6 +870,30 @@ describe('FileService — cross-provider move', () => {
     expect(srcAdapter.removeFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-c');
+  });
+
+  it("bulkMove: a failed repoint cleans up that file's destination copy", async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'b',
+      folderId: 'src-folder',
+      path: 'p-b',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.bulkMove('org-1', ['b'], 'dst-folder');
+
+    expect(result).toEqual({ count: 0 });
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
   });
 });
 
@@ -682,7 +1007,7 @@ describe('FileService — design metadata backfill', () => {
     expect(repository.updateFileMetadata).not.toHaveBeenCalled();
   });
 
-  it('stops after the bounded number of batches', async () => {
+  it('stops after 100 successful backfills', async () => {
     const rows = Array.from({ length: 25 }, (_, index) => ({
       id: `file-${index}`,
       path: `${index}.pdesign`,
@@ -706,6 +1031,226 @@ describe('FileService — design metadata backfill', () => {
     expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(4);
     expect(repository.updateFileMetadata).toHaveBeenCalledTimes(100);
   });
+
+  it('updates every file across 25-file batch boundaries', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+    };
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 60,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(remaining).toHaveLength(0);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not loop forever when a file cannot be backfilled', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const readFile = vi.fn().mockImplementation((path: string) =>
+      path === '0.pdesign'
+        ? Promise.reject(new Error('missing object'))
+        : Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 59,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(remaining.map((row) => row.id)).toEqual(['file-000']);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('pages past unprocessable files to backfill a later file', async () => {
+    const failing = Array.from({ length: 100 }, (_, index) => ({
+      id: `fail-${String(index).padStart(3, '0')}`,
+      path: `fail-${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    const good = {
+      id: 'good',
+      path: 'good.pdesign',
+      folderId: null,
+      metadata: null,
+    };
+    const all = [...failing, good];
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn(
+        (_org: string, limit: number, cursor?: string) => {
+          const start = cursor
+            ? all.findIndex((row) => row.id === cursor) + 1
+            : 0;
+          return Promise.resolve(all.slice(start, start + limit));
+        }
+      ),
+      updateFileMetadata: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const readFile = vi.fn((filePath: string) =>
+      filePath === 'good.pdesign'
+        ? Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+        : Promise.reject(new Error('missing object'))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 101,
+      updated: 1,
+      skipped: 0,
+      failed: 100,
+    });
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(5);
+    expect(repository.updateFileMetadata).toHaveBeenCalledOnce();
+    expect(repository.updateFileMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'good',
+      expect.objectContaining({ mode: 'image' })
+    );
+  });
+});
+
+describe('FileService — importFromUrl download error mapping', () => {
+  function responseWithBody(chunks: Buffer[], failure?: Error) {
+    const all = Buffer.concat(chunks);
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body: Readable.from(
+        (async function* () {
+          for (const chunk of chunks) yield chunk;
+          if (failure) throw failure;
+        })(),
+      ),
+      arrayBuffer: async () =>
+        all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength),
+    } as unknown as Response;
+  }
+
+  it('keeps 413 when readResponseCapped hits the byte cap', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody(
+        [Buffer.from('partial')],
+        new CappedStreamError('File too large (max 512 MB)'),
+      ),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/huge.png',
+        name: 'huge.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(413);
+    expect((err as HttpException).message).toBe('File too large (max 512 MB)');
+  });
+
+  it('maps a connection dropped mid-download to 502, not 413', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/dropped.png',
+        name: 'dropped.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(502);
+    expect((err as HttpException).message).toBe('Could not download the file');
+  });
+
+  it('logs the download host without leaking signed URL tokens', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    await service
+      .importFromUrl('org-1', {
+        url: 'https://cdn.example.com/a.png?X-Amz-Signature=sekret&token=t0k',
+        name: 'a.png',
+        type: 'image',
+      })
+      .catch(() => undefined);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    warn.mockRestore();
+  });
 });
 
 describe('FileService — media reclassification', () => {
@@ -727,6 +1272,154 @@ describe('FileService — media reclassification', () => {
       mimeType: 'audio/webm',
       attribution: { author: 'Ada' },
     });
+  });
+});
+
+describe('FileService — folder storage binding (KAN-1435)', () => {
+  function makeFolderService() {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.create.mockResolvedValue({ id: 'folder-1' });
+    const storageService = {
+      assertFolderProviderBinding: vi.fn().mockResolvedValue({ id: 'r2-1' }),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      model,
+      storageService,
+    };
+  }
+
+  it('validates a client-supplied provider binding before creating the folder', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', {
+      name: 'BYO root',
+      storageProviderId: 'r2-1',
+    });
+
+    expect(storageService.assertFolderProviderBinding).toHaveBeenCalledWith(
+      'r2-1',
+      'org-1'
+    );
+    expect(model.fileFolder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          storageProviderId: 'r2-1',
+        }),
+      })
+    );
+  });
+
+  it('does not create a folder when the provider binding is rejected', async () => {
+    const { service, model, storageService } = makeFolderService();
+    storageService.assertFolderProviderBinding.mockRejectedValue(
+      Object.assign(new Error('not mounted'), { status: 400 })
+    );
+
+    await expect(
+      service.createFolder('org-1', { name: 'bad', storageProviderId: 'r2-1' })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a provider-bound folder that has a parent', async () => {
+    const { service, model, storageService } = makeFolderService();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'parent-1' });
+
+    await expect(
+      service.createFolder('org-1', {
+        name: 'nested mount',
+        parentId: 'parent-1',
+        storageProviderId: 'r2-1',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('creates an ordinary folder without consulting storage', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', { name: 'plain' });
+
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).toHaveBeenCalled();
+  });
+});
+
+describe('FileService — importFromPath error mapping', () => {
+  // An org-owned path: both the prefix check (release) and the namespace check
+  // (#1908) must accept it, so this suite survives either version of the guard.
+  const ownedPath = 'https://app.example.com/uploads/org-1/owned.png';
+
+  function makeImportService() {
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+    };
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storageService as any);
+    return { service, adapter, storageService };
+  }
+
+  it('maps only a read failure to 404', async () => {
+    const { service, adapter, storageService } = makeImportService();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('passes the quota 402 through unchanged', async () => {
+    const { service, storageService } = makeImportService();
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      ),
+    );
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+  });
+
+  it('returns the read buffer and its size when the object is within quota', async () => {
+    const { service, adapter, storageService } = makeImportService();
+
+    const result = await service.importFromPath('org-1', ownedPath);
+    expect(result).toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+    });
+    // #1643 adds the destination configId to the result; null for the platform.
+    expect(
+      (result as { configId?: string | null }).configId ?? null,
+    ).toBeNull();
+    expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
+    // Assert the quota call without pinning the argument count: release and
+    // #1643 differ only by the trailing destination configId (null here).
+    expect(storageService.assertWithinQuota).toHaveBeenCalledTimes(1);
+    const [orgId, bytes, configId] =
+      storageService.assertWithinQuota.mock.calls[0];
+    expect(orgId).toBe('org-1');
+    expect(bytes).toBe(5);
+    expect(configId ?? null).toBeNull();
   });
 });
 

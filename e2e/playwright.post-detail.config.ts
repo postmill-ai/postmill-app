@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const baseURL = process.env.E2E_BASE || 'http://localhost:4201';
 const hostname = new URL(baseURL).hostname;
-if (!['localhost', '127.0.0.1', '::1'].includes(hostname)) {
+if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname)) {
   throw new Error('Post-detail mocked E2E requires a loopback E2E_BASE');
 }
 

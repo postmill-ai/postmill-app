@@ -32,6 +32,7 @@ const notOk = (body: unknown) => ({ ok: false, json: async () => body }) as Resp
 const CATEGORIES = [
   { key: 'text-to-image', medium: 'image', label: 'Text to Image', execution: 'sync' },
   { key: 'text-to-video', medium: 'video', label: 'Text to Video', execution: 'async' },
+  { key: 'stt', medium: 'audio', label: 'Speech to Text', execution: 'sync' },
   { key: 'meme', medium: 'image', label: 'Meme', execution: 'local' },
 ];
 
@@ -85,6 +86,12 @@ const MODEL_DETAIL = {
 
 // Per-test override for the model detail (prompt_a/prompt_b schemas etc.).
 let modelDetail: typeof MODEL_DETAIL = MODEL_DETAIL;
+// Per-test override for the sync run payload.
+let syncPayload: unknown = {
+  status: 'succeeded',
+  kind: 'image',
+  urls: ['https://cdn.replicate/out.png'],
+};
 // Per-test override for the async job poll payload.
 let jobPayload: unknown = {
   status: 'completed',
@@ -112,6 +119,7 @@ const pickModel = async (categoryKey: string, modelId = 'acme/sdxl') => {
 beforeEach(() => {
   useReplicateStore.getState().reset();
   modelDetail = MODEL_DETAIL;
+  syncPayload = { status: 'succeeded', kind: 'image', urls: ['https://cdn.replicate/out.png'] };
   jobPayload = { status: 'completed', result: { kind: 'video', urls: ['/uploads/vid.mp4'] }, error: null };
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string) => {
@@ -120,7 +128,7 @@ beforeEach(() => {
     if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
     if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(modelDetail));
     if (url.includes('/media/replicate/run/sync')) {
-      return Promise.resolve(ok({ status: 'succeeded', kind: 'image', urls: ['https://cdn.replicate/out.png'] }));
+      return Promise.resolve(ok(syncPayload));
     }
     if (url.includes('/media/replicate/run/async')) return Promise.resolve(ok({ jobId: 'j1' }));
     if (url.includes('/media/replicate/jobs/')) {
@@ -182,6 +190,82 @@ describe('CompactReplicate', () => {
     );
   });
 
+  it('routes Speech to Text to the stt sync operation and renders the transcript', async () => {
+    // Reproduces KAN-1716: the audio dialog used to post operation='audio' to
+    // /run/sync (RunSyncDto only accepts image|stt → 400), and the success
+    // branch assumed a media URL, so the transcript response threw.
+    syncPayload = {
+      status: 'succeeded',
+      kind: 'text',
+      text: 'Hello from the transcription.',
+      segments: [{ text: 'Hello from the transcription.', start: 0, end: 2 }],
+    };
+    const onGenerated = vi.fn();
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={onGenerated} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() => expect(callsTo('/media/replicate/run/sync')).toHaveLength(1));
+    const [, init] = callsTo('/media/replicate/run/sync')[0];
+    const body = JSON.parse((init as RequestInit).body as string);
+    expect(body.operation).toBe('stt');
+
+    expect(await screen.findByText('Hello from the transcription.')).toBeTruthy();
+    // A transcript is not a media artifact: it is rendered inline, never saved
+    // to Files or handed to the host dialog as a timeline clip.
+    expect(onGenerated).not.toHaveBeenCalled();
+    expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
+  });
+
+  it('drops a transcript that resolves after the selection changed', async () => {
+    // KAN-1716 review: the clearing effect nulls the transcript when the
+    // category/model changes, but the awaited STT response used to call
+    // setTranscript unconditionally — painting the previous model's
+    // transcript under the new selection (and hiding a billed result).
+    let resolveRun!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveRun = resolve;
+    });
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/run/sync')) return pending;
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(modelDetail));
+      return Promise.resolve(ok({}));
+    });
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(callsTo('/media/replicate/run/sync')).toHaveLength(1));
+
+    // Both pickers are locked while the run is in flight…
+    expect((screen.getByLabelText('Category') as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).disabled).toBe(true);
+
+    // …and a selection change that escapes the UI (the store is shared) must
+    // not let the old run's transcript land under the new selection.
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        ...MODEL_DETAIL,
+        id: 'other/transcriber',
+        name: 'Other transcriber',
+      });
+    });
+    await waitFor(() =>
+      expect(useReplicateStore.getState().selectedModel?.id).toBe('other/transcriber')
+    );
+
+    await act(async () => {
+      resolveRun(ok({ status: 'succeeded', kind: 'text', text: 'stale transcript' }));
+      await pending;
+    });
+
+    await waitFor(() => expect(screen.queryByText('stale transcript')).toBeNull());
+    expect(screen.queryByText('Transcript')).toBeNull();
+  });
+
   it('polls async jobs and hands back file type and media metadata', async () => {
     jobPayload = {
       status: 'completed',
@@ -202,7 +286,11 @@ describe('CompactReplicate', () => {
 
     await waitFor(() => expect(callsTo('/media/replicate/run/async')).toHaveLength(1));
     const [, init] = callsTo('/media/replicate/run/async')[0];
-    expect(JSON.parse((init as RequestInit).body as string).operation).toBe('video');
+    const body = JSON.parse((init as RequestInit).body as string);
+    expect(body.operation).toBe('video');
+    // The server resolves the model version itself; a client-sent versionId
+    // selects a whole different model (KAN-1622).
+    expect(body).not.toHaveProperty('versionId');
 
     await waitFor(() =>
       expect(onGenerated).toHaveBeenCalledWith({
@@ -236,6 +324,36 @@ describe('CompactReplicate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Replicate rate limited'));
     expect(onError).toHaveBeenCalledWith('Replicate rate limited');
+    expect(onGenerated).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the storage refusal from the run route and never imports the artifact', async () => {
+    const message =
+      'You have reached the hosted storage limit for your subscription. Buy a storage add-on, or upgrade your plan.';
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/run/sync')) {
+        return Promise.resolve(
+          notOk({ statusCode: 402, error: 'Payment Required', message })
+        );
+      }
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(MODEL_DETAIL));
+      return Promise.resolve(ok({}));
+    });
+    const onGenerated = vi.fn();
+    const onError = vi.fn();
+    wrap(
+      <CompactReplicate operation="image" prompt="a cat" onGenerated={onGenerated} onError={onError} />
+    );
+    await pickModel('text-to-image');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+    expect(onError).toHaveBeenCalledWith(message);
+    // The paid prediction was refused before it ran, so there is nothing to import.
+    expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
     expect(onGenerated).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Partially mock the kernel so `safeFetch` is a spy while SocialAbstract / the
 // BadBody Proxy / setSocialFetchPorts (all needed to construct + throw) stay real.
@@ -284,6 +284,179 @@ describe('PinterestProvider.post — video status polling (POLL-05)', () => {
   });
 });
 
+describe('PinterestProvider.post — video source selection (KAN-1225)', () => {
+  let provider: PinterestProvider;
+  const COVER = 'https://cdn.example.com/cover.jpg';
+  const VIDEO = 'https://cdn.example.com/movie.mp4';
+
+  const makeFetch = async (url: string) => {
+    if (url === 'https://api.pinterest.com/v5/media') {
+      return {
+        json: async () => ({
+          upload_url: UPLOAD_URL,
+          media_id: 'media-1',
+          upload_parameters: { key: 'k' },
+        }),
+      };
+    }
+    if (url.startsWith('https://api.pinterest.com/v5/media/')) {
+      return { json: async () => ({ status: 'succeeded' }) };
+    }
+    if (url === 'https://api.pinterest.com/v5/pins') {
+      return { json: async () => ({ id: 'pin-1' }) };
+    }
+    return { json: async () => ({}) };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: (() => ({ metadata: async () => ({ width: 100, height: 100 }) })) as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response()) as any,
+    } as any);
+
+    provider = new PinterestProvider();
+    vi.spyOn(provider as any, 'fetch').mockImplementation(makeFetch as any);
+  });
+
+  it.each([
+    ['cover attached first', [{ path: COVER }, { path: VIDEO }]],
+    ['video attached first', [{ path: VIDEO }, { path: COVER }]],
+  ])(
+    'downloads the MP4 and uses the image only as the cover (%s)',
+    async (_label, media) => {
+      const downloads: string[] = [];
+      (safeFetch as any).mockImplementation(async (url: string) => {
+        if (url === UPLOAD_URL) {
+          return { ok: true, status: 200 };
+        }
+        downloads.push(url);
+        return {
+          ok: true,
+          status: 200,
+          body: null,
+          headers: { get: () => 'video/mp4' },
+          blob: async () => new Blob([new Uint8Array([1, 2, 3])]),
+        };
+      });
+
+      await provider.post('id', 'token', [
+        { id: 'p1', message: 'hi', settings: {}, media },
+      ] as any);
+
+      // The registered video bytes must come from the MP4 attachment, never the cover.
+      expect(downloads).toEqual([VIDEO]);
+
+      const pinCall = (provider as any).fetch.mock.calls.find(
+        (call: any[]) => call[0] === 'https://api.pinterest.com/v5/pins',
+      );
+      const pinBody = JSON.parse(pinCall[1].body);
+      expect(pinBody.media_source).toEqual({
+        source_type: 'video_id',
+        media_id: 'media-1',
+        cover_image_url: COVER,
+      });
+    },
+  );
+});
+
+describe('PinterestProvider.checkValidity — media classification (KAN-1455)', () => {
+  let provider: PinterestProvider;
+  let sharpSpy: any;
+
+  const media = (...paths: string[]) => [paths.map((path) => ({ path }))];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sharpSpy = vi.fn(() => ({
+      metadata: async () => ({ width: 100, height: 100 }),
+    }));
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: sharpSpy as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response()) as any,
+    } as any);
+    provider = new PinterestProvider();
+  });
+
+  it.each([
+    ['lower-case', 'https://cdn.example.com/movie.mp4'],
+    ['upper-case', 'https://cdn.example.com/MOVIE.MP4'],
+  ])('accepts a %s MP4 with one cover in either order', async (_label, video) => {
+    const cover = 'https://cdn.example.com/cover.jpg';
+
+    await expect(provider.checkValidity(media(video, cover))).resolves.toBe(
+      true,
+    );
+    await expect(provider.checkValidity(media(cover, video))).resolves.toBe(
+      true,
+    );
+    // The video is never handed to sharp for image dimensions.
+    expect(sharpSpy).not.toHaveBeenCalled();
+  });
+
+  it('classifies by extension, not by "mp4" appearing in the filename', async () => {
+    const result = await provider.checkValidity(
+      media(
+        'https://cdn.example.com/mp4-thumbnail.jpg',
+        'https://cdn.example.com/cover.jpg',
+      ),
+    );
+
+    expect(result).toBe(true);
+    expect(sharpSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects two videos', async () => {
+    const result = await provider.checkValidity(
+      media('https://cdn.example.com/a.mp4', 'https://cdn.example.com/b.mp4'),
+    );
+
+    expect(result).toBe(
+      'If posting a video you have to also include a cover image as second media',
+    );
+  });
+
+  it('rejects a video with more than one image', async () => {
+    const result = await provider.checkValidity(
+      media(
+        'https://cdn.example.com/a.mp4',
+        'https://cdn.example.com/cover.jpg',
+        'https://cdn.example.com/extra.jpg',
+      ),
+    );
+
+    expect(result).toBe(
+      'If posting a video you can only have two media items',
+    );
+  });
+
+  it('rejects a video without a cover', async () => {
+    const result = await provider.checkValidity(
+      media('https://cdn.example.com/a.mp4'),
+    );
+
+    expect(result).toBe(
+      'If posting a video you have to also include a cover image as second media',
+    );
+  });
+});
+
 describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
   let provider: PinterestProvider;
 
@@ -294,6 +467,12 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
     vi.spyOn(provider as any, 'fetch').mockResolvedValue({
       json: async () => ({}),
     });
+  });
+
+  // Two tests below stub PINTEREST_API_BASE. Restore it after every test so a
+  // later spec in this file does not silently run against the sandbox base URL.
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('defaults data endpoints to the production API', async () => {
@@ -339,6 +518,22 @@ describe('PinterestProvider — PINTEREST_API_BASE sandbox override', () => {
   });
 });
 
+describe('PinterestProvider — env isolation after sandbox override (KAN-1474)', () => {
+  it('does not leak PINTEREST_API_BASE into later specs', async () => {
+    const provider = new PinterestProvider();
+    vi.spyOn(provider as any, 'fetch').mockResolvedValue({
+      json: async () => ({}),
+    });
+
+    await provider.boards('token');
+
+    expect((provider as any).fetch).toHaveBeenCalledWith(
+      'https://api.pinterest.com/v5/boards?page_size=250',
+      expect.anything(),
+    );
+  });
+});
+
 describe('PinterestProvider — account display name', () => {
   let provider: PinterestProvider;
 
@@ -371,7 +566,7 @@ describe('PinterestProvider — account display name', () => {
         },
       ])('$label', async ({ account, expected }) => {
         const fetchMock = vi.spyOn(provider as any, 'fetch').mockImplementation(
-          async (url: string) => ({
+          async (url: unknown) => ({
             json: async () =>
               url === 'https://api.pinterest.com/v5/oauth/token'
                 ? {

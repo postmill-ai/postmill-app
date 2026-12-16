@@ -233,7 +233,7 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<string> {
+  ): Promise<{ path: string; folderId: string | null }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -241,7 +241,10 @@ export class ReplicateRunnerService {
     if (!record) {
       throw new Error(`File not found: ${fileId}`);
     }
-    return record.path;
+    // The folder (not just the object key) must reach the merge resolver: it
+    // decides whether the clip lives in the platform base storage or an
+    // organization-owned mount.
+    return { path: record.path, folderId: record.folderId };
   }
 
   // riffusion's CLIP text encoder hard-caps prompts at 77 tokens (prod failure:
@@ -282,7 +285,7 @@ export class ReplicateRunnerService {
     input: Record<string, unknown>,
     apiKey: string,
     orgId: string,
-    opts: { wait?: boolean; webhookUrl?: string; versionId?: string },
+    opts: { wait?: boolean; webhookUrl?: string },
   ): Promise<ReplicatePrediction> {
     const warm = isWarm(modelId);
     input = this._sanitizeModelInput(modelId, input);
@@ -309,16 +312,18 @@ export class ReplicateRunnerService {
       return (await res.json()) as ReplicatePrediction;
     }
 
-    let versionId = opts.versionId;
-
-    if (!versionId) {
-      const [owner, name] = modelId.split('/');
-      const model = await this._catalog.getModel(owner, name, orgId);
-      if (!model.versionId) {
-        throw new BadRequestException('Community model requires a version');
-      }
-      versionId = model.versionId;
+    // The version is resolved from the allowlisted modelId on the server, never
+    // taken from the request: `versionId` selects WHICH model Replicate runs
+    // (a hash is a model pointer, not a knob of the allowlisted model), so
+    // forwarding a caller-supplied one let any allowlisted model id run an
+    // arbitrary — and more expensive — model while the estimate and spend row
+    // kept the cheap model's cost (KAN-1622).
+    const [owner, name] = modelId.split('/');
+    const model = await this._catalog.getModel(owner, name, orgId);
+    if (!model.versionId) {
+      throw new BadRequestException('Community model requires a version');
     }
+    const versionId = model.versionId;
 
     const res = await safeFetch(`${BASE}/predictions`, {
       method: 'POST',
@@ -423,7 +428,6 @@ export class ReplicateRunnerService {
 
       const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
         wait: true,
-        versionId: undefined,
       });
 
       if (params.operation === 'stt') {
@@ -477,7 +481,6 @@ export class ReplicateRunnerService {
     userId: string,
     params: {
       modelId: string;
-      versionId?: string;
       input: Record<string, unknown>;
       folderId?: string | null;
       operation: 'image' | 'video' | 'audio';
@@ -501,10 +504,9 @@ export class ReplicateRunnerService {
         operation: params.operation,
         model: params.modelId,
         // NO version here: the job row's version is the PROVIDER version (the
-        // kernel resolves media/replicate@<version> with it when polling).
-        // Storing params.versionId — the community MODEL hash — made such jobs
-        // unresolvable ("Provider not found: media/replicate@8cf61ea…"). The
-        // model hash rides only as a _pickCall dispatch option below.
+        // kernel resolves media/replicate@<version> with it when polling), not
+        // the community MODEL hash. The model's own version is resolved inside
+        // _pickCall from the (allowlisted) modelId — never from the request.
         inputJson: JSON.stringify(resolvedInput),
         folderId: params.folderId,
         creditType: opts?.creditType,
@@ -518,7 +520,6 @@ export class ReplicateRunnerService {
         pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
           wait: false,
           webhookUrl: webhook || undefined,
-          versionId: params.versionId,
         });
       } catch (err) {
         // The job row exists by now — a provider call that never returned a
@@ -617,7 +618,10 @@ export class ReplicateRunnerService {
       operation: 'video',
       model: 'local/ffmpeg-merge',
       folderId: params.folderId,
-      creditType: undefined,
+      // Merge is a charged local render: tag it like a Designer export so the
+      // VIDEO_EXPORTS admission gate counts it while in flight and
+      // processRenderJob charges it after completion (never NO_CREDIT).
+      creditType: 'video_export',
       costUsd: 0,
     });
 

@@ -13,10 +13,15 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { VideoOrImage } from '@postmill-ai/react/helpers/video.or.image';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import {
+  releaseUrlDestinationLabel,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { CreationMethodBadge } from '@postmill-ai/frontend/components/launches/creation.method.badge';
 import {
   formatCompactNumber,
@@ -51,7 +56,7 @@ export const CalendarItem: FC<{
   reconnectChannel?: () => Promise<void>;
   statistics: () => void;
   missingRelease?: () => void;
-  openPostDetail: (e: React.MouseEvent) => void;
+  openPostDetail: (e?: React.MouseEvent) => void;
   changeColor: () => void;
   integrations: (Integrations & { refreshNeeded?: boolean })[];
   state: State;
@@ -92,7 +97,8 @@ export const CalendarItem: FC<{
   const platformName = (identifier: string) =>
     props.platformNames?.[identifier] || identifier;
   const isPaused =
-    state === 'QUEUE' && (!!pauseStatus?.paused || !!post.pausedAt);
+    calendarPostStatus(post) === 'SCHEDULED' &&
+    (!!pauseStatus?.paused || !!post.pausedAt);
   // Post colour wins, then campaign colour, then the first tag colour.
   const headerColor = post.color || post.campaignColor || post?.tags?.[0]?.tag?.color;
   // WCAG-AA readable text on the coloured header band (was mix-blend-difference,
@@ -101,6 +107,11 @@ export const CalendarItem: FC<{
   const mediaDir = useMediaDirectory();
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const permissions = usePermissions();
+  // Mirrors the post-detail modal: keep controls optimistic until the
+  // permission set resolves, then hide actions the backend would reject.
+  const canUpdate =
+    !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const isImported = post.creationMethod === 'IMPORT';
   const showCreationMethodBadge =
     isImported ||
@@ -109,13 +120,19 @@ export const CalendarItem: FC<{
       post.creationMethod !== 'UNKNOWN');
   const [recovering, setRecovering] = useState(false);
   const isPublished = state === 'PUBLISHED';
+  const showsPublished =
+    isPublished && calendarPostStatus(post) === 'PUBLISHED';
   const isMissedDraft =
     state === 'DRAFT' && newDayjs(post.publishDate).isBefore(newDayjs());
   const platform = getPostPlatformName(post.integration?.providerIdentifier);
-  const hasValidReleaseUrl =
-    !!post.releaseURL &&
-    post.releaseURL !== 'missing' &&
-    /^https?:\/\//i.test(post.releaseURL);
+  const releaseUrls = splitReleaseUrls(post.releaseURL);
+  const hasValidReleaseUrl = releaseUrls.length > 0;
+  const releaseLinkLabel = (url: string, index: number) => {
+    const label = t('view_on_platform', 'View on {{platform}}', { platform });
+    if (releaseUrls.length === 1) return label;
+    const destination = releaseUrlDestinationLabel(url);
+    return destination ? `${label} (${destination})` : `${label} (${index + 1})`;
+  };
   const channel = props.integrations.find(
     (item) => item.id === statusPost.integration?.id
   );
@@ -139,7 +156,9 @@ export const CalendarItem: FC<{
       item: {
         id: post.id,
         group: card.group,
-        interval: cardPosts.some((candidate) => !!candidate.intervalInDays),
+        interval: cardPosts.some(
+          (candidate) => (candidate.intervalInDays ?? 0) > 0
+        ),
         states: cardPosts.map((candidate) => ({
           id: candidate.id,
           state: candidate.state,
@@ -155,7 +174,14 @@ export const CalendarItem: FC<{
   );
 
   // Card actions — a visible kebab menu (was hover-only icons, unusable on touch).
+  // "View Post" is first so the card's primary action is the first thing a
+  // keyboard user reaches after opening the menu (the card body itself is
+  // pointer-only and sits outside the tab order).
   const actionItems: KebabMenuItem[] = [
+    {
+      label: t('view_post', 'View Post'),
+      onClick: () => openPostDetail(),
+    },
     ...(!isImported && !isPublished
       ? [{ label: t('edit_post', 'Edit Post'), onClick: editPost }]
       : []),
@@ -166,13 +192,10 @@ export const CalendarItem: FC<{
       onClick: duplicatePost,
     },
     ...(hasValidReleaseUrl
-      ? [
-          {
-            label: t('view_on_platform', 'View on {{platform}}', { platform }),
-            onClick: () =>
-              window.open(post.releaseURL!, '_blank', 'noopener,noreferrer'),
-          },
-        ]
+      ? releaseUrls.map((url, index) => ({
+          label: releaseLinkLabel(url, index),
+          onClick: () => window.open(url, '_blank', 'noopener,noreferrer'),
+        }))
       : []),
   ];
   const analyticsHidden =
@@ -279,6 +302,10 @@ export const CalendarItem: FC<{
     }
   };
 
+  const unreadComments = cardPosts.reduce(
+    (total, candidate) => total + (candidate.unreadComments || 0),
+    0
+  );
   const hasStats =
     (post.lastViews !== undefined && post.lastViews !== null) ||
     (post.lastLikes !== undefined && post.lastLikes !== null) ||
@@ -320,15 +347,15 @@ export const CalendarItem: FC<{
           !
         </div>
       )}
-      {(post.unreadComments || 0) > 0 && (
+      {unreadComments > 0 && (
         <div
           className="absolute top-[-6px] inset-e-[-6px] z-20 bg-red-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1"
           data-tooltip-id="tooltip"
           data-tooltip-content={t('unread_comments', '{{count}} unread reply', {
-            count: post.unreadComments,
+            count: unreadComments,
           })}
         >
-          {post.unreadComments > 99 ? '99+' : post.unreadComments}
+          {unreadComments > 99 ? '99+' : unreadComments}
         </div>
       )}
       {showCreationMethodBadge && (
@@ -425,7 +452,7 @@ export const CalendarItem: FC<{
             (state === 'QUEUE' || state === 'DRAFT') &&
             'grayscale!',
           isPaused && 'grayscale! opacity-70',
-          isPublished && 'opacity-75'
+          showsPublished && 'opacity-75'
         )}
       >
         <div className="flex items-center gap-[5px] min-w-0 text-[10px] font-semibold leading-[14px]">
@@ -525,19 +552,27 @@ export const CalendarItem: FC<{
                 )}
             </span>
             <div className="flex flex-wrap gap-[4px]">
-              <Button
-                secondary
-                disabled={recovering}
-                onClick={() => runRecovery(retryPost)}
-                className="px-[6px] py-[2px] text-[9px]"
-              >
-                {t('retry', 'Retry')}
-              </Button>
+              {canUpdate && (
+                <Button
+                  secondary
+                  disabled={recovering}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    runRecovery(retryPost);
+                  }}
+                  className="px-[6px] py-[2px] text-[9px]"
+                >
+                  {t('retry', 'Retry')}
+                </Button>
+              )}
               {needsReconnect && (
                 <Button
                   secondary
                   disabled={recovering}
-                  onClick={() => runRecovery(reconnectChannel)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    runRecovery(reconnectChannel);
+                  }}
                   className="px-[6px] py-[2px] text-[9px]"
                 >
                   {t('reconnect', 'Reconnect')}
@@ -551,7 +586,10 @@ export const CalendarItem: FC<{
             <span>{t('never_posted_pick_date', 'Never posted · pick a new date')}</span>
             <Button
               secondary
-              onClick={editPost}
+              onClick={(event) => {
+                event.stopPropagation();
+                editPost();
+              }}
               className="self-start px-[6px] py-[2px] text-[9px]"
             >
               {t('pick_new_date', 'Pick a new date')}
@@ -585,24 +623,30 @@ export const CalendarItem: FC<{
         )}
         {isPublished && (
           <div className="hidden group-hover:flex group-focus-within:flex flex-col gap-[5px] border-t border-newTableBorder pt-[5px] text-[9px] leading-[12px]">
-            <span className="text-newTableText">
-              {t('published_cannot_move', "Already published. It can't be moved.")}
-            </span>
+            {showsPublished && (
+              <span className="text-newTableText">
+                {t('published_cannot_move', "Already published. It can't be moved.")}
+              </span>
+            )}
             <div className="flex flex-wrap gap-[4px]">
-              {hasValidReleaseUrl && (
+              {releaseUrls.map((url, index) => (
                 <a
-                  href={post.releaseURL!}
+                  key={`${url}-${index}`}
+                  href={url}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(event) => event.stopPropagation()}
                   className="px-[6px] py-[2px] rounded-[4px] border border-newTableBorder text-btnPrimaryAccent hover:underline"
                 >
-                  {t('view_on_platform', 'View on {{platform}}', { platform })}
+                  {releaseLinkLabel(url, index)}
                 </a>
-              )}
+              ))}
               <Button
                 secondary
-                onClick={duplicatePost}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  duplicatePost();
+                }}
                 className="px-[6px] py-[2px] text-[9px]"
               >
                 {t('duplicate', 'Duplicate')}

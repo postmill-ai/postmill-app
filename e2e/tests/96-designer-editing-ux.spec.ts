@@ -237,7 +237,8 @@ async function installMocks(
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
-    const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
+    const rawPathname = url.pathname;
+    const pathname = rawPathname.startsWith('/api/') ? rawPathname.slice(4) : rawPathname;
 
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
     if (url.hostname === 'www.gravatar.com') return route.fulfill({ status: 204 });
@@ -630,9 +631,9 @@ async function installMocks(
     }
 
     const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
-    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
+    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !rawPathname.startsWith('/api/')) {
       const frontend = new URL(frontendOrigin);
-      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
         throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
       }
       const headers = { ...request.headers() };
@@ -695,12 +696,64 @@ async function editText(page: Page) {
 
 async function selectDesignFormat(page: Page, id: string) {
   const tab = page.locator(`[data-format-select="${id}"]`);
-  // The format tabs can re-render while the design finishes loading, which can
-  // swallow a single click. Retry until the selection is actually reflected.
+  await expect(tab).toBeVisible();
+  await expect(tab).toBeEnabled();
+  // The format bar is painted from the design that is still being fetched, and
+  // the tabs can be replaced under the pointer while the canvas performs its
+  // first fit. A click in that window never reaches the button, and an
+  // unbounded inner assertion would burn the whole toPass budget on that one
+  // attempt. Bound both the click and the selection assertion so toPass can
+  // re-issue the click until the bar actually reflects the choice.
   await expect(async () => {
-    await tab.click();
-    await expect(tab).toHaveAttribute('aria-current', 'true');
+    await tab.click({ timeout: 3_000 });
+    await expect(tab).toHaveAttribute('aria-current', 'true', { timeout: 1_000 });
   }).toPass({ timeout: 15_000 });
+}
+
+/**
+ * The canvas auto-fits after the design loads and after any chrome change that
+ * resizes the stage. Screen coordinates for a gesture are only meaningful once
+ * that fit has caught up, and every point in one gesture must come from the
+ * same stage box — measuring again mid-gesture can mix two coordinate spaces.
+ *
+ * Collapsing a tool-options panel grows `.designer-canvas-container` at once,
+ * but the stage only resizes later: ResizeObserver → `setStageSize` → resize
+ * refit → `fitToScreen`. Until that chain runs, the old stage box and the old
+ * zoom readout still agree with each other, so a plain "readout matches the
+ * stage box" poll can pass against the pre-collapse layout. Measure the
+ * container the fit actually uses (`offsetWidth`/`offsetHeight`) and require
+ * both the stage box to reach it and the readout to equal the fit for it;
+ * only then map points through the stage box.
+ */
+async function fittedCanvas(page: Page) {
+  const stage = page.locator('.konva-stage').first();
+  const container = page.locator('.designer-canvas-container').first();
+  const zoomReadout = page.locator('[data-testid="canvas-zoom-controls"] span[aria-live="polite"]');
+  await expect.poll(async () => {
+    const stageBox = await stage.boundingBox();
+    if (!stageBox) return false;
+    const size = await container.evaluate((el) => {
+      const element = el as HTMLElement;
+      return { width: element.offsetWidth, height: element.offsetHeight };
+    });
+    if (!size.width || !size.height) return false;
+    // The stage width/height props are the container's offset size; a stale
+    // `stageSize` leaves the stage box smaller than the container after a
+    // collapse, even though the old readout still matches the old box.
+    if (Math.abs(stageBox.width - size.width) > 1) return false;
+    if (Math.abs(stageBox.height - size.height) > 1) return false;
+    const scale = Math.min(size.width / 400, size.height / 400) * 0.85;
+    return (await zoomReadout.innerText()).trim() === `${Math.round(scale * 100)}%`;
+  }, { timeout: 15_000 }).toBe(true);
+  const box = await stage.boundingBox();
+  if (!box) throw new Error('Canvas has no bounding box');
+  const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
+  return {
+    point: (x: number, y: number) => ({
+      x: box.x + (box.width - 400 * scale) / 2 + x * scale,
+      y: box.y + (box.height - 400 * scale) / 2 + y * scale,
+    }),
+  };
 }
 
 async function selectBodyCopy(page: Page) {
@@ -1024,6 +1077,55 @@ test('focal editor adjusts an existing image without fit metadata', async ({ pag
   expect(saved.focalPoint).toEqual({ x: 1, y: 0.5 });
 });
 
+test('focal editor repositions a legacy crop without fit metadata', async ({ page }) => {
+  const focalImage = {
+    id: 'legacy-crop-image', name: 'Legacy cropped image', type: 'image',
+    src: FOCAL_IMAGE_DATA_URL, x: 150, y: 100, width: 100, height: 200,
+    naturalWidth: 400, naturalHeight: 200,
+    crop: { x: 0, y: 0, width: 100, height: 200 },
+    rotation: 0, opacity: 1, locked: false, hidden: false,
+  };
+  const state = await installMocks(page, {
+    version: 13,
+    mode: 'image',
+    outputs: [{
+      id: 'legacy-crop', formatId: 'custom-square', name: 'Square', width: 400, height: 400,
+      background: '#ffffff', children: [focalImage],
+    }],
+  });
+
+  await openDesigner(page);
+  await fitContextMenuCanvas(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="legacy-crop-image"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('group', { name: 'Focal point preview' })).toBeVisible();
+  await expect(page.getByText('Focal point applies when the image is cropped (Cover).')).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('0');
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([255, 0, 0, 255]);
+
+  await page.getByRole('button', { name: 'Set focal point: 100%, 50%' }).click();
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+
+  const before = state.saveDocs.length;
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => state.saveDocs.length).toBeGreaterThan(before);
+  const saved = (state.saveDocs.at(-1) as any).outputs[0].children[0];
+  expect(saved.fitMode).toBeUndefined();
+  expect(saved.crop).toEqual({ x: 300, y: 0, width: 100, height: 200 });
+  expect(saved.focalPoint).toEqual({ x: 1, y: 0.5 });
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Editing UX');
+  await fitContextMenuCanvas(page);
+  await page.getByRole('tab', { name: 'Layers', exact: true }).click();
+  await page.locator('[data-element-id="legacy-crop-image"]').click();
+  await page.getByRole('tab', { name: 'Inspector', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: 'Focal X (%)' })).toHaveValue('100');
+  await expect.poll(() => canvasCenterPixel(page)).toEqual([0, 0, 255, 255]);
+});
+
 test('selected words retain independent colors through autosave and reopen', async ({ page }) => {
   const state = await installMocks(page);
   await openDesigner(page);
@@ -1173,6 +1275,75 @@ test('Inspector font weight styles only the highlighted text run', async ({ page
     { text: 'Hello ' },
     { text: 'world!?', fontWeight: 700 },
   ]);
+});
+
+test('Inspector weight styles the whole layer after Escape discards a highlight', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await selectBodyCopy(page);
+  await editText(page);
+
+  await page.locator('[data-text-editor-id="body-copy"]').evaluate((editor) => {
+    const range = document.createRange();
+    range.setStart(editor.firstChild!, 6);
+    range.setEnd(editor.firstChild!, 11);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+
+  // Escape ends the edit without a pointer or focus path through the Panel,
+  // so the remembered highlight must not survive into the Inspector.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-text-editor-id="body-copy"]')).toHaveCount(0);
+
+  await page.getByRole('combobox', { name: 'Weight', exact: true }).selectOption('700');
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+
+  await expect.poll(() => state.doc.outputs[0].children[0].fontWeight).toBe(700);
+  expect(state.doc.outputs[0].children[0].text).toBe('Hello world');
+  expect(state.doc.outputs[0].children[0].richText).toBeUndefined();
+});
+
+test('Enter mid-line commits the new line after the break, not at the end', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await editText(page);
+
+  const editor = page.locator('[data-text-editor-id="body-copy"]');
+  await editor.click();
+  // Put the caret after 'Hel'; Chrome wraps the rest of the line in a div.
+  await editor.evaluate((node) => {
+    const range = document.createRange();
+    range.setStart(node.firstChild!, 3);
+    range.collapse(true);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.press('Enter');
+  await expect(editor.locator('div')).toHaveCount(1);
+
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  // The break separates the two lines, so it is committed before 'lo world'
+  // instead of being appended after the whole edit.
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hel\nlo world');
+});
+
+test('Enter at the end of a line commits the empty line it shows', async ({ page }) => {
+  const state = await installMocks(page);
+  await openDesigner(page);
+  await editText(page);
+
+  const editor = page.locator('[data-text-editor-id="body-copy"]');
+  await editor.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+
+  await page.getByRole('textbox', { name: 'Design name' }).click();
+  // Chrome keeps the empty line open with a placeholder <br> inside a block;
+  // that placeholder is the one line the user sees, not an extra blank line.
+  await expect.poll(() => state.doc.outputs[0].children[0].text).toBe('Hello world\n');
 });
 
 test('Edit as Video preserves the source and opens a timed editable design through resize and reload', async ({ page }) => {
@@ -1719,22 +1890,24 @@ test('grouped mixed media survives Undo, independent clone, reload, and export',
     return cloned;
   };
 
-  await page.locator('[data-format-select="source-output"]').click();
+  await selectDesignFormat(page, 'source-output');
   await page.getByRole('menuitem', { name: 'View', exact: true }).click();
   await page.getByRole('menuitem', { name: /Fit to Screen/ }).click();
-  const stage = page.locator('.konva-stage').first();
-  const box = await stage.boundingBox();
-  if (!box) throw new Error('Canvas has no bounding box');
-  const scale = Math.min(box.width / 400, box.height / 400) * 0.85;
-  const outputX = (box.width - 400 * scale) / 2;
-  const outputY = (box.height - 400 * scale) / 2;
-  await page.mouse.move(box.x + outputX - 8, box.y + outputY + 4);
+  const canvas = await fittedCanvas(page);
+  const marqueeFrom = canvas.point(-10, 5);
+  const marqueeTo = canvas.point(300, 390);
+  await page.mouse.move(marqueeFrom.x, marqueeFrom.y);
   await page.mouse.down();
-  await page.mouse.move(box.x + outputX + 300 * scale, box.y + outputY + 390 * scale, { steps: 12 });
+  await page.mouse.move(marqueeTo.x, marqueeTo.y, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press('Control+g');
   await persist();
 
+  // The first save that lands after Ctrl+S still has to be the grouped doc. Poll
+  // the mock's saved copy instead of reading whichever save happened to arrive
+  // first (a pending autosave can win the race).
+  await expect.poll(() => (state.saveDocs.at(-1) as any)?.outputs?.[1]?.children
+    ?.some((el: any) => el.type === 'group')).toBe(true);
   const grouped = (state.saveDocs.at(-1) as any).outputs[1];
   const group = grouped.children.find((el: any) => el.type === 'group');
   expect(group).toBeTruthy();
@@ -2287,9 +2460,15 @@ test('canvas controls stay usable through workspace, viewport, and fullscreen ch
 
   await page.setViewportSize({ width: 390, height: 844 });
   // A mobile workspace sheet is an overlay, not a docked panel: close it before
-  // checking that the canvas controls are still reachable.
-  const mobileSheetCollapse = page.getByRole('button', { name: 'Collapse panel', exact: true });
-  if (await mobileSheetCollapse.isVisible()) await mobileSheetCollapse.click();
+  // checking that the canvas controls are still reachable. The resize remounts
+  // the sheet asynchronously, so wait for it to appear rather than sampling
+  // visibility once — and wait for React to detach it before hit-testing. A
+  // single visibility sample plus an immediate `elementFromPoint` loses that
+  // race on slower CI runners and reports the sheet's controls as the hit.
+  const mobileSheet = page.getByRole('region', { name: /^(Canvas|Inspector)$/ });
+  await expect(mobileSheet).toBeVisible();
+  await mobileSheet.getByRole('button', { name: 'Collapse panel', exact: true }).click();
+  await expect(mobileSheet).toBeHidden();
   await expectControlsInCanvas();
   await expect(page.getByRole('button', { name: 'Expand properties panel', exact: true })).toBeHidden();
 });
@@ -2484,10 +2663,16 @@ test('Gradient setup targets only the dragged layer with Cancel, saved Apply, an
   await expect(page.getByText('Choose colors and stops, then drag across a supported layer.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Add stop', exact: true }).click();
   await page.getByRole('button', { name: 'Colors and stops', exact: true }).click();
+  // Collapsing the stops editor changes the tool-options height, which resizes
+  // and re-fits the canvas. Wait for that layout to settle before mapping the
+  // drag, and derive both ends from the same stage box (a mid-gesture re-measure
+  // used to mix two coordinate spaces and miss the shape entirely).
+  await expect(page.getByTestId('gradient-editor')).toHaveCount(0);
+  const canvas = await fittedCanvas(page);
 
   const drag = async () => {
-    const start = await editingCanvasPoint(page, 50, 150);
-    const end = await editingCanvasPoint(page, 180, 160);
+    const start = canvas.point(50, 150);
+    const end = canvas.point(180, 160);
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 8 });
@@ -2769,17 +2954,24 @@ test('mobile keeps Inspector and Brand in sheets instead of desktop tabs', async
     .getByRole('button', { name: 'Collapse panel', exact: true }).click();
 
   const moreMenus = page.getByRole('menuitem', { name: 'More menus', exact: true });
+  const layersItem = page.getByRole('menuitem', { name: 'Layers', exact: true });
   await moreMenus.click();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
   // Hovering a section label inside the single mobile overflow sheet must not
   // close the sheet before the Layers click lands.
   await page.getByRole('menu').getByText('Insert', { exact: true }).hover();
   await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
-  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  // Wait for the item explicitly rather than relying on the click's own
+  // actionability check (KAN-301).
+  await expect(layersItem).toBeVisible();
+  await layersItem.click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'More menus', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible();
-  await page.getByRole('menuitem', { name: 'Layers', exact: true }).click();
+  await moreMenus.click();
+  // The overflow must be fully settled after the first open/close cycle before
+  // the second toggle.
+  await expect(moreMenus).toHaveAttribute('aria-expanded', 'true');
+  await expect(layersItem).toBeVisible();
+  await layersItem.click();
   await expect(page.getByRole('region', { name: 'Layers', exact: true })).toHaveCount(0);
 });
 
@@ -4303,16 +4495,14 @@ test('Start-screen Templates keep compact cards without a bulk card menu', async
   await expect(card.getByRole('button', { name: 'More actions for Christmas party invitation', exact: true })).toHaveCount(0);
 });
 
-test('Template card actions remain visible without hover on touch devices', async ({ browser }) => {
-  const context = await browser.newContext({
-    baseURL: process.env.E2E_BASE || 'http://localhost:4201',
-    ignoreHTTPSErrors: true,
+test.describe('touch devices', () => {
+  test.use({
     hasTouch: true,
     isMobile: true,
     viewport: { width: 1200, height: 900 },
   });
-  try {
-    const page = await context.newPage();
+
+  test('Template card actions remain visible without hover on touch devices', async ({ page }) => {
     await installMocks(page);
     await page.goto('/media/designer');
     const dialog = page.getByRole('dialog');
@@ -4323,9 +4513,7 @@ test('Template card actions remain visible without hover on touch devices', asyn
     await expect(preview.locator('..')).toHaveCSS('opacity', '1');
     await preview.tap();
     await expect(page.getByRole('dialog', { name: 'Christmas party invitation', exact: true })).toBeVisible();
-  } finally {
-    await context.close();
-  }
+  });
 });
 
 test('Bulk Create entry points preserve source context and batches survive navigation and reload', async ({ page }) => {

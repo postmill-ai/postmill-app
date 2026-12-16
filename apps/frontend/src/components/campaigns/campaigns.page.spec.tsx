@@ -1,39 +1,51 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mockOpenModal = vi.fn();
 const mockReplace = vi.fn();
 const mockCampaignCard = vi.fn();
+const mockFetch = vi.fn();
+const mockShow = vi.fn();
+const mockDeleteDialog = vi.fn();
+const mockSwrMutate = vi.fn();
 let searchParams = new URLSearchParams();
 let campaigns: any[] = [];
 let permissions: Record<string, boolean> = {};
+let permissionsResolved = true;
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars
+        ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k] ?? ''))
+        : fallback,
 }));
 vi.mock('next/navigation', () => ({
   usePathname: () => '/campaigns',
   useRouter: () => ({ replace: mockReplace }),
   useSearchParams: () => searchParams,
 }));
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => vi.fn() }));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: vi.fn() }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: mockShow }),
 }));
-vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({ deleteDialog: vi.fn() }));
+vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
+  deleteDialog: (...args: any[]) => mockDeleteDialog(...args),
+}));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({
-    isResolved: true,
+    isResolved: permissionsResolved,
     hasPermission: (resource: string, action: string) => permissions[`${resource}:${action}`] === true,
   }),
 }));
 vi.mock('swr', () => ({
   default: () => ({ data: campaigns, error: undefined, isLoading: false }),
-  mutate: vi.fn(),
+  mutate: (...args: any[]) => mockSwrMutate(...args),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar', () => ({
   CampaignFilterBar: () => <div data-testid="campaign-filters" />,
@@ -52,6 +64,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-card', () => 
   },
 }));
 
+import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { CampaignsPage } from './campaigns.page';
 
 const campaign = {
@@ -67,11 +80,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   searchParams = new URLSearchParams();
   campaigns = [];
+  permissionsResolved = true;
   permissions = {
     'posts:create': true,
     'posts:update': true,
     'posts:delete': true,
   };
+  mockDeleteDialog.mockResolvedValue(true);
 });
 
 describe('CampaignsPage RBAC', () => {
@@ -118,8 +133,89 @@ describe('CampaignsPage RBAC', () => {
   });
 });
 
+describe('CampaignsPage mutation failures', () => {
+  const cardProps = () => mockCampaignCard.mock.calls[mockCampaignCard.mock.calls.length - 1][0];
+
+  beforeEach(() => {
+    campaigns = [campaign];
+    render(<CampaignsPage />);
+  });
+
+  it('warns instead of reporting success when archive returns an HTTP error', async () => {
+    mockFetch.mockResolvedValue({ ok: false });
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('warns instead of reporting success when archive rejects', async () => {
+    mockFetch.mockRejectedValue(new Error('offline'));
+
+    await cardProps().onArchive();
+
+    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('warns instead of reporting success when delete returns an HTTP error', async () => {
+    mockFetch.mockResolvedValue({ ok: false });
+
+    await cardProps().onDelete();
+
+    expect(mockShow).toHaveBeenCalledWith('Action failed', 'warning');
+    expect(mockShow).not.toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).not.toHaveBeenCalled();
+  });
+
+  it('retains success behavior for archive and delete', async () => {
+    mockFetch.mockResolvedValue({ ok: true });
+
+    await cardProps().onArchive();
+    expect(mockShow).toHaveBeenCalledWith('Campaign archived', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledWith('/campaigns');
+
+    await cardProps().onDelete();
+    expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
+    expect(mockSwrMutate).toHaveBeenCalledTimes(2);
+  });
+});
+
 
 describe('CampaignsPage new query', () => {
+  it('waits for a denied permission to resolve without opening or stripping the query', async () => {
+    permissionsResolved = false;
+    searchParams = new URLSearchParams('new=1');
+    const view = render(<CampaignsPage />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    permissions = {};
+    permissionsResolved = true;
+    view.rerender(<CampaignsPage />);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/campaigns'));
+    expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+
+  it('waits for an allowed permission to resolve before opening once', async () => {
+    permissionsResolved = false;
+    searchParams = new URLSearchParams('new=1');
+    const view = render(<CampaignsPage />);
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    permissionsResolved = true;
+    view.rerender(<CampaignsPage />);
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockReplace).toHaveBeenCalledWith('/campaigns');
+  });
+
   it('opens once across rerenders and opens once again after the query is cleared', async () => {
     searchParams = new URLSearchParams('new=1');
     const view = render(<CampaignsPage />);
@@ -136,5 +232,85 @@ describe('CampaignsPage new query', () => {
     view.rerender(<CampaignsPage />);
 
     await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(2));
+  });
+});
+
+const makeCampaign = (index: number) => ({
+  ...campaign,
+  id: `campaign-${index}`,
+  name: `Campaign ${index}`,
+  createdAt: new Date(Date.UTC(2024, 0, 1, 0, 0, index)).toISOString(),
+});
+
+const makeCampaigns = (count: number, start = 1) =>
+  Array.from({ length: count }, (_, i) => makeCampaign(start + i));
+
+const renderedNames = () =>
+  mockCampaignCard.mock.calls.map(([props]) => props.campaign.name);
+
+const lastCardProps = () =>
+  mockCampaignCard.mock.calls[mockCampaignCard.mock.calls.length - 1][0];
+
+describe('CampaignsPage pagination', () => {
+  it('keeps the last nonempty page visible after archiving the only campaign on the current page', async () => {
+    campaigns = makeCampaigns(26);
+    const view = render(<CampaignsPage />);
+
+    // Newest first: page 1 holds Campaign 26..2 and page 2 holds Campaign 1.
+    expect(screen.getByText('Page 1 of 2')).toBeTruthy();
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
+
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+    expect(renderedNames()).toEqual(['Campaign 1']);
+
+    await act(async () => {
+      await lastCardProps().onArchive();
+    });
+
+    // Revalidation after a successful archive returns the remaining 25 campaigns.
+    campaigns = makeCampaigns(25, 2);
+    mockCampaignCard.mockClear();
+    view.rerender(<CampaignsPage />);
+
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
+    expect(screen.queryByText('Page 2 of 2')).toBeNull();
+  });
+
+  it('falls back to the new last page after deleting the only campaign on the last page', async () => {
+    // #1028 mocks deleteDialog through a shared vi.fn() that confirms in
+    // beforeEach. On earlier bases deleteDialog is a bare vi.fn(), so seed it
+    // only when the shared resolving mock is absent.
+    if (typeof (deleteDialog as any).mockResolvedValue === 'function') {
+      vi.mocked(deleteDialog).mockResolvedValue(true);
+    }
+    campaigns = makeCampaigns(51);
+    const view = render(<CampaignsPage />);
+
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    mockCampaignCard.mockClear();
+    fireEvent.click(screen.getByText('Next'));
+    expect(screen.getByText('Page 3 of 3')).toBeTruthy();
+    expect(renderedNames()).toEqual(['Campaign 1']);
+
+    await act(async () => {
+      await lastCardProps().onDelete();
+    });
+
+    // Revalidation after a successful delete returns the remaining 50 campaigns.
+    campaigns = makeCampaigns(50, 2);
+    mockCampaignCard.mockClear();
+    view.rerender(<CampaignsPage />);
+
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy();
+    expect(renderedNames()).toHaveLength(25);
+    expect(renderedNames()).toContain('Campaign 26');
+    expect(renderedNames()).not.toContain('Campaign 1');
   });
 });

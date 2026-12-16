@@ -20,13 +20,15 @@ Example: `pm_live_ABC123...`
 - Authentication inherits the user's actual role in that organization.
 - Keys can have an optional expiry date (`expiresAt`).
 - Keys can be revoked (soft-delete via `revokedAt`).
+- Creating or rotating a key requires the plan's API entitlement. On a billing-enabled deployment, an org on a plan without API access (for example **Starter**) receives `402`; listing and revoking existing keys still works.
 
 ## Usage
 
-Include the key in the `Authorization` header as a raw string (no `Bearer` prefix):
+Include the key in the `Authorization` header, either as a raw string or with a `Bearer` prefix:
 
 ```http
 Authorization: pm_live_abc123...
+Authorization: Bearer pm_live_abc123...
 ```
 
 This applies to:
@@ -34,7 +36,7 @@ This applies to:
 - Public API v1 (`/public/v1/*`)
 - MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`)
 
-The middleware resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and only check that the org's plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); otherwise they return `402`.
 
 ## Management endpoints
 
@@ -43,8 +45,8 @@ All endpoints under `/user/api-keys` are cookie-authenticated and org-scoped. Us
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/user/api-keys` | List my API keys for this org |
-| POST | `/user/api-keys` | Create a new API key |
-| POST | `/user/api-keys/:id/rotate` | Rotate an API key |
+| POST | `/user/api-keys` | Create a new API key (requires the API entitlement) |
+| POST | `/user/api-keys/:id/rotate` | Rotate an API key (requires the API entitlement) |
 | DELETE | `/user/api-keys/:id` | Revoke an API key |
 
 ### Create a key

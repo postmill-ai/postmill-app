@@ -1,11 +1,12 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -20,6 +21,8 @@ import {
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { groupCommentsByPost } from './comment.grouping';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+import { ReconnectButton } from '@postmill-ai/frontend/components/analytics/kit/reconnect-button';
 
 interface InboxResponse {
   comments: InboxComment[];
@@ -67,8 +70,11 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
 export const CommentInbox: FC = () => {
   const t = useT();
   const fetch = useFetch();
+  const toaster = useToaster();
   const permissions = usePermissions();
-  const canSync = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canCreate = !permissions.isResolved || permissions.hasPermission('comments', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canSync = canUpdate;
   const searchParams = useSearchParams();
   const highlightCommentId = searchParams.get('comment');
   // Initial state only — after mount the filter bar owns the filters, so
@@ -85,8 +91,11 @@ export const CommentInbox: FC = () => {
   // accumulates instead of swapping (the cursor never enters the SWR key).
   const [extraPages, setExtraPages] = useState<InboxResponse[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const filterGeneration = useRef(0);
 
   const updateFilters = useCallback((patch: Partial<ReplyFilters>) => {
+    filterGeneration.current += 1;
+    setExtraPages([]);
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -104,6 +113,8 @@ export const CommentInbox: FC = () => {
 
   const clearFilters = useCallback(() => {
     setSearch('');
+    filterGeneration.current += 1;
+    setExtraPages([]);
     setFilters((prev) => ({
       integrationIds: [],
       campaignIds: [],
@@ -151,11 +162,8 @@ export const CommentInbox: FC = () => {
 
   // Keep the sortBy filter in sync with the priority-sort toggle.
   useEffect(() => {
-    setFilters((prev) => ({
-      ...prev,
-      sortBy: prioritySort ? 'priority' : undefined,
-    }));
-  }, [prioritySort]);
+    updateFilters({ sortBy: prioritySort ? 'priority' : undefined });
+  }, [prioritySort, updateFilters]);
 
   // --- Filter option sources -------------------------------------------------
   const { data: integrationsData } = useIntegrationList();
@@ -163,17 +171,22 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', (url: string) =>
-    fetch(url).then((r) => r.json())
+  const channelsPausedForComments = useMemo(
+    () => integrations.filter((integration) => integration.commentsRefreshNeeded),
+    [integrations]
   );
-  const campaigns = useMemo(
-    () =>
-      ((campaignData as Array<{ id: string; name: string }>) || []).map((c) => ({
-        id: c.id,
-        name: c.name,
-      })),
-    [campaignData]
+  const { data: campaignData } = useSWR('/campaigns', () =>
+    // A failed campaign list must not take down the inbox: the filter bar
+    // simply shows no campaign options. Never decode an error body as a list.
+    loadCampaignCatalog(fetch, () => {
+      throw new Error('Failed to load campaigns');
+    })
   );
+  const campaigns = useMemo(() => {
+    // Shared SWR key: a malformed non-array payload must not crash on `.map`.
+    const list = Array.isArray(campaignData) ? campaignData : [];
+    return list.map((c) => ({ id: c.id, name: c.name }));
+  }, [campaignData]);
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
   const { data: brandData } = useBrands();
@@ -220,11 +233,13 @@ export const CommentInbox: FC = () => {
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
+    const generation = filterGeneration.current;
     setLoadingMore(true);
     try {
       const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
+        if (generation !== filterGeneration.current) return;
         setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
@@ -237,17 +252,19 @@ export const CommentInbox: FC = () => {
     setSyncing(true);
     try {
       const res = await fetch('/posts/inbox/sync', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setLastSynced(data.timestamp);
-        mutate();
+      if (!res.ok) {
+        toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
+        return;
       }
+      const data = await res.json();
+      setLastSynced(data.timestamp);
+      mutate();
     } catch {
-      // sync failure is non-fatal
+      toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
     } finally {
       setSyncing(false);
     }
-  }, [fetch, mutate, canSync]);
+  }, [fetch, mutate, canSync, toaster, t]);
 
   const syncAction = (
     <div className="flex items-center gap-[8px] shrink-0">
@@ -359,7 +376,7 @@ export const CommentInbox: FC = () => {
                 checked={prioritySort}
                 onChange={(e) => setPrioritySort(e.target.checked)}
               />
-              <div className="relative w-[36px] h-[20px] shrink-0 bg-newTableBorder rounded-full peer-checked:bg-btnPrimary after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:rounded-full after:h-[16px] after:w-[16px] after:transition-all peer-checked:after:translate-x-full" />
+              <div className="relative w-[36px] h-[20px] shrink-0 bg-newTableBorder rounded-full peer-checked:bg-btnPrimary after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:rounded-full after:h-[16px] after:w-[16px] after:transition-all peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
               {t('comment_inbox.sort_priority_first', 'High priority first')}
             </label>
           }
@@ -441,6 +458,39 @@ export const CommentInbox: FC = () => {
         action={syncAction}
       />
 
+      {channelsPausedForComments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[12px] rounded-[8px] border border-priorityMedium/40 bg-priorityMedium/10 px-[14px] py-[12px]">
+          <div className="min-w-[220px] flex-1">
+            <p className="text-[13px] font-medium text-textColor">
+              {t(
+                'comment_inbox.reconnect_required_title',
+                'Comment sync and replies are paused for {{channels}}',
+                {
+                  channels: channelsPausedForComments
+                    .map((integration) => integration.name)
+                    .join(', '),
+                }
+              )}
+            </p>
+            <p className="mt-[2px] text-[12px] text-newTableText">
+              {t(
+                'comment_inbox.reconnect_required_description',
+                'Reconnect to grant the permissions comment sync needs. Scheduled publishing keeps working meanwhile.'
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {channelsPausedForComments.map((integration) => (
+              <ReconnectButton
+                key={integration.id}
+                integrationId={integration.id}
+                identifier={integration.identifier}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
       {filterBar}
 
       {visibleComments.length === 0 &&
@@ -466,6 +516,7 @@ export const CommentInbox: FC = () => {
               'Comments on your published posts will show up here.'
             )}
             topic="inbox"
+            isInboxPage
           />
         ))}
 
@@ -506,10 +557,11 @@ export const CommentInbox: FC = () => {
                 key={comment.id}
                 comment={comment}
                 onChanged={mutate}
-                enableReply
-                enableLike
-                enableStatusCycle
-                teamMembers={teamMembers}
+                enableReply={canCreate}
+                enableLike={canUpdate}
+                enableStatusCycle={canUpdate}
+                enableMarkHandled={canUpdate}
+                teamMembers={canUpdate ? teamMembers : undefined}
                 highlighted={comment.id === highlightCommentId}
                 enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
                 enableSavedReplies
