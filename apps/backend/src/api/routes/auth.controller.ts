@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpException,
   Logger,
@@ -38,6 +39,37 @@ const clearInviteCookie = (response: Response) =>
     path: '/',
   });
 
+const parseOrigin = (value?: string | string[]) => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+};
+
+const assertInviteOrigin = (req: Request) => {
+  if (!req.cookies?.org) {
+    return;
+  }
+
+  const sourceOrigin = parseOrigin(
+    req.headers.origin ?? req.headers.referer
+  );
+  const trusted = [process.env.FRONTEND_URL, process.env.MAIN_URL].some(
+    (origin) => parseOrigin(origin) === sourceOrigin
+  );
+
+  if (!sourceOrigin || !trusted) {
+    throw new ForbiddenException(
+      'Invite authentication requires a same-origin request'
+    );
+  }
+};
+
 @ApiTags('Auth')
 @Controller('/auth')
 export class AuthController {
@@ -69,6 +101,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
@@ -79,13 +112,15 @@ export class AuthController {
         return;
       }
 
-      const { jwt, refreshToken, addedOrg } = await this._authService.routeAuth(
-        body.provider,
-        body,
-        ip,
-        userAgent,
-        getOrgFromCookie
-      );
+      const { jwt, refreshToken, addedOrg } =
+        await this._authService.routeAuth(
+          body.provider,
+          body,
+          ip,
+          userAgent,
+          getOrgFromCookie,
+          getOrgFromCookie ? req.cookies.org : undefined
+        );
 
       const activationRequired =
         body.provider === 'LOCAL' && this._emailService.hasProvider();
@@ -159,6 +194,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     try {
       const getOrgFromCookie = this._authService.getOrgFromCookie(
         req?.cookies?.org
@@ -168,13 +204,14 @@ export class AuthController {
         clearInviteCookie(response);
       }
 
-      const { jwt, refreshToken, addedOrg } = await this._authService.routeAuth(
-        body.provider,
-        body,
-        ip,
-        userAgent,
-        invite
-      );
+      const { jwt, refreshToken, addedOrg, inviteError } =
+        await this._authService.routeAuth(
+          body.provider,
+          body,
+          ip,
+          userAgent,
+          invite
+        );
 
       response.cookie('auth', jwt, {
         domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -216,9 +253,17 @@ export class AuthController {
       }
 
       issueCsrfToken(response);
-      response.header('reload', 'true');
+      // A skipped invite join still signs the user in, but the response must
+      // reach the login page instead of triggering its generic reload so the
+      // page can explain why they didn't join.
+      if (inviteError) {
+        clearInviteCookie(response);
+      } else {
+        response.header('reload', 'true');
+      }
       response.status(200).json({
         login: true,
+        ...(inviteError ? { inviteError } : {}),
       });
     } catch (e: any) {
       Logger.error('Login failed', e instanceof Error ? e.message : String(e), AuthController.name);
@@ -343,6 +388,7 @@ export class AuthController {
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertInviteOrigin(req);
     // Invite links park the signed org payload in an httpOnly cookie. Read it
     // here like register/login do; an existing OAuth account never reaches the
     // register form, so this is its only chance to join the inviting org.
@@ -355,7 +401,7 @@ export class AuthController {
       clearInviteCookie(response);
     }
 
-    const { jwt, token, refreshToken, userId, emailRequired, addedOrg } =
+    const { jwt, token, refreshToken, userId, emailRequired, addedOrg, inviteError } =
       await this._authService.checkExists(
         provider,
         code,
@@ -419,6 +465,15 @@ export class AuthController {
     }
 
     issueCsrfToken(response);
+
+    // A skipped invite join still signs the user in, but the reason must reach
+    // the callback page (and the popup opener) instead of a bare `reload`.
+    if (inviteError) {
+      return response.status(200).json({
+        login: true,
+        inviteError,
+      });
+    }
 
     response.header('reload', 'true');
 

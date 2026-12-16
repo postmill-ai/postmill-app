@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, cleanup, waitFor } from '@testing-library/react';
 
 const uppyProps = vi.hoisted(() => ({ current: null as any }));
 
@@ -16,32 +16,40 @@ vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
 vi.mock('@uppy/react', () => ({
   Dashboard: () => <div data-testid="dashboard" />,
 }));
+vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
+  PlusIcon: () => <span data-testid="plus-icon" />,
+}));
 
 import { FileUploader } from './file-uploader';
 
 beforeEach(() => {
   uppyProps.current = null;
+  cleanup();
 });
-afterEach(cleanup);
 
 describe('FileUploader', () => {
   it('hands the saved rows to onUploadComplete', async () => {
     const onUploadComplete = vi.fn();
-    render(<FileUploader folderId="d1" onUploadComplete={onUploadComplete} />);
+    render(
+      <FileUploader
+        folderId="d1"
+        onUploadComplete={onUploadComplete}
+      />
+    );
 
     expect(screen.getByTestId('dashboard')).toBeTruthy();
     const rows = [{ id: 'f1', folderId: 'd1' }];
-    await uppyProps.current.onUploadSuccess(rows);
+    uppyProps.current.onUploadSuccess(rows);
 
-    expect(onUploadComplete).toHaveBeenCalledWith(rows);
+    await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith(rows));
   });
 
-  it('passes an empty list when a batch returned no rows', async () => {
+  it('passes an empty list when the batch returned no rows', async () => {
     const onUploadComplete = vi.fn();
     render(<FileUploader folderId={null} onUploadComplete={onUploadComplete} />);
 
-    await uppyProps.current.onUploadSuccess(undefined);
+    uppyProps.current.onUploadSuccess(undefined);
 
-    expect(onUploadComplete).toHaveBeenCalledWith([]);
+    await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith([]));
   });
 });
