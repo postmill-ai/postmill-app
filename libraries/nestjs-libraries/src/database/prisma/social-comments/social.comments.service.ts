@@ -21,6 +21,7 @@ import { Organization, User } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
 import { SocialCommentsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.repository';
+import { getCommentRetentionCutoff } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.retention';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -995,6 +996,12 @@ export class SocialCommentsService {
       );
     }
 
+    // Comments older than the retention window are owned by the prune sweep.
+    // They can still be returned by the platform for posts inside POST_DAYS_BACK,
+    // so syncing them would re-create or restore rows the prune just removed and
+    // repeat the churn on every sweep (KAN-1420).
+    const retentionCutoff = getCommentRetentionCutoff();
+
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
@@ -1051,7 +1058,15 @@ export class SocialCommentsService {
           // must not fire `comment.new`.
           const isOwn =
             comment.isOwn === true || this._isOwnComment(comment, post.integration);
+          const platformCreatedAt = comment.createdAt
+            ? new Date(comment.createdAt)
+            : undefined;
+          // Mark as seen so reconciliation does not mistake a retention-expired
+          // row for an on-platform deletion, but do not persist it.
           syncedIds.add(comment.platformCommentId);
+          if (platformCreatedAt && platformCreatedAt < retentionCutoff) {
+            continue;
+          }
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
             postId: post.id,
@@ -1067,7 +1082,7 @@ export class SocialCommentsService {
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
             isOwn: isOwn || undefined,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
+            platformCreatedAt,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
           }, { restoreDeleted: true });
 

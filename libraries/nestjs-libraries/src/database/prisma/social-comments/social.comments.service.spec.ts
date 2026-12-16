@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 
 const { mockRedisSet, mockRedisDel, mockRedisGet } = vi.hoisted(() => ({
@@ -1566,6 +1566,9 @@ describe('SocialCommentsService — controller-moved logic', () => {
     } as any;
 
     beforeEach(() => {
+      // Most fixtures predate the retention window; isolate retention behaviour
+      // to the dedicated test below so those fixtures still exercise sync.
+      process.env.SOCIAL_COMMENT_RETENTION_DAYS = '36500';
       provider = {
         commentsCapabilities: { read: true, reply: true, like: true },
         fetchComments: vi.fn(),
@@ -1621,6 +1624,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
           { get: vi.fn().mockReturnValue(vpnDispatcher) } as any
         )
       );
+    });
+
+    afterEach(() => {
+      delete process.env.SOCIAL_COMMENT_RETENTION_DAYS;
     });
 
     it('fetches comments on the channel VPN dispatcher', async () => {
@@ -1728,6 +1735,32 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({ refreshToken: 'decrypted-refresh-token' }),
         undefined,
         { channel: 'C_STORED' },
+      );
+    });
+
+    it('does not create or restore a comment older than the retention window', async () => {
+      process.env.SOCIAL_COMMENT_RETENTION_DAYS = '7';
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        { id: 'stored-expired', platformCommentId: 'platform-expired', parentPlatformCommentId: null },
+      ]);
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-expired',
+            author: { id: 'a1', name: 'Author' },
+            content: 'too old',
+            createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+          },
+        ],
+      });
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.upsertComment).not.toHaveBeenCalled();
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        [],
+        'org-1',
+        expect.any(Date),
       );
     });
 
