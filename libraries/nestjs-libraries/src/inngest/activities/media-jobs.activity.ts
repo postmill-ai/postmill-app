@@ -12,8 +12,8 @@ import {
   DESIGN_EXPORT_EVENT,
   DESIGN_EXPORT_TIMEOUT_MS,
   designExportEventId,
-  DesignExportService,
 } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
+import { DesignExportActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/design-export.activity';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
@@ -35,7 +35,7 @@ export class MediaJobsActivity {
     private _videoRenderService: VideoRenderService,
     private _subscriptionService: SubscriptionService,
     private _organizationService: OrganizationService,
-    private _designExportService: DesignExportService,
+    private _designExportActivity: DesignExportActivity,
     private _videoThumbnailService: VideoThumbnailService,
     @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
@@ -286,7 +286,7 @@ export class MediaJobsActivity {
           });
           // The initiating member's poll is long gone by now; the sweep owns
           // the user-facing outcome for a dead runner.
-          await this._designExportService.notifyExportFailed(
+          await this._designExportActivity.notifyExportFailed(
             job,
             'Export exceeded its wall-clock budget with no live runner'
           );
@@ -300,7 +300,10 @@ export class MediaJobsActivity {
 
       // Still-pending exports: re-enqueue via their own event (idempotent — the
       // activity no-ops once status != pending), or run inline through the same
-      // concurrency knob when Inngest is off.
+      // concurrency knob when Inngest is off. Route through DesignExportActivity
+      // even inline: it branches by operation, so a `design-bulk-create` job is
+      // processed from its own payload instead of being failed as an expired
+      // `.pdesign` export by `DesignExportService.processExport`.
       if (exportJobs.length > 0) {
         if (isInngestEnabled()) {
           for (const job of exportJobs) {
@@ -315,7 +318,7 @@ export class MediaJobsActivity {
           await mapWithConcurrency(exportJobs, getRenderConcurrency(), async (job) => {
             try {
               await this._withTimeout(
-                this._designExportService.processExport(job.id),
+                this._designExportActivity.processExportJob(job.id),
                 DESIGN_EXPORT_TIMEOUT_MS,
                 `Inline export timeout for ${job.id}`,
               );

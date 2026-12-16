@@ -52,4 +52,11 @@ export class DesignExportActivity {
       );
     }
   }
+
+  async notifyExportFailed(
+    ...args: Parameters<DesignExportService['notifyExportFailed']>
+  ): Promise<void> {
+    return this._designExportService.notifyExportFailed(...args);
+  }
+
 }

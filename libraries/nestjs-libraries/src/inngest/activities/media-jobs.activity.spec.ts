@@ -60,8 +60,11 @@ function makeActivity(opts: {
   const organizationService = {
     getOrgById: vi.fn(async (_orgId: string) => ({ id: _orgId, name: 'Test Org' })),
   };
-  const designExport = {
-    processExport: vi.fn(async (id: string) => {
+  const designExportActivity = {
+    // The sweep's inline fallback must go through the activity so it branches
+    // by operation (`.pdesign` export vs Bulk Create) instead of treating every
+    // `provider: design-export` job as a bundle export.
+    processExportJob: vi.fn(async (id: string) => {
       if (opts.jobsById?.[id]) opts.jobsById[id].status = 'completed';
     }),
     notifyExportFailed: vi.fn(async () => undefined),
@@ -72,10 +75,10 @@ function makeActivity(opts: {
     videoRender as any,
     subscriptionService as any,
     organizationService as any,
-    designExport as any,
+    designExportActivity as any,
     { generateForFile: vi.fn() } as any,
   );
-  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExport };
+  return { activity, lifecycle, aiSettings, videoRender, subscriptionService, organizationService, designExportActivity };
 }
 
 describe('MediaJobsActivity', () => {
@@ -227,7 +230,7 @@ describe('MediaJobsActivity', () => {
 
   it('runs export jobs inline when Inngest is disabled', async () => {
     h.enabled = false;
-    const { activity, designExport } = makeActivity({
+    const { activity, designExportActivity } = makeActivity({
       pending: [{ id: 'x1', provider: 'design-export', model: null, updatedAt: new Date(Date.now() - 300_000) }],
       jobsById: { x1: { id: 'x1', provider: 'design-export', model: null, status: 'pending' } },
     });
@@ -235,12 +238,48 @@ describe('MediaJobsActivity', () => {
     const result = await activity.processPendingMediaJobs();
 
     expect(h.send).not.toHaveBeenCalled();
-    expect(designExport.processExport).toHaveBeenCalledWith('x1');
+    expect(designExportActivity.processExportJob).toHaveBeenCalledWith('x1');
     expect(result.processed).toBe(1);
   });
 
+  it('runs a stale Bulk Create job inline through the design-export activity, not as an export payload', async () => {
+    h.enabled = false;
+    const { activity, designExportActivity, aiSettings } = makeActivity({
+      pending: [
+        {
+          id: 'b1',
+          provider: 'design-export',
+          model: null,
+          operation: 'design-bulk-create',
+          updatedAt: new Date(Date.now() - 300_000),
+        },
+      ],
+      jobsById: {
+        b1: {
+          id: 'b1',
+          provider: 'design-export',
+          operation: 'design-bulk-create',
+          status: 'pending',
+        },
+      },
+    });
+
+    const result = await activity.processPendingMediaJobs();
+
+    // The activity branches by operation, so the Bulk Create payload is read
+    // from its own Redis key instead of being failed as an expired export.
+    expect(designExportActivity.processExportJob).toHaveBeenCalledWith('b1');
+    expect(result.processed).toBe(1);
+    expect(result.completed).toBe(1);
+    expect(aiSettings.updateMediaJob).not.toHaveBeenCalledWith(
+      'org-1',
+      'b1',
+      expect.objectContaining({ status: 'failed' }),
+    );
+  });
+
   it('fails a design-export job stuck in processing past the export budget', async () => {
-    const { activity, aiSettings, designExport } = makeActivity({
+    const { activity, aiSettings, designExportActivity } = makeActivity({
       pending: [
         {
           id: 'x1',
@@ -261,7 +300,7 @@ describe('MediaJobsActivity', () => {
       error: 'Export exceeded its wall-clock budget with no live runner',
     });
     // The initiator's poll is long gone; the sweep must deliver the notice.
-    expect(designExport.notifyExportFailed).toHaveBeenCalledWith(
+    expect(designExportActivity.notifyExportFailed).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'x1', organizationId: 'org-1', userId: 'user-1' }),
       'Export exceeded its wall-clock budget with no live runner'
     );
