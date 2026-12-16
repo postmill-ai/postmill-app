@@ -8,6 +8,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
   const translations: Record<string, string> = {
     designer_action_layer_adj_invert_invert: 'Invertieren',
     designer_action_layer_style_bevel_emboss_bevel_and_emboss: 'Abgeflachte Kante',
+    designer_blend_screen: 'Bildschirm',
   };
   return {
     useT:
@@ -57,6 +58,8 @@ describe('LayersActions', () => {
     }
     expect(screen.getByRole('toolbar', { name: 'Layer actions' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Blend mode' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Bildschirm' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Screen' })).toBeNull();
     expect(screen.getByRole('spinbutton', { name: 'Opacity' })).toBeTruthy();
   });
 
