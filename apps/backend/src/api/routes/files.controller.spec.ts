@@ -704,7 +704,7 @@ describe('FilesController', () => {
       mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('x'), fileSize: 1 });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]);
 
-      const result = await controller.bulkSaveFiles(org, {
+      const result = await controller.bulkSaveFiles(org, user, {
         items: [
           { name: 'a.png', path: 'https://cdn.example.com/a.png' },
           { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
@@ -746,7 +746,7 @@ describe('FilesController', () => {
         );
 
       await expect(
-        controller.bulkSaveFiles(org, {
+        controller.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' },
             { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
@@ -768,7 +768,7 @@ describe('FilesController', () => {
       });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }]);
 
-      await controller.bulkSaveFiles(org, {
+      await controller.bulkSaveFiles(org, user, {
         items: [
           { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/./a.png?cache=1' },
         ],
@@ -789,7 +789,7 @@ describe('FilesController', () => {
       );
 
       await expect(
-        controller.bulkSaveFiles(org, {
+        controller.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://cdn.example.com/a.png' },
           ],
@@ -806,7 +806,7 @@ describe('FilesController', () => {
           .mockRejectedValueOnce(new HttpException('Storage object not found', 404));
 
         await expect(
-          controller.bulkSaveFiles(org, {
+          controller.bulkSaveFiles(org, user, {
             items: [
               { name: 'a.png', path: 'https://cdn.example.com/a.png' },
               { name: 'b.png', path: 'https://cdn.example.com/b.png', folderId: 'f-1' },
@@ -833,7 +833,7 @@ describe('FilesController', () => {
         mockBulkSave.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
 
         await expect(
-          controller.bulkSaveFiles(org, {
+          controller.bulkSaveFiles(org, user, {
             items: [
               { name: 'a.png', path: 'https://cdn.example.com/a.png' },
               { name: 'b.png', path: 'https://cdn.example.com/b.png' },
@@ -860,7 +860,7 @@ describe('FilesController', () => {
         mockDiscardUntrackedStorageObject.mockRejectedValue(new Error('provider down'));
 
         await expect(
-          controller.bulkSaveFiles(org, {
+          controller.bulkSaveFiles(org, user, {
             items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png' }],
           } as any),
         ).rejects.toMatchObject({ status: 402 });
@@ -1252,7 +1252,7 @@ describe('FilesController', () => {
       });
       mockBulkSave.mockResolvedValue([{ id: 'file-1' }]);
 
-      await controller.bulkSaveFiles(org, {
+      await controller.bulkSaveFiles(org, user, {
         items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png', folderId: 'f-1' }],
       } as any);
 
