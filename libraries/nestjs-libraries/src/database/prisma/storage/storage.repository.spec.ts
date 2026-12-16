@@ -21,6 +21,7 @@ const mockModel = {
   },
   file: {
     findMany: vi.fn(),
+    findFirst: vi.fn(),
     count: vi.fn(),
     aggregate: vi.fn(),
     groupBy: vi.fn(),
@@ -125,7 +126,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: 'cloud-1',
         },
       });
@@ -169,7 +169,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: { in: [null, 'local-1'] },
         },
       });
@@ -193,7 +192,6 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          deletedAt: null,
           storageProviderId: 'local-1',
         },
       });
@@ -256,10 +254,11 @@ describe('StorageRepository', () => {
       const call = mockModel.file.findMany.mock.calls[0][0];
       expect(call.where).toEqual({
         organizationId: 'org-1',
-        deletedAt: null,
         storageProviderId: 'cloud-1',
       });
       expect(call.where).not.toHaveProperty('folder');
+      // KAN-2276: trashed rows still hold bytes on the source and must migrate.
+      expect(call.where).not.toHaveProperty('deletedAt');
     });
   });
 
@@ -284,6 +283,25 @@ describe('StorageRepository', () => {
           storageProviderId: 'target-provider',
         },
       });
+    });
+
+    it('does not touch deletedAt so migrated trashed rows stay trashed', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        thumbnail: 'thumb-path',
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
+
+      const data = mockModel.file.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('deletedAt');
     });
   });
 
