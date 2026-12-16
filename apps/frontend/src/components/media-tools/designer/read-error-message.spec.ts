@@ -78,6 +78,24 @@ describe('readErrorMessage', () => {
     expect(plain).toBe(expected);
   });
 
+  it('reads the throttled status from the body when the Response status is absent', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
+  });
+
+  it('matches a framework throttler reason with surrounding whitespace', async () => {
+    const message = await readErrorMessage(
+      res({ statusCode: 429, message: '  ThrottlerException: Too Many Requests  ' }, 429),
+      'fallback'
+    );
+    expect(message).not.toContain('ThrottlerException');
+    expect(message).toBe(rateLimitedCopy());
+  });
+
   it('maps an error-only throttler envelope to the localized notice', async () => {
     const message = await readErrorMessage(
       res({ statusCode: 429, error: 'ThrottlerException: Too Many Requests' }, 429),
