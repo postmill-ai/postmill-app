@@ -360,7 +360,7 @@ describe('AiUserController', () => {
       const callArgs = (mediaService.speechToText as any).mock.calls[0];
       expect(Buffer.isBuffer(callArgs[0])).toBe(true);
       expect(callArgs[0].toString()).toBe('raw-audio');
-      expect(callArgs[1]).toEqual({ orgId: 'org-1', userId: 'user-1' });
+      expect(callArgs[1]).toEqual({ orgId: 'org-1', userId: 'user-1', persistTranscript: true });
     });
 
     it('unknown operation → 400', async () => {

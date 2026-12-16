@@ -381,4 +381,20 @@ describe('Filters — visible calendar navigation and quick filters', () => {
 
     expect(mockCalendar.setListState).toHaveBeenCalledWith('draft');
   });
+
+  it('uses logical padding for applied filter chips in RTL', () => {
+    mockCalendar.listState = 'published';
+    render(
+      <div dir="rtl">
+        <Filters />
+      </div>
+    );
+
+    const chip = screen.getByRole('button', { name: 'Remove filter' })
+      .parentElement!;
+    expect(chip.className).toContain('ps-[12px]');
+    expect(chip.className).toContain('pe-[6px]');
+    expect(chip.className).not.toMatch(/\bpl-\[/);
+    expect(chip.className).not.toMatch(/\bpr-\[/);
+  });
 });

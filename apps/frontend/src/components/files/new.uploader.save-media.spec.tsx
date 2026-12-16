@@ -222,8 +222,11 @@ afterEach(() => {
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
   it.each([
     [402, 'Move to billing'],
+    [404, 'storage read miss'],
     [406, 'trial dialog'],
     [403, 'NO_WORKSPACE'],
+    [429, 'rate limit'],
+    [500, 'server error'],
   ])(
     'never hands a settled %i (%s) refusal envelope to the composer',
     async (status) => {
@@ -379,7 +382,7 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('keeps sibling rows and unlocks when another save request rejects', async () => {
+  it('keeps saved rows and unlocks when another save request rejects', async () => {
     h.fetch = vi.fn((url: string, init?: any) => {
       if (url === '/files/limits') return limitsResponse();
       if (url === '/files/save-media') {
@@ -454,10 +457,9 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     h.toast.mockImplementation((message: string) => {
       events.push(`toast:${message}`);
     });
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader({
-      onFileUploadSuccess: (file: any) => {
-        events.push(`file:${file.name}`);
-      },
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    onFileUploadSuccess.mockImplementation((file: any) => {
+      events.push(`file:${file.name}`);
     });
     await act(async () => {});
 

@@ -40,7 +40,7 @@ describe('convertLiveToSnapshots (R4.1)', () => {
     expect(rows[0].value).toBe(5);
   });
 
-  it('normalizes a timestamped datapoint onto the midnight date', () => {
+  it('normalizes a timestamped datapoint onto the UTC midnight date', () => {
     const providerData = {
       int1: [
         {
@@ -59,10 +59,63 @@ describe('convertLiveToSnapshots (R4.1)', () => {
     );
 
     expect(rows).toHaveLength(1);
-    // persisted at local midnight so it collides with the daily-sweep key
-    // instead of adding a second same-day row.
-    expect(dayjs(rows[0].date).format('HH:mm:ss')).toBe('00:00:00');
-    expect(dayjs(rows[0].date).isSame(dayjs('2026-01-15'), 'day')).toBe(true);
+    expect(rows[0].date).toEqual(new Date('2026-01-15T00:00:00.000Z'));
+  });
+
+  it('parses a date-only datapoint as the provider date in UTC', () => {
+    const providerData = {
+      int1: [
+        {
+          label: 'Likes',
+          data: [{ date: '2026-01-15', total: 7 }],
+        },
+      ],
+    } as any;
+
+    const rows = svc.convertLiveToSnapshots(
+      providerData,
+      'org-1',
+      { int1: 'instagram' },
+      from,
+      to
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0].date).toEqual(new Date('2026-01-15T00:00:00.000Z'));
+  });
+
+  it('keeps every day of a local-midnight window, including the first (west of UTC)', () => {
+    // Callers pass `from`/`to` as local start/end of day. West of UTC the first
+    // day starts at e.g. 08:00Z, so an instant compare against UTC-midnight rows
+    // would silently drop that day.
+    const localFrom = dayjs('2026-01-01').startOf('day').toDate();
+    const localTo = dayjs('2026-01-03').endOf('day').toDate();
+    const providerData = {
+      int1: [
+        {
+          label: 'Likes',
+          data: [
+            { date: '2026-01-01', total: 1 },
+            { date: '2026-01-02', total: 2 },
+            { date: '2026-01-03', total: 3 },
+          ],
+        },
+      ],
+    } as any;
+
+    const rows = svc.convertLiveToSnapshots(
+      providerData,
+      'org-1',
+      { int1: 'instagram' },
+      localFrom,
+      localTo
+    );
+
+    expect(rows.map((row) => row.date.toISOString())).toEqual([
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-02T00:00:00.000Z',
+      '2026-01-03T00:00:00.000Z',
+    ]);
   });
 });
 
@@ -79,19 +132,19 @@ describe('tryLiveFallback', () => {
       integrationId: 'i1',
       metric: 'likes',
       value: 4,
-      date: dayjs('2026-01-02').toDate(),
+      date: new Date('2026-01-02T00:00:00.000Z'),
     },
     {
       integrationId: 'i1',
       metric: 'likes',
       value: 6,
-      date: dayjs('2026-01-03').toDate(),
+      date: new Date('2026-01-03T00:00:00.000Z'),
     },
     {
       integrationId: 'i2',
       metric: 'likes',
       value: 8,
-      date: dayjs('2026-01-02').toDate(),
+      date: new Date('2026-01-02T00:00:00.000Z'),
     },
   ];
 
@@ -176,7 +229,7 @@ describe('tryLiveFallback', () => {
         integrationId: 'i1',
         metric: 'followers',
         value: 250,
-        date: dayjs('2026-01-03').toDate(),
+        date: new Date('2026-01-03T00:00:00.000Z'),
       },
     ];
 
@@ -189,7 +242,7 @@ describe('tryLiveFallback', () => {
       to
     );
 
-    expect(result.snapshots.map((row) => dayjs(row.date).format('YYYY-MM-DD'))).toEqual([
+    expect(result.snapshots.map((row) => row.date.toISOString().slice(0, 10))).toEqual([
       '2026-01-01',
       '2026-01-02',
       '2026-01-03',

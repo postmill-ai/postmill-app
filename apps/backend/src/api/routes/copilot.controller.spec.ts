@@ -80,6 +80,13 @@ vi.mock('@postmill-ai/nestjs-libraries/feature-flags', () => ({
   },
 }));
 
+const mockGetEffectivePermissions = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service', () => ({
+  RolesService: class {
+    getEffectivePermissions = mockGetEffectivePermissions;
+  },
+}));
+
 vi.mock('@ag-ui/mastra', () => ({
   MastraAgent: {
     getLocalAgents: vi.fn().mockReturnValue({}),
@@ -102,6 +109,7 @@ import {
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { RequestContext } from '@mastra/core/di';
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
@@ -114,12 +122,22 @@ describe('CopilotController', () => {
     vi.clearAllMocks();
     mockResolveConfigForScope.mockResolvedValue(null);
     mockGovernedLanguageModel.mockResolvedValue(mockLanguageModel);
+    mockGetEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
+    });
 
     mastraService = new (MastraService as any)();
     aiModelProvider = new (AIModelProvider as any)();
 
     const featureFlagsService = new (FeatureFlagsService as any)();
-    controller = new CopilotController(mastraService, aiModelProvider, featureFlagsService);
+    const rolesService = new (RolesService as any)();
+    controller = new CopilotController(
+      mastraService,
+      aiModelProvider,
+      featureFlagsService,
+      rolesService,
+    );
   });
 
   describe('/chat endpoint', () => {
@@ -268,8 +286,15 @@ describe('CopilotController', () => {
 
       const orgCall = setSpy.mock.calls.find((c) => c[0] === 'organization');
       const userCall = setSpy.mock.calls.find((c) => c[0] === 'user');
+      const accessCall = setSpy.mock.calls.find((c) => c[0] === 'access');
       expect(orgCall?.[1]).toBe(JSON.stringify(org));
       expect(userCall?.[1]).toBe(JSON.stringify({ id: user.id }));
+      expect(JSON.parse(accessCall?.[1] as string)).toEqual({
+        mode: 'user',
+        role: 'editor',
+        permissions: ['posts:create', 'posts:read', 'posts:update', 'media:read'],
+      });
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith(org.id, user.id);
       setSpy.mockRestore();
     });
 
@@ -300,6 +325,53 @@ describe('CopilotController', () => {
 
       const keys = setSpy.mock.calls.map((c) => c[0]).sort();
       expect(keys).toEqual(['access', 'organization', 'ui', 'user']);
+      setSpy.mockRestore();
+    });
+
+    it('rejects a non-member before building the agent with no resolved role', async () => {
+      mockResolveConfigForScope.mockResolvedValue({
+        adapter: mockOpenaiAdapter,
+        modelId: 'gpt-5.2',
+        creds: { apiKey: 'sk-agent-test' },
+        providerId: 'openai',
+      });
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      const req = { body: {}, headers: {} } as any;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+
+      await expect(
+        controller.agent(req, res, { id: 'org-no-member' } as any, { id: 'user-no-member' } as any),
+      ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
+      expect(copilotRuntimeNestEndpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets a platform super-admin through without an org role, like OrgRbacGuard', async () => {
+      mockResolveConfigForScope.mockResolvedValue({
+        adapter: mockOpenaiAdapter,
+        modelId: 'gpt-5.2',
+        creds: { apiKey: 'sk-agent-test' },
+        providerId: 'openai',
+      });
+      mockGetEffectivePermissions.mockResolvedValue(null);
+      const req = { body: {}, headers: {} } as any;
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+      const setSpy = vi.spyOn(RequestContext.prototype, 'set');
+
+      await controller.agent(
+        req,
+        res,
+        { id: 'org-super' } as any,
+        { id: 'user-super', isSuperAdmin: true } as any,
+      );
+
+      const access = setSpy.mock.calls.find((c) => c[0] === 'access');
+      expect(JSON.parse(access?.[1] as string)).toMatchObject({
+        mode: 'user',
+        role: 'super-admin',
+        superAdmin: true,
+        permissions: [],
+      });
+      expect(mockGetEffectivePermissions).not.toHaveBeenCalled();
       setSpy.mockRestore();
     });
   });
