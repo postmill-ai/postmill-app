@@ -378,9 +378,13 @@ describe('NotificationPreferenceService', () => {
       const findUnique = vi.fn().mockResolvedValue({
         user: { email: 'a@b.com' },
       });
-      service = new NotificationPreferenceService({
-        model: { notificationPreference: { findUnique } },
-      } as any);
+      service = new NotificationPreferenceService(
+        {
+          model: { notificationPreference: { findUnique } },
+        } as any,
+        {} as any,
+        {} as any
+      );
 
       await expect(service.getUserEmail('user-1')).resolves.toBe('a@b.com');
       expect(findUnique).toHaveBeenCalledWith({
@@ -391,9 +395,13 @@ describe('NotificationPreferenceService', () => {
 
     it('returns null when the user has no preference row', async () => {
       const findUnique = vi.fn().mockResolvedValue(null);
-      service = new NotificationPreferenceService({
-        model: { notificationPreference: { findUnique } },
-      } as any);
+      service = new NotificationPreferenceService(
+        {
+          model: { notificationPreference: { findUnique } },
+        } as any,
+        {} as any,
+        {} as any
+      );
 
       await expect(service.getUserEmail('user-1')).resolves.toBeNull();
     });
