@@ -5,6 +5,7 @@ const makePrisma = () => ({
   commsUserLink: {
     findFirst: vi.fn().mockResolvedValue(null),
   },
+  userOrganization: { findFirst: vi.fn().mockResolvedValue(null) },
 });
 
 describe('CommsLinkRepository', () => {
@@ -53,6 +54,21 @@ describe('CommsLinkRepository', () => {
           categories: { path: ['agent'], equals: true },
         },
         select: { id: true },
+      });
+    });
+  });
+
+  describe('isOrgMember', () => {
+    it('only matches an enabled membership on an activated account', async () => {
+      await repository.isOrgMember('org-1', 'user-1');
+
+      expect(prisma.userOrganization.findFirst).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          userId: 'user-1',
+          disabled: false,
+          user: { activated: true },
+        },
       });
     });
   });

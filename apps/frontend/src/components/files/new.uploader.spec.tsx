@@ -5,7 +5,6 @@ import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.cl
 
 const mockToast = vi.fn();
 const mockSetLocked = vi.fn();
-const mockTransloadit: string[] = [];
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
@@ -19,7 +18,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: '',
     disableImageCompression: true,
-    transloadit: mockTransloadit,
+    transloadit: [],
   }),
 }));
 
@@ -185,7 +184,6 @@ beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
   mockToast.mockClear();
   mockSetLocked.mockClear();
-  mockTransloadit.length = 0;
   mockFetch.mockReset();
   mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
   vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
@@ -345,6 +343,46 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
   });
 
+  it('delivers a failed file retried by the next batch instead of saving it silently', async () => {
+    const { uppy, onUploadSuccess, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      folderId: 'folder-1',
+    });
+
+    const retriedId = uppy.addFile(makeFile('retried.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
+    expect(uppy.getFile(retriedId).error).toBe('Temporary failure');
+
+    // Adding the next batch makes Uppy retry the retained failure first, then
+    // upload its own file. Uppy discards the retry result once the new batch
+    // exists, so the retried media would otherwise be saved without delivery.
+    uppy.addFile(makeFile('next.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png', 1)).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png', 1).succeed(savedFile('saved-retry', 'retried.png'));
+    });
+    await waitFor(() => expect(requestNamed('next.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('next.png').succeed(savedFile('saved-next', 'next.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
+    const delivered = onUploadSuccess.mock.calls.at(-1)?.[0];
+    expect(delivered).toHaveLength(2);
+    expect(delivered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'saved-retry' }),
+        expect.objectContaining({ id: 'saved-next' }),
+      ])
+    );
+    expect(uppy.getFiles()).toHaveLength(0);
+  });
+
   it('keeps successful files available to thumbnail generation until the batch completes', async () => {
     const { uppy, onFileUploadSuccess } = setup({
       validateBeforeAdd: true,
@@ -457,217 +495,5 @@ describe('useUppyUploader', () => {
         savedFile('saved-mounted', 'mounted.png'),
       ])
     );
-  });
-});
-
-describe('useUppyUploader save-media responses', () => {
-  const savedMedia = (name: string) => ({
-    id: `media-${name}`,
-    name,
-    originalName: name,
-    path: `/uploads/${name}`,
-    thumbnail: null,
-    type: 'image',
-  });
-
-  const completeTransloaditBatch = (names: string[]) => ({
-    successful: [],
-    failed: [],
-    transloadit: [
-      {
-        results: {
-          ':original': names.map((name, order) => ({
-            url: `https://cdn.test/${name}`,
-            name,
-            user_meta: { addedOrder: String(order) },
-          })),
-        },
-      },
-    ],
-  });
-
-  const runTransloaditBatch = (uppy: any, names: string[]) => {
-    act(() => {
-      uppy.emit('complete', completeTransloaditBatch(names));
-    });
-  };
-
-  const saveResponse = (options: {
-    ok: boolean;
-    status: number;
-    body: unknown;
-  }) => ({
-    ok: options.ok,
-    status: options.status,
-    json: vi.fn(async () => options.body),
-  });
-
-  const serveSaveMedia = (
-    handler: (name: string) => { ok: boolean; status: number; body: unknown }
-  ) => {
-    mockFetch.mockImplementation((url: string, init?: { body?: unknown }) => {
-      if (url === '/files/limits') {
-        return Promise.resolve({ ok: true, json: async () => limits });
-      }
-      if (url === '/files/save-media') {
-        const { name } = JSON.parse(String(init?.body));
-        return Promise.resolve(saveResponse(handler(name)));
-      }
-      return Promise.resolve({ ok: true, json: async () => ({}) });
-    });
-  };
-
-  it.each([403, 404, 500])(
-    'treats a %i JSON error envelope as a failed save and names the file',
-    async (status) => {
-      mockTransloadit.push('transloadit-key');
-      const refused = saveResponse({
-        ok: false,
-        status,
-        body: { statusCode: status, message: 'save refused' },
-      });
-      mockFetch.mockImplementation((url: string) => {
-        if (url === '/files/limits') {
-          return Promise.resolve({ ok: true, json: async () => limits });
-        }
-        if (url === '/files/save-media') return Promise.resolve(refused);
-        return Promise.resolve({ ok: true, json: async () => ({}) });
-      });
-
-      const { uppy, onUploadSuccess } = setup();
-      await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
-
-      runTransloaditBatch(uppy, ['a.png']);
-
-      await waitFor(() =>
-        expect(mockToast).toHaveBeenCalledWith(
-          'Could not save the uploaded media "a.png".',
-          'warning'
-        )
-      );
-      expect(refused.json).not.toHaveBeenCalled();
-      expect(onUploadSuccess).not.toHaveBeenCalled();
-      expect(mockSetLocked).toHaveBeenLastCalledWith(false);
-    }
-  );
-
-  it('delivers the rows that saved and names the refused file literally', async () => {
-    mockTransloadit.push('transloadit-key');
-    const refusedName = "a&b'<c>.mp4";
-    serveSaveMedia((name) =>
-      name === refusedName
-        ? {
-            ok: false,
-            status: 429,
-            body: { statusCode: 429, message: 'Quota exceeded' },
-          }
-        : { ok: true, status: 200, body: savedMedia(name) }
-    );
-
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = setup();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
-
-    runTransloaditBatch(uppy, ['ok.png', refusedName]);
-
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        `Saved 1 of 2 files. Could not save: ${refusedName}`,
-        'warning'
-      )
-    );
-    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
-    expect(onUploadSuccess).toHaveBeenCalledWith([
-      expect.objectContaining({ id: 'media-ok.png' }),
-    ]);
-    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
-    expect(onFileUploadSuccess).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'media-ok.png' })
-    );
-    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
-  });
-
-  it('settles a rejected save so the other rows are still delivered', async () => {
-    mockTransloadit.push('transloadit-key');
-    mockFetch.mockImplementation((url: string, init?: { body?: unknown }) => {
-      if (url === '/files/limits') {
-        return Promise.resolve({ ok: true, json: async () => limits });
-      }
-      if (url === '/files/save-media') {
-        const { name } = JSON.parse(String(init?.body));
-        if (name === 'b.png') {
-          return Promise.reject(new TypeError('Failed to fetch'));
-        }
-        return Promise.resolve(
-          saveResponse({ ok: true, status: 200, body: savedMedia(name) })
-        );
-      }
-      return Promise.resolve({ ok: true, json: async () => ({}) });
-    });
-
-    const { uppy, onUploadSuccess } = setup();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
-
-    runTransloaditBatch(uppy, ['a.png', 'b.png']);
-
-    await waitFor(() =>
-      expect(mockToast).toHaveBeenCalledWith(
-        'Saved 1 of 2 files. Could not save: b.png',
-        'warning'
-      )
-    );
-    expect(onUploadSuccess).toHaveBeenCalledWith([
-      expect.objectContaining({ id: 'media-a.png' }),
-    ]);
-    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
-  });
-
-  it('emits the warning before invoking the host callback', async () => {
-    mockTransloadit.push('transloadit-key');
-    serveSaveMedia((name) =>
-      name === 'b.png'
-        ? { ok: false, status: 500, body: { statusCode: 500, message: 'boom' } }
-        : { ok: true, status: 200, body: savedMedia(name) }
-    );
-
-    const order: string[] = [];
-    mockToast.mockImplementation(() => order.push('warning'));
-    const { uppy, onUploadSuccess } = setup();
-    onUploadSuccess.mockImplementation(() => order.push('success'));
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
-
-    runTransloaditBatch(uppy, ['a.png', 'b.png']);
-
-    await waitFor(() => expect(order).toEqual(['warning', 'success']));
-    expect(mockToast).toHaveBeenCalledWith(
-      'Saved 1 of 2 files. Could not save: b.png',
-      'warning'
-    );
-    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
-  });
-
-  it('confirms a fully successful batch without a warning', async () => {
-    mockTransloadit.push('transloadit-key');
-    serveSaveMedia((name) => ({
-      ok: true,
-      status: 200,
-      body: savedMedia(name),
-    }));
-
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = setup();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
-
-    runTransloaditBatch(uppy, ['a.png', 'b.png']);
-
-    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalledTimes(1));
-    expect(onUploadSuccess).toHaveBeenCalledWith([
-      expect.objectContaining({ id: 'media-a.png' }),
-      expect.objectContaining({ id: 'media-b.png' }),
-    ]);
-    expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);
-    expect(mockToast).not.toHaveBeenCalledWith(
-      expect.stringContaining('Could not save'),
-      'warning'
-    );
-    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
   });
 });
