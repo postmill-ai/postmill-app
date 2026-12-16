@@ -6,6 +6,7 @@ import { FRAME_RENDERER_SCRIPT, escapeForScriptTag } from './frame-renderer-scri
 import { buildFramePage, fontLinksForOutput, fontPreloadsForOutput } from './frame-page';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { getCapturePageCount, getFrameTimeoutMs } from './render-config';
+import { renderAbortError, throwIfAborted } from './render-deadline';
 import type { VideoOutput } from './design-render.types';
 import { renderWorkDir } from './render-job-spec';
 import {
@@ -228,7 +229,10 @@ export class ChromiumFrameCaptureService {
     onProgress?: (progress: FrameCaptureProgress) => void,
     routeOptions?: RenderRouteOptions,
     scale = 1,
+    signal?: AbortSignal,
   ): Promise<number> {
+    // Deadline already fired before we spent any resources: nothing to tear down.
+    throwIfAborted(signal);
     const width = Math.round(output.width * scale);
     const height = Math.round(output.height * scale);
     const durationMs = output.durationMs;
@@ -253,7 +257,34 @@ export class ChromiumFrameCaptureService {
       ],
     });
 
+    // Deadline channel: aborting closes the browser immediately (in-flight CDP
+    // evaluates would otherwise keep a hidden page rendering) and rejects every
+    // stride through the shared `aborted` promise. Both share the crash-race
+    // pattern so a wedged evaluate cannot outlive the render budget.
+    let rejectAborted: (err: Error) => void = () => {};
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAborted = reject;
+    });
+    aborted.catch(() => {});
+    const onAbort = () => {
+      // Reject synchronously BEFORE closing so the abort reason wins the race
+      // against the browser's own `disconnected` rejection.
+      rejectAborted(renderAbortError(signal));
+      void browser.close().catch(() => {});
+      // close() is graceful and can itself wedge on a stuck renderer; SIGKILL
+      // the browser process so no Chromium compute survives the deadline.
+      try {
+        const child = browser.process?.();
+        if (child && child.exitCode === null) child.kill('SIGKILL');
+      } catch {
+        /* best-effort: close() above is the primary teardown */
+      }
+    };
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
+      throwIfAborted(signal);
       const pageCount = getCapturePageCount(totalFrames);
 
       // Fail-fast channel: a dead browser (OOM kill in the cgroup-capped render
@@ -301,7 +332,11 @@ export class ChromiumFrameCaptureService {
         // been hidden for a while never fetches a byte, so lazy per-frame
         // video creation wedged the render at every clip switch.
         for (const page of pages) {
-          await this.setupFramePage(page, output, width, height, fps, routeOptions, scale);
+          await Promise.race([
+            this.setupFramePage(page, output, width, height, fps, routeOptions, scale),
+            crashed,
+            aborted,
+          ]);
         }
 
         // Global completed-count keeps onProgress monotonic across pages: consumers
@@ -337,10 +372,11 @@ export class ChromiumFrameCaptureService {
 
         await Promise.all(
           pages.map((page, pageIndex) =>
-            this.captureFrameStride(page, pageIndex, pageCount, totalFrames, fps, durationMs, frameDir, reportProgress, crashed, resetPage),
+            this.captureFrameStride(page, pageIndex, pageCount, totalFrames, fps, durationMs, frameDir, reportProgress, crashed, aborted, resetPage),
           ),
         );
       } finally {
+        signal?.removeEventListener('abort', onAbort);
         browser.off('disconnected', onDisconnected);
         for (const [page, handler] of pageCrashHandlers) {
           page.off('error', handler);
@@ -448,6 +484,7 @@ export class ChromiumFrameCaptureService {
     frameDir: string,
     reportProgress: () => void,
     crashed: Promise<never>,
+    aborted: Promise<never>,
     resetPage: (oldPage: Page) => Promise<Page>,
   ): Promise<void> {
     const frameTimeoutMs = getFrameTimeoutMs();
@@ -458,6 +495,7 @@ export class ChromiumFrameCaptureService {
         await Promise.race([
           this.captureOneFrame(currentPage, i, timeMs, frameDir, frameTimeoutMs),
           crashed,
+          aborted,
         ]);
       } catch (err) {
         if (!(err instanceof FrameCaptureTimeoutError)) throw err;
@@ -468,6 +506,7 @@ export class ChromiumFrameCaptureService {
         await Promise.race([
           this.captureOneFrame(currentPage, i, timeMs, frameDir, frameTimeoutMs),
           crashed,
+          aborted,
         ]);
       }
 

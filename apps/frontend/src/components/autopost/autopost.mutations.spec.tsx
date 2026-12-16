@@ -137,6 +137,33 @@ describe('Autopost delete — a refused delete is not reported as deleted', () =
     expect(mocks.toasterShow).not.toHaveBeenCalledWith('Autopost rule deleted', 'success');
   });
 
+  it('leaves the shared 429 rate-limit notice alone on a throttled delete', async () => {
+    mockBackend((url, options) => {
+      if (url === `/autopost/${rule.id}` && options?.method === 'DELETE') {
+        return response(429, {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'ThrottlerException: Too Many Requests',
+        });
+      }
+      return response(200, {});
+    });
+
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(mocks.fetchFn).toHaveBeenCalledWith(
+      `/autopost/${rule.id}`,
+      expect.objectContaining({ method: 'DELETE' })
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith(
+      'ThrottlerException: Too Many Requests',
+      'warning'
+    );
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith('Autopost rule deleted', 'success');
+  });
+
   it('still reports and refetches a successful delete', async () => {
     mockBackend((url, options) => {
       if (url === `/autopost/${rule.id}` && options?.method === 'DELETE') {
@@ -182,6 +209,36 @@ describe('Autopost active toggle — a refused change is surfaced', () => {
     );
     // The row is re-read so the slider reflects the server state.
     await waitFor(() => expect(listRequests).toBe(2));
+  });
+
+  it('leaves the shared 429 rate-limit notice alone on a throttled toggle', async () => {
+    mockBackend((url, options) => {
+      if (url === `/autopost/${rule.id}/active` && options?.method === 'POST') {
+        return response(429, {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'ThrottlerException: Too Many Requests',
+        });
+      }
+      return response(200, {});
+    });
+
+    const { container } = renderList();
+    await screen.findByText('Company blog');
+
+    const slider = container.querySelector('div[class*="w-[57px]"]') as HTMLElement;
+    expect(slider).toBeTruthy();
+    fireEvent.click(slider);
+
+    await waitFor(() => expect(mocks.fetchFn).toHaveBeenCalledWith(
+      `/autopost/${rule.id}/active`,
+      expect.objectContaining({ method: 'POST' })
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith(
+      'ThrottlerException: Too Many Requests',
+      'warning'
+    );
   });
 });
 

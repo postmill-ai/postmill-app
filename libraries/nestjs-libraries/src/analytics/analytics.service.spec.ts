@@ -24,6 +24,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/analytics/analytics.repos
       getPostSnapshots = mkMock();
       getPostSnapshotsByCampaigns = mkMock();
       getLatestPostSnapshotsBeforeByCampaigns = mkMock();
+      getLatestPostSnapshotsBeforeByIntegrations = mkMock();
       getPostsByCampaigns = mkMock();
       countPostsByCampaigns = (() => { const fn = vi.fn(); fn.mockResolvedValue(0); return fn; })();
       getIntegrations = mkMock();
@@ -121,6 +122,9 @@ import { AnalyticsExportService } from './analytics-export.service';
 
 // Helper: create local-midnight dates to avoid timezone offset in dayjs formatting
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day);
+// Helper: snapshot rows are `@db.Date` — Prisma returns UTC midnight — so DB
+// fixtures for snapshot rows use UTC days while window boundaries stay local.
+const du = (y: number, m: number, day: number) => new Date(Date.UTC(y, m - 1, day));
 
 // Vitest's thread pool inherits the host timezone when the worker is created, so
 // assigning process.env.TZ inside a spec cannot reproduce a west-of-UTC host.
@@ -336,6 +340,18 @@ describe('AnalyticsService', () => {
       expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', []);
       expect(result.byChannel.map((channel) => channel.integrationId)).toEqual(['i1', 'i2']);
     });
+
+    it('clamps an excessive window to MAX_RANGE_DAYS before computing', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      const result = await service.getOverview(
+        mockOrg as any,
+        '2020-01-01',
+        '2024-01-01',
+        [],
+        false,
+      );
+      expect(result.range).toEqual({ from: '2022-11-27', to: '2024-01-01' });
+    });
   });
 
   describe('getOverview (single-flight, G5)', () => {
@@ -540,9 +556,9 @@ describe('AnalyticsService', () => {
 
   describe('buildFilledDayMap', () => {
     const snapshots = [
-      { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-      { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
-      { date: d(2024, 1, 1), metric: 'impressions', value: 50, integrationId: 'i2' },
+      { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+      { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+      { date: du(2024, 1, 1), metric: 'impressions', value: 50, integrationId: 'i2' },
     ];
     const from = d(2024, 1, 1);
     const to = d(2024, 1, 3);
@@ -554,9 +570,9 @@ describe('AnalyticsService', () => {
 
     it('carries forward last value per integration for stock metrics', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'followers', value: 1000, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'followers', value: 1100, integrationId: 'i1' },
-        { date: d(2024, 1, 1), metric: 'followers', value: 500, integrationId: 'i2' },
+        { date: du(2024, 1, 1), metric: 'followers', value: 1000, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'followers', value: 1100, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'followers', value: 500, integrationId: 'i2' },
       ];
       expect((service as any).buildFilledDayMap(ss, 'followers', from, to, 'stock', 0))
         .toEqual({ '2024-01-01': 1500, '2024-01-02': 1600, '2024-01-03': 1600 });
@@ -578,15 +594,15 @@ describe('AnalyticsService', () => {
     });
 
     it('carries forward from first appearance for stock', () => {
-      const ss = [{ date: d(2024, 1, 2), metric: 'followers', value: 500, integrationId: 'i1' }];
+      const ss = [{ date: du(2024, 1, 2), metric: 'followers', value: 500, integrationId: 'i1' }];
       expect((service as any).buildFilledDayMap(ss, 'followers', from, to, 'stock', 0))
         .toEqual({ '2024-01-01': 0, '2024-01-02': 500, '2024-01-03': 500 });
     });
 
     it('filters by metric and skips unmatched rows', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'likes', value: 999, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'likes', value: 999, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       expect((service as any).buildFilledDayMap(ss, 'impressions', from, to, 'flow', 0))
         .toEqual({ '2024-01-01': 0, '2024-01-02': 200, '2024-01-03': 0 });
@@ -596,8 +612,8 @@ describe('AnalyticsService', () => {
   describe('buildSparkline', () => {
     it('returns {date,value} for each day in range', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       expect((service as any).buildSparkline(ss, 'impressions', d(2024, 1, 1), d(2024, 1, 3)))
         .toEqual([{ date: '2024-01-01', value: 100 }, { date: '2024-01-02', value: 200 }, { date: '2024-01-03', value: 0 }]);
@@ -612,9 +628,9 @@ describe('AnalyticsService', () => {
   describe('buildSeries', () => {
     it('builds series for each known metric', () => {
       const ss = [
-        { date: d(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
-        { date: d(2024, 1, 1), metric: 'likes', value: 10, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2024, 1, 2), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2024, 1, 1), metric: 'likes', value: 10, integrationId: 'i1' },
       ];
       const result = (service as any).buildSeries(ss, d(2024, 1, 1), d(2024, 1, 2));
       expect(result).toHaveProperty('impressions');
@@ -636,8 +652,8 @@ describe('AnalyticsService', () => {
   describe('buildPrevMap', () => {
     it('returns date-offset map for known metrics', () => {
       const ss = [
-        { date: d(2023, 12, 25), metric: 'impressions', value: 100, integrationId: 'i1' },
-        { date: d(2023, 12, 26), metric: 'impressions', value: 200, integrationId: 'i1' },
+        { date: du(2023, 12, 25), metric: 'impressions', value: 100, integrationId: 'i1' },
+        { date: du(2023, 12, 26), metric: 'impressions', value: 200, integrationId: 'i1' },
       ];
       const result = (service as any).buildPrevMap(ss, d(2023, 12, 25), d(2023, 12, 26), 7);
       expect(result.impressions['2024-01-01']).toBe(100);
@@ -722,13 +738,13 @@ describe('AnalyticsService', () => {
           integrationId: 'i1',
           metric: 'impressions',
           value: 40,
-          date: d(2024, 1, 2),
+          date: new Date('2024-01-02T00:00:00.000Z'),
         },
         {
           integrationId: 'i2',
           metric: 'impressions',
           value: 200,
-          date: d(2024, 1, 2),
+          date: new Date('2024-01-02T00:00:00.000Z'),
         },
       ]);
       (integrationService.checkAnalytics as any).mockImplementation(
@@ -808,7 +824,7 @@ describe('AnalyticsService', () => {
   // getter spies in the AI budget spec): the native constructor and
   // get/setHours then produce zoned midnights regardless of the CI host zone.
   describe('UTC snapshot windows', () => {
-    const stubHostZone = (timeZone: string) => {
+    const stubHostZone = (timeZone: string, fixedNow?: number) => {
       const RealDate = Date;
       const formatter = new Intl.DateTimeFormat('en-US', {
         timeZone,
@@ -865,9 +881,13 @@ describe('AnalyticsService', () => {
       };
 
       class HostDate extends RealDate {
+        static now() {
+          return fixedNow ?? RealDate.now();
+        }
+
         constructor(...args: any[]) {
           if (args.length === 0) {
-            super();
+            super(fixedNow ?? RealDate.now());
           } else if (args.length === 1) {
             super(args[0]);
           } else {
@@ -1111,6 +1131,607 @@ describe('AnalyticsService', () => {
         new Date(todayUtc - 6 * 86_400_000).toISOString()
       );
     });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads metric-detail current and previous snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          ['i1'],
+          true
+        );
+
+        const calls = (analyticsRepository.getSnapshots as any).mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads campaign metric-detail snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue(
+          []
+        );
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mockResolvedValue([]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          [],
+          true,
+          { campaignIds: ['A'] }
+        );
+
+        const calls = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+          .mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][3].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][2].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads the day-detail snapshot window as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getDayAnalyticsSnapshots as any).mockResolvedValue(
+          []
+        );
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+        await service.getDayDetail(
+          mockOrg as any,
+          '2026-06-02',
+          'impressions',
+          ['i1']
+        );
+
+        const snaps = (analyticsRepository.getDayAnalyticsSnapshots as any).mock
+          .calls[0];
+        expect(snaps[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(snaps[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+        const posts = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(posts[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(posts[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'keeps campaign day-detail on its local day-only contract on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue(
+          []
+        );
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mockResolvedValue([]);
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+        await service.getDayDetail(
+          mockOrg as any,
+          '2026-06-02',
+          'impressions',
+          ['i1'],
+          { campaignIds: ['A'] }
+        );
+
+        const localStart = dayjs('2026-06-02').startOf('day').valueOf();
+        const localEnd = dayjs('2026-06-02').endOf('day').valueOf();
+        const snaps = (analyticsRepository.getPostSnapshotsByCampaigns as any)
+          .mock.calls[0];
+        expect(snaps[2].getTime()).toBe(localStart);
+        expect(snaps[3].getTime()).toBe(localEnd);
+        const baselines = (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mock.calls[0];
+        expect(baselines[2].getTime()).toBe(localStart);
+        const posts = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(posts[3].getTime()).toBe(localStart);
+        expect(posts[4].getTime()).toBe(localEnd);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'reads channel metric-detail current and previous snapshot windows as UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.getChannelAnalyticsSnapshots as any).mockResolvedValue(
+          []
+        );
+        (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+          []
+        );
+
+        await service.getChannelMetric(
+          mockOrg as any,
+          'i1',
+          'impressions',
+          '2026-06-01',
+          '2026-06-30',
+          true
+        );
+
+        const calls = (analyticsRepository.getChannelAnalyticsSnapshots as any)
+          .mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0][3].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(calls[0][4].toISOString()).toBe('2026-06-30T23:59:59.999Z');
+        expect(calls[1][3].toISOString()).toBe('2026-05-02T00:00:00.000Z');
+        expect(calls[1][4].toISOString()).toBe('2026-05-31T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns metric-detail series keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+          { date: new Date('2026-06-02T00:00:00.000Z') },
+        ]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 200,
+            date: new Date('2026-06-02T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          false
+        );
+
+        expect(r.total).toBe(300);
+        expect(r.series).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns campaign metric-detail series keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (
+          analyticsRepository.getPostSnapshotsByCampaigns as any
+        ).mockResolvedValue([
+          {
+            postId: 'p1',
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+          {
+            postId: 'p1',
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 300,
+            date: new Date('2026-06-02T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getMetricDetail(
+          mockOrg as any,
+          'impressions',
+          '2026-06-01',
+          '2026-06-02',
+          [],
+          false,
+          { campaignIds: ['A'] }
+        );
+
+        expect(
+          r.series.map(({ date, value }) => ({ date, value }))
+        ).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns channel metric-detail series and byDay keyed by the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+        ]);
+        (
+          analyticsRepository.getChannelAnalyticsSnapshots as any
+        ).mockResolvedValue([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 100,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+        ]);
+        (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+          []
+        );
+
+        const r = await service.getChannelMetric(
+          mockOrg as any,
+          'i1',
+          'impressions',
+          '2026-06-01',
+          '2026-06-01',
+          false
+        );
+
+        expect(r.series).toEqual([{ date: '2026-06-01', value: 100 }]);
+        expect(r.byDay).toEqual([{ date: '2026-06-01', value: 100 }]);
+      }
+    );
+
+    it('retains the first UTC day of metric-detail live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+      (integrationService.checkAnalytics as any).mockResolvedValue([
+        {
+          label: 'Impressions',
+          data: [
+            { date: '2026-06-01', total: 100 },
+            { date: '2026-06-02', total: 200 },
+          ],
+        },
+      ]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getMetricDetail(
+        mockOrg as any,
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        ['i1'],
+        false
+      );
+
+      expect(r.total).toBe(300);
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 100 },
+        { date: '2026-06-02', value: 200 },
+      ]);
+    });
+
+    it('retains the first UTC day of previous-window live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any)
+        .mockResolvedValueOnce([
+          { date: new Date('2026-06-01T00:00:00.000Z') },
+          { date: new Date('2026-06-02T00:00:00.000Z') },
+        ])
+        .mockResolvedValueOnce([]);
+      (analyticsRepository.getSnapshots as any)
+        .mockResolvedValueOnce([
+          {
+            integrationId: 'i1',
+            metric: 'impressions',
+            value: 50,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+          },
+        ])
+        .mockResolvedValueOnce([]);
+      (integrationService.checkAnalytics as any).mockResolvedValue([
+        {
+          label: 'Impressions',
+          data: [
+            { date: '2026-05-30', total: 100 },
+            { date: '2026-05-31', total: 200 },
+          ],
+        },
+      ]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getMetricDetail(
+        mockOrg as any,
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        ['i1'],
+        true
+      );
+
+      expect(r.total).toBe(50);
+      expect(r.previousTotal).toBe(300);
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 50, previousValue: 100 },
+        { date: '2026-06-02', value: 0, previousValue: 200 },
+      ]);
+    });
+
+    it('retains the first UTC day of channel current and previous live fallback on an Asia/Tokyo host', async () => {
+      stubHostZone('Asia/Tokyo');
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([
+        mockIntegration,
+      ]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+      (
+        analyticsRepository.getChannelAnalyticsSnapshots as any
+      ).mockResolvedValue([]);
+      (integrationService.checkAnalytics as any)
+        .mockResolvedValueOnce([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-06-01', total: 100 },
+              { date: '2026-06-02', total: 200 },
+            ],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-05-30', total: 100 },
+              { date: '2026-05-31', total: 200 },
+            ],
+          },
+        ]);
+      (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue(
+        []
+      );
+
+      const r = await service.getChannelMetric(
+        mockOrg as any,
+        'i1',
+        'impressions',
+        '2026-06-01',
+        '2026-06-02',
+        true
+      );
+
+      expect(r.series).toEqual([
+        { date: '2026-06-01', value: 100, previousValue: 100 },
+        { date: '2026-06-02', value: 200, previousValue: 200 },
+      ]);
+      expect(r.byDay).toEqual([
+        { date: '2026-06-01', value: 100 },
+        { date: '2026-06-02', value: 200 },
+      ]);
+    });
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'returns overview live-fallback series, sparkline and groups on the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (integrationService.checkAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [
+              { date: '2026-06-01', total: 100 },
+              { date: '2026-06-02', total: 200 },
+            ],
+          },
+        ]);
+
+        const r = await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          false
+        );
+
+        expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 300 });
+        expect(r.kpis[0].sparkline).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+        expect(r.series.impressions).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+        const impressionsGroup = r.groups?.find(
+          (group) => group.metric === 'group:impressions'
+        );
+        expect(impressionsGroup?.total).toBe(300);
+        expect(
+          impressionsGroup?.series.map(({ date, value }) => ({ date, value }))
+        ).toEqual([
+          { date: '2026-06-01', value: 100 },
+          { date: '2026-06-02', value: 200 },
+        ]);
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'aligns overview previous live-fallback values to the requested UTC days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (analyticsRepository.checkCoverage as any).mockResolvedValue([]);
+        (analyticsRepository.getSnapshots as any).mockResolvedValue([]);
+        (integrationService.checkAnalytics as any)
+          .mockResolvedValueOnce([
+            {
+              label: 'Impressions',
+              data: [
+                { date: '2026-06-01', total: 100 },
+                { date: '2026-06-02', total: 200 },
+              ],
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              label: 'Impressions',
+              data: [
+                { date: '2026-05-30', total: 50 },
+                { date: '2026-05-31', total: 60 },
+              ],
+            },
+          ]);
+
+        const r = await service.getOverview(
+          mockOrg as any,
+          '2026-06-01',
+          '2026-06-02',
+          ['i1'],
+          true
+        );
+
+        expect(r.kpis[0]).toMatchObject({
+          metric: 'impressions',
+          total: 300,
+          previousTotal: 110,
+        });
+        expect(r.series.impressions).toEqual([
+          { date: '2026-06-01', value: 100, previousValue: 50 },
+          { date: '2026-06-02', value: 200, previousValue: 60 },
+        ]);
+      }
+    );
+
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', '2026-12-16', []],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', '2026-12-15', [{ date: '2026-12-16', total: 999 }]],
+    ] as const)(
+      'post-detail live fallback keeps the requested UTC days on a %s host',
+      async (timeZone, nowIso, expectedDay, extraRows) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.findPost as any).mockResolvedValue({
+          id: 'post1',
+          content: 'Hello world',
+          publishDate: d(2024, 1, 2),
+          integrationId: 'i1',
+          organizationId: 'org1',
+          deletedAt: null,
+          integration: {
+            id: 'i1',
+            name: 'Test Channel',
+            providerIdentifier: 'instagram',
+            picture: null,
+          },
+        });
+        (analyticsRepository.getPostDetailSnapshots as any).mockResolvedValue([]);
+        (postsService.checkPostAnalytics as any).mockResolvedValue([
+          {
+            label: 'Impressions',
+            data: [{ date: expectedDay, total: 100 }, ...extraRows],
+          },
+        ]);
+
+        const r = await service.getPostDetail(mockOrg as any, 'post1', '30');
+
+        expect(r.metrics.impressions).toEqual([
+          { date: expectedDay, value: 100 },
+        ]);
+      }
+    );
+
+    it.each([
+      ['America/Los_Angeles', '2026-12-16T02:00:00.000Z', [{ date: '2026-12-16', total: 42 }], '2026-12-16'],
+      ['Asia/Tokyo', '2026-12-15T18:00:00.000Z', [{ date: '2026-12-15', total: 42 }, { date: '2026-12-16', total: 99 }], '2026-12-15'],
+    ] as const)(
+      'refreshChannel persists only requested UTC days on a %s host',
+      async (timeZone, nowIso, data, expectedDay) => {
+        stubHostZone(timeZone, new Date(nowIso).getTime());
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+        ]);
+        (integrationService.checkAnalytics as any).mockResolvedValue([
+          { label: 'Likes', data },
+        ]);
+
+        const result = await service.refreshChannel(mockOrg as any, 'i1');
+
+        expect(result.persisted).toBe(1);
+        expect(analyticsRepository.upsertChannelSnapshot).toHaveBeenCalledTimes(1);
+        expect(
+          (analyticsRepository.upsertChannelSnapshot as any).mock.calls[0][0]
+        ).toMatchObject({
+          integrationId: 'i1',
+          metric: 'likes',
+          value: 42,
+          date: new Date(`${expectedDay}T00:00:00.000Z`),
+        });
+      }
+    );
   });
 
   describe('getOverview (campaign scope, 1.3)', () => {
@@ -1140,15 +1761,66 @@ describe('AnalyticsService', () => {
       expect(integrationService.checkAnalytics).not.toHaveBeenCalled();
     });
 
+    it('a filter naming only a disabled/deleted channel yields an empty overview (KAN-1409)', async () => {
+      // The caller supplied `?integrations=<disabled channel>`. getIntegrations
+      // drops disabled/deleted channels, so the filter resolves to nothing. The
+      // snapshot reads must not run with the raw id (they would still match the
+      // channel's campaign rows and return non-zero KPIs while byChannel and the
+      // platform breakdown — resolved through getIntegrations — stay empty).
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'disabled', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any, from, to, ['disabled'], false, { campaignIds: ['A'] }
+      );
+
+      expect(r.kpis).toEqual([]);
+      expect(r.series).toEqual({});
+      expect(r.byChannel).toEqual([]);
+      expect(r.breakdown.byPlatform).toEqual([]);
+      expect(r.derived).toEqual({ engagementRate: null, reachPerFollower: null });
+      // Campaign scope is still advertised so clients render the campaign view.
+      expect(r.scope).toBe('campaign-posts');
+      // An unresolved filter must never widen to the whole campaign.
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).not.toHaveBeenCalled();
+    });
+
+    it('passes only the resolved active channels to the campaign snapshot reads (KAN-1409)', async () => {
+      // A mixed filter: i1 is active, 'disabled' is not. The reads must see only
+      // the resolved id, so the disabled channel's rows can never reach the KPIs.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
+      ]);
+
+      const r = await service.getOverview(
+        mockOrg as any, from, to, ['i1', 'disabled'], false, { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), expect.any(Date), ['i1'],
+      );
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), ['i1'],
+      );
+      expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 100 });
+      expect(r.byChannel.map((c) => c.integrationId)).toEqual(['i1']);
+      // The resolved channel list came from the filter lookup, not a second read.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
     it('differences cumulative post LEVELS against a prior baseline (R1.4)', async () => {
       // One post, cumulative lifetime levels 100→150→220 across the 3-day
       // window, with a prior level of 90 just before it. The KPI total must be
       // the WINDOW DELTA 220−90 = 130 (the old bug summed the in-window rows =
       // 470), and the trend the per-day deltas [10, 50, 70].
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -1164,6 +1836,28 @@ describe('AnalyticsService', () => {
       expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).toHaveBeenCalledWith(
         'org1', ['A'], expect.any(Date), undefined,
       );
+    });
+
+    it('keeps a dip-and-recovery KPI equal to the signed daily series', async () => {
+      // Acceptance example: baseline 90, levels 100 → 80 → 100. The KPI is the
+      // net window delta 10, and the daily deltas 10, −20, 20 sum to the same
+      // 10 — a dip must not be silently dropped from the chart.
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 3), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'impressions', value: 90 },
+      ]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+
+      const r = await service.getOverview(mockOrg as any, from, to, [], false, { campaignIds: ['A'] });
+
+      const series = r.series.impressions.map((p: any) => p.value);
+      expect(r.kpis[0]).toMatchObject({ metric: 'impressions', total: 10 });
+      expect(series).toEqual([10, -20, 20]);
+      expect(series.reduce((a, b) => a + b, 0)).toBe(r.kpis[0].total);
     });
 
     it('leaves the unscoped overview output unchanged (no scope field)', async () => {
@@ -1440,6 +2134,28 @@ describe('AnalyticsService', () => {
       expect(r.total).toBe(0);
     });
 
+    it('campaign scope: supplied ids that resolve to nothing return no posts (KAN-1143)', async () => {
+      // A stale link / mistyped id: the caller DID supply a channel filter, but
+      // none of the ids resolve to an active org channel. This must match
+      // nothing — never fall back to the whole campaign.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getPostsByCampaigns as any).mockResolvedValue([mkPost('p1')]);
+      (analyticsRepository.countPostsByCampaigns as any).mockResolvedValue(1);
+
+      const r = await service.getPosts(
+        mockOrg as any, from, to, ['deleted'], undefined, undefined, 1, 20,
+        { campaignIds: ['A'] }
+      );
+
+      expect(r).toEqual({ posts: [], total: 0 });
+      // No campaign-wide read happens at all: the empty resolved filter must
+      // short-circuit before the repository is consulted.
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.getPostsByCampaigns).not.toHaveBeenCalled();
+      expect(analyticsRepository.countPostsByCampaigns).not.toHaveBeenCalled();
+    });
+
     it('defaults dir to desc when not provided with valid sort', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getPostSnapshots as any).mockResolvedValue([
@@ -1544,14 +2260,47 @@ describe('AnalyticsService', () => {
         expect(args[3].toISOString()).toBe('2024-01-03T23:59:59.999Z');
       }
     );
+
+    it('intersects campaign posts, totals, and metrics with the selected channels', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getPostsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.countPostsByCampaigns as any).mockResolvedValue(0);
+
+      await service.getPosts(
+        mockOrg as any,
+        from,
+        to,
+        ['i1', 'i2'],
+        undefined,
+        undefined,
+        1,
+        25,
+        { campaignIds: ['A'] }
+      );
+
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).toHaveBeenCalledWith(
+        'org1',
+        ['A'],
+        expect.any(Date),
+        expect.any(Date),
+        ['i1']
+      );
+      const postsArgs = (analyticsRepository.getPostsByCampaigns as any).mock.calls[0];
+      expect(postsArgs[1]).toEqual(['A']);
+      expect(postsArgs[9]).toEqual(['i1']);
+      const countArgs = (analyticsRepository.countPostsByCampaigns as any).mock.calls[0];
+      expect(countArgs[1]).toEqual(['A']);
+      expect(countArgs[6]).toEqual(['i1']);
+    });
   });
 
   describe('pruneAndRollupSnapshots (UTC ISO-week bucketing, KAN-815)', () => {
     it('rolls a Monday snapshot into its own week in both rollups', async () => {
-      // 2026-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
+      // 2020-12-07T00:00:00Z is a Monday. On a Pacific (UTC-8) host it is
       // Sunday 16:00 local, so a local startOf('isoWeek') buckets it into the
-      // previous week (2026-11-30) instead of its own (2026-12-07).
-      const monday = new RealDate('2026-12-07T00:00:00.000Z');
+      // previous week (2020-11-30) instead of its own (2020-12-07).
+      const monday = new RealDate('2020-12-07T00:00:00.000Z');
 
       (analyticsRepository.findPostSnapshotsBefore as any).mockResolvedValueOnce([
         { postId: 'p1', integrationId: 'i1', metric: 'views', value: 42, date: monday },
@@ -1570,12 +2319,12 @@ describe('AnalyticsService', () => {
       const postWeeklyRows = (analyticsRepository.replaceRolledUpPostSnapshots as any)
         .mock.calls[0][3];
       expect(postWeeklyRows).toHaveLength(1);
-      expect(postWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+      expect(postWeeklyRows[0].date.toISOString()).toBe('2020-12-07T00:00:00.000Z');
 
       const channelWeeklyRows = (analyticsRepository.replaceRolledUpSnapshots as any)
         .mock.calls[0][2];
       expect(channelWeeklyRows).toHaveLength(1);
-      expect(channelWeeklyRows[0].date.toISOString()).toBe('2026-12-07T00:00:00.000Z');
+      expect(channelWeeklyRows[0].date.toISOString()).toBe('2020-12-07T00:00:00.000Z');
     });
   });
 
@@ -1690,9 +2439,9 @@ describe('AnalyticsService', () => {
       // Same fixture as the overview R1.4 test: cumulative levels 100→150→220
       // with a prior baseline of 90 ⇒ total 130, series [10,50,70].
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 220, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -1757,8 +2506,63 @@ describe('AnalyticsService', () => {
       expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
       expect(result.byChannel.map((channel) => channel.integrationId)).toEqual(['i1']);
       expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
-        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date)
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
       );
+    });
+
+    it('campaign scope: top posts are restricted to the selected campaigns', async () => {
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'pA', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 3), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
+        { postId: 'pA', integrationId: 'i1', value: 100, post: { content: 'A', publishDate: d(2024, 1, 3) } },
+      ]);
+
+      await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, [], false, { campaignIds: ['A'] }
+      );
+
+      // The top-posts read must be campaign-scoped, not just channel-scoped —
+      // otherwise posts from sibling campaign B on the shared channel leak in.
+      expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
+      );
+    });
+
+    it('campaign scope: supplied ids that resolve to nothing match no rows (KAN-1143)', async () => {
+      // The explicit filter is supplied but every id is stale/foreign/disabled:
+      // the repo must receive [] (IN () ⇒ no rows), never undefined (no filter).
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, ['deleted'], false, { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toEqual([]);
+      expect(r.total).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.topPosts).toEqual([]);
+      // Must not derive the campaign's channels from unfiltered rows.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
+    it('campaign scope: a metric-group drill-down on an unresolved filter returns zeros, not 404 (KAN-1409)', async () => {
+      // The overview still publishes its (zeroed) groups for an empty filter so
+      // the group drill-down reads as empty rather than "Unknown metric group".
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'group:views', from, to, ['deleted'], false, { campaignIds: ['A'] }
+      );
+
+      expect(r.total).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.series.every((point: any) => point.value === 0)).toBe(true);
     });
 
     it('returns with compare=true and movers (up)', async () => {
@@ -1832,6 +2636,27 @@ describe('AnalyticsService', () => {
       ]);
       expect(r.topPosts[0]).not.toHaveProperty('integration');
       expect(r.topPosts[0]).not.toHaveProperty('metrics');
+    });
+
+    it('getTopPostContributions ranks posts by in-window delta, not lifetime level', async () => {
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([
+        { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: d(2024, 1, 3), post: { content: 'Old', publishDate: d(2023, 1, 1) } },
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: d(2024, 1, 3), post: { content: 'New', publishDate: d(2024, 1, 2) } },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any).mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
+      ]);
+
+      const topPosts = await service.getTopPostContributions(
+        'org1', ['i1'], 'impressions', d(2024, 1, 1), d(2024, 1, 7)
+      );
+
+      expect(topPosts.map((p) => p.postId)).toEqual(['p-new', 'p-old']);
+      expect(topPosts[0]).toMatchObject({ postId: 'p-new', value: 500 });
+      expect(topPosts[1]).toMatchObject({ postId: 'p-old', value: 1 });
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date)
+      );
     });
 
     it('uses live fallback when coverage < threshold', async () => {
@@ -1932,6 +2757,23 @@ describe('AnalyticsService', () => {
       expect(r.format).toBe('percent');
     });
 
+    it('campaign scope: day value uses the signed level delta, matching the series dip', async () => {
+      // A dip day must drill down to the same negative point the signed campaign
+      // series shows: level 80 against a baseline of 100 is −20, not 0.
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: d(2024, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'impressions', value: 100 },
+      ]);
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', ['i1'], { campaignIds: ['A'] }
+      );
+      expect(r.value).toBe(-20);
+      expect(r.byChannel[0].value).toBe(-20);
+    });
+
     it('throws NotFoundException for unknown metric', async () => {
       await expect(service.getDayDetail(mockOrg as any, '2024-01-02', 'bogus', ['i1'])).rejects.toThrow(NotFoundException);
     });
@@ -1997,7 +2839,7 @@ describe('AnalyticsService', () => {
       expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1']);
       expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
       expect(analyticsRepository.getDayPostSnapshots).toHaveBeenCalledWith(
-        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date)
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
       );
     });
 
@@ -2008,6 +2850,166 @@ describe('AnalyticsService', () => {
         { postId: 'p1', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'Hello', publishDate: d(2024, 1, 2) } },
       ]);
       expect((await service.getDayDetail(mockOrg as any, '2024-01-02', 'impressions', ['i1'])).posts[0].integration).toBeNull();
+    });
+
+    it('campaign scope: restricts day post rows to the selected campaigns', async () => {
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'pA', integrationId: 'i1', metric: 'impressions', value: 50, date: d(2024, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([
+        { postId: 'pA', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'A', publishDate: d(2024, 1, 2) } },
+      ]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', [], { campaignIds: ['A'] }
+      );
+
+      // The secondary post read must be campaign-scoped, not just channel-scoped
+      // — otherwise posts from sibling campaign B on the shared channel leak in.
+      expect(analyticsRepository.getDayPostSnapshots).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
+      );
+      expect(r.posts.map((p: any) => p.postId)).toEqual(['pA']);
+    });
+
+    it('campaign scope: supplied ids that resolve to nothing return an empty day (KAN-1143)', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', ['deleted'], { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toEqual([]);
+      expect(r.value).toBe(0);
+      expect(r.byChannel).toEqual([]);
+      expect(r.posts).toEqual([]);
+      // Must not derive the campaign's channels from unfiltered rows.
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+    });
+
+    it('campaign scope: an omitted filter still derives all campaign channels', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 2), createdAt: new Date() },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any, '2024-01-02', 'impressions', [], { campaignIds: ['A'] }
+      );
+
+      expect((analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0][4]).toBeUndefined();
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledTimes(1);
+      expect(analyticsRepository.getIntegrations).toHaveBeenCalledWith('org1', ['i1']);
+      expect(r.byChannel).toHaveLength(1);
+      expect(r.byChannel[0].integrationId).toBe('i1');
+    });
+
+    it('campaign percent drill carries the series post set: two-post day 2 = 0.7', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
+      const rows = [
+        { postId: 'p1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.9, date: d(2026, 1, 1) },
+        { postId: 'p2', integrationId: 'i2', metric: 'upvote_ratio', value: 0.5, date: d(2026, 1, 2) },
+      ];
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockImplementation(
+        async (_org: string, _ids: string[], from: Date, to: Date) =>
+          rows.filter((row) => row.date >= from && row.date <= to)
+      );
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any,
+        '2026-01-02',
+        'upvote_ratio',
+        ['i1', 'i2'],
+        { campaignIds: ['A'], from: '2026-01-01', to: '2026-01-02' }
+      );
+
+      expect(r.value).toBeCloseTo(0.7, 10);
+      expect(r.byChannel.find((c) => c.integrationId === 'i1')?.value).toBeCloseTo(0.9, 10);
+      expect(r.byChannel.find((c) => c.integrationId === 'i2')?.value).toBeCloseTo(0.5, 10);
+      // The post set comes from the chart window, not just the clicked day.
+      expect(analyticsRepository.getPostSnapshotsByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), expect.any(Date), ['i1', 'i2']
+      );
+    });
+
+    it('campaign percent drill on a day with no rows equals the carried mean', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      const rows = [
+        { postId: 'p1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.9, date: d(2026, 1, 1) },
+        { postId: 'p2', integrationId: 'i1', metric: 'upvote_ratio', value: 0.5, date: d(2026, 1, 1) },
+      ];
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockImplementation(
+        async (_org: string, _ids: string[], from: Date, to: Date) =>
+          rows.filter((row) => row.date >= from && row.date <= to)
+      );
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any,
+        '2026-01-02',
+        'upvote_ratio',
+        ['i1'],
+        { campaignIds: ['A'], from: '2026-01-01', to: '2026-01-02' }
+      );
+
+      expect(r.value).toBeCloseTo(0.7, 10);
+      expect(r.byChannel[0].value).toBeCloseTo(0.7, 10);
+    });
+
+    it('campaign percent drill seeds a first-window day from the pre-window baseline', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', integrationId: 'i1', metric: 'upvote_ratio', value: 0.95, date: d(2026, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'upvote_ratio', value: 0.9 },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any,
+        '2026-01-01',
+        'upvote_ratio',
+        ['i1'],
+        { campaignIds: ['A'], from: '2026-01-01', to: '2026-01-02' }
+      );
+
+      expect(r.value).toBeCloseTo(0.9, 10);
+      expect(analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns).toHaveBeenCalledWith(
+        'org1', ['A'], expect.any(Date), ['i1']
+      );
+    });
+
+    it('campaign count drill keeps its day-only window even when from/to are passed', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 150, date: d(2026, 1, 2) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p1', metric: 'impressions', value: 100 },
+      ]);
+      (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+      const r = await service.getDayDetail(
+        mockOrg as any,
+        '2026-01-02',
+        'impressions',
+        ['i1'],
+        { campaignIds: ['A'], from: '2026-01-01', to: '2026-01-05' }
+      );
+
+      expect(r.value).toBe(50);
+      const read = (analyticsRepository.getPostSnapshotsByCampaigns as any).mock.calls[0];
+      expect(dayjs(read[2]).format('YYYY-MM-DD')).toBe('2026-01-02');
+      expect(dayjs(read[3]).format('YYYY-MM-DD')).toBe('2026-01-02');
     });
   });
 
@@ -2118,8 +3120,8 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }, { date: d(2024, 1, 2) }]);
       (analyticsRepository.getChannelAnalyticsSnapshots as any).mockResolvedValueOnce([
-          { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
-          { id: 's2', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 200, date: d(2024, 1, 2), createdAt: new Date(), integration: {} as any },
+          { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+          { id: 's2', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 200, date: du(2024, 1, 2), createdAt: new Date(), integration: {} as any },
         ]);
       (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue([]);
       const r = await service.getChannelMetric(mockOrg as any, 'i1', 'impressions', from, to, false);
@@ -2185,8 +3187,8 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
       (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
-        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
-        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
       ]);
       const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1', 'i2'], 'json');
       const parsed = JSON.parse(r.data);
@@ -2317,6 +3319,24 @@ describe('AnalyticsService', () => {
       expect(result).toEqual([
         { date: '2024-01-01', clicks: 40 },
         { date: '2024-01-02', clicks: 17 },
+      ]);
+    });
+
+    it('labels UTC-midnight snapshots with their stored UTC dates', async () => {
+      (shortLinkSettingsService.getAggregatedClicks as any).mockResolvedValue([
+        { shortLinkId: 'link-a', date: new Date('2024-01-01T00:00:00.000Z'), clicks: 10 },
+        { shortLinkId: 'link-b', date: new Date('2024-01-02T00:00:00.000Z'), clicks: 15 },
+      ]);
+
+      const result = await service.getShortLinkTimeseries(
+        'org1',
+        new Date('2024-01-01'),
+        new Date('2024-01-07'),
+      );
+
+      expect(result).toEqual([
+        { date: '2024-01-01', clicks: 10 },
+        { date: '2024-01-02', clicks: 15 },
       ]);
     });
 

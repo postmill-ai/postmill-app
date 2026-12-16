@@ -11,6 +11,8 @@ import { continueProviderList } from '@postmill-ai/frontend/components/composer/
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 export const Null: FC<{
   onSave: (data: any) => Promise<void>;
   existingId: string[];
@@ -72,7 +74,7 @@ export const ContinueProvider: FC = () => {
   );
 };
 
-const ModalContent: FC<{
+export const ModalContent: FC<{
   continueId: string;
   added: any;
   provider: any;
@@ -80,16 +82,30 @@ const ModalContent: FC<{
   integrations: string[];
 }> = ({ continueId, added, provider: Provider, closeModal, integrations }) => {
   const fetch = useFetch();
+  const toast = useToaster();
+  const t = useT();
 
   const onSave = useCallback(
     async (data: any) => {
-      await fetch(`/integrations/provider/${continueId}/connect`, {
+      const res = await fetch(`/integrations/provider/${continueId}/connect`, {
         method: 'POST',
         body: JSON.stringify(data),
       });
+      // useFetch resolves a handled refusal (billing 402, 403, 429) as a non-OK
+      // Response instead of throwing. Closing the channel wizard here claimed a
+      // connection the server never made. A 429 already gets the shared notice.
+      if (!res.ok) {
+        if (res.status !== 429) {
+          toast.show(
+            await readErrorMessage(res, t('failed_to_connect_channel', 'Failed to connect channel')),
+            'warning'
+          );
+        }
+        return;
+      }
       closeModal();
     },
-    [continueId, closeModal, fetch]
+    [continueId, closeModal, fetch, toast, t]
   );
 
   return (

@@ -494,6 +494,30 @@ describe('PostDetailModal', () => {
     );
   });
 
+  it('shows the selected recurring occurrence date instead of the root date', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal
+        postId="post-1"
+        occurrenceDate="2024-02-15T12:00:00.000Z"
+      />
+    );
+
+    const occurrenceDate = dayjs
+      .utc('2024-02-15T12:00:00.000Z')
+      .format('MMM D, YYYY HH:mm');
+    const rootDate = dayjs
+      .utc('2024-01-15T12:00:00.000Z')
+      .format('MMM D, YYYY HH:mm');
+
+    expect(screen.getAllByText(occurrenceDate).length).toBeGreaterThan(0);
+    expect(screen.queryByText(rootDate)).toBeNull();
+    const preview = screen.getByTestId('general-preview');
+    expect(new Date(preview.getAttribute('data-date')!).toISOString()).toBe(
+      '2024-02-15T12:00:00.000Z'
+    );
+  });
+
   it('shows "no content" in the preview when main post content is empty', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], content: '' }],
@@ -979,6 +1003,19 @@ describe('PostDetailModal', () => {
     fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
     expect(screen.getByText('Channel B content')).toBeTruthy();
     expect(screen.queryByText('Channel A content')).toBeNull();
+
+    // The custom channel tabs keep the same roving focus and arrow-key
+    // selection as the default renderer.
+    const channelA = screen.getByRole('tab', { name: 'X Channel' });
+    const channelB = screen.getByRole('tab', { name: /LinkedIn Page/ });
+    expect(channelB.tabIndex).toBe(0);
+    expect(channelA.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(channelB, { key: 'ArrowLeft' });
+    expect(screen.getByText('Channel A content')).toBeTruthy();
+    expect(screen.queryByText('Channel B content')).toBeNull();
+    expect(document.activeElement).toBe(channelA);
+    expect(channelA.tabIndex).toBe(0);
   });
 
   it('marks each selected published channel read once', async () => {
@@ -1338,8 +1375,53 @@ describe('PostDetailModal', () => {
       );
     });
 
+    it('shows the stored draft date in the schedule rail when opened from a recurring occurrence', async () => {
+      const storedDate = dayjs().add(1, 'day').utc();
+      const occurrence = storedDate.add(1, 'month');
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: storedDate.toISOString(),
+            },
+          ],
+        }),
+      });
+      render(
+        <PostDetailModal
+          postId="post-1"
+          occurrenceDate={occurrence.toISOString()}
+        />
+      );
+
+      const rootDate = storedDate.format('MMM D, YYYY HH:mm');
+      const occurrenceDate = occurrence.format('MMM D, YYYY HH:mm');
+
+      const rail = screen.getByTestId('draft-task-rail');
+      expect(rail.textContent).toContain(rootDate);
+      expect(rail.textContent).not.toContain(occurrenceDate);
+
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/status', {
+          method: 'PUT',
+          body: JSON.stringify({ status: 'schedule' }),
+        })
+      );
+    });
+
     it('schedules through the internal session status endpoint and closes on success', async () => {
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
@@ -1364,12 +1446,50 @@ describe('PostDetailModal', () => {
 
     it('keeps the modal open and reports a scheduling failure', async () => {
       mockFetchFn.mockResolvedValueOnce({ ok: false });
-      stubData({ postData: draftPostData() });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() =>
         expect(mockToastShowFn).toHaveBeenCalledWith(
           'Failed to schedule draft',
+          'warning',
+        ),
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('surfaces the server validation message when scheduling is rejected', async () => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({
+          message:
+            'Cannot schedule a post in the past. Choose a future date before scheduling.',
+        }),
+      });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Cannot schedule a post in the past. Choose a future date before scheduling.',
           'warning',
         ),
       );
@@ -1395,6 +1515,26 @@ describe('PostDetailModal', () => {
       expect(
         (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
       ).toBe(true);
+    });
+
+    it('disables scheduling and explains when the draft date is in the past', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().subtract(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        screen.getByText('Choose a future date before scheduling.'),
+      ).toBeTruthy();
     });
 
     it('requires campaign approval before scheduling', () => {
@@ -1864,6 +2004,20 @@ describe('PostDetailModal', () => {
       render(<PostDetailModal postId="post-1" />);
       expect(screen.queryByText('Recurring')).toBeNull();
     });
+
+    it.each([-3, 0])(
+      'omits the recurring row for a stored interval of %i days',
+      (intervalInDays) => {
+        stubData({
+          postData: detailsPost({ intervalInDays }),
+          analyticsData: baseAnalyticsData(),
+        });
+        render(<PostDetailModal postId="post-1" />);
+
+        expect(screen.queryByText('Recurring')).toBeNull();
+        expect(screen.queryByText('Repeats every {{count}} days')).toBeNull();
+      }
+    );
 
     it('renders the creator avatar + name when createdById resolves via the team', () => {
       stubData({

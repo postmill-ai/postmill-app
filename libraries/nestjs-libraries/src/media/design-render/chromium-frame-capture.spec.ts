@@ -85,12 +85,15 @@ describe('ChromiumFrameCaptureService parallel capture', () => {
   let browserHandlers: Record<string, Array<(...args: any[]) => void>>;
   /** Per-test hook to instrument a page right after creation. */
   let customizePage: (page: FakePage) => void;
+  /** Spy on the fake browser's close() so abort teardown is observable. */
+  let browserClose: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     pages.length = 0;
     browserHandlers = {};
     customizePage = () => {};
     frameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'capture-spec-'));
+    browserClose = vi.fn(async () => {});
     launch.mockReset();
     launch.mockImplementation(async () => ({
       newPage: async () => {
@@ -99,7 +102,7 @@ describe('ChromiumFrameCaptureService parallel capture', () => {
         pages.push(page);
         return page;
       },
-      close: vi.fn(async () => {}),
+      close: browserClose,
       on: vi.fn((event: string, handler: (...args: any[]) => void) => {
         (browserHandlers[event] ||= []).push(handler);
       }),
@@ -369,6 +372,59 @@ describe('ChromiumFrameCaptureService parallel capture', () => {
     crashPage(new Error('boom'));
 
     await assertion;
+  });
+
+  it('aborts mid-capture: rejects in-flight strides, closes the browser and removes the signal listener', async () => {
+    process.env.VIDEO_RENDER_CAPTURE_PAGES = '2';
+    customizePage = (page) => {
+      const original = page.evaluate.getMockImplementation();
+      page.evaluate.mockImplementation(async (fn: unknown, arg?: unknown) => {
+        if (typeof arg === 'number') return new Promise(() => {});
+        return original?.(fn, arg);
+      });
+    };
+    const controller = new AbortController();
+    const deadline = new Error('render deadline exceeded');
+    const capturing = service.captureFrames(
+      output(12000),
+      30,
+      frameDir,
+      undefined,
+      undefined,
+      1,
+      controller.signal,
+    );
+    const assertion = expect(capturing).rejects.toBe(deadline);
+
+    // Both strides are parked on a frame evaluate before the deadline fires.
+    await vi.waitFor(() => expect(pages).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    controller.abort(deadline);
+
+    await assertion;
+    // Chromium is closed (the abort listener closes it; the finally closes any
+    // already-dead browser harmlessly) and no further frames were written.
+    expect(browserClose).toHaveBeenCalled();
+    expect(capturedFrames()).toHaveLength(0);
+  });
+
+  it('rejects without launching Chromium when the deadline already fired', async () => {
+    const controller = new AbortController();
+    const deadline = new Error('deadline before launch');
+    controller.abort(deadline);
+
+    await expect(
+      service.captureFrames(
+        output(1000),
+        30,
+        frameDir,
+        undefined,
+        undefined,
+        1,
+        controller.signal,
+      ),
+    ).rejects.toBe(deadline);
+    expect(launch).not.toHaveBeenCalled();
   });
 });
 

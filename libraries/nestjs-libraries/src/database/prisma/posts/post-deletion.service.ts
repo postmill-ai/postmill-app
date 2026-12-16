@@ -18,6 +18,10 @@ import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors/
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors/bad-body.error';
 import { SocialRateLimitError } from '@postmill-ai/provider-kernel';
 import { SocialProvider } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  isLegacyLinkedinCommentId,
+  LEGACY_LINKEDIN_COMMENT_DELETE_REASON,
+} from '@postmill-ai/provider-kernel/domains/social-legacy-comments';
 import type { Dispatcher } from 'undici';
 
 export type RemoteDeletionErrorCode =
@@ -26,13 +30,16 @@ export type RemoteDeletionErrorCode =
   | 'rate_limited'
   | 'provider_unavailable'
   | 'provider_rejected'
+  | 'manual_cleanup_required'
+  | 'manual_cleanup_required_telegram'
   | 'unknown';
 
 export type RemoteDeletionReasonCode =
   | 'no_releases'
   | 'missing_release_id'
   | 'recurring_series'
-  | 'unsupported_provider';
+  | 'unsupported_provider'
+  | 'legacy_comment_id';
 
 export type RemoteDeletionChannel = {
   integrationId: string;
@@ -54,9 +61,16 @@ export type RemoteDeletionPreview = {
 
 type ReleaseResult = {
   postId: string;
+  releaseId?: string;
+  releaseURL?: string | null;
   status: 'deleted' | 'already_deleted' | 'failed';
   code?: RemoteDeletionErrorCode;
   message?: string;
+};
+
+type ReleaseTarget = {
+  releaseId: string;
+  releaseURL?: string | null;
 };
 
 type ChannelResult = RemoteDeletionChannel & {
@@ -86,8 +100,51 @@ const ERROR_MESSAGES: Record<RemoteDeletionErrorCode, string> = {
   rate_limited: 'The platform rate limit was reached; retry later',
   provider_unavailable: 'The platform is temporarily unavailable; retry later',
   provider_rejected: 'The platform rejected the deletion request',
+  manual_cleanup_required:
+    'Earlier stories from this post were published before Postmill kept their IDs. Remove them in Facebook.',
+  manual_cleanup_required_telegram:
+    'This Telegram album was published before Postmill kept every message ID. Remove the remaining photos or videos in Telegram.',
   unknown: 'The platform deletion could not be completed',
 };
+
+const TIMEOUT_ERROR_NAMES = new Set([
+  'TimeoutError',
+  'AbortError',
+  'ConnectTimeoutError',
+  'HeadersTimeoutError',
+  'BodyTimeoutError',
+]);
+
+const TIMEOUT_ERROR_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+const TIMED_OUT_MESSAGE = /\btimed out after \d+\s?ms\b/i;
+
+// Provider SDKs and transports do not agree on how a timeout is reported:
+// native aborts are named TimeoutError/AbortError, undici uses timeout codes,
+// and SocialAbstract.fetchRaw rethrows the abort as a plain Error whose message
+// says it timed out. Treat all of them as a temporary provider outage.
+function isTransportTimeout(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    name?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  return (
+    (typeof candidate.name === 'string' &&
+      TIMEOUT_ERROR_NAMES.has(candidate.name)) ||
+    (typeof candidate.code === 'string' &&
+      TIMEOUT_ERROR_CODES.has(candidate.code)) ||
+    (typeof candidate.message === 'string' &&
+      TIMED_OUT_MESSAGE.test(candidate.message))
+  );
+}
 
 @Injectable()
 export class PostDeletionService {
@@ -147,19 +204,30 @@ export class PostDeletionService {
       for (const post of posts.filter(
         (candidate) =>
           candidate.integrationId === channel.integrationId &&
-          !candidate.deletedAt &&
-          this._hasReleaseId(candidate)
+          !candidate.deletedAt
       )) {
-        releases.push(
-          await this._deleteRelease(
-            post,
-            posts,
-            provider,
-            dispatcher,
-            integration,
-            refreshState
-          )
-        );
+        if (this._isLegacyLinkedinComment(post, channel.providerIdentifier)) {
+          releases.push({ postId: post.id, status: 'already_deleted' });
+          continue;
+        }
+        const postReleases = this._releasesForPost(post);
+        for (const release of postReleases) {
+          releases.push(
+            await this._deleteRelease(
+              post,
+              posts,
+              provider,
+              dispatcher,
+              integration,
+              refreshState,
+              release
+            )
+          );
+        }
+        if (postReleases.length > 0) {
+          const manualCleanup = this._manualCleanupResult(post);
+          if (manualCleanup) releases.push(manualCleanup);
+        }
       }
 
       const failed = releases.filter((release) => release.status === 'failed').length;
@@ -227,12 +295,14 @@ export class PostDeletionService {
         (post) => post.integrationId === integrationId
       );
       const integration = integrationPosts[0].integration;
-      const releases = integrationPosts.filter(
-        (post) => !post.deletedAt && this._hasReleaseId(post)
-      );
+      const releases = integrationPosts
+        .filter((post) => !post.deletedAt)
+        .flatMap((post) => this._releasesForPost(post));
       const missingRelease = integrationPosts.some(
         (post) =>
-          !post.deletedAt && post.state === 'PUBLISHED' && !this._hasReleaseId(post)
+          !post.deletedAt &&
+          post.state === 'PUBLISHED' &&
+          this._releasesForPost(post).length === 0
       );
       const recurring = integrationPosts.some(
         (post) =>
@@ -240,6 +310,11 @@ export class PostDeletionService {
           post.intervalInDays !== null &&
           post.intervalInDays !== undefined
       );
+      const legacyComment =
+        !this._hasLiveRoot(integrationPosts) &&
+        integrationPosts.some((post) =>
+          this._isLegacyLinkedinComment(post, integration.providerIdentifier)
+        );
       const provider = this._integrationManager.getSocialIntegrationUnchecked(
         integration.providerIdentifier,
         integration.providerVersion ?? 'v1'
@@ -247,16 +322,19 @@ export class PostDeletionService {
       const supported =
         !missingRelease &&
         !recurring &&
+        !legacyComment &&
         (releases.length === 0 || !!provider?.deletePost);
       const reasonCode: RemoteDeletionReasonCode | undefined = supported
         ? undefined
         : recurring
           ? 'recurring_series'
-          : missingRelease
-            ? 'missing_release_id'
-            : releases.length === 0
-              ? 'no_releases'
-              : 'unsupported_provider';
+          : legacyComment
+            ? 'legacy_comment_id'
+            : missingRelease
+              ? 'missing_release_id'
+              : releases.length === 0
+                ? 'no_releases'
+                : 'unsupported_provider';
 
       return {
         integrationId,
@@ -270,11 +348,13 @@ export class PostDeletionService {
           ? undefined
           : recurring
             ? 'Delete everywhere is unavailable for recurring series because earlier occurrences may still be online'
-            : missingRelease
-              ? 'A published release has no platform ID'
-              : releases.length === 0
-                ? 'No published releases are available to delete'
-                : 'Platform deletion is unavailable for this channel version',
+            : legacyComment
+              ? LEGACY_LINKEDIN_COMMENT_DELETE_REASON
+              : missingRelease
+                ? 'A published release has no platform ID'
+                : releases.length === 0
+                  ? 'No published releases are available to delete'
+                  : 'Platform deletion is unavailable for this channel version',
       };
     });
 
@@ -292,6 +372,130 @@ export class PostDeletionService {
     return !!post.releaseId && post.releaseId !== 'missing';
   }
 
+  private _hasLiveRoot(posts: Post[]) {
+    return posts.some(
+      (post) => !post.parentPostId && !post.deletedAt && this._hasReleaseId(post)
+    );
+  }
+
+  private _isLegacyLinkedinComment(
+    post: Post,
+    providerIdentifier: string
+  ): boolean {
+    return (
+      !post.deletedAt &&
+      !!post.parentPostId &&
+      (providerIdentifier === 'linkedin' ||
+        providerIdentifier === 'linkedin-page') &&
+      isLegacyLinkedinCommentId(post.releaseId)
+    );
+  }
+
+  private _releasesForPost(post: Post): ReleaseTarget[] {
+    const releases: ReleaseTarget[] = [];
+    if (this._hasReleaseId(post)) {
+      releases.push({
+        releaseId: post.releaseId!,
+        releaseURL: post.releaseURL,
+      });
+    }
+
+    for (const release of this._parseAdditionalReleases(post.additionalReleases)) {
+      if (release.releaseId === 'missing') continue;
+      if (releases.some((existing) => existing.releaseId === release.releaseId)) {
+        continue;
+      }
+      releases.push(release);
+    }
+
+    return releases;
+  }
+
+  private _parseAdditionalReleases(value: unknown): ReleaseTarget[] {
+    if (!Array.isArray(value)) return [];
+    const releases: ReleaseTarget[] = [];
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object') continue;
+      const record = entry as Record<string, unknown>;
+      const releaseId =
+        typeof record.postId === 'string'
+          ? record.postId
+          : typeof record.releaseId === 'string'
+            ? record.releaseId
+            : '';
+      if (!releaseId) continue;
+      releases.push({
+        releaseId,
+        releaseURL:
+          typeof record.releaseURL === 'string' ? record.releaseURL : null,
+      });
+    }
+    return releases;
+  }
+
+  /**
+   * A multi-object publish from before release retention only stored the final
+   * platform id. The missing ids cannot be recovered, so report the post as
+   * partially deleted instead of claiming the whole group was removed.
+   *
+   * Keep the media-count check provider-independent so later fixes (for example
+   * Telegram albums) only need to add their provider/format condition here.
+   */
+  private _manualCleanupResult(post: PostWithIntegration): ReleaseResult | null {
+    if (
+      post.state !== 'PUBLISHED' ||
+      !this._hasReleaseId(post) ||
+      this._parseAdditionalReleases(post.additionalReleases).length > 0 ||
+      this._mediaCount(post.image) <= 1
+    ) {
+      return null;
+    }
+
+    if (post.integration.providerIdentifier === 'telegram') {
+      // An album published before Postmill retained every message id stored
+      // only the first message. The sibling ids cannot be guessed safely, so
+      // keep the local post and ask for the rest to be removed in Telegram.
+      if (post.releaseId!.includes(',')) {
+        return null;
+      }
+      return {
+        postId: post.id,
+        releaseId: post.releaseId!,
+        releaseURL: post.releaseURL,
+        status: 'failed',
+        code: 'manual_cleanup_required_telegram',
+        message: ERROR_MESSAGES.manual_cleanup_required_telegram,
+      };
+    }
+
+    const settings = this._parseSettings(post.settings);
+    if (
+      post.integration.providerIdentifier !== 'facebook' ||
+      settings.post_type !== 'story'
+    ) {
+      return null;
+    }
+
+    return {
+      postId: post.id,
+      releaseId: post.releaseId!,
+      releaseURL: post.releaseURL,
+      status: 'failed',
+      code: 'manual_cleanup_required',
+      message: ERROR_MESSAGES.manual_cleanup_required,
+    };
+  }
+
+  private _mediaCount(image: string | null): number {
+    if (!image) return 0;
+    try {
+      const media = JSON.parse(image);
+      return Array.isArray(media) ? media.length : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   private async _deleteRelease(
     post: PostWithIntegration,
     posts: PostWithIntegration[],
@@ -299,6 +503,7 @@ export class PostDeletionService {
     dispatcher: Dispatcher | undefined,
     integration: Integration,
     refreshState: ChannelRefreshState,
+    release: ReleaseTarget,
     canRetry = true
   ): Promise<ReleaseResult> {
     try {
@@ -327,18 +532,23 @@ export class PostDeletionService {
           integration.token,
           {
             id: post.id,
-            releaseId: post.releaseId!,
+            releaseId: release.releaseId,
             parentReleaseId,
             rootReleaseId,
             settings: this._parseSettings(post.settings),
-            releaseURL: post.releaseURL,
+            releaseURL: release.releaseURL,
           },
           integration,
           clientInformation
         );
       });
 
-      return { postId: post.id, status: result.status };
+      return {
+        postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
+        status: result.status,
+      };
     } catch (error) {
       if (
         canRetry &&
@@ -354,6 +564,8 @@ export class PostDeletionService {
           const code = this._errorCode(refreshError);
           return {
             postId: post.id,
+            releaseId: release.releaseId,
+            releaseURL: release.releaseURL,
             status: 'failed',
             code,
             message: ERROR_MESSAGES[code],
@@ -366,6 +578,7 @@ export class PostDeletionService {
           dispatcher,
           integration,
           refreshState,
+          release,
           false
         );
       }
@@ -375,6 +588,8 @@ export class PostDeletionService {
       );
       return {
         postId: post.id,
+        releaseId: release.releaseId,
+        releaseURL: release.releaseURL,
         status: 'failed',
         code,
         message: ERROR_MESSAGES[code],
@@ -464,7 +679,7 @@ export class PostDeletionService {
     if (status === 429) return 'rate_limited';
     if (status && status >= 500) return 'provider_unavailable';
     if (error instanceof BadBodyError) return 'provider_rejected';
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (isTransportTimeout(error)) {
       return 'provider_unavailable';
     }
     return 'unknown';

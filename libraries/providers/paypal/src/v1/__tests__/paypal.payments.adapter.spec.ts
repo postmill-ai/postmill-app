@@ -158,6 +158,9 @@ describe('plan change + cancel', () => {
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/revise', () => ({ body: { links: [] } }));
     expect(await adapter.changePlan(req)).toEqual({ kind: 'pending', tier: 'STARTER' });
     expect(await adapter.changePlan({ ...req, direction: 'upgrade' })).toEqual({ kind: 'applied' });
+    f.routes.set('GET /v1/catalogs/products', () => ({ body: { products: [{ id: 'PROD-P', name: 'Postmill PRO' }] } }));
+    f.routes.set('GET /v1/billing/plans', () => ({ body: { plans: [{ id: 'P-P', name: 'Postmill PRO MONTHLY 29.00 USD' }] } }));
+    expect(await adapter.changePlan({ ...req, plan: PLAN, direction: 'undo' })).toEqual({ kind: 'applied' });
   });
 
   it('never cancels blind: a live subscription without a next billing time is refused, a never-active one tears down now', async () => {
@@ -194,6 +197,17 @@ describe('plan change + cancel', () => {
       upcomingAmountCents: 2900,
       upcomingCurrency: 'usd',
     });
+  });
+
+  it('cancelNow reports canceled, and treats a 404 as an already-cancelled subscription', async () => {
+    f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));
+    expect(await adapter.cancelNow('I-ABC')).toEqual({ canceled: true });
+
+    f.routes.set('POST /v1/billing/subscriptions/I-GONE/cancel', () => ({ status: 404, body: { name: 'RESOURCE_NOT_FOUND' } }));
+    expect(await adapter.cancelNow('I-GONE')).toEqual({ canceled: false });
+
+    f.routes.set('POST /v1/billing/subscriptions/I-BAD/cancel', () => ({ status: 500, body: {} }));
+    await expect(adapter.cancelNow('I-BAD')).rejects.toThrow(/500/);
   });
 
   it('cancel is immediate at PayPal but reports the paid-through date; resume is unsupported', async () => {
@@ -260,7 +274,9 @@ describe('webhooks', () => {
     });
     // Only activation carries the org hint; everything else resolves by ref.
     expect((await deliver({ id: 'E2', event_type: 'BILLING.SUBSCRIPTION.SUSPENDED', resource: sub() })).events).toEqual([{ type: 'subscription.past_due', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC' }]);
-    expect((await deliver({ id: 'E3', event_type: 'BILLING.SUBSCRIPTION.EXPIRED', resource: sub() })).events).toEqual([{ type: 'subscription.canceled', customerRef: 'I-ABC' }]);
+    expect((await deliver({ id: 'E3', event_type: 'BILLING.SUBSCRIPTION.EXPIRED', resource: sub() })).events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC', identifier: 'uid-1' },
+    ]);
     expect((await deliver({ id: 'E4', event_type: 'BILLING.SUBSCRIPTION.PAYMENT.FAILED', resource: sub() })).events[0].type).toBe('payment.failed');
     expect((await deliver({ id: 'E5', event_type: 'BILLING.SUBSCRIPTION.CREATED', resource: sub() })).events).toEqual([]);
   });
@@ -309,17 +325,40 @@ describe('webhooks', () => {
     expect(future.events[0]).not.toHaveProperty('orgIdHint');
     f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'CANCELLED', billing_info: { next_billing_time: '2020-01-01T00:00:00Z' } }) }));
     const past = await deliver({ id: 'E7', event_type: 'BILLING.SUBSCRIPTION.CANCELLED', resource: sub({ status: 'CANCELLED' }) });
-    expect(past.events).toEqual([{ type: 'subscription.canceled', customerRef: 'I-ABC' }]);
+    expect(past.events).toEqual([
+      { type: 'subscription.canceled', customerRef: 'I-ABC', providerSubscriptionRef: 'I-ABC', identifier: 'uid-1' },
+    ]);
   });
 
   it('PAYMENT.SALE.COMPLETED becomes payment.succeeded keyed on the billing agreement', async () => {
     f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub() }));
     const r = await deliver({ id: 'E8', event_type: 'PAYMENT.SALE.COMPLETED', resource: { billing_agreement_id: 'I-ABC', custom: 'org-1|uid-1', amount: { total: '29.00', currency: 'USD' } } });
     expect(r.events).toEqual([{ type: 'payment.succeeded', customerRef: 'I-ABC', amountCents: 2900, currency: 'usd', isAddon: false, providerSubscriptionRef: 'I-ABC', subscriptionStatus: 'active' }]);
     expect((await deliver({ id: 'E9', event_type: 'PAYMENT.SALE.COMPLETED', resource: {} })).events).toEqual([]);
     // No amount in the payload ⇒ amountCents omitted (tracking skipped), never a $0 purchase.
     const noAmount = await deliver({ id: 'E9b', event_type: 'PAYMENT.SALE.COMPLETED', resource: { billing_agreement_id: 'I-ABC' } });
     expect(noAmount.events[0]).not.toHaveProperty('amountCents');
+  });
+
+  it('a delayed sale reports the LIVE subscription status, never a hardcoded active', async () => {
+    f.routes.set('POST /v1/notifications/verify-webhook-signature', () => ({ body: { verification_status: 'SUCCESS' } }));
+    // The sale is older than a suspension PayPal already reports: the payment
+    // must not claim recovery.
+    f.routes.set('GET /v1/billing/subscriptions/I-ABC', () => ({ body: sub({ status: 'SUSPENDED' }) }));
+    const suspended = await deliver({ id: 'E8b', event_type: 'PAYMENT.SALE.COMPLETED', resource: { billing_agreement_id: 'I-ABC', amount: { total: '29.00', currency: 'USD' } } });
+    expect(suspended.events).toEqual([
+      { type: 'payment.succeeded', customerRef: 'I-ABC', amountCents: 2900, currency: 'usd', isAddon: false, providerSubscriptionRef: 'I-ABC', subscriptionStatus: 'past_due' },
+    ]);
+    // A subscription PayPal no longer knows is authoritative too — never active.
+    f.routes.set('GET /v1/billing/subscriptions/I-GONE', () => ({ status: 404, body: {} }));
+    const gone = await deliver({ id: 'E8c', event_type: 'PAYMENT.SALE.COMPLETED', resource: { billing_agreement_id: 'I-GONE', amount: { total: '29.00', currency: 'USD' } } });
+    expect(gone.events[0]).toMatchObject({ type: 'payment.succeeded', customerRef: 'I-GONE', subscriptionStatus: 'canceled' });
+    // A transient lookup failure is not a recovery: propagate so PayPal redelivers.
+    f.routes.set('GET /v1/billing/subscriptions/I-FLAKY', () => ({ status: 503, body: {} }));
+    await expect(
+      deliver({ id: 'E8d', event_type: 'PAYMENT.SALE.COMPLETED', resource: { billing_agreement_id: 'I-FLAKY', amount: { total: '29.00', currency: 'USD' } } }),
+    ).rejects.toThrow(/503/);
   });
 
   it('drops events whose plan is not a Postmill plan, but a failed plan lookup propagates so PayPal redelivers', async () => {
