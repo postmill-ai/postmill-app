@@ -1002,3 +1002,82 @@ describe('useUppyUploader settled save-media batches (KAN-1871)', () => {
     expect(h.locked).toBe(false);
   });
 });
+
+describe('useUppyUploader save-media failures (KAN-2041)', () => {
+  it('releases the composer lock and warns when a save-media POST rejects', async () => {
+    useSaveMedia(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    h.locked = true;
+    await runBatch(uppy, ['a.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not save the uploaded media "a.png".',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('releases the composer lock when save-media returns a non-JSON body', async () => {
+    useSaveMedia(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      })
+    );
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png']);
+    h.locked = true;
+    await runBatch(uppy, ['a.png']);
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toast).toHaveBeenCalledWith(
+      'Could not confirm that a.png was saved. It may already be in your Files library; check there before uploading it again.',
+      'warning',
+      '/files',
+      'Files'
+    );
+    expect(h.locked).toBe(false);
+  });
+
+  it('releases the composer lock when one save in a batch fails', async () => {
+    useSaveMedia(({ name }) =>
+      name === 'b.png'
+        ? Promise.reject(new Error('network down'))
+        : Promise.resolve(
+            response({ ok: true, status: 200, body: savedMedia(name) })
+          )
+    );
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    h.locked = true;
+    await runBatch(uppy, ['a.png', 'b.png']);
+
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-a.png' })
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 1 of 2 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+});
