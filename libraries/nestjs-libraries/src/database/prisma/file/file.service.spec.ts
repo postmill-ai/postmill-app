@@ -1731,6 +1731,9 @@ describe('FileService — discarding a refused import', () => {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
         overrides.prefixes ?? ['https://app.example.com/uploads/'],
       ),
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
     const service = new FileService(repository as any, storage as any);
@@ -1755,6 +1758,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', 'https://evil.example.com/uploads/x.png'),
     ).resolves.toBe(false);
 
+    expect(storage.resolveAdapterForPath).not.toHaveBeenCalled();
     expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
@@ -1781,5 +1785,48 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+
+  it('removes an object through its path owner instead of the destination folder adapter', async () => {
+    const owner = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      resolveAdapterForPath: vi
+        .fn()
+        .mockResolvedValue({ adapter: owner, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(storage.resolveAdapterForPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(owner.removeFile).toHaveBeenCalledWith(filePath);
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      resolveAdapterForPath: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(false);
+
+    expect(folder.removeFile).not.toHaveBeenCalled();
   });
 });

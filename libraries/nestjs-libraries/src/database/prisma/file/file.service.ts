@@ -1131,7 +1131,7 @@ export class FileService {
   async discardUntrackedStorageObject(
     orgId: string,
     filePath: string,
-    folderId?: string | null,
+    _folderId?: string | null,
   ): Promise<boolean> {
     try {
       const prefixes =
@@ -1145,11 +1145,18 @@ export class FileService {
         return false;
       }
 
-      const adapter = await this._storageService.resolveAdapterForFolder(
-        folderId,
-        orgId
+      // Resolve the adapter that owns the stored path, not the destination
+      // folder: a save-media import can sit on one provider while the folder
+      // is mounted on another. Deleting through the folder adapter would target
+      // the wrong bucket (or delete an unrelated object with the same key).
+      const owner = await this._storageService.resolveAdapterForPath(
+        orgId,
+        filePath
       );
-      await adapter.removeFile(filePath);
+      if (!owner) {
+        return false;
+      }
+      await owner.adapter.removeFile(filePath);
       return true;
     } catch (err) {
       this._logger.warn(
