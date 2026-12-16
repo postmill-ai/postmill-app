@@ -1771,6 +1771,23 @@ export class MediaJobLifecycleService {
    *    output died with the worker) → fail now instead of waiting for the 24h timeout.
    */
   private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+    // §6.2: an extra-artifact sibling referenced by an outstanding durable batch plan still
+    // has its URL in that plan. Reset it to `pending` without notifying or reversing spend so
+    // `resumePendingExtraArtifactBatches` re-downloads it from the plan URL; only siblings no
+    // plan references go through the generic artifact/failure recovery below. A plan read
+    // failure propagates so the row stays in `landing` for the next sweep instead of being
+    // failed as a lost buffer job.
+    if (await this._isPendingExtraArtifactSibling(job)) {
+      return (
+        (await this._aiSettings.claimMediaJobStatus(
+          job.organizationId,
+          job.id,
+          ['landing'],
+          'pending',
+        )) === 1
+      );
+    }
+
     let lookupFailed = false;
     const artifact = await this._fileService
       .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
@@ -1856,6 +1873,32 @@ export class MediaJobLifecycleService {
         'processing',
       )) === 1
     );
+  }
+
+  // §6.2: returns true when `job` is a deterministic extra-artifact sibling
+  // (`<primaryId>-x<index>`) still referenced by its completed primary's outstanding durable
+  // batch plan. A finalizing plan has already elected a notifier and must not be re-opened;
+  // a missing/cleared plan falls back to the existing generic stale-landing recovery.
+  private async _isPendingExtraArtifactSibling(job: AIMediaJob): Promise<boolean> {
+    const match = /^(.*)-x(\d+)$/.exec(job.id);
+    if (!match) return false;
+    const index = Number(match[2]);
+    if (!Number.isInteger(index) || index < 0 || index >= MAX_EXTRA_ARTIFACTS) return false;
+    const primaryId = match[1];
+    if (!primaryId) return false;
+    const primary = await this.getJob(primaryId, job.organizationId);
+    if (
+      !primary ||
+      primary.status !== 'completed' ||
+      !primary.extraBatchPending ||
+      primary.provider !== job.provider ||
+      primary.operation !== job.operation
+    ) {
+      return false;
+    }
+    const plan = parseExtraArtifactBatch(primary.extraArtifactsJson);
+    if (!plan || plan.finalizing) return false;
+    return index < plan.urls.length;
   }
 
   /**

@@ -181,8 +181,10 @@ only after every attemptable sibling is terminal. The plan is cleared only after
 succeeds, so a failed notification is retried instead of lost; the CAS that elects the notifier
 prevents a live fan-out racing the sweep from sending duplicate notices. A sibling that is still in
 flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never reported as
-lost. A thrown sibling read/create/claim is an unknown state, not a confirmed loss: the plan stays
-outstanding and the next sweep retries that sibling. Retries are bounded
+lost. The stale-`landing` reclaim resets a sibling still referenced by an outstanding plan back to
+`pending` (no failure, spend reversal, or per-sibling notice) so the batch resume re-downloads it
+from the plan URL. A thrown sibling read/create/claim is an unknown state, not a confirmed loss:
+the plan stays outstanding and the next sweep retries that sibling. Retries are bounded
 (`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS` resume passes), after which the unknown state is reported in the
 batch notice and the plan is released, so a permanently failing batch cannot occupy the sweep
 forever. The durable plan governs resumability, not whether the live fan-out notifies: a direct
