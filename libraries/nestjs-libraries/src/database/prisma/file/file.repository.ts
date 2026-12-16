@@ -782,6 +782,7 @@ export class FileRepository {
         id: true,
         organizationId: true,
         folderId: true,
+        storageProviderId: true,
         path: true,
         thumbnail: true,
         metadata: true,
