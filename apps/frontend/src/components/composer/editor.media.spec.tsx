@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from './editor';
 
@@ -131,6 +131,36 @@ describe('Editor media uploads', () => {
       "Media can't be added to this field. Add it to your post instead.",
       'warning'
     );
+  });
+
+  it('warns instead of uploading a drop when the append handler is missing', () => {
+    renderEditor({});
+
+    act(() => mocks.dropzoneOptions.current.onDrop([file]));
+
+    expect(mocks.addFile).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(
+      "Media can't be added to this field. Add it to your post instead.",
+      'warning'
+    );
+  });
+
+  it('explains the drag-over overlay that media cannot be added to the field', () => {
+    renderEditor({ disableMedia: true });
+
+    expect(
+      screen.getByText(
+        "Media can't be added to this field. Add it to your post instead."
+      )
+    ).toBeTruthy();
+  });
+
+  it('keeps the drag-over upload prompt when the field supports media', () => {
+    renderEditor({ appendImages: vi.fn() });
+
+    expect(
+      screen.getByText('Drop your files here to upload')
+    ).toBeTruthy();
   });
 
   it('never throws when an upload completes without an append handler', () => {

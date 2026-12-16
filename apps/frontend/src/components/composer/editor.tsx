@@ -965,7 +965,12 @@ export const Editor: FC<{
                 !isDragActive ? 'pointer-events-none opacity-0' : 'opacity-100'
               )}
             >
-              {t('drop_files_here_to_upload', 'Drop your files here to upload')}
+              {mediaDisabled
+                ? t(
+                    'media_upload_not_available',
+                    "Media can't be added to this field. Add it to your post instead."
+                  )
+                : t('drop_files_here_to_upload', 'Drop your files here to upload')}
             </div>
             <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
