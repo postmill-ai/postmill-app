@@ -323,9 +323,9 @@ super-admin branch to the billing path.
   wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
   resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose
   subscription is not `postmill`-tagged — another app can share the Stripe customer. Billing
-  history (`listCharges`) and the discount check apply the same ownership rule to charges,
-  resolving a charge's invoice subscription or payment intent so another app's charges on a
-  shared customer are never listed or counted.
+  history (`listCharges`), the discount check, and refunds apply the same ownership rule to
+  charges, resolving a charge's invoice subscription or payment intent so another app's charges
+  on a shared customer are never listed, counted, or refunded.
 - **Undoing a pending downgrade is vendor-first:** `POST /billing/change-plan` with the
   current tier triggers `direction: 'undo'` when `pendingTier` is set. The adapter restores the
   current tier's price with no proration and deletes its pending marker; only then does the
