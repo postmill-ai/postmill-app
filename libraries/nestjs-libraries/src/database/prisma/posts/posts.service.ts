@@ -2476,8 +2476,10 @@ export class PostsService {
   }
 
   async promoteDrafts(orgId: string, campaignId: string, postIds: string[], promotedById?: string) {
+    // A repeated id is the same draft: count and promote it once (KAN-1373).
+    const uniquePostIds = [...new Set(postIds)];
     const posts = [];
-    for (const id of postIds) {
+    for (const id of uniquePostIds) {
       posts.push(await this._postRepository.getPostById(id, orgId));
     }
     // Count only drafts that can actually be promoted: a draft whose date has
@@ -2508,7 +2510,7 @@ export class PostsService {
     await this.enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
-    for (const id of postIds) {
+    for (const id of uniquePostIds) {
       const post = await this._postRepository.getPostById(id, orgId);
       if (!post || post.state !== 'DRAFT' || post.campaignId !== campaignId) {
         results.push({ id, status: 'not_found' });
@@ -2547,7 +2549,7 @@ export class PostsService {
         entity: 'campaign',
         entityId: campaignId,
         entityName: campaign?.name || undefined,
-        details: JSON.stringify({ count: promotedCount, postIds }),
+        details: JSON.stringify({ count: promotedCount, postIds: uniquePostIds }),
       });
     }
 
