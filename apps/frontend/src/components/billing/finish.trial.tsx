@@ -10,6 +10,11 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 
 export const FinishTrial: FC<{ close: () => void }> = (props) => {
   const [finished, setFinished] = useState(false);
+  const [paymentFailed, setPaymentFailed] = useState(false);
+  // `null` = no failure; `''` = failed without a server message (show the
+  // translated fallback); otherwise the server's explanation.
+  const [failure, setFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const fetch = useFetch();
   const t = useT();
 
@@ -17,29 +22,47 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
     let mounted = true;
 
     const checkFinished = async () => {
-      const { finished } = await (await fetch('/billing/is-trial-finished')).json();
+      const { finished, paymentFailed } = await (
+        await fetch('/billing/is-trial-finished')
+      ).json();
       if (!mounted) return;
       if (!finished) {
         await timer(2000);
         return checkFinished();
       }
 
+      setPaymentFailed(!!paymentFailed);
       setFinished(true);
     };
 
     (async () => {
-      await fetch('/billing/finish-trial', {
-        method: 'POST',
-      });
-      if (mounted) {
-        checkFinished();
+      setFailure(null);
+      setFinished(false);
+      try {
+        const res = await fetch('/billing/finish-trial', {
+          method: 'POST',
+        });
+        if (!mounted) return;
+        if (!res.ok) {
+          // Nest's unhandled-error body is the untranslated "Internal server
+          // error"; only 4xx messages are meant for the user.
+          const body =
+            res.status < 500 ? await res.json().catch(() => ({})) : {};
+          setFailure(typeof body?.message === 'string' ? body.message : '');
+          return;
+        }
+        await checkFinished();
+      } catch {
+        if (mounted) {
+          setFailure('');
+        }
       }
     })();
 
     return () => {
       mounted = false;
     };
-  }, [fetch]);
+  }, [fetch, attempt]);
 
   return (
     <div className="text-textColor fixed start-0 top-0 bg-primary/80 z-300 w-full h-full p-[60px] animate-fade justify-center flex bg-black/50">
@@ -75,14 +98,43 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
           <div className="relative h-[400px]">
             <div className="absolute left-0 top-0 w-full h-full overflow-hidden overflow-y-auto">
               <div className="mt-[10px] flex w-full justify-center items-center gap-[10px]">
-                {!finished && <LoadingComponent height={150} width={150} />}
+                {!finished && failure === null && (
+                  <LoadingComponent height={150} width={150} />
+                )}
+                {failure !== null && (
+                  <div className="flex flex-col">
+                    <div>
+                      {failure ||
+                        t(
+                          'unexpected_error_occurred',
+                          'An unexpected error occurred. Please try again.'
+                        )}
+                    </div>
+                    <div className="flex gap-[10px] mt-[20px]">
+                      <Button
+                        className="flex-1"
+                        onClick={() => setAttempt((value) => value + 1)}
+                      >
+                        {t('try_again', 'Try again')}
+                      </Button>
+                      <Button className="flex-1" onClick={() => props.close()}>
+                        {t('billing_close_dialog', 'Close dialog')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {finished && (
                   <div className="flex flex-col">
                     <div>
-                      {t(
-                        'billing_trial_finished_charged',
-                        'You trial has been successfully finished and you have been charged.'
-                      )}
+                      {paymentFailed
+                        ? t(
+                            'billing_could_not_charge_credit_card',
+                            'We could not charge your credit card, please update your payment method'
+                          )
+                        : t(
+                            'billing_trial_finished_charged',
+                            'You trial has been successfully finished and you have been charged.'
+                          )}
                     </div>
                     <div className="flex gap-[10px] mt-[20px]">
                       <Button className="flex-1" onClick={() => window.close()}>{t('billing_close_window', 'Close window')}</Button>

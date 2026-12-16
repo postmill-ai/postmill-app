@@ -18,7 +18,9 @@ Sync is non-destructive: a comment that disappears from a platform is removed fr
 when the platform returns a successful response without it. If a fetch fails (network, parsing, or
 an authentication error), the comments already stored are kept. When a channel's token needs
 repair, the channel is marked as needing reconnection and its comment sync pauses until you
-reconnect the channel.
+reconnect the channel. Comments older than `SOCIAL_COMMENT_RETENTION_DAYS` (default 90 days) are
+never re-created or restored by sync; once the retention sweep prunes them they stay gone, even if
+the platform keeps returning them for a post inside `POST_DAYS_BACK`.
 
 Per-user read state is tracked in the `PostCommentRead` table so each team member sees
 their own unread count.
@@ -117,15 +119,18 @@ When viewing a post detail modal (from the schedule), the comments section is **
 - **Unread count** is available per post.
 
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
-Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
+Standalone, Facebook Page, Threads, YouTube, Discord, Slack, Mastodon, GoToSocial, Akkoma,
 Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
 
 Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
 public API has no endpoint for creating comments or reacting to them.
 
+Telegram channels that use a linked discussion group receive comments only when the Postmill bot is
+an admin of that discussion group — comments are posted there, not in the channel itself.
+
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
-Matrix, Odysee, Medium, Discourse.
+Matrix, Odysee, Medium, Discourse, TikTok.
 
 ## First-Comment Auto-Post
 

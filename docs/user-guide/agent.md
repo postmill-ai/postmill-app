@@ -75,7 +75,8 @@ The agent asks for explicit confirmation before outward actions:
 
 | Action | What you see |
 |---|---|
-| Schedule a post | The composer modal opens pre-filled with the draft. You can edit and schedule, or cancel. |
+| Schedule a post | An approval card shows the post content, channel, and time. Approve schedules it; Reject cancels. |
+| Reschedule a post | An approval card shows the post and its new date and time. Approve reschedules it; Reject cancels. |
 | Reply to a comment | A card shows the draft message and the post/comment id. Approve sends it; Reject cancels. |
 | Generate media in a studio | A card shows provider, operation, model, and prompt. Approve submits the job; Reject cancels. |
 | Create/update/tag a campaign | Confirmation card with the planned changes. |

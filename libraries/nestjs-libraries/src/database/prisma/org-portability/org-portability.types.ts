@@ -35,6 +35,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'OAuthApp',
   'OAuthAuthorization',
   'FederationGrant',
+  'TemplateStorePairing',
   'ApiKey',
   'Session',
   'PushToken',
@@ -55,7 +56,13 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
 // entries (their hash and count are still verified against the MAC'd manifest), while import only
 // ever reads `orgPortabilityModelNames()` / `orgPortabilityImportOrder()`, so their rows are never
 // inserted. Keep this to runtime-state domains that are safe to ignore entirely.
-export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set(['TemplateStoreSubmission']);
+// Template Store pairings are OAuth grants encrypted with the source deployment's key: archives
+// written before that exclusion are accepted, but the pairing is left out so the destination asks
+// the owner to reconnect instead of copying undecryptable source ciphertext.
+export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set([
+  'TemplateStoreSubmission',
+  'TemplateStorePairing',
+]);
 
 export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
   Integration: ['token', 'refreshToken', 'customInstanceDetails'],

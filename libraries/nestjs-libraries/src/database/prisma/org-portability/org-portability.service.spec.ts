@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -25,6 +26,7 @@ import {
   unwrapOrgArchiveKey,
   wrapOrgArchiveKey,
 } from './org-portability.crypto';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 const redis = new Map<string, string>();
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -99,6 +101,9 @@ const makeService = () => {
     expireJobs: vi.fn(async () => []),
     spoolPaths: vi.fn(async () => []),
     staleExportJobs: vi.fn(async () => []),
+    expiredArchives: vi.fn(async () => []),
+    clearExpiredArchive: vi.fn(async () => ({ count: 1 })),
+    recordExpiredArchiveFailure: vi.fn(async () => ({ count: 1 })),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -123,11 +128,16 @@ const makeService = () => {
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => adapter),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter, configId: null })),
     getLocalAdapterForOrg: vi.fn(async () => adapter),
   };
   const encryption = {
     encrypt: vi.fn((value: string) => value),
-    decrypt: vi.fn((value: string) => value === 'v2:encrypted-provider-token' ? 'plain-provider-token' : value),
+    decrypt: vi.fn((value: string) => {
+      if (value === 'v2:encrypted-provider-token') return 'plain-provider-token';
+      if (value === 'v2:unreadable') throw new Error('decrypt failed');
+      return value;
+    }),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const service = new OrgPortabilityService(
@@ -136,7 +146,7 @@ const makeService = () => {
     encryption as any,
     audit as any,
   );
-  return { service, repository, adapter, job, audit };
+  return { service, repository, adapter, job, audit, encryption };
 };
 
 beforeEach(() => {
@@ -233,6 +243,48 @@ describe('OrgPortabilityService export', () => {
     expect(Object.keys(manifest.assets)).toEqual(['file-snapshot']);
     expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
     expect(repository.modelBatch.mock.calls.filter(([model]) => model === 'file')).toHaveLength(0);
+  });
+
+  it('recovers a legacy Skool cookie JWT and skips unreadable secrets instead of failing', async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'org-export-legacy-secret';
+    try {
+      const { service, repository, job } = makeService();
+      const legacyJwt = AuthService.signJWT({
+        client_id: 'client-1',
+        auth_token: 'cookie-secret',
+      });
+      repository.modelBatch.mockImplementation(async (model: string) => {
+        if (model !== 'integration') return [];
+        return [{
+          id: 'integration-1',
+          organizationId: 'org-1',
+          name: 'Skool',
+          token: 'v2:unreadable',
+          refreshToken: '',
+          customInstanceDetails: legacyJwt,
+        }];
+      });
+
+      await service.processExport(job.id);
+
+      expect(repository.failExportJob).not.toHaveBeenCalled();
+      expect(repository.completeExportJob).toHaveBeenCalled();
+      const entries = unzipSync(readFileSync(job.spoolPath));
+      const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+      expect(manifest.counts.Integration).toBe(1);
+      const archiveKey = unwrapOrgArchiveKey(manifest.crypto, passphrase);
+      expect(decryptOrgSecretRefs(manifest.crypto.secrets, archiveKey)).toEqual([{
+        model: 'Integration',
+        id: 'integration-1',
+        field: 'customInstanceDetails',
+        value: JSON.stringify({ client_id: 'client-1', auth_token: 'cookie-secret' }),
+      }]);
+      expect(strFromU8(entries['domains/Integration.ndjson'])).not.toContain('cookie-secret');
+    } finally {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = previousSecret;
+    }
   });
 
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {
@@ -346,24 +398,55 @@ describe('OrgPortabilityService export', () => {
     expect(repository.failExportJob).not.toHaveBeenCalled();
   });
 
-  it('purges only the archives of rows the sweep actually expired', async () => {
+  it('does not purge archives that no expiry sweep has claimed', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([]);
 
     await expect(service.purgeExpired()).resolves.toBe(0);
 
     expect(existsSync(job.spoolPath)).toBe(true);
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
   });
 
-  it('purges expired private archives', async () => {
+  it('purges expired private archives and clears their pointers', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([job]);
+    job.status = 'expired';
+    repository.expiredArchives.mockResolvedValue([job]);
 
     await expect(service.purgeExpired()).resolves.toBe(1);
 
     expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('retries an expired archive after a failed deletion until it is actually removed', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    job.status = 'expired';
+    // rmSync without `recursive` fails on a directory, standing in for a transient
+    // filesystem error (EACCES/EPERM/EIO) that leaves the archive behind.
+    rmSync(job.spoolPath, { force: true });
+    mkdirSync(job.spoolPath);
+    writeFileSync(path.join(job.spoolPath, 'archive'), 'still here');
+    repository.expiredArchives.mockResolvedValue([job]);
+
+    await expect(service.purgeExpired()).rejects.toThrow('Failed to purge 1 expired organization archive');
+    expect(existsSync(path.join(job.spoolPath, 'archive'))).toBe(true);
+    expect(repository.recordExpiredArchiveFailure).toHaveBeenCalledWith(
+      job.id,
+      job.spoolPath,
+      expect.stringContaining('ERR_FS_EISDIR'),
+    );
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
+
+    rmSync(job.spoolPath, { recursive: true, force: true });
+    writeFileSync(job.spoolPath, 'archive');
+
+    await expect(service.purgeExpired()).resolves.toBe(1);
+
+    expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
   });
 
   it('sweeps old unreferenced spool files but keeps referenced and fresh ones', async () => {

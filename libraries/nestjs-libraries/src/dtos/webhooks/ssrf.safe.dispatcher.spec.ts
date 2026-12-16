@@ -11,8 +11,10 @@ vi.mock('undici', () => ({
 vi.mock('node:dns', () => ({ default: { lookup: vi.fn() } }));
 
 import {
+  createSsrfSafeLookup,
   getSsrfSafeDispatcher,
   ssrfSafeDispatcher,
+  ssrfSafeLookup,
 } from './ssrf.safe.dispatcher';
 
 const connect = (ssrfSafeDispatcher as any).opts.connect;
@@ -48,6 +50,31 @@ describe('ssrfSafeDispatcher', () => {
 
   it('reuses the default cached dispatcher', () => {
     expect(getSsrfSafeDispatcher()).toBe(ssrfSafeDispatcher);
+    expect(connect.lookup).toBe(ssrfSafeLookup);
+  });
+
+  it('exports the same lookup for Node HTTP agents (AWS S3 SDK)', () => {
+    let err: Error | null = null;
+    ssrfSafeLookup('127.0.0.1', {}, (e) => {
+      err = e;
+    });
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/Blocked IP/);
+
+    const familyLookup = createSsrfSafeLookup(4);
+    vi.mocked(dns.lookup).mockImplementation(((
+      _hostname: string,
+      _options: unknown,
+      callback: (err: null, address: string, family: number) => void,
+    ) => callback(null, '93.184.215.14', 4)) as any);
+    const args: unknown[] = [];
+    familyLookup('example.com', {}, (...a: unknown[]) => args.push(...a));
+    expect(dns.lookup).toHaveBeenCalledWith(
+      'example.com',
+      expect.objectContaining({ family: 4 }),
+      expect.any(Function),
+    );
+    expect(args[0]).toBeNull();
   });
 
   it('keeps the DNS-pinning lookup: blocked literal IPs are rejected', () => {
