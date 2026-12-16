@@ -696,10 +696,10 @@ export class AuthService {
     );
     if (user) {
       // Match LOCAL login: a disabled account must not be signed back in by
-      // an otherwise-valid provider token. The auth middleware would reject
-      // the JWT later, but signing it (and opening a session) must not happen.
+      // an otherwise-valid provider token. Fail before jwt()/createSession() so
+      // the login boundary never reports success or opens a refresh session for it.
       if (!user.activated) {
-        throw new Error('User is not activated');
+        throw new BadRequestException('User is not activated');
       }
       return {
         user: await this._upgradeProviderEmailVerification(user, providerUser),
@@ -1121,9 +1121,9 @@ export class AuthService {
       // branch below returns the token for the /auth/register hop, which
       // consumes it when it creates the account.
       await this._consumeProviderToken(providerInstance, token);
-      // Same rule as loginOrRegisterProvider: do not mint a callback session
-      // for a deactivated account. BadRequestException keeps the OAuth
-      // callback a recoverable 400 rather than a 500.
+      // Same rule as loginOrRegisterProvider: never mint a callback JWT or
+      // open a refresh session for a deactivated account. BadRequestException
+      // keeps the OAuth callback a recoverable 400.
       if (!checkExists.activated) {
         throw new BadRequestException('User is not activated');
       }
