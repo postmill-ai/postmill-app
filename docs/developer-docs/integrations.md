@@ -94,7 +94,7 @@ A failed exchange answers **409** through `NotEnoughScopesFilter` with `{ msg }`
 Some providers do not use OAuth:
 
 - **API-token providers** (e.g. Telegram bots, Nostr) connect by pasting a token. The token is encrypted at rest and used directly.
-- **Browser-extension providers** (e.g. Instagram standalone) authenticate by extracting cookies via the Postmill browser extension. `POST /integrations/extension-refresh` accepts a signed JWT, verifies the integration id, and refreshes the stored cookie token.
+- **Browser-extension providers** (e.g. Instagram standalone) authenticate by extracting cookies via the Postmill browser extension. `POST /integrations/extension-refresh` accepts a signed JWT, verifies the integration id, and refreshes the stored cookie token. The production extension build derives its backend `host_permissions` from `NEXT_PUBLIC_BACKEND_URL` (the build fails without it), and the backend allows the configured `EXTENSION_ID`'s `chrome-extension://` origin so the JSON preflight succeeds.
 - **Custom-instance providers** (e.g. Mastodon, Lemmy, PeerTube) may ask for an instance URL plus an access token.
 
 All stored credentials — OAuth tokens, refresh tokens, API tokens, cookies, and custom instance details — are encrypted with `EncryptionService` (AES-GCM, `v2:` prefix) before being written to the database.

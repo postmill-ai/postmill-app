@@ -27,7 +27,7 @@ function makeModel() {
     fileFolder: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
-      findMany: vi.fn(),
+      findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
@@ -38,9 +38,11 @@ function makeModel() {
 }
 
 function makeRepo(model = makeModel()) {
+  const queryRaw = vi.fn().mockResolvedValue([]);
   return {
-    repo: new FileRepository({ model } as any, { model } as any),
+    repo: new FileRepository({ model, $queryRaw: queryRaw } as any, { model } as any),
     model,
+    queryRaw,
   };
 }
 
@@ -125,7 +127,7 @@ describe('FileRepository — findAnyByPath', () => {
 
 describe('FileRepository — findStorageReference', () => {
   it('queries only the bounded indexed identity/raw candidates across organizations, live and trashed', async () => {
-    const { repo, model } = makeRepo();
+    const { repo, model, queryRaw } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
 
     await expect(
@@ -135,6 +137,7 @@ describe('FileRepository — findStorageReference', () => {
       }),
     ).resolves.toEqual({ id: 'trashed-file' });
 
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         OR: [
@@ -154,13 +157,44 @@ describe('FileRepository — findStorageReference', () => {
     });
   });
 
-  it('returns null without querying when there are no candidate identities', async () => {
-    const { repo, model } = makeRepo();
+  it('returns null without querying candidates when there are no candidate identities', async () => {
+    const { repo, model, queryRaw } = makeRepo();
 
     await expect(
       repo.findStorageReference({ identityKeys: [], rawPaths: [] }),
     ).resolves.toBeNull();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('fails closed while any legacy row still has an empty identity key set', async () => {
+    const { repo, model, queryRaw } = makeRepo();
+    queryRaw.mockResolvedValue([{ id: 'legacy-file' }]);
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['flat:x.png'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({ id: 'legacy-file' });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on empty identity keys through the model fallback when raw queries are unavailable', async () => {
+    const model = makeModel();
+    model.file.findFirst.mockResolvedValue({ id: 'legacy-file' });
+    const repo = new FileRepository({ model } as any, { model } as any);
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['flat:x.png'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({ id: 'legacy-file' });
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { storageIdentityKeys: { isEmpty: true } },
+      select: { id: true },
+    });
   });
 });
 
@@ -270,6 +304,29 @@ describe('FileRepository — storage identity keys maintenance', () => {
       'key:org-1/clip.mp4',
     ]));
     expect(keys).not.toContain('flat:thumb.png');
+  });
+
+  it('clears thumbnail identities when metadata update sets an explicit null thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: 'updated alt',
+      thumbnail: null,
+    } as any);
+
+    const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(expect.arrayContaining([
+      'flat:clip.mp4',
+      'key:org-1/clip.mp4',
+    ]));
+    expect(keys).not.toContain('flat:thumb.png');
+    expect(keys).not.toContain('key:org-1/thumb.png');
   });
 
   it('refreshes path identities while preserving thumbnail identities on move', async () => {
@@ -446,6 +503,35 @@ describe('FileRepository — metadata storage', () => {
       source: 'designer',
       sourceDesignName: 'Summer Launch',
     }));
+  });
+
+  it.each([
+    ['voice.m4a', 'audio/x-m4a', 'audio'],
+    ['notes.md', 'text/markdown', 'document'],
+    ['table.tsv', 'text/tab-separated-values', 'document'],
+  ])('classifies an uploaded %s as %s', async (name, mimeType, type) => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile('org-1', name, 'https://cdn.example.com/file', name, undefined, 100);
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe(type);
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType }));
+  });
+
+  it('prefers the detected MIME over an extensionless storage filename', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1', '3f2a9c.m4a', 'https://cdn.example.com/file', 'voice.m4a', undefined, 100,
+      { mimeType: 'audio/x-m4a' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.type).toBe('audio');
+    expect(data.metadata).toEqual(expect.objectContaining({ mimeType: 'audio/x-m4a' }));
   });
 
   it('stores generated-media metadata as a JSON object', async () => {
@@ -724,6 +810,71 @@ describe('FileRepository — AI Designer intermediate visibility', () => {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       })
     );
+  });
+});
+
+describe('FileRepository — transient inline-edit input visibility', () => {
+  const AI_DESIGNER_EXCLUSION = {
+    NOT: { metadata: { path: ['aiDesigner'], not: expect.anything() } },
+  };
+  const INTERNAL_EXCLUSION = {
+    NOT: { metadata: { path: ['internal'], not: expect.anything() } },
+  };
+
+  it('stamps transient inputs as internal so every listing hides them while storage still counts them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'inline-input-1' });
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.saveFile(
+      'org-1',
+      'inline-edit-input-1.png',
+      'https://uploads.example.com/uploads/org-1/inline.png',
+      'inline-edit-input-1.png',
+      undefined,
+      4,
+      { internal: 'design-asset', source: 'media-inline-edit-input' },
+    );
+
+    // The row is quota-metered (fileSize) and marked internal, so the same
+    // visibility clauses that hide Designer working files hide it too.
+    expect(model.file.create.mock.calls[0][0].data.metadata).toMatchObject({
+      internal: 'design-asset',
+      source: 'media-inline-edit-input',
+      fileSize: 4,
+    });
+
+    await repo.getFiles('org-1', 1);
+    expect(model.file.findMany.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+    expect(model.file.count.mock.calls[0][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.searchFiles('org-1', 'inline');
+    expect(model.file.findMany.mock.calls[1][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    await repo.getFilesByFolder('org-1', 'folder-1', 1);
+    expect(model.file.findMany.mock.calls[2][0].where.AND).toEqual([
+      AI_DESIGNER_EXCLUSION,
+      INTERNAL_EXCLUSION,
+    ]);
+
+    // Storage usage sums every non-deleted row, internal or not, so the
+    // transient input still counts against quota while it exists.
+    model.file.aggregate.mockResolvedValue({ _sum: { fileSize: 4 } });
+    await expect(repo.getStorageBytes('org-1')).resolves.toBe(4);
+    expect(model.file.aggregate).toHaveBeenCalledWith({
+      _sum: { fileSize: true },
+      where: { organizationId: 'org-1', deletedAt: null },
+    });
   });
 });
 
