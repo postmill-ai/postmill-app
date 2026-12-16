@@ -590,6 +590,21 @@ test('flags unquoted non-ASCII column names in the optional COLUMN forms', () =>
   assert.match(result.stderr, /\[DROP COLUMN\] \(line 5\)/);
 });
 
+test('flags a bare DROP after a table head that expands when uppercased', () => {
+  // Regression for KAN-2021: `String#toUpperCase` turns `ß` into `SS`, so the
+  // masked offset used to read the column fell two characters past the same
+  // offset in the original SQL and `isColumnTarget` saw the semicolon.
+  const sql =
+    'ALTER TABLE fußballstraße DROP a;\n' +
+    'alter table fußballstraße drop b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+});
+
 test('does not widen non-column operations for non-ASCII names', () => {
   const sql =
     'ALTER TABLE "X" ALTER "école" DROP NOT NULL;\n' +

@@ -1204,7 +1204,16 @@ function findDestructive(sql) {
   // finding, while real DROP statements (including Prisma's generated
   // formatting) still match.
   const masked = maskCommentsAndQuotes(sql);
-  const maskedUpper = blankDollarQuoteDelimiters(masked).toUpperCase();
+  // Uppercase only ASCII letters, for case-insensitive keyword matching. The
+  // built-in `toUpperCase` can change the length of non-ASCII text (`ß` becomes
+  // `SS`), which shifts the masked offsets away from the original SQL that
+  // `isColumnTarget` reads: a table head such as `fußballstraße` then made a
+  // bare `DROP a` read the semicolon instead of the column. Keywords are ASCII,
+  // so an ASCII-only uppercase is enough and preserves offsets.
+  const maskedUpper = blankDollarQuoteDelimiters(masked).replace(
+    /[a-z]/g,
+    (char) => char.toUpperCase(),
+  );
 
   // Scan the whole masked text rather than each line: a valid statement may put
   // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
