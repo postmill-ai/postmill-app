@@ -290,20 +290,22 @@ describe('useUppyUploader overlapping batches', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('does not unlock from an empty run while a save is pending', async () => {
-    const { uppy } = renderUploader();
+  it('does not unlock from an empty run while a save is pending, but still ends the caller loading state', async () => {
+    const { uppy, onEnd } = renderUploader();
     await act(async () => {});
 
     const firstId = addFile(uppy, 'a.png');
     const firstCompletion = finishTransloaditBatch(uppy, firstId, 'a.png', 0);
     expect(h.saveRequests).toHaveLength(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
 
     // A selection whose files were all rejected still schedules an empty run;
-    // its before-upload hook must not release the lock while the save is in
-    // flight.
+    // its before-upload hook must end the rejected selection's loading state
+    // without releasing the lock while the save is in flight.
     uppy.state.currentUploads = {};
     uppy.options.onBeforeUpload({});
     expect(h.locked).toBe(true);
+    expect(onEnd).toHaveBeenCalledTimes(2);
 
     await act(async () => {
       h.saveRequests[0].resolve({ ok: true, json: async () => savedMedia('a.png') });

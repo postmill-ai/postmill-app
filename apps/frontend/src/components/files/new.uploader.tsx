@@ -317,9 +317,11 @@ export function useUppyUploader(props: {
     // upload, so it is not left spinning until an empty run finishes.
     const releaseIdle = () => {
       // An empty selection must not release the composer while another
-      // batch's Transloadit save is still in flight.
-      if (pendingSaves > 0) return;
-      setLockedRef.current(false);
+      // batch's Transloadit save is still in flight, but it still ends the
+      // caller's loading state for the rejected selection.
+      if (pendingSaves === 0) {
+        setLockedRef.current(false);
+      }
       callbacksRef.current.onEnd();
       fileOrderIndex = 0;
     };
