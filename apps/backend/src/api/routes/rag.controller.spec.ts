@@ -425,4 +425,29 @@ describe('RagController Brand Kit contract', () => {
       qdrantApiKey: 'candidate-key',
     });
   });
+
+  it('preserves unrelated encrypted settings while migrating missing legacy secrets', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: {
+        enabled: true,
+        qdrantApiKey: 'legacy-qdrant-key',
+        pgUrl: 'postgres://legacy@db.example.test/postmill',
+      },
+      secretSettings: {
+        qdrantApiKey: 'encrypted-qdrant-key',
+        otelHeaders: '{"x-api-key":"secret"}',
+      },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toEqual({
+      qdrantApiKey: 'encrypted-qdrant-key',
+      otelHeaders: '{"x-api-key":"secret"}',
+      pgUrl: 'postgres://legacy@db.example.test/postmill',
+    });
+    expect(saved.ragSettings).not.toHaveProperty('qdrantApiKey');
+    expect(saved.ragSettings).not.toHaveProperty('pgUrl');
+  });
 });
