@@ -1,8 +1,17 @@
 import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { NotificationCategory } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
+
+/** Delegate shape shared by the root client and a transaction client. */
+type NotificationDigestDelegate = Pick<
+  PrismaService,
+  'notificationDigestQueue'
+>;
 
 export interface DigestItem {
   title: string;
@@ -54,10 +63,11 @@ export class NotificationDigestService {
   async enqueueMany(
     userIds: string[],
     organizationId: string,
-    item: DigestItem
+    item: DigestItem,
+    client: NotificationDigestDelegate = this._digestQueue.model
   ): Promise<void> {
     if (userIds.length === 0) return;
-    await this._digestQueue.model.notificationDigestQueue.createMany({
+    await client.notificationDigestQueue.createMany({
       data: userIds.map((userId) => ({
         userId,
         organizationId,
@@ -110,8 +120,11 @@ export class NotificationDigestService {
     });
   }
 
-  async deleteForUserAcrossOrganizations(userId: string): Promise<void> {
-    await this._digestQueue.model.notificationDigestQueue.deleteMany({
+  async deleteForUserAcrossOrganizations(
+    userId: string,
+    client: NotificationDigestDelegate = this._digestQueue.model
+  ): Promise<void> {
+    await client.notificationDigestQueue.deleteMany({
       where: { userId },
     });
   }
