@@ -147,7 +147,11 @@ export class CaptionService {
     // Relative specifier for the same reason as slide.service's _downloadImage.
     const { safeFetch } = await import('../../dtos/webhooks/safe.fetch');
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
     const buffer = Buffer.from(await res.arrayBuffer());
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };
