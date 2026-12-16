@@ -12,6 +12,7 @@ deleted; do not resurrect it or add jest-style configuration.
 | `pnpm run test` | `vitest run --root` over **8 packages, in order**: `libraries/helpers` → `libraries/providers` → `libraries/nestjs-libraries` → `apps/backend` → `apps/frontend` → `apps/commands` → `apps/sdk` → `apps/extension`. **No `--coverage`** — thresholds are not enforced by this script. |
 | `pnpm run test:coverage` | Same roots minus sdk/extension, each with `--coverage` (enforces the per-config thresholds). |
 | `pnpm run test:int` | `vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts` — DB integration specs against real Postgres. |
+| `pnpm run typecheck:providers` | `tsc --noEmit` for every `libraries/providers/<pkg>` that has a `tsconfig.json` (specs included); CI's `lint` job runs this and fails on any error. |
 
 Run one package: `vitest run --root <pkg>` (e.g. `vitest run --root apps/backend`).
 
@@ -388,10 +389,11 @@ explicit authorization and no automatic retries.
   (e.g. `I18N_LINT=1 pnpm exec eslint apps/frontend/src`). Off by default because warn-level
   output would flood the SARIF code-scanning gate (~13k alerts).
 - **CI**: tests + lint live in `.github/workflows/test.yml` (workflow `Test`; job `lint`
-  runs plain eslint, job `test` runs `pnpm run test`, `test:coverage`, `test:int`, and the
-  migration gates). `.github/workflows/eslint.yml` (workflow `ESLint`) is a separate
-  **required status check** that uploads SARIF to GitHub code scanning, stripping
-  directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results before upload.
+  runs plain eslint and `pnpm run typecheck:providers`, job `test` runs `pnpm run test`,
+  `test:coverage`, `test:int`, and the migration gates). `.github/workflows/eslint.yml`
+  (workflow `ESLint`) is a separate **required status check** that uploads SARIF to GitHub
+  code scanning, stripping directive-suppressed and `react-hooks/*` + `jsx-a11y/*` results
+  before upload.
 
 ### Generated-artifact drift gates
 
@@ -414,6 +416,14 @@ A generator that depends on paths must be **deterministic**: anything randomly s
 class-definition time (a `makeId()` in a decorator, say) leaks into the artifact and makes the gate
 fail on every run. See `libraries/nestjs-libraries/src/dtos/auth/matches.property.validator.ts` for
 the pattern that replaced one such case.
+
+### Deployment config gate
+
+`railway.toml` pins Node through nixpacks' `nixPkgs`; it is not covered by the pnpm/CI toolchain
+version. `test.yml` step "Railway Node version matches engines.node" runs
+`node tools/deploy/check-node-version.mjs`, which fails when the pinned `nodejs_<major>` disagrees
+with the root `package.json` `engines.node` lower bound. Update both in the same change when bumping
+Node.
 
 ## CI system packages
 

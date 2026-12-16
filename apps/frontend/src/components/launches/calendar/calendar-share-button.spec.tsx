@@ -15,6 +15,11 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, hasPermission: () => allowed }),
 }));
 vi.mock('./calendar-share-dialog', () => ({ CalendarShareDialog: () => <div>Share dialog</div> }));
+vi.mock('./context', () => ({
+  useCalendar: () => ({
+    campaigns: [{ id: 'campaign-1', name: 'Launch', color: null }],
+  }),
+}));
 
 import { CalendarShareButton } from './calendar-share-button';
 
@@ -29,6 +34,9 @@ describe('CalendarShareButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Share with client' }));
     expect(openModalMock).toHaveBeenCalledOnce();
     expect(openModalMock.mock.calls[0][0].title).toBe('Share with client');
+    expect(openModalMock.mock.calls[0][0].children.props.campaigns).toEqual([
+      { id: 'campaign-1', name: 'Launch', color: null },
+    ]);
   });
 
   it('is hidden for users without posts:update', () => {

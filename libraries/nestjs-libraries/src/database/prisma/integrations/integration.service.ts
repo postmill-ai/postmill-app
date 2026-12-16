@@ -31,7 +31,12 @@ import {
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(utc);
 
@@ -48,7 +53,8 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _storageService: StorageService,
-    private _auditService: AuditService
+    private _auditService: AuditService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
 
   // Best-effort audit (B4): a logging failure must never break the channel action.
@@ -209,13 +215,9 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
-    const uploadedPicture = picture
-      ? await (await this._storageService.getLocalAdapterForOrg(org, true)).uploadSimple(picture)
-      : undefined;
-
     // Detect a brand-new social channel connect (vs a re-auth / token refresh of
     // an existing row) so we only kick off the 90-day analytics backfill once.
     const existing =
@@ -223,12 +225,17 @@ export class IntegrationService {
         ? await this._integrationRepository.existsByInternalId(org, internalId)
         : null;
 
+    // Persist the rotated tokens BEFORE touching storage. A refresh re-sends the
+    // channel's existing picture URL on every token rotation; uploading that URL
+    // again left an orphaned copy in storage, and a failed picture fetch threw
+    // before the new tokens were saved (single-use refresh tokens then left the
+    // channel disconnected). The picture is a best-effort follow-up below.
     const result = await this._integrationRepository.createOrUpdateIntegration(
       additionalSettings,
       oneTimeToken,
       org,
       name,
-      uploadedPicture,
+      picture,
       type,
       internalId,
       provider,
@@ -244,6 +251,30 @@ export class IntegrationService {
       providerVersion,
       rootInternalId
     );
+
+    // Pictures already stored for this org are the normal refresh path — never
+    // re-download/re-upload them. Remote/data URLs are imported after the token
+    // write, and a failure here must not fail the connection/refresh.
+    if (result?.id && picture && !(await this._isStoredPicture(org, picture))) {
+      try {
+        const uploadedPicture = await (
+          await this._storageService.getLocalAdapterForOrg(org, true)
+        ).uploadSimple(picture);
+        if (uploadedPicture && uploadedPicture !== picture) {
+          await this._integrationRepository.updateIntegrationPicture(
+            org,
+            result.id,
+            uploadedPicture
+          );
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to store picture for integration ${result.id}: ${
+            (err as any)?.message
+          }`
+        );
+      }
+    }
 
     // Audit genuine channel connects (B4). Token-refresh / cookie-reauth callers
     // (refreshTokens, RefreshIntegrationService, the custom re-auth route) do not
@@ -301,7 +332,25 @@ export class IntegrationService {
     return result;
   }
 
-
+  // True when `picture` already points at one of this org's storage prefixes
+  // (local /uploads, platform S3, or a BYO provider public URL). Mirrors the
+  // page-selection guard so refreshes never re-import their own picture.
+  private async _isStoredPicture(org: string, picture: string) {
+    if (picture.startsWith('data:')) {
+      return false;
+    }
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    if (frontendUrl && picture.startsWith(`${frontendUrl}/uploads/`)) {
+      return true;
+    }
+    try {
+      const prefixes = await this._storageService.getOrgStoragePublicPrefixes(org);
+      return prefixes.some((prefix) => picture.startsWith(prefix));
+    } catch {
+      // A storage lookup failure must not block saving the channel/tokens.
+      return false;
+    }
+  }
 
   getIntegrationsList(org: string) {
     return this._integrationRepository.getIntegrationsList(org);
@@ -326,6 +375,14 @@ export class IntegrationService {
 
   getIntegrationById(org: string, id: string) {
     return this._integrationRepository.getIntegrationById(org, id);
+  }
+
+  existsByInternalId(org: string, internalId: string) {
+    return this._integrationRepository.existsByInternalId(org, internalId);
+  }
+
+  getProviderVersion(org: string, internalId: string) {
+    return this._integrationRepository.getProviderVersion(org, internalId);
   }
 
   getIntegrationsByIds(org: string, ids: string[]) {
@@ -392,6 +449,10 @@ export class IntegrationService {
     return this._integrationRepository.refreshNeeded(org, id);
   }
 
+  async commentsRefreshNeeded(org: string, id: string) {
+    return this._integrationRepository.commentsRefreshNeeded(org, id);
+  }
+
   async setBetweenRefreshSteps(id: string, orgId: string) {
     return this._integrationRepository.setBetweenRefreshSteps(orgId, id);
   }
@@ -410,11 +471,21 @@ export class IntegrationService {
         continue;
       }
 
-      const data = await this.refreshToken(
-        provider,
-        integration.refreshToken!,
-        integration.organizationId,
-        integration.providerConfigId
+      // The provider's refreshToken() is an outbound API call. This manual sweep
+      // runs outside publish, so enter the channel's VPN dispatcher here or the
+      // refresh egresses from the server IP. An existing ambient dispatcher is
+      // preserved when this channel has no (resolvable) selection; resolution is
+      // non-fatal and a VPN misconfig never blocks the sweep.
+      const vpnDispatcher = await this._channelEgressService?.resolve(integration);
+      const data = await runWithVpnDispatcher(
+        vpnDispatcher ?? getVpnDispatcher(),
+        () =>
+          this.refreshToken(
+            provider,
+            integration.refreshToken!,
+            integration.organizationId,
+            integration.providerConfigId
+          )
       );
 
       if (!data) {
@@ -462,17 +533,14 @@ export class IntegrationService {
   }
 
   async enableChannel(org: string, totalChannels: number, id: string) {
-    const integrations = (
-      await this._integrationRepository.getIntegrationsList(org)
-    ).filter((f) => !f.disabled);
-    if (
-      billingEnabled() &&
-      integrations.length >= totalChannels
-    ) {
-      throw new Error('You have reached the maximum number of channels');
-    }
-
-    const result = await this._integrationRepository.enableChannel(org, id);
+    // The repository owns the admission decision: it re-counts enabled channels
+    // under a per-org advisory lock in the same transaction as the update, so a
+    // concurrent enable for the last free slot cannot overshoot the cap.
+    const result = await this._integrationRepository.enableChannel(
+      org,
+      id,
+      totalChannels
+    );
     await this._audited({
       organizationId: org,
       action: 'integration.enable',
@@ -548,9 +616,9 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
+    const getIntegrationInformation = await this._runWithChannelEgress(
+      getIntegration,
+      () => provider.fetchPageInformation!(getIntegration.token, data)
     );
 
     await this.checkForDeletedOnceAndUpdate(
@@ -638,8 +706,8 @@ export class IntegrationService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return fail(new Error('Failed to refresh integration token'));
@@ -684,11 +752,15 @@ export class IntegrationService {
           ).catch(() => undefined)
         );
 
-        const loadAnalytics = await integrationProvider.analytics(
-          getIntegration.internalId,
-          getIntegration.token,
-          +date,
-          clientInformation
+        const loadAnalytics = await this._runWithChannelEgress(
+          getIntegration,
+          () =>
+            integrationProvider.analytics(
+              getIntegration.internalId,
+              getIntegration.token,
+              +date,
+              clientInformation
+            )
         );
         await ioRedis.set(
           `integration:${org.id}:${integration}:${date}`,
@@ -722,6 +794,15 @@ export class IntegrationService {
       org,
       integrationId
     );
+  }
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
   }
 
   async processInternalPlug(
@@ -768,20 +849,29 @@ export class IntegrationService {
         data.orgId
       );
 
-    // Warm the org credential cache before invoking the internal plug — see processPlugs.
-    // Internal plug methods (e.g. X repostPostUsers) sign with app credentials read via
-    // getOrgCredential, which is empty until the org's cache is populated (v3.7.1: no env fallback).
-    await this._integrationManager.getClientInformation(
-      getIntegration.providerIdentifier,
-      data.orgId
-    );
+    // Resolve the credentials bound to the channel running the plug (the same
+    // funnel posting uses). Internal plug methods such as X repostPostUsers sign
+    // with the app credentials, and an org can have several named X apps — the
+    // primary one is not necessarily the one this channel was connected with
+    // (KAN-1556). Resolution still warms the org credential cache for any plug
+    // that reads it via getOrgCredential.
+    const clientInformation = await this._integrationManager
+      .getClientInformation(
+        getIntegration.providerIdentifier,
+        data.orgId,
+        getIntegration.providerConfigId
+      )
+      .catch(() => undefined);
 
-    // @ts-ignore
-    await getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
-      getIntegration,
-      originalIntegration,
-      data.post,
-      data.information
+    await this._runWithChannelEgress(getIntegration, () =>
+      // @ts-ignore
+      getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
+        getIntegration,
+        originalIntegration,
+        data.post,
+        data.information,
+        clientInformation
+      )
     );
 
     return;
@@ -804,24 +894,33 @@ export class IntegrationService {
       getPlugById.integration.organizationId
     );
 
-    // Warm the org credential cache before invoking the plug. Plug methods that sign with the
-    // provider's app credentials (e.g. X OAuth1 auto-repost/auto-plug) read them via
-    // getOrgCredential, which resolves from the lazily-populated per-org cache. Plugs run in
-    // worker processes that may not have touched this org yet, and as of v3.7.1 there is no
-    // process.env fallback — without this warm the credentials resolve empty.
-    await this._integrationManager.getClientInformation(
-      getPlugById.integration.providerIdentifier,
-      getPlugById.integration.organizationId
-    );
+    // Resolve the credentials bound to the channel running the plug and hand
+    // them to the plug method. Plug methods that sign with the provider's app
+    // credentials (e.g. X OAuth1 auto-repost/auto-plug) must use the app this
+    // channel was connected with, not the org's primary app (KAN-1556). This
+    // also warms the per-org credential cache for plugs that still read it via
+    // getOrgCredential; a missing config must not abort the run.
+    const clientInformation = await this._integrationManager
+      .getClientInformation(
+        getPlugById.integration.providerIdentifier,
+        getPlugById.integration.organizationId,
+        getPlugById.integration.providerConfigId
+      )
+      .catch(() => undefined);
 
-    // @ts-ignore
-    const process = await integration[getPlugById.plugFunction](
+    const process = await this._runWithChannelEgress(
       getPlugById.integration,
-      data.postId,
-      JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
-        all[current.name] = current.value;
-        return all;
-      }, {})
+      () =>
+        // @ts-ignore
+        integration[getPlugById.plugFunction](
+          getPlugById.integration,
+          data.postId,
+          JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
+            all[current.name] = current.value;
+            return all;
+          }, {}),
+          clientInformation
+        )
     );
 
     if (process) {

@@ -12,6 +12,7 @@ import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { DevToSettingsDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 import { metadata as providerMetadata } from './metadata';
 export class DevToProvider extends SocialAbstract implements SocialProvider {
@@ -75,7 +76,12 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // Forem's public API only exposes comments read methods and admin-only
+    // reactions. `POST /api/comments` is not an API route, and the comment
+    // payloads carry the alphanumeric `id_code` rather than the numeric id the
+    // reaction endpoint needs, so neither replies nor likes can work. Keep both
+    // off until Forem exposes supported write endpoints.
+    return { read: true, reply: false, like: false };
   }
 
   async fetchComments(
@@ -114,7 +120,11 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
                 username: c.user?.username,
                 picture: c.user?.profile_image,
               },
-              content: c.body_html || c.body_text || '',
+              // Dev.to returns comment bodies as HTML, which the plain-text inbox and
+              // post thread render literally. Normalize to readable text at the source.
+              content: c.body_html
+                ? htmlToText(c.body_html, { preserveAnchorText: true })
+                : c.body_text || '',
               createdAt: c.created_at,
               likeCount: c.reactions?.sum || 0,
               raw: c,
@@ -129,78 +139,6 @@ export class DevToProvider extends SocialAbstract implements SocialProvider {
       return { comments, nextCursor };
     } catch (err) {
       throw err;
-    }
-  }
-
-  async replyToComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    parentCommentId: string,
-    message: string,
-    integration: Integration
-  ): Promise<SocialCommentDTO> {
-    try {
-      const response = await this.fetch('https://dev.to/api/comments', {
-        method: 'POST',
-        headers: {
-          'api-key': accessToken,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          comment: {
-            body_markdown: message,
-            commentable_id: parseInt(postId, 10),
-            commentable_type: 'Article',
-            parent_id: parseInt(parentCommentId, 10),
-          },
-        }),
-      });
-      const data = await response.json() as any;
-
-      return {
-        platformCommentId: String(data.id_code),
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
-    }
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    try {
-      if (like) {
-        await this.fetch(`https://dev.to/api/reactions?reactable_type=comment&reactable_id=${commentId}`, {
-          method: 'POST',
-          headers: {
-            'api-key': accessToken,
-          },
-        });
-      }
-      return { liked: like };
-    } catch (err) {
-      return { liked: like };
     }
   }
 

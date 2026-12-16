@@ -9,7 +9,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
+import {
+  InviteJoinFailureReason,
+  OrganizationRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
@@ -19,6 +22,8 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+
+export type { InviteJoinFailureReason };
 
 // The org attached to the request carries the caller's membership row
 // (see org.from.request decorator) — surface just the roleId we read here.
@@ -38,13 +43,15 @@ export class OrganizationService {
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     return this._organizationRepository.createOrgAndUser(
       { ...body, name: body.name, lastName: body.lastName },
       this._notificationsService.hasEmailProvider(),
       ip,
-      userAgent
+      userAgent,
+      options
     );
   }
 
@@ -61,6 +68,15 @@ export class OrganizationService {
       userAgent,
       invite,
     );
+  }
+
+  assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    return this._organizationRepository.assertInviteUsable(invite);
   }
 
   async getCount() {
@@ -85,6 +101,13 @@ export class OrganizationService {
     return this._organizationRepository.addUserToOrg(userId, id, orgId, role, roleId);
   }
 
+  getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    return this._organizationRepository.getInviteJoinFailureReason(id, orgId);
+  }
+
   getOrgById(id: string) {
     return this._organizationRepository.getOrgById(id);
   }
@@ -97,8 +120,34 @@ export class OrganizationService {
     return this._organizationRepository.pause(id, userId, pausedAt);
   }
 
-  resume(id: string) {
-    return this._organizationRepository.resume(id);
+  resume(id: string, pausedAt: Date) {
+    return this._organizationRepository.resume(id, pausedAt);
+  }
+
+  claimResumeDispatch(
+    id: string,
+    pausedAt: Date,
+    pendingAt: Date | null,
+    claimedAt: Date | null
+  ) {
+    return this._organizationRepository.claimResumeDispatch(
+      id,
+      pausedAt,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  completeResumeDispatch(id: string, pendingAt: Date, claimedAt: Date) {
+    return this._organizationRepository.completeResumeDispatch(
+      id,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  releaseResumeDispatch(id: string, claimedAt: Date) {
+    return this._organizationRepository.releaseResumeDispatch(id, claimedAt);
   }
 
   getUserOrg(id: string) {
@@ -164,7 +213,15 @@ export class OrganizationService {
     return { url };
   }
 
-  async deleteTeamMember(org: Organization, userId: string) {
+  async deleteTeamMember(org: Organization, userId: string, actorId: string) {
+    // Self-removal is not a team-management action, so clearing a bulk selection
+    // can never delete the caller — or, for an owner, the last owner. There is
+    // no self-service leave flow: another member with members:manage removes
+    // you, or you delete your account (DELETE /user/me).
+    if (actorId === userId) {
+      throw new ForbiddenException('You cannot remove your own membership');
+    }
+
     const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
     const findOrgToDelete = userOrgs.find((orgUser) => orgUser.id === org.id);
     if (!findOrgToDelete) {
@@ -184,7 +241,8 @@ export class OrganizationService {
     }
 
     // F1: removing the last enabled owner strands the org — rejected
-    // unconditionally, even for a superadmin caller.
+    // unconditionally, even for a superadmin caller. The repository repeats
+    // this check under a per-org lock so concurrent removals cannot race it.
     if (isOwner(userRole)) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
@@ -196,6 +254,45 @@ export class OrganizationService {
     }
 
     return this._organizationRepository.deleteTeamMember(org.id, userId);
+  }
+
+  /**
+   * Self-service leave (KAN-1566). Unlike `deleteTeamMember`, this is not an
+   * admin action: the caller removes only their own membership. The last
+   * enabled owner still cannot leave (that would strand the organization);
+   * the repository repeats the check under the per-org owner lock.
+   */
+  async leaveOrganization(org: Organization, actor: User) {
+    const userOrgs = await this._organizationRepository.getOrgsByUserId(actor.id);
+    const membership = userOrgs.find((userOrg) => userOrg.id === org.id);
+    if (!membership) {
+      throw new NotFoundException('User is not part of this organization');
+    }
+
+    const myRole = membership.users?.[0]?.roleId;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
+    if (isOwner(myRole)) {
+      const owners = await this._rolesService.countOwners(org.id);
+      if (owners <= 1) {
+        throw new HttpException(
+          'Cannot leave as the last owner',
+          HttpStatus.FORBIDDEN
+        );
+      }
+    }
+
+    await this._organizationRepository.leaveOrganization(org.id, actor.id);
+
+    // The session cookie's `showorg` points at the org we just left. Switch to
+    // the first remaining active org, or none when this was the last one.
+    const nextOrg = userOrgs.find(
+      (userOrg) =>
+        userOrg.id !== org.id && !userOrg.users?.[0]?.disabled
+    );
+
+    return { nextOrgId: nextOrg?.id ?? null };
   }
 
   async changeTeamMemberRole(
@@ -241,12 +338,24 @@ export class OrganizationService {
     }
 
     // F1: demoting the last enabled owner strands the org — unconditional.
+    // The repository repeats this check under a per-org lock so concurrent
+    // demotions cannot both observe the pre-mutation owner count.
     const newRoleIsOwner = roleId ? isOwner(roleId) : false;
     if (isOwner(userRole) && !newRoleIsOwner) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
         throw new HttpException(
           'Cannot remove the last owner',
+          HttpStatus.FORBIDDEN
+        );
+      }
+
+      // Only an actual owner (or a superadmin) may change another owner's
+      // role. The pure legacy path already enforces this through its level
+      // guard; an explicit roleId must apply the same actor-versus-target rule.
+      if (roleId && !actor.isSuperAdmin && !isOwner(myRole)) {
+        throw new HttpException(
+          "Only an owner can change another owner's role",
           HttpStatus.FORBIDDEN
         );
       }

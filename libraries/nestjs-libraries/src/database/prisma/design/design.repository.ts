@@ -196,7 +196,29 @@ export class DesignRepository {
     return this._design.model.design.create({ data });
   }
 
-  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }) {
+  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }, expectedUpdatedAt?: Date) {
+    if (expectedUpdatedAt) {
+      if (data.doc === undefined) {
+        const result = await this._design.model.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
+          data,
+        });
+        return result.count === 1 ? this.findById(orgId, id) : null;
+      }
+      const updated = await this._transaction.model.$transaction(async (tx) => {
+        const result = await tx.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
+          data,
+        });
+        if (result.count !== 1) return false;
+        await tx.designShare.updateMany({
+          where: { designId: id, organizationId: orgId },
+          data: { approvedAt: null, approvedBy: null },
+        });
+        return true;
+      });
+      return updated ? this.findById(orgId, id) : null;
+    }
     const update = this._design.model.design.update({
       where: { id, organizationId: orgId, deletedAt: null },
       data,
@@ -496,16 +518,74 @@ export class DesignRepository {
     return this._designTemplate.model.designTemplate.create({ data });
   }
 
-  updateTemplate(id: string, orgId: string, data: { name?: string; category?: string; doc?: any; thumbnailFileId?: string; brandProfileId?: string | null }) {
+  updateTemplate(id: string, orgId: string, data: {
+    name?: string;
+    category?: string;
+    doc?: any;
+    thumbnailFileId?: string;
+    brandProfileId?: string | null;
+    previewRevision?: number | { increment: number };
+  }) {
+    // `deletedAt: null` follows the same P2025 → 404 path as design updates.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data,
     });
   }
 
+  /**
+   * Conditional thumbnail write for an animated preview render. The update only
+   * applies while the template still sits on `previewRevision` — the revision
+   * captured when the render was enqueued — so a late completion of an older
+   * save can never replace a newer preview. Both statements run in one
+   * transaction and the WHERE clause is re-checked on the locked row, closing
+   * the read-then-write race with a concurrent save.
+   *
+   * Returns the replaced thumbnail (only when linked, for the caller to
+   * soft-delete) and the template's current thumbnail (so a stale artifact is
+   * never deleted while it is still the live preview).
+   */
+  async linkTemplatePreview(
+    id: string,
+    orgId: string,
+    previewRevision: number,
+    thumbnailFileId: string,
+  ) {
+    // Payloads enqueued before this guard existed carry no revision. `undefined`
+    // in a Prisma WHERE would be dropped (matching every revision), so refuse
+    // here rather than risk an unconditional overwrite.
+    if (!Number.isInteger(previewRevision)) {
+      return {
+        linked: false,
+        currentThumbnailFileId: null,
+        previousThumbnailFileId: null,
+      };
+    }
+    const [previous, updated] = await this._transaction.model.$transaction([
+      this._designTemplate.model.designTemplate.findFirst({
+        where: { id, organizationId: orgId, deletedAt: null },
+        select: { thumbnailFileId: true, previewRevision: true },
+      }),
+      this._designTemplate.model.designTemplate.updateMany({
+        where: { id, organizationId: orgId, deletedAt: null, previewRevision },
+        data: { thumbnailFileId },
+      }),
+    ]);
+    const linked =
+      !!previous &&
+      previous.previewRevision === previewRevision &&
+      updated.count === 1;
+    return {
+      linked,
+      currentThumbnailFileId: previous?.thumbnailFileId ?? null,
+      previousThumbnailFileId: linked ? previous.thumbnailFileId : null,
+    };
+  }
+
   deleteTemplate(id: string, orgId: string) {
+    // A repeat delete must not re-stamp deletedAt or return 200 again.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }

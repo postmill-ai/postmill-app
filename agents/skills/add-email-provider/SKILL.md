@@ -55,7 +55,7 @@ vitest run --root libraries/providers           # kernel-wide conformance gate
 pnpm run build                                  # registration wiring compiles
 ```
 
-Manual smoke: set `EMAIL_PROVIDER=<id>` + its `requiredEnvKeys` ⇒ `EmailService.hasProvider()` is true and sends land in `EmailLog`; unset/unknown ⇒ `empty` fallback, no crash.
+Manual smoke: set `EMAIL_PROVIDER=<id>` + its `requiredEnvKeys` + `USE_INNGEST=true` ⇒ `EmailService.hasProvider()` is true and sends land in `EmailLog`; unset/unknown, missing sender env, or disabled Inngest ⇒ `empty` fallback / `hasProvider() === false`, no crash.
 
 ## Pitfalls
 

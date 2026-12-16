@@ -129,7 +129,7 @@ See [Frontend Conventions](./frontend-conventions.md) for the full policy.
 1. An Inngest `analytics-collection` function fans out one `analytics/sync-org` event per org on a daily cron schedule.
 2. Each sweep calls `AnalyticsActivity` which queries channel analytics (7-day lookback for channel metrics, 30-day lookback for per-post metrics).
 3. Results are saved as daily `AnalyticsSnapshot` and `PostAnalyticsSnapshot` rows.
-4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into weekly: flow metrics summed, stock metrics keep the week's latest value.
+4. After ~18 months, `pruneAndRollupSnapshots()` rolls daily rows into complete ISO weeks: count flow metrics summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) averaged over the week's daily rows, and stock metrics keep the week's latest value. The week containing the cutoff stays daily until it is complete.
 5. Per-post snapshots are pruned after 90 days. Both windows are configurable via `ANALYTICS_DAILY_RETENTION_DAYS` and `ANALYTICS_POST_RETENTION_DAYS`.
 6. The unified `/public/v1/analytics/*` endpoints serve the persisted snapshot data to the dashboard (session cookie) and API-key/OAuth clients alike.
 
@@ -185,7 +185,7 @@ The full inventory with schedules is in [Inngest & Cron](../operations-guide/inn
 The email layer is a pluggable adapter system:
 
 - **Adapters**: Resend, SendGrid, Mailgun, Postmark, Amazon SES, SMTP (nodemailer). Each implements `EmailAdapter` with `send()`, `isConfigured()`, and optional `verifyWebhook()` / `parseWebhook()`.
-- **Selection**: `EMAIL_PROVIDER` picks the adapter. Unset/unknown → `EmptyAdapter` and `hasProvider() === false`.
+- **Selection**: `EMAIL_PROVIDER` picks the adapter. Unset/unknown → `EmptyAdapter`. `hasProvider()` (email is deliverable) is true only when the adapter is configured, `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` are set, and `USE_INNGEST=true`. When it is false, LOCAL signups are created activated and a pending LOCAL account is activated on its next successful password login.
 - **Lazy construction**: SDK clients are built inside methods, not at module load.
 - **Delivery lifecycle**: `EmailLog` records `queued` → `sent` → `delivered`/`bounced`/`complained`/`opened`/`clicked`. Status never downgrades; terminal negatives cannot be overwritten.
 - **Webhook ingestion**: `POST /webhooks/email` is signature-verified and CSRF-exempt. SES also handles SNS `SubscriptionConfirmation` via `safeFetch`.
@@ -196,7 +196,7 @@ The email layer is a pluggable adapter system:
 The `User` table keeps identity/auth columns only: `email`, `password`, `providerName`, `providerId`, `isSuperAdmin`, `activated`, `lastOnline`, `ip`, `agent`, `lastReadNotifications`. The `@@unique([email, providerName])` key is preserved — the same email may exist once per login provider.
 
 - **`UserProfile`** (1:1, cascade) carries profile fields: `name`, `lastName`, `bio`, `avatarUrl` (external avatar with Gravatar fallback), `pictureId` (user-uploaded image), IANA `timezone`, `preferredLanguage` (the persisted UI language), and notification preferences.
-- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes all sessions. The JWT access token is unchanged (HS256, sliding renewal).
+- **`Session`** backs refresh-token rotation: login creates a session storing `tokenHash = sha256(refreshToken)`; `POST /auth/refresh` rotates the hash; **reuse of a rotated hash revokes the session**; logout revokes all sessions. Browser access JWTs (HS256) carry the session id (`sid`) and stop working once that session is revoked or expires; sliding renewal extends the session. Password reset revokes all sessions; password change preserves only the identified current session.
 
 See [Data Model](./data-model.md) for the full schema breakdown.
 

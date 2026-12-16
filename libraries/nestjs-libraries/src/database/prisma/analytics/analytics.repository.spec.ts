@@ -66,6 +66,23 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(where.post).toEqual({ campaignId: { in: ['A', 'B'] }, deletedAt: null });
   });
 
+  it('getPostSnapshotsByCampaigns treats [] as match-nothing, not no filter (KAN-1143)', async () => {
+    const { repo, findMany } = makeRepo();
+
+    const rows = await repo.getPostSnapshotsByCampaigns(
+      'org1',
+      ['A'],
+      new Date('2024-01-01'),
+      new Date('2024-01-31'),
+      [],
+    );
+
+    expect(rows).toEqual([]);
+    const where = findMany.mock.calls[0][0].where;
+    // `in: []` matches no rows. Dropping the key here would widen to all of A.
+    expect(where.integrationId).toEqual({ in: [] });
+  });
+
   // R1.3 baselines are read via a raw DISTINCT ON query (Prisma client-side
   // `distinct` would ship every pre-window row from the DB — see the repo
   // comment). The spec asserts the raw path is used, its params ride through,
@@ -114,6 +131,46 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(queryRaw).not.toHaveBeenCalled();
   });
 
+  it('getLatestPostSnapshotsBeforeByIntegrations runs DISTINCT ON for one channel set + metric', async () => {
+    const { repo, queryRaw } = makeRawRepo();
+    const before = new Date('2024-02-01');
+
+    const rows = await repo.getLatestPostSnapshotsBeforeByIntegrations(
+      'org1',
+      ['i1', 'i2'],
+      'impressions',
+      before,
+    );
+
+    expect(rows).toEqual([{ postId: 'p1', metric: 'likes', value: 90 }]);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = queryRaw.mock.calls[0] as any[];
+    const sql = strings.join(' ');
+    expect(sql).toContain('DISTINCT ON');
+    expect(sql).toContain('"date" DESC');
+    expect(values).toContainEqual('org1');
+    expect(values).toContainEqual(before);
+    expect(values).toContainEqual('impressions');
+    const channelIds = values.find(
+      (v: any) => v && Array.isArray(v.values) && v.values.includes('i1')
+    );
+    expect(channelIds?.values).toEqual(['i1', 'i2']);
+  });
+
+  it('getLatestPostSnapshotsBeforeByIntegrations short-circuits on empty inputs', async () => {
+    const { repo, queryRaw } = makeRawRepo();
+
+    await expect(
+      repo.getLatestPostSnapshotsBeforeByIntegrations(
+        'org1',
+        [],
+        'impressions',
+        new Date()
+      )
+    ).resolves.toEqual([]);
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
   it('getPostsByCampaigns scopes by campaignId + org/date and includes integration', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
@@ -137,6 +194,7 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     const args = findMany.mock.calls[0][0];
     expect(args.where.campaignId).toEqual({ in: ['A'] });
     expect(args.where.organizationId).toBe('org1');
+    expect(args.where.integrationId).toBeUndefined();
     expect(args.where.releaseId).toEqual({ not: null });
     expect(args.where.deletedAt).toBeNull();
     expect(args.where.OR).toEqual([
@@ -166,6 +224,98 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     );
 
     expect(findMany.mock.calls[0][0].orderBy).toEqual({ publishDate: 'asc' });
+  });
+
+  it('getDayPostSnapshots restricts campaign-scoped day posts to the selected campaigns', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getDayPostSnapshots(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-01'),
+      ['A'],
+    );
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where.organizationId).toBe('org1');
+    expect(args.where.integrationId).toEqual({ in: ['i1'] });
+    expect(args.where.metric).toBe('likes');
+    // Sibling-campaign posts on the same channel must not leak into the day
+    // drill-down, and deleted posts are never surfaced.
+    expect(args.where.post).toEqual({
+      campaignId: { in: ['A'] },
+      deletedAt: null,
+    });
+  });
+
+  it('getDayPostSnapshots keeps the deleted-post filter when unscoped', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getDayPostSnapshots(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-01'),
+    );
+
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+
+  it('getMetricDetailTopPosts restricts campaign-scoped rows to the selected campaigns', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getMetricDetailTopPosts(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-31'),
+      ['A'],
+    );
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where.organizationId).toBe('org1');
+    expect(args.where.integrationId).toEqual({ in: ['i1'] });
+    expect(args.where.metric).toBe('likes');
+    // Sibling-campaign posts on a shared channel must not appear in campaign
+    // metric drill-down top posts.
+    expect(args.where.post).toEqual({
+      campaignId: { in: ['A'] },
+      deletedAt: null,
+    });
+  });
+
+  it('getMetricDetailTopPosts leaves the post filter unscoped when no campaigns are given', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getMetricDetailTopPosts(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-31'),
+    );
+
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
   });
 
   it('countPostsByCampaigns uses the same published-post window', async () => {
@@ -202,6 +352,56 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
         },
       ],
     });
+    expect(count.mock.calls[0][0].where.integrationId).toBeUndefined();
+  });
+
+  it('getPostsByCampaigns intersects campaigns with the selected channels', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.getPostsByCampaigns(
+      'org1',
+      ['A'],
+      from,
+      to,
+      0,
+      20,
+      from,
+      to,
+      'desc',
+      ['i1'],
+    );
+
+    expect(findMany.mock.calls[0][0].where.integrationId).toEqual({
+      in: ['i1'],
+    });
+
+    // An explicit filter that resolved to no channels must match nothing, not
+    // silently widen to every campaign channel.
+    await repo.getPostsByCampaigns(
+      'org1', ['A'], from, to, 0, 20, from, to, 'desc', [],
+    );
+
+    expect(findMany.mock.calls[1][0].where.integrationId).toEqual({ in: [] });
+  });
+
+  it('countPostsByCampaigns counts only the selected channels', async () => {
+    const count = vi.fn().mockResolvedValue(0);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { count } } };
+    const from = new Date('2024-01-01');
+    const to = new Date('2024-01-31');
+
+    await repo.countPostsByCampaigns('org1', ['A'], from, to, from, to, ['i1']);
+
+    expect(count.mock.calls[0][0].where.integrationId).toEqual({ in: ['i1'] });
+
+    await repo.countPostsByCampaigns('org1', ['A'], from, to, from, to, []);
+
+    expect(count.mock.calls[1][0].where.integrationId).toEqual({ in: [] });
   });
 });
 
@@ -658,6 +858,55 @@ describe('AnalyticsRepository — soft-deleted post exclusion', () => {
   });
 });
 
+describe('AnalyticsRepository — channel metric top posts', () => {
+  it('getChannelPostSnapshots excludes a soft-deleted post with snapshots', async () => {
+    const date = new Date('2026-01-02');
+    const rows = [
+      {
+        id: 'live',
+        postId: 'p-live',
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 10,
+        date,
+        deletedAt: null,
+        post: { content: 'live', publishDate: date },
+      },
+      {
+        id: 'gone',
+        postId: 'p-gone',
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 999,
+        date,
+        deletedAt: new Date('2026-01-03'),
+        post: { content: 'soft-deleted', publishDate: date },
+      },
+    ];
+    const findMany = vi.fn(async (args: any) => {
+      const postFilter = args.where.post as { deletedAt?: null } | undefined;
+      return rows
+        .filter((row) => postFilter?.deletedAt !== null || row.deletedAt === null)
+        .map(({ deletedAt, ...row }) => row);
+    });
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    const result = await repo.getChannelPostSnapshots(
+      'org1',
+      'i1',
+      'impressions',
+      new Date('2026-01-01'),
+      new Date('2026-01-07')
+    );
+
+    expect(result.map((r) => r.postId)).toEqual(['p-live']);
+    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+});
+
 describe('AnalyticsRepository — best-time post eligibility', () => {
   it('queries only published posts up to now', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
@@ -807,5 +1056,119 @@ describe('AnalyticsRepository — anomaly ledger hygiene (KAN-1146)', () => {
     expect(updateMany).not.toHaveBeenCalled();
     expect($transaction).not.toHaveBeenCalled();
     expect(result).toEqual({ created: [], stamped: { count: 0 } });
+  });
+});
+
+describe('AnalyticsRepository — post snapshot eligibility', () => {
+  it('returns LinkedIn roots and X thread posts, but not LinkedIn comment children', async () => {
+    const posts = [
+      { id: 'linkedin-root', parentPostId: null, integration: { providerIdentifier: 'linkedin' } },
+      { id: 'linkedin-comment', parentPostId: 'linkedin-root', integration: { providerIdentifier: 'linkedin' } },
+      { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+      { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+    ];
+    const findMany = vi.fn(async ({ where }: any) =>
+      posts.filter((post) => {
+        if (!where.OR) return true;
+        return where.OR.some((clause: any) => {
+          if (clause.parentPostId === null) return post.parentPostId === null;
+          const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+          return post.parentPostId !== null && notIn &&
+            !notIn.includes(post.integration.providerIdentifier);
+        });
+      })
+    );
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+
+    const result = await repo.findPostsForSnapshots(
+      'org1',
+      new Date('2024-01-01')
+    );
+
+    expect(result.map((post) => post.id)).toEqual([
+      'linkedin-root',
+      'x-root',
+      'x-thread',
+    ]);
+  });
+
+  it('excludes Facebook comment children from post analytics', async () => {
+    const posts = [
+      { id: 'facebook-root', parentPostId: null, integration: { providerIdentifier: 'facebook' } },
+      { id: 'facebook-comment', parentPostId: 'facebook-root', integration: { providerIdentifier: 'facebook' } },
+      { id: 'x-root', parentPostId: null, integration: { providerIdentifier: 'x' } },
+      { id: 'x-thread', parentPostId: 'x-root', integration: { providerIdentifier: 'x' } },
+    ];
+    const findMany = vi.fn(async ({ where }: any) =>
+      posts.filter((post) => {
+        if (!where.OR) return true;
+        return where.OR.some((clause: any) => {
+          if (clause.parentPostId === null) return post.parentPostId === null;
+          const notIn = clause.integration?.is?.providerIdentifier?.notIn;
+          return post.parentPostId !== null && notIn &&
+            !notIn.includes(post.integration.providerIdentifier);
+        });
+      })
+    );
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+
+    const result = await repo.findPostsForSnapshots(
+      'org1',
+      new Date('2024-01-01')
+    );
+
+    expect(result.map((post) => post.id)).toEqual([
+      'facebook-root',
+      'x-root',
+      'x-thread',
+    ]);
+  });
+});
+
+describe('AnalyticsRepository — post snapshot sweep keyset paging (KAN-1631)', () => {
+  const makeRepo = () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._post = { model: { post: { findMany } } };
+    return { repo, findMany };
+  };
+
+  it('starts the sweep without a keyset boundary', async () => {
+    const { repo, findMany } = makeRepo();
+    const since = new Date('2024-01-01');
+
+    await repo.findPostsForSnapshots('org1', since, 2);
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.where).toMatchObject({
+      organizationId: 'org1',
+      releaseId: { not: null },
+      publishDate: { gte: since },
+      deletedAt: null,
+    });
+    expect(args.where.id).toBeUndefined();
+    expect(args.cursor).toBeUndefined();
+    expect(args.skip).toBeUndefined();
+    expect(args.orderBy).toEqual({ id: 'asc' });
+    expect(args.take).toBe(2);
+  });
+
+  it('continues with a keyset boundary instead of a cursor row lookup', async () => {
+    const { repo, findMany } = makeRepo();
+    const since = new Date('2024-01-01');
+
+    await repo.findPostsForSnapshots('org1', since, 2, 'post-2');
+
+    const args = findMany.mock.calls[0][0];
+    // The boundary is expressed in the filter, so the sweep does not depend on
+    // the boundary post still existing or still matching `deletedAt: null`.
+    expect(args.where.id).toEqual({ gt: 'post-2' });
+    expect(args.where.deletedAt).toBeNull();
+    expect(args.cursor).toBeUndefined();
+    expect(args.skip).toBeUndefined();
+    expect(args.orderBy).toEqual({ id: 'asc' });
+    expect(args.take).toBe(2);
   });
 });

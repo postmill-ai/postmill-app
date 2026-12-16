@@ -8,6 +8,10 @@ import { LoadingComponent } from '@postmill-ai/frontend/components/layout/loadin
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { ManageModal } from '@postmill-ai/frontend/components/composer/manage.modal';
 import { ComposerProps } from '@postmill-ai/frontend/components/composer/composer.types';
+import {
+  resolveTemplateContent,
+  type TemplateValue,
+} from '@postmill-ai/frontend/components/composer/template.content';
 import { useShallow } from 'zustand/react/shallow';
 import { useExistingData } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
@@ -34,6 +38,75 @@ const useAutoSignatures = (isNewPost: boolean) => {
     { revalidateOnFocus: false, revalidateOnReconnect: false }
   );
 };
+
+// A group edit returns every channel's thread as a flat list: roots first,
+// then their children. Group by the thread root's integration so each channel
+// is seeded with its own content. Keying on the root id instead would split a
+// flat thread (the agent's manual composer supplies every post without a
+// parent) into one "channel" per post, and the toggle-style channel selector
+// would remove the same integration on the second add.
+const groupPostsByChannel = (posts: any[]) => {
+  const byId = new Map<string, any>((posts || []).map((post) => [post.id, post]));
+  const rootOf = (post: any): any => {
+    let current = post;
+    const seen = new Set<string>();
+    while (
+      current?.parentPostId &&
+      byId.has(current.parentPostId) &&
+      !seen.has(current.id)
+    ) {
+      seen.add(current.id);
+      current = byId.get(current.parentPostId);
+    }
+    return current;
+  };
+  const channels = new Map<string, { root: any; thread: any[] }>();
+  for (const post of posts || []) {
+    const root = rootOf(post);
+    const integrationId = root?.integration?.id || post?.integration?.id;
+    const key = integrationId || root?.id;
+    if (!key) {
+      continue;
+    }
+    let channel = channels.get(key);
+    if (!channel) {
+      channel = { root, thread: [] };
+      channels.set(key, channel);
+    }
+    channel.thread.push(post);
+  }
+  return [...channels.values()];
+};
+
+const parsePostSettings = (value: unknown, fallback: any) => {
+  if (value && typeof value === 'object') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+};
+
+const toInternalValue = (post: any) => ({
+  delay: post.delay,
+  content:
+    post.content.indexOf('<p>') > -1
+      ? post.content
+      : post.content
+          .split('\n')
+          .map((line: string) => `<p>${line}</p>`)
+          .join(''),
+  id: post.id,
+  key: makeId(10),
+  // @ts-ignore
+  media: post.image as any[],
+});
 
 // The single post-composer entry point. It unifies the two former thin wrappers
 // (route `PostComposer` + modal `AddEditModal`) into one component: a 3-layer
@@ -86,6 +159,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
   const {
     addOrRemoveSelectedIntegration,
     addInternalValue,
+    addRemoveInternal,
+    setInternalValue,
     selectedIntegrations,
     integrations,
     setCurrent,
@@ -95,6 +170,8 @@ const ComposerInner: FC<ComposerProps> = (props) => {
       selectedIntegrations: state.selectedIntegrations,
       addOrRemoveSelectedIntegration: state.addOrRemoveSelectedIntegration,
       addInternalValue: state.addInternalValue,
+      addRemoveInternal: state.addRemoveInternal,
+      setInternalValue: state.setInternalValue,
       setCurrent: state.setCurrent,
     }))
   );
@@ -122,9 +199,63 @@ const ComposerInner: FC<ComposerProps> = (props) => {
           }
         }
       }
+
+      // Templates store the shared draft and per-channel overrides separately.
+      // Restore each saved override so a customized channel's caption, thread,
+      // delays and media never fall back to (or become) the shared draft.
+      const plan = resolveTemplateContent(JSON.stringify(props.set));
+      const selectedIds = new Set(
+        useLaunchStore
+          .getState()
+          .selectedIntegrations.map((item) => item.integration.id)
+      );
+      for (const entry of plan.internal) {
+        if (!selectedIds.has(entry.integrationId)) continue;
+        addRemoveInternal(entry.integrationId);
+        setInternalValue(entry.integrationId, entry.values);
+      }
     }
 
-    if (existingData.integration) {
+    // A disconnected stored channel is recovered as channel-less global
+    // content. Do not seed the other connected channels of its group, or the
+    // non-empty selection would skip the recovery save path.
+    const isDisconnectedRecovery =
+      !!existingData.integration &&
+      !(props.integrations || []).some(
+        (integration) => integration.id === existingData.integration
+      );
+    const loadedChannels = isDisconnectedRecovery
+      ? []
+      : groupPostsByChannel(existingData.posts || []).filter(
+          ({ root }) =>
+            root?.integration?.id &&
+            props.integrations?.some((i) => i.id === root.integration.id)
+        );
+
+    if (loadedChannels.length) {
+      for (const { root, thread } of loadedChannels) {
+        const integrationId = root.integration.id;
+        const integration = integrations.find((i) => i.id === integrationId);
+        if (!integration) {
+          continue;
+        }
+        addOrRemoveSelectedIntegration(
+          integration,
+          parsePostSettings(root.settings, existingData.settings)
+        );
+        addInternalValue(0, integrationId, thread.map(toInternalValue));
+      }
+      const focused = loadedChannels.some(
+        ({ root }) => root.integration.id === props.focusedChannel
+      )
+        ? props.focusedChannel
+        : existingData.integration;
+      if (focused) {
+        setCurrent(focused);
+      }
+    } else if (existingData.integration && !isDisconnectedRecovery) {
+      // Older payloads may not carry per-root integrations; keep the
+      // single-channel fallback for them.
       const integration = integrations.find(
         (i) => i.id === existingData.integration
       );
@@ -133,20 +264,7 @@ const ComposerInner: FC<ComposerProps> = (props) => {
         addInternalValue(
           0,
           existingData.integration,
-          existingData.posts.map((post) => ({
-            delay: post.delay,
-            content:
-              post.content.indexOf('<p>') > -1
-                ? post.content
-                : post.content
-                    .split('\n')
-                    .map((line) => `<p>${line}</p>`)
-                    .join(''),
-            id: post.id,
-            key: makeId(10),
-            // @ts-ignore
-            media: post.image as any[],
-          }))
+          existingData.posts.map(toInternalValue)
         );
         setCurrent(existingData.integration);
       }
@@ -162,12 +280,16 @@ const ComposerInner: FC<ComposerProps> = (props) => {
     }
   }, [
     integrations,
-    props.set?.posts,
+    props.integrations,
+    props.set,
     props.selectedChannels,
+    props.focusedChannel,
     existingData.integration,
     existingData.posts,
     existingData.settings,
     addOrRemoveSelectedIntegration,
+    addRemoveInternal,
+    setInternalValue,
     addInternalValue,
     setCurrent,
   ]);
@@ -268,9 +390,8 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
 
   useEffect(() => {
     if (existingData.integration || existingData.group) {
-      if (existingData?.posts?.[0]?.intervalInDays) {
-        setRepeater(existingData.posts[0].intervalInDays);
-      }
+      const intervalInDays = existingData?.posts?.[0]?.intervalInDays;
+      setRepeater((intervalInDays ?? 0) > 0 ? intervalInDays : undefined);
       setTags(
         // @ts-ignore
         existingData?.posts?.[0]?.tags?.map((p: any) => ({
@@ -280,6 +401,13 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
       );
     } else {
       setEditor('normal');
+      // Sets store their repeat interval at the top level (Settings → Content →
+      // Sets saves the composer payload). Restore a positive one; older sets
+      // have no `inter` and keep whatever the composer currently has.
+      const savedInterval = Number(props.set?.inter);
+      if (Number.isInteger(savedInterval) && savedInterval > 0) {
+        setRepeater(savedInterval);
+      }
     }
 
     if (props.focusedChannel) {
@@ -310,24 +438,21 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                       .join(''),
               id: makeId(10),
               key: makeId(10),
+              delay: 0,
               media: p.image || [],
             }))
           : props.set?.posts?.length
-          ? props.set.posts[0].value.map((p: any) => ({
-              id: makeId(10),
-              key: makeId(10),
-              content:
-                p.content.indexOf('<p>') > -1
-                  ? p.content
-                  : p.content
-                      .split('\n')
-                      .map((line: string) => `<p>${line}</p>`)
-                      .join(''),
-              // Set content historically stored `image`; older variants may
-              // use `media`. Accept either for a robust round-trip.
-              // @ts-ignore
-              media: p.image || p.media || [],
-            }))
+          ? ((): TemplateValue[] => {
+              // Restore only the shared draft. Per-channel overrides are
+              // seeded by ComposerInner; using posts[0].value here would
+              // publish the first channel's customization to every channel.
+              const { global } = resolveTemplateContent(
+                JSON.stringify(props.set)
+              );
+              return global.length
+                ? global
+                : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }];
+            })()
           : existingData.group &&
             (!existingData.integration || isDisconnectedPost)
           ? recoveryPosts.map((post) => ({
@@ -348,6 +473,7 @@ const ComposerInnerInner: FC<ComposerProps> = (props) => {
                 content: '',
                 id: makeId(10),
                 key: makeId(10),
+                delay: 0,
                 media: [],
               },
             ]

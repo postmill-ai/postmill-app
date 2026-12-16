@@ -49,6 +49,12 @@ export class TelegramCommsAdapter implements CommsCapability {
   }
 
   async sendDirectMessage(params: CommsSendParams): Promise<CommsSendResult> {
+    // Telegram user ids are positive; group, supergroup and channel ids are
+    // negative. A link claimed in a group before inbound was limited to
+    // private chats still carries the group id: never post there.
+    if (!/^\d+$/.test(params.externalUserId)) {
+      throw new Error('Telegram link is not a private chat; re-link from a DM');
+    }
     const text = params.link ? `${params.text}\n${params.link}` : params.text;
     const result = await this._api('sendMessage', {
       chat_id: params.externalUserId,
@@ -81,20 +87,35 @@ export class TelegramCommsAdapter implements CommsCapability {
       return [{ kind: 'ignore' }];
     }
     const message = update?.message;
-    if (!message || message.from?.is_bot || !message.text || !message.chat?.id) {
+    if (
+      !message ||
+      message.from?.is_bot ||
+      !message.from?.id ||
+      !message.text ||
+      !message.chat?.id
+    ) {
       return [{ kind: 'ignore' }];
     }
-    const chatId = String(message.chat.id);
+    // A Telegram bot can be added to groups, supergroups and channels, where
+    // `chat.id` identifies the group — not the sender. Linking or running the
+    // agent against that id would let every member act as whoever claimed a
+    // connect code in the group. Only a private chat is a user-to-bot DM; drop
+    // everything else before it can reach link resolution or the agent.
+    if (message.chat.type !== 'private') {
+      return [{ kind: 'ignore' }];
+    }
+    // Identity is the sender, never the chat: a private chat id equals the
+    // user id, and this stays true if the payload ever carries another chat.
+    const userId = String(message.from.id);
     return [
       {
         kind: 'message',
-        externalUserId: chatId,
-        externalChannelId: chatId,
+        externalUserId: userId,
+        externalChannelId: String(message.chat.id),
         text: message.text,
-        messageId: `${chatId}:${message.message_id}`,
-        // Only a private chat is a DM; a group chat id must never become a
-        // notification channel.
-        isDirectMessage: message.chat.type === 'private',
+        messageId: `${userId}:${message.message_id}`,
+        // Only a private chat reaches this point, so every parsed message is a DM.
+        isDirectMessage: true,
       },
     ];
   }
@@ -156,7 +177,7 @@ export const telegramCommsModule: ProviderModule<any, any> = {
         type: 'password',
         required: true,
         placeholder: '123456789:AA…',
-        help: 'Create a bot with @BotFather and paste its token.',
+        help: 'Create a dedicated bot with @BotFather and paste its token — use a different bot from the one that posts to your channels.',
       },
     ],
     capabilities: CAPABILITIES,
@@ -165,12 +186,12 @@ export const telegramCommsModule: ProviderModule<any, any> = {
     portalUrl: 'https://t.me/BotFather',
     portalLabel: 'Telegram @BotFather',
     setupSteps: [
-      'Message @BotFather in Telegram and create a bot with /newbot.',
+      'Message @BotFather in Telegram and create a dedicated bot for chat with /newbot — do not reuse the bot that posts to your channels.',
       'Copy the bot token BotFather gives you into the field below.',
       'Save — Postmill registers the webhook automatically.',
     ],
     setupNotes:
-      'The webhook is registered automatically when you save. One Postmill organization per bot — pointing a second organization at the same bot re-routes its messages.',
+      'Use a dedicated chat bot. The channel posting bot stays on polling for channel connect and comment sync, and Telegram cannot serve both a webhook and polling on one bot. One Postmill organization per bot — pointing a second organization at the same bot re-routes its messages.',
   },
   create: (ctx) => new TelegramCommsAdapter(ctx),
 };

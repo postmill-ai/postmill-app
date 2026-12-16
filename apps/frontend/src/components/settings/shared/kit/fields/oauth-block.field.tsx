@@ -12,7 +12,7 @@ import { ExtraFieldProps } from './extra-field.types';
  * when `meta.authType === 'oauth2'`. Writes `extra.clientId` / `extra.clientSecret`.
  * The Connect button mints an authorize URL from `${basePath}/config/:id/oauth/url`,
  * stashes the identifier in sessionStorage (read back by `useOAuthReturn`) and
- * redirects. Mirrors `shortlink-provider-form.tsx`.
+ * redirects. Used by the shared provider settings form.
  */
 export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
   state,
@@ -29,12 +29,25 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
 
   const clientId = state.extra.clientId || '';
   const clientSecret = state.extra.clientSecret || '';
+  const savedClientId =
+    typeof meta?.oauthClientId === 'string' ? meta.oauthClientId : '';
+  // A saved setup is usable only when BOTH the client id and secret were
+  // persisted. `isConfigured` reflects the access token, which does not exist
+  // yet during first-time OAuth onboarding.
+  const savedClientConfigured = !!meta?.oauthClientConfigured;
+  // Any visible edit that has not been saved means the backend would use a
+  // missing or stale client configuration. Only an untouched, saved setup may
+  // start the authorize flow.
+  const hasUnsavedClientChanges =
+    clientId !== savedClientId || clientSecret.trim().length > 0;
+  const canConnect = savedClientConfigured && !hasUnsavedClientChanges;
   const sessionKey: string = meta?.oauthSessionKey || 'oauth_shortlink_provider';
   const tab: string = meta?.oauthTab || 'shortlinks';
   const connectLabel: string =
     meta?.oauthConnectLabel || t('connect_with_bitly', 'Connect with Bitly');
 
   const handleConnect = useCallback(async () => {
+    if (!canConnect) return;
     setConnecting(true);
     try {
       const redirectUri = `${window.location.origin}/settings?tab=${tab}`;
@@ -48,6 +61,11 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
         return;
       }
       const { url } = await res.json();
+      if (!url) {
+        toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
+        setConnecting(false);
+        return;
+      }
       if (!storageSet('session', sessionKey, identifier)) {
         toaster.show(
           t(
@@ -64,7 +82,16 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
       toaster.show(t('oauth_failed', 'Failed to start OAuth flow'), 'warning');
       setConnecting(false);
     }
-  }, [identifier, basePath, fetch, toaster, t, tab, sessionKey]);
+  }, [
+    canConnect,
+    identifier,
+    basePath,
+    fetch,
+    toaster,
+    t,
+    tab,
+    sessionKey,
+  ]);
 
   if (meta?.authType !== 'oauth2') return null;
 
@@ -92,7 +119,7 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
           <input
             className="bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] w-full"
             type={showClientSecret ? 'text' : 'password'}
-            placeholder={meta?.isConfigured ? t('secret_saved', '••••• saved — leave blank to keep') : ''}
+            placeholder={meta?.oauthClientSecretConfigured ? t('secret_saved', '••••• saved — leave blank to keep') : ''}
             value={clientSecret}
             onChange={(e) => setExtra('clientSecret', e.target.value)}
           />
@@ -108,14 +135,19 @@ export const OAuthBlockField: React.FC<ExtraFieldProps> = ({
 
       <div className="flex items-center gap-[12px]">
         <div className="text-[12px] text-newTableText flex-1">
-          {meta?.isConfigured || clientId || clientSecret
-            ? t('oauth_connect_note', 'Click Connect to authorize. You can also paste a generated access token above.')
-            : t('oauth_save_first', 'Save Client ID and Client Secret above first, then connect.')}
+          {hasUnsavedClientChanges
+            ? t(
+                'oauth_save_changes_first',
+                'Save your Client ID and Client Secret changes, then connect.',
+              )
+            : savedClientConfigured
+              ? t('oauth_connect_note', 'Click Connect to authorize. You can also paste a generated access token above.')
+              : t('oauth_save_first', 'Save Client ID and Client Secret above first, then connect.')}
         </div>
         <button
           className="bg-btnPrimary text-white rounded-[8px] px-[16px] py-[8px] text-[13px] hover:opacity-90 whitespace-nowrap disabled:opacity-50"
           onClick={handleConnect}
-          disabled={connecting || (!meta?.isConfigured && !clientId && !clientSecret)}
+          disabled={connecting || !canConnect}
         >
           {connecting ? t('connecting', 'Connecting...') : connectLabel}
         </button>

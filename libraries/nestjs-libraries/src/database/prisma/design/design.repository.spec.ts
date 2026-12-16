@@ -2,12 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DesignRepository } from './design.repository';
 
 function makeModel() {
-  return {
+  const model = {
     design: {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       count: vi.fn(),
     },
     designTemplate: {
@@ -15,6 +16,7 @@ function makeModel() {
       findFirst: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       count: vi.fn(),
     },
     $queryRawUnsafe: vi.fn().mockResolvedValue([]),
@@ -49,8 +51,11 @@ function makeModel() {
     designShare: {
       updateMany: vi.fn(),
     },
-    $transaction: vi.fn(async (operations) => operations),
+    $transaction: vi.fn(async (operations) =>
+      typeof operations === 'function' ? operations(model) : Promise.all(operations)
+    ),
   };
+  return model;
 }
 
 function makeRepo(model = makeModel()) {
@@ -245,6 +250,43 @@ describe('DesignRepository — soft delete', () => {
       where: { id: 'gone', organizationId: 'org-1', deletedAt: null },
       data: { deletedAt: expect.any(Date) },
     });
+  });
+});
+
+describe('DesignRepository — template soft delete', () => {
+  it('updateTemplate scopes writes to a live template and propagates not-found', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.designTemplate.update.mockRejectedValue(notFound);
+
+    await expect(
+      repo.updateTemplate('t1', 'org-1', { name: 'Renamed' })
+    ).rejects.toBe(notFound);
+
+    expect(model.designTemplate.update).toHaveBeenCalledWith({
+      where: { id: 't1', organizationId: 'org-1', deletedAt: null },
+      data: { name: 'Renamed' },
+    });
+  });
+
+  it('deleteTemplate stamps deletedAt only while the template is live', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.update.mockResolvedValue({ id: 't1' });
+
+    await repo.deleteTemplate('t1', 'org-1');
+
+    expect(model.designTemplate.update).toHaveBeenCalledWith({
+      where: { id: 't1', organizationId: 'org-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('deleteTemplate propagates not-found for an already deleted or foreign template', async () => {
+    const { repo, model } = makeRepo();
+    const notFound = Object.assign(new Error('Record to update not found'), { code: 'P2025' });
+    model.designTemplate.update.mockRejectedValue(notFound);
+
+    await expect(repo.deleteTemplate('gone', 'org-1')).rejects.toBe(notFound);
   });
 });
 
@@ -464,6 +506,65 @@ describe('DesignRepository — share approval invalidation', () => {
     });
   });
 
+  it('atomically guards a document update by the loaded updatedAt revision', async () => {
+    const { repo, model } = makeRepo();
+    const doc = { mode: 'image', outputs: [] };
+    const expected = new Date('2026-12-10T12:00:00.000Z');
+    model.design.updateMany.mockResolvedValue({ count: 1 });
+    model.design.findFirst.mockResolvedValue({ id: 'design-1', doc });
+
+    await repo.update('design-1', 'org-1', { doc }, expected);
+
+    expect(model.design.updateMany).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
+      data: { doc },
+    });
+    expect(model.design.update).not.toHaveBeenCalled();
+    expect(model.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('excludes soft-deleted designs from a guarded name/preview update', async () => {
+    const { repo, model } = makeRepo();
+    const expected = new Date('2026-12-10T12:00:00.000Z');
+    model.design.updateMany.mockResolvedValue({ count: 1 });
+    model.design.findFirst.mockResolvedValue({ id: 'design-1' });
+
+    await repo.update('design-1', 'org-1', { name: 'Renamed' }, expected);
+
+    expect(model.design.updateMany).toHaveBeenCalledWith({
+      where: { id: 'design-1', organizationId: 'org-1', updatedAt: expected, deletedAt: null },
+      data: { name: 'Renamed' },
+    });
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the updatedAt revision is stale', async () => {
+    const { repo, model } = makeRepo();
+    model.design.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(repo.update(
+      'design-1',
+      'org-1',
+      { name: 'Stale save' },
+      new Date('2026-12-10T12:00:00.000Z'),
+    )).resolves.toBeNull();
+    expect(model.design.update).not.toHaveBeenCalled();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not clear share approval when a document revision is stale', async () => {
+    const { repo, model } = makeRepo();
+    model.design.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(repo.update(
+      'design-1',
+      'org-1',
+      { doc: { mode: 'image', outputs: [] } },
+      new Date('2026-12-10T12:00:00.000Z'),
+    )).resolves.toBeNull();
+    expect(model.designShare.updateMany).not.toHaveBeenCalled();
+  });
+
   it('preserves approval for name, preview, folder, and user-named updates', async () => {
     const { repo, model } = makeRepo();
 
@@ -507,5 +608,96 @@ describe('DesignRepository — targeted template preview regeneration', () => {
         OR: [{ organizationId: 'org-1' }, { isSystem: true }],
       },
     }));
+  });
+});
+
+describe('DesignRepository — animated preview linking', () => {
+  it('writes the thumbnail only while the captured revision is still current', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'static-jpeg',
+      previewRevision: 4,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(model.designTemplate.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'tpl-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        previewRevision: 4,
+      },
+      data: { thumbnailFileId: 'anim-webp' },
+    });
+    expect(result).toEqual({
+      linked: true,
+      currentThumbnailFileId: 'static-jpeg',
+      previousThumbnailFileId: 'static-jpeg',
+    });
+  });
+
+  it('reports a stale render and never writes when the revision moved on', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'newer-webp',
+      previewRevision: 5,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'older-webp');
+
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: 'newer-webp',
+      previousThumbnailFileId: null,
+    });
+  });
+
+  it('loses the revision race when a save bumps it between the read and the write', async () => {
+    const { repo, model } = makeRepo();
+    // The read still sees the old revision, but the guarded UPDATE matches 0 rows
+    // because a concurrent save already bumped it.
+    model.designTemplate.findFirst.mockResolvedValue({
+      thumbnailFileId: 'static-jpeg',
+      previewRevision: 4,
+    });
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(result.linked).toBe(false);
+    expect(result.previousThumbnailFileId).toBeNull();
+  });
+
+  it('reports a missing template without writing', async () => {
+    const { repo, model } = makeRepo();
+    model.designTemplate.findFirst.mockResolvedValue(null);
+    model.designTemplate.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', 4, 'anim-webp');
+
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: null,
+      previousThumbnailFileId: null,
+    });
+  });
+});
+
+describe('DesignRepository — animated preview linking (legacy payloads)', () => {
+  it('refuses a payload with no revision instead of dropping the WHERE clause', async () => {
+    const { repo, model } = makeRepo();
+
+    const result = await repo.linkTemplatePreview('tpl-1', 'org-1', undefined as any, 'anim-webp');
+
+    expect(model.$transaction).not.toHaveBeenCalled();
+    expect(model.designTemplate.updateMany).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      linked: false,
+      currentThumbnailFileId: null,
+      previousThumbnailFileId: null,
+    });
   });
 });

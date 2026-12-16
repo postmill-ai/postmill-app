@@ -4,15 +4,17 @@ import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import useSWR, { mutate as swrMutate } from 'swr';
+import { mutate as swrMutate } from 'swr';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import dayjs from 'dayjs';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import { CampaignCard } from '@postmill-ai/frontend/components/campaigns/index/campaign-card';
+import { useCampaigns } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import {
   CampaignFilterBar,
   DEFAULT_CAMPAIGN_FILTERS,
@@ -22,7 +24,6 @@ import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campai
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { EmptyStateAction } from '@postmill-ai/frontend/components/ui/empty-state-action';
-import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import { FilterIcon, TagIcon } from '@postmill-ai/frontend/components/ui/icons';
 
 const PAGE_SIZE = 25;
@@ -43,13 +44,7 @@ export const CampaignsPage: FC = () => {
   const [filters, setFilters] = useState<CampaignFilters>(DEFAULT_CAMPAIGN_FILTERS);
   const [page, setPage] = useState(0);
 
-  const { data: campaigns, error, isLoading } = useSWR<Campaign[]>(
-    '/campaigns',
-    () =>
-      loadCampaignCatalog(fetch, () => {
-        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-      }),
-  );
+  const { data: campaigns, error, isLoading } = useCampaigns();
 
   // Full filtered + sorted result set (pagination is applied after).
   const results = useMemo(() => {
@@ -93,12 +88,17 @@ export const CampaignsPage: FC = () => {
     return list;
   }, [campaigns, filters]);
 
-  const filtered = useMemo(
-    () => results.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE),
-    [results, page]
-  );
-
   const totalPages = Math.ceil(results.length / PAGE_SIZE);
+  const lastPage = Math.max(0, totalPages - 1);
+  // Archiving or deleting can shrink the list while the current page still
+  // points past the end. Derive a safe page so the grid never renders an empty
+  // slice and the pagination controls stay within range.
+  const safePage = Math.min(page, lastPage);
+
+  const filtered = useMemo(
+    () => results.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE),
+    [results, safePage]
+  );
 
   const openCreateModal = useCallback((campaign?: Campaign) => {
     if ((campaign && !canUpdate) || (!campaign && !canCreate)) return;
@@ -128,11 +128,12 @@ export const CampaignsPage: FC = () => {
       openingNewCampaign.current = false;
       return;
     }
+    if (!permissions.isResolved) return;
     if (openingNewCampaign.current) return;
     openingNewCampaign.current = true;
     openCreateModal();
     router.replace(pathname);
-  }, [newParam, openCreateModal, router, pathname]);
+  }, [newParam, openCreateModal, router, pathname, permissions.isResolved]);
 
   const openCopyModal = useCallback((campaign: Campaign) => {
     if (!canCreate) return;
@@ -157,7 +158,18 @@ export const CampaignsPage: FC = () => {
     if (await deleteDialog(t('are_you_sure_delete_campaign', 'Are you sure you want to delete this campaign?'))) {
       try {
         const res = await fetch(`/campaigns/${id}`, { method: 'DELETE' });
-        if (!res.ok) throw new Error('Failed to delete campaign');
+        // A handled 402/403/429 resolves with the refusal Response; only claim
+        // the campaign was deleted after a 2xx. A 429 already gets the shared
+        // localized notice from LayoutContext.afterRequest.
+        if (!res.ok) {
+          if (res.status !== 429) {
+            toast.show(
+              await readErrorMessage(res, t('failed_to_delete_campaign', 'Failed to delete campaign')),
+              'warning'
+            );
+          }
+          return;
+        }
         toast.show(t('campaign_deleted', 'Campaign deleted'), 'success');
         swrMutate('/campaigns');
       } catch {
@@ -174,7 +186,12 @@ export const CampaignsPage: FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ archived: !campaign.archived }),
       });
-      if (!res.ok) throw new Error('Failed to update campaign');
+      // A handled 402/403/429 resolves with the refusal Response; don't claim
+      // the campaign was archived or revalidate the list when the write failed.
+      if (!res.ok) {
+        toast.show(await readErrorMessage(res, t('failed_to_update_campaign', 'Failed to update campaign')), 'warning');
+        return;
+      }
       toast.show(
         campaign.archived ? t('campaign_unarchived', 'Campaign unarchived') : t('campaign_archived', 'Campaign archived'),
         'success',
@@ -267,19 +284,19 @@ export const CampaignsPage: FC = () => {
       {totalPages > 1 && (
         <div className="flex items-center justify-between mt-[16px]">
           <div className="text-[12px] text-newTableText">
-            {t('page_of', 'Page {{page}} of {{total}}', { page: String(page + 1), total: String(totalPages) })}
+            {t('page_of', 'Page {{page}} of {{total}}', { page: String(safePage + 1), total: String(totalPages) })}
           </div>
           <div className="flex gap-[8px]">
             <button
-              onClick={() => setPage(p => Math.max(0, p - 1))}
-              disabled={page === 0}
+              onClick={() => setPage(Math.max(0, safePage - 1))}
+              disabled={safePage === 0}
               className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40"
             >
               {t('previous', 'Previous')}
             </button>
             <button
-              onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-              disabled={page >= totalPages - 1}
+              onClick={() => setPage(Math.min(totalPages - 1, safePage + 1))}
+              disabled={safePage >= totalPages - 1}
               className="px-[12px] py-[6px] text-[13px] bg-newBgColor border border-newTableBorder rounded-[8px] disabled:opacity-40"
             >
               {t('next', 'Next')}

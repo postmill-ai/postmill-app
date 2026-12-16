@@ -20,7 +20,14 @@ const fetchMock = vi.fn();
 const decisionOpen = vi.fn();
 const openModal = vi.fn();
 const toastShow = vi.fn();
+const routerReplace = vi.fn();
+let searchParams: Record<string, string> = {};
 
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => ({ get: (key: string) => searchParams[key] ?? null }),
+  useRouter: () => ({ replace: routerReplace }),
+  usePathname: () => '/posts',
+}));
 vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   useCalendar: () => calendarState,
 }));
@@ -50,7 +57,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args).local(),
 }));
 
-import { PauseBanner, PauseHeaderAction } from './post-pause';
+import { HeldPostsHeaderAction, PauseBanner, PauseHeaderAction } from './post-pause';
 
 describe('post pause controls', () => {
   const originalLanguage = i18next.resolvedLanguage;
@@ -63,6 +70,7 @@ describe('post pause controls', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     calendarState.pauseStatus = null;
+    searchParams = {};
     permissionState.hasPermission.mockReturnValue(true);
     decisionOpen.mockResolvedValue(true);
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
@@ -162,6 +170,27 @@ describe('post pause controls', () => {
     expect(dayjs.locale()).toBe('en');
   });
 
+  it('offers a retry when resume dispatch is still pending', async () => {
+    calendarState.pauseStatus = {
+      paused: false,
+      resumeDispatchPending: true,
+    };
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ resumeDispatchPending: true, missedPosts: [] }),
+    });
+
+    render(<PauseBanner />);
+    expect(screen.getByText('Posting did not fully resume')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry resume' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/posts/resume', { method: 'POST' })
+    );
+    expect(toastShow).toHaveBeenCalledWith('Could not resume posting', 'warning');
+    expect(calendarState.reloadPauseStatus).toHaveBeenCalled();
+  });
+
   it('keeps remaining missed posts available and refreshes after each reschedule', async () => {
     calendarState.pauseStatus = { paused: true };
     fetchMock
@@ -226,5 +255,73 @@ describe('post pause controls', () => {
     expect(calendarState.reloadPauseStatus).toHaveBeenCalledTimes(3);
     expect(screen.queryByText('Second held post')).toBeNull();
     expect(closeModal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('held posts action', () => {
+  const heldSeries = {
+    id: 'post-1',
+    kind: 'repeat',
+    content: 'Weekly series',
+    publishDate: '2030-01-01T00:00:00.000Z',
+    pausedAt: '2026-12-14T09:00:00.000Z',
+    intervalInDays: 7,
+    integration: { name: 'Main', providerIdentifier: 'x', providerVersion: 'v1' },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    calendarState.pauseStatus = null;
+    searchParams = {};
+    permissionState.hasPermission.mockReturnValue(true);
+  });
+
+  it('lists held posts for an unpaused organization so the series stays reschedulable', async () => {
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+    fireEvent.click(screen.getByRole('button', { name: 'Held posts (1)' }));
+
+    expect(openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Held posts' })
+    );
+
+    const closeModal = vi.fn();
+    render(openModal.mock.calls[0][0].children(closeModal));
+
+    expect(
+      screen.getByText('These posts are on hold and will not publish. Choose a new date to schedule them again.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reschedule series' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reschedule series' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/posts/post-1/date',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+  });
+
+  it('opens the held list from the ?held=1 reschedule-failure link', async () => {
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    await waitFor(() =>
+      expect(openModal).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Held posts' })
+      )
+    );
+    expect(routerReplace).toHaveBeenCalledWith('/posts', { scroll: false });
+  });
+
+  it('stays hidden when the held list is empty', () => {
+    calendarState.pauseStatus = { paused: false, missedPosts: [] };
+
+    const { container } = render(<HeldPostsHeaderAction />);
+
+    expect(container.innerHTML).toBe('');
   });
 });

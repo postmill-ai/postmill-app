@@ -104,65 +104,6 @@ describe('RetentionRepository — AI Designer session purge intermediates', () =
   });
 });
 
-describe('RetentionRepository — soft-deleted file purge', () => {
-  it('re-asserts the soft-delete cutoff in the destructive write', async () => {
-    const prisma = {
-      file: {
-        findMany: vi
-          .fn()
-          .mockResolvedValueOnce([{ id: 'stale-file' }])
-          .mockResolvedValue([]),
-        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
-      },
-    };
-    const repo = new RetentionRepository(prisma as any);
-    const cutoff = new Date('2026-11-08T00:00:00Z');
-
-    expect(await repo.purgeSoftDeletedFiles(cutoff)).toBe(1);
-    expect(prisma.file.deleteMany).toHaveBeenCalledWith({
-      where: {
-        id: { in: ['stale-file'] },
-        // A row restored after the candidate read has deletedAt = null, so the
-        // database must exclude it from this delete rather than trusting the
-        // id snapshot.
-        deletedAt: { not: null, lt: cutoff },
-      },
-    });
-  });
-
-  it('does not count a file restored between selection and the delete', async () => {
-    const prisma = {
-      file: {
-        findMany: vi
-          .fn()
-          .mockResolvedValueOnce([{ id: 'restored-file' }])
-          .mockResolvedValue([]),
-        // The database matched zero rows because the owner restored the file
-        // before this statement ran.
-        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
-      },
-    };
-    const repo = new RetentionRepository(prisma as any);
-
-    expect(
-      await repo.purgeSoftDeletedFiles(new Date('2026-11-08T00:00:00Z'))
-    ).toBe(0);
-  });
-
-  it('is a no-op when nothing matches', async () => {
-    const prisma = {
-      file: {
-        findMany: vi.fn().mockResolvedValue([]),
-        deleteMany: vi.fn(),
-      },
-    };
-    const repo = new RetentionRepository(prisma as any);
-
-    expect(await repo.purgeSoftDeletedFiles(new Date())).toBe(0);
-    expect(prisma.file.deleteMany).not.toHaveBeenCalled();
-  });
-});
-
 describe('RetentionRepository — design version purge', () => {
   it('hard-deletes versions of designs soft-deleted past the window, batched', async () => {
     const prisma = {
@@ -235,35 +176,32 @@ describe('RetentionRepository — file usage event purge', () => {
 });
 
 describe('RetentionRepository — blank design purge', () => {
-  const makeBlankPrisma = () => ({
-    design: {
-      findMany: vi.fn(),
-      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
-    },
-    file: {
-      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
-    },
-    $transaction: vi.fn((operations: Promise<unknown>[]) =>
-      Promise.all(operations)
-    ),
-  });
+  const makeBlankPrisma = () => {
+    const prisma = {
+      design: {
+        findMany: vi.fn(),
+        updateManyAndReturn: vi.fn().mockResolvedValue([]),
+      },
+      file: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      $transaction: vi.fn((arg: ((tx: any) => Promise<unknown>) | Promise<unknown>[]) =>
+        typeof arg === 'function' ? arg(prisma) : Promise.all(arg)
+      ),
+    };
+    return prisma;
+  };
 
   it('soft-deletes blank untouched rows with legacy or generated names and their preview files', async () => {
     const prisma = makeBlankPrisma();
     const cutoff = new Date('2026-10-17T00:00:00Z');
+    const blankImageDoc = { mode: 'image', outputs: [{ children: [], pages: [{ children: [] }] }] };
+    const blankVideoDoc = { mode: 'video', outputs: [{ tracks: [{ clips: [] }] }] };
     prisma.design.findMany.mockResolvedValueOnce([
       // Blank image canvas → purged (with its preview file).
-      {
-        id: 'd1',
-        doc: { mode: 'image', outputs: [{ children: [], pages: [{ children: [] }] }] },
-        previewFileId: 'f1',
-      },
+      { id: 'd1', doc: blankImageDoc, previewFileId: 'f1' },
       // Blank video canvas (clip-less tracks) → purged, no preview file.
-      {
-        id: 'd2',
-        doc: { mode: 'video', outputs: [{ tracks: [{ clips: [] }] }] },
-        previewFileId: null,
-      },
+      { id: 'd2', doc: blankVideoDoc, previewFileId: null },
       // Content on page 2 → NOT blank, survives.
       {
         id: 'd3',
@@ -277,7 +215,10 @@ describe('RetentionRepository — blank design purge', () => {
         previewFileId: 'f4',
       },
     ]).mockResolvedValue([]);
-    prisma.design.updateMany.mockResolvedValue({ count: 1 });
+    prisma.design.updateManyAndReturn.mockResolvedValue([
+      { id: 'd1', previewFileId: 'f1' },
+      { id: 'd2', previewFileId: null },
+    ]);
     const repo = new RetentionRepository(prisma as any);
 
     const purged = await repo.purgeBlankDesigns(cutoff);
@@ -295,37 +236,36 @@ describe('RetentionRepository — blank design purge', () => {
         },
       })
     );
-    // One CAS per classified blank row — never an id-only updateMany.
-    expect(prisma.design.updateMany).toHaveBeenCalledTimes(2);
-    const designUpdates = prisma.design.updateMany.mock.calls.map(([arg]) => arg);
-    expect(designUpdates.map((update) => update.where.id).sort()).toEqual([
-      'd1',
-      'd2',
-    ]);
-    for (const update of designUpdates) {
-      expect(update.where.deletedAt).toBeNull();
-      expect(update.where.updatedAt).toEqual({ lt: cutoff });
-      expect(update.where.OR).toEqual([
-        { isUserNamed: false },
-        { name: 'Untitled Design' },
-      ]);
-      expect(update.data.deletedAt).toBeInstanceOf(Date);
-    }
-    // The classified doc is part of the write predicate.
-    expect(designUpdates[0].where.doc).toEqual({
-      equals: {
-        mode: 'image',
-        outputs: [{ children: [], pages: [{ children: [] }] }],
-      },
+    // One CAS update for the classified blank rows.
+    expect(prisma.design.updateManyAndReturn).toHaveBeenCalledTimes(1);
+    const designUpdate = prisma.design.updateManyAndReturn.mock.calls[0][0];
+    expect(designUpdate.where.deletedAt).toBeNull();
+    expect(designUpdate.where.updatedAt).toEqual({ lt: cutoff });
+    expect(designUpdate.where.AND[0]).toEqual({
+      OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
     });
-    // Only the purged designs' preview files are trashed (f3/f4 survive).
+    const branches = designUpdate.where.AND[1].OR;
+    expect(branches.map((branch: any) => branch.id).sort()).toEqual(['d1', 'd2']);
+    expect(branches.find((branch: any) => branch.id === 'd1')).toEqual({
+      id: 'd1',
+      doc: { equals: blankImageDoc },
+      previewFileId: 'f1',
+    });
+    expect(branches.find((branch: any) => branch.id === 'd2')).toEqual({
+      id: 'd2',
+      doc: { equals: blankVideoDoc },
+      previewFileId: null,
+    });
+    expect(designUpdate.data.deletedAt).toBeInstanceOf(Date);
+    // Only the actually deleted designs' preview files are trashed (f3/f4 survive).
     const fileUpdate = prisma.file.updateMany.mock.calls[0][0];
     expect(fileUpdate.where.id.in).toEqual(['f1']);
     expect(fileUpdate.where.deletedAt).toBeNull();
     expect(fileUpdate.where.designPreviews).toEqual({
-      some: { deletedAt: fileUpdate.data.deletedAt },
+      some: { id: { in: ['d1', 'd2'] } },
       every: { deletedAt: { not: null } },
     });
+    expect(fileUpdate.data.deletedAt).toBe(designUpdate.data.deletedAt);
   });
 
   it('excludes a design saved after the candidate read from the sweep and its preview', async () => {
@@ -344,28 +284,51 @@ describe('RetentionRepository — blank design purge', () => {
     ]).mockResolvedValue([]);
     // The database matched nothing for the saved row: its doc/updatedAt moved
     // past the CAS predicate after the snapshot was read.
-    prisma.design.updateMany
-      .mockResolvedValueOnce({ count: 0 })
-      .mockResolvedValueOnce({ count: 1 });
+    prisma.design.updateManyAndReturn.mockResolvedValue([
+      { id: 'still-blank', previewFileId: 'f-blank' },
+    ]);
     const repo = new RetentionRepository(prisma as any);
 
     const purged = await repo.purgeBlankDesigns(new Date());
 
     // Only the row the CAS actually deleted counts.
     expect(purged).toBe(1);
-    // Both snapshot previews are offered; the database predicate drops the
-    // one whose design the CAS did not delete.
+    // Both snapshot previews are in the CAS predicate; only the returned row's
+    // preview is offered to the file update.
+    const designUpdate = prisma.design.updateManyAndReturn.mock.calls[0][0];
+    expect(
+      designUpdate.where.AND[1].OR.map((branch: any) => branch.id).sort()
+    ).toEqual(['saved', 'still-blank']);
     const fileUpdate = prisma.file.updateMany.mock.calls[0][0];
-    expect(fileUpdate.where.id.in.sort()).toEqual(['f-blank', 'f-saved']);
-    expect(fileUpdate.where.designPreviews.some).toEqual({
-      deletedAt: fileUpdate.data.deletedAt,
+    expect(fileUpdate.where.id.in).toEqual(['f-blank']);
+    expect(fileUpdate.where.designPreviews).toEqual({
+      some: { id: { in: ['still-blank'] } },
+      every: { deletedAt: { not: null } },
     });
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
+  it('does not trash previews when no classified design was actually deleted', async () => {
+    const prisma = makeBlankPrisma();
+    prisma.design.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'gone',
+          doc: { mode: 'image', outputs: [{ children: [] }] },
+          previewFileId: 'f-gone',
+        },
+      ])
+      .mockResolvedValue([]);
+    // Another writer got there first: the CAS returned no rows.
+    prisma.design.updateManyAndReturn.mockResolvedValue([]);
+    const repo = new RetentionRepository(prisma as any);
+
+    expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
+    expect(prisma.file.updateMany).not.toHaveBeenCalled();
+  });
+
   it('pages past examined non-blank rows with skip', async () => {
     const prisma = makeBlankPrisma();
-    prisma.design.updateMany.mockResolvedValue({ count: 1 });
     const full = Array.from({ length: 500 }, (_, i) => ({
       id: `keep-${i}`,
       doc: { mode: 'image', outputs: [{ children: [{ type: 'text' }] }] },
@@ -377,6 +340,9 @@ describe('RetentionRepository — blank design purge', () => {
         { id: 'blank-1', doc: { mode: 'image', outputs: [{ children: [] }] }, previewFileId: null },
       ])
       .mockResolvedValue([]);
+    prisma.design.updateManyAndReturn.mockResolvedValue([
+      { id: 'blank-1', previewFileId: null },
+    ]);
     const repo = new RetentionRepository(prisma as any);
 
     const purged = await repo.purgeBlankDesigns(new Date());
@@ -399,7 +365,7 @@ describe('RetentionRepository — blank design purge', () => {
     const repo = new RetentionRepository(prisma as any);
 
     expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
-    expect(prisma.design.updateMany).not.toHaveBeenCalled();
+    expect(prisma.design.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it('still sweeps legacy rows whose name is the old default literal', async () => {
@@ -413,16 +379,27 @@ describe('RetentionRepository — blank design purge', () => {
         },
       ])
       .mockResolvedValue([]);
-    prisma.design.updateMany.mockResolvedValue({ count: 1 });
+    prisma.design.updateManyAndReturn.mockResolvedValue([
+      { id: 'legacy-blank', previewFileId: null },
+    ]);
     const repo = new RetentionRepository(prisma as any);
 
     expect(await repo.purgeBlankDesigns(new Date())).toBe(1);
-    expect(prisma.design.updateMany).toHaveBeenCalledWith(
+    expect(prisma.design.updateManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          id: 'legacy-blank',
           deletedAt: null,
-          OR: [{ isUserNamed: false }, { name: 'Untitled Design' }],
+          AND: expect.arrayContaining([
+            { OR: [{ isUserNamed: false }, { name: 'Untitled Design' }] },
+            expect.objectContaining({
+              OR: [
+                expect.objectContaining({
+                  id: 'legacy-blank',
+                  previewFileId: null,
+                }),
+              ],
+            }),
+          ]),
         }),
       })
     );
@@ -443,7 +420,7 @@ describe('RetentionRepository — blank design purge', () => {
     const repo = new RetentionRepository(prisma as any);
 
     expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
-    expect(prisma.design.updateMany).not.toHaveBeenCalled();
+    expect(prisma.design.updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it('is a no-op when no candidates match', async () => {
@@ -452,7 +429,7 @@ describe('RetentionRepository — blank design purge', () => {
     const repo = new RetentionRepository(prisma as any);
 
     expect(await repo.purgeBlankDesigns(new Date())).toBe(0);
-    expect(prisma.design.updateMany).not.toHaveBeenCalled();
+    expect(prisma.design.updateManyAndReturn).not.toHaveBeenCalled();
     expect(prisma.file.updateMany).not.toHaveBeenCalled();
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });

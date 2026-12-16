@@ -150,6 +150,28 @@ describe('BestTimeTab', () => {
     expect(screen.getByLabelText('Channel')).toBeTruthy();
   });
 
+  it('drops a local channel selection excluded by a later dashboard filter', () => {
+    mockUseIntegrationList.mockReturnValue({
+      data: [
+        { id: 'i1', name: 'Twitter', identifier: 'x', picture: '' },
+        { id: 'i2', name: 'Insta', identifier: 'instagram', picture: '' },
+      ],
+    } as any);
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap: [{ day: 0, hour: 0, engagement: 1, postCount: 3, avgEngagement: 1 }] },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const view = render(<BestTimeTab integrations={['i1', 'i2']} />);
+
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'i1' } });
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i1', 'i2'], 'i1');
+
+    view.rerender(<BestTimeTab integrations={['i2']} />);
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i2'], undefined);
+  });
+
   it('shows an empty state with a singular sample when no cell has engagement', () => {
     mockUseBestTime.mockReturnValue({
       data: {
@@ -190,7 +212,7 @@ describe('BestTimeTab', () => {
     });
     const { container } = render(<BestTimeTab />);
 
-    expect(screen.getByText('Monday · 4:00 AM')).toBeTruthy();
+    expect(screen.getAllByText('Monday · 4:00 AM').length).toBeGreaterThan(0);
     expect(screen.getByText(/Asia\/Shanghai time/)).toBeTruthy();
     const cell = container.querySelector(
       '[data-tooltip-content*="Monday · 4:00 AM"]',
@@ -226,7 +248,7 @@ describe('BestTimeTab', () => {
     });
     const { container } = render(<BestTimeTab />);
 
-    expect(screen.getByText('Monday · 16:00')).toBeTruthy();
+    expect(screen.getAllByText('Monday · 16:00').length).toBeGreaterThan(0);
     expect(container.querySelectorAll('.whitespace-nowrap').length).toBeGreaterThanOrEqual(24);
     expect(screen.getByText('16')).toBeTruthy();
     window.localStorage.clear();
@@ -249,6 +271,79 @@ describe('BestTimeTab', () => {
     });
     render(<BestTimeTab />);
     expect(screen.getByText('Not enough data yet')).toBeTruthy();
-    expect(screen.queryByText('Monday · 4:00 AM')).toBeNull();
+    // The slot is still tabulated; it just is not promoted to Top Posting Slots.
+    expect(screen.getByRole('rowheader', { name: 'Monday · 4:00 AM' })).toBeTruthy();
+  });
+
+  it('exposes every heatmap cell, including low-sample cells, in a data table', () => {
+    const high = {
+      day: 0,
+      hour: 0,
+      engagement: 30,
+      postCount: 5,
+      avgEngagement: 6,
+      confidence: 'high' as const,
+    };
+    const lowSample = {
+      day: 4,
+      hour: 22,
+      engagement: 4,
+      postCount: 1,
+      avgEngagement: 4,
+      confidence: 'low' as const,
+    };
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap: [high, lowSample], bestSlots: [high], tz: 'Asia/Shanghai' },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+
+    expect(screen.getByRole('button', { name: 'View data table' })).toBeTruthy();
+    const table = screen.getByRole('table', {
+      name: 'Best time heatmap: average engagement by day and hour',
+    });
+    expect(table).toBeTruthy();
+    // The low-sample cell is not in Top Posting Slots, but it is in the table.
+    expect(screen.getByRole('rowheader', { name: 'Thursday · 10:00 PM' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Sunday · 12:00 AM' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '4' })).toBeTruthy();
+  });
+
+  it('makes every heatmap cell focusable and navigable with the keyboard', () => {
+    const heatmap = Array.from({ length: 7 }, (_, day) =>
+      Array.from({ length: 24 }, (_, hour) => ({
+        day,
+        hour,
+        engagement: 10,
+        postCount: 4,
+        avgEngagement: 10,
+        confidence: 'medium' as const,
+      }))
+    ).flat();
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap, bestSlots: [], tz: 'Asia/Shanghai' },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    render(<BestTimeTab />);
+
+    const first = screen.getByRole('gridcell', { name: /^Sunday · 12:00 AM/ });
+    expect(first.tabIndex).toBe(0);
+    expect(first.getAttribute('aria-label')).toContain('10 avg engagement');
+    expect(first.getAttribute('aria-label')).toContain('Based on 4 posts');
+
+    fireEvent.focus(first);
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    const right = screen.getByRole('gridcell', { name: /^Sunday · 1:00 AM/ });
+    expect(right.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(right);
+
+    fireEvent.keyDown(right, { key: 'ArrowDown' });
+    const down = screen.getByRole('gridcell', { name: /^Monday · 1:00 AM/ });
+    expect(down.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(down);
   });
 });

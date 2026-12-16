@@ -1,8 +1,15 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import i18next from 'i18next';
 import { dayjsForLanguage } from '../../dashboard/dayjs-locale';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_k: string, d: string, vars?: Record<string, unknown>) =>
+      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
+}));
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -27,14 +34,20 @@ vi.mock('chart.js/auto', () => ({
 import { LineChart } from './line.chart';
 
 const gradient = { addColorStop: vi.fn() };
+const originalLanguage = i18next.resolvedLanguage;
 
 describe('LineChart', () => {
   beforeEach(() => {
+    i18next.resolvedLanguage = 'en';
     instances.length = 0;
     // jsdom has no canvas — stub the 2d context the component needs.
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
       createLinearGradient: vi.fn(() => gradient),
     })) as any;
+  });
+
+  afterEach(() => {
+    i18next.resolvedLanguage = originalLanguage;
   });
 
   const lastConfig = () => instances[instances.length - 1].config;
@@ -226,6 +239,21 @@ describe('LineChart', () => {
     );
   });
 
+  it('refreshes default tick labels when the UI language changes', () => {
+    const series = [{ date: '2026-06-01', value: 1 }];
+    render(<LineChart series={series} />);
+
+    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+
+    act(() => {
+      i18next.resolvedLanguage = 'ru';
+      i18next.emit('languageChanged', 'ru');
+    });
+
+    expect(instances).toHaveLength(2);
+    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
+  });
+
   it('forces integer ticks for count metrics', () => {
     render(<LineChart series={[{ date: '2026-06-01', value: 0.4 }]} format="number" />);
 
@@ -265,5 +293,116 @@ describe('LineChart', () => {
     expect(config.options.plugins.tooltip.callbacks.title([{ label: '2026-12-09' }])).toBe(
       'Dec 9, 2026'
     );
+  });
+
+  it('exposes the plotted values in an accessible table', () => {
+    const { container } = render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+      />
+    );
+
+    const canvas = container.querySelector('canvas');
+    expect(canvas?.getAttribute('role')).toBe('img');
+    expect(canvas?.getAttribute('aria-label')).toBe('Line chart with 2 data points');
+    expect(screen.getByRole('table', { name: 'Line chart data by date' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 1, 2026' })).toBeTruthy();
+    expect(screen.getByRole('rowheader', { name: 'Jun 2, 2026' })).toBeTruthy();
+  });
+
+  it('overlays the opened table inside the plot area instead of growing the box', () => {
+    const { container } = render(
+      <LineChart series={[{ date: '2026-06-01', value: 1 }]} />
+    );
+
+    const plot = container.querySelector('canvas')?.parentElement as HTMLElement;
+    const panel = screen.getByRole('table', { name: 'Line chart data by date' })
+      .parentElement as HTMLElement;
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+
+    expect(panel.className).toContain('sr-only');
+    expect(plot.contains(toggle)).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(panel.className).toContain('absolute inset-0');
+    expect(plot.contains(panel)).toBe(true);
+  });
+
+  it('labels table rows with the tooltip formatter when one is given', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-12-09', value: 1 }]}
+        formatDate={(date, compact) => `${compact ? 'compact' : 'wide'}:${date}`}
+        formatTooltipDate={(date) => `tooltip:${date}`}
+      />
+    );
+
+    expect(screen.getByRole('rowheader', { name: 'tooltip:2026-12-09' })).toBeTruthy();
+  });
+
+  it('tabulates both periods when a comparison series is present', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 2 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 1 }]}
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'This period' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Previous period' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
+  });
+
+  it('keeps the disclosure before the table actions in DOM order', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 1 }]}
+        onPointClick={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(
+      toggle.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(action.tabIndex).toBe(0);
+  });
+
+  it('opens the data table and drills into a point from its row action', () => {
+    const onPointClick = vi.fn();
+    render(
+      <LineChart
+        series={[
+          { date: '2026-06-01', value: 1 },
+          { date: '2026-06-02', value: 2 },
+        ]}
+        onPointClick={onPointClick}
+      />
+    );
+
+    // The action is in the accessibility tree but is not an invisible tab stop
+    // while the table is visually hidden.
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(action.tabIndex).toBe(-1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'View data table' }));
+    expect(action.tabIndex).toBe(0);
+
+    // Enter/Space on a native button dispatches a click; jsdom does not
+    // synthesise that default action, so dispatch the click it represents.
+    action.focus();
+    fireEvent.click(action);
+    expect(onPointClick).toHaveBeenCalledWith('2026-06-01');
   });
 });

@@ -39,13 +39,19 @@ interface SaveOptions {
 export class AiDesignerSaverService {
   private readonly _logger = new Logger(AiDesignerSaverService.name);
   /**
-   * Storage paths of the un-registered page buffers, per design. Every
-   * intermediate save writes a fresh set; the superseded set is deleted here
-   * so a 10-pass QC loop holds one set per design, not ten. The critic reads
-   * a set between saves, never across one, so deletion is safe. Cleared by
-   * `registerPreviews`, when the final set becomes the delivery files.
+   * The un-registered page buffers a design's last save wrote — path plus the
+   * exact byte count — keyed by design. Every intermediate save writes a
+   * fresh set; the superseded set is deleted here so a 10-pass QC loop holds
+   * one set per design, not ten. The critic reads a set between saves, never
+   * across one, so deletion is safe. The sizes are what `registerPreviews`
+   * stamps on the delivery `File` rows, so delivery neither re-renders nor
+   * re-reads the pages. Cleared by `registerPreviews`, when the final set
+   * becomes the delivery files.
    */
-  private readonly _transientPreviewPaths = new Map<string, string[]>();
+  private readonly _transientPreviews = new Map<
+    string,
+    { path: string; size: number }[]
+  >();
 
   constructor(
     private readonly _renderService: DesignRenderService,
@@ -70,29 +76,54 @@ export class AiDesignerSaverService {
       campaignId: options.campaignId,
     };
 
+    // Render (and quota-gate the whole page set) before creating the Design
+    // row or writing the first buffer: a set that cannot fit must fail with
+    // the storage 402 and leave no row and no orphaned objects.
+    const rendered = await this._renderWithinQuota(orgId, doc);
+
     if (options.registerPreviews === false) {
-      // The row needs nothing from the render, so create it first and key the
-      // transient-buffer tracking by its id.
+      // The row needs nothing from the render, so create it AFTER the render
+      // and aggregate quota gate, then key transient-buffer tracking by id.
       const design = await this._designService.createDesign(orgId, userId, base);
-      const rendered = await this._renderAndPersistFiles(
-        orgId,
-        doc,
-        options,
-        design.id
-      );
-      return { designId: design.id, variantId, ...rendered };
+      try {
+        const persisted = await this._persistRenderedFiles(
+          orgId,
+          doc,
+          options,
+          rendered,
+          design.id
+        );
+        return { designId: design.id, variantId, ...persisted };
+      } catch (err) {
+        // No preview was delivered on a failed deferred save: `_persist`
+        // already removed the page objects it wrote, so remove the just-created
+        // Design row too instead of leaving an empty orphan.
+        try {
+          await this._designService.deleteDesign?.(orgId, design.id);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to roll back deferred design ${design.id}: ${aiDesignerFailureLog(cleanupErr)}`
+          );
+        }
+        throw err;
+      }
     }
 
-    const rendered = await this._renderAndPersistFiles(orgId, doc, options);
+    const persisted = await this._persistRenderedFiles(
+      orgId,
+      doc,
+      options,
+      rendered
+    );
     const design = await this._designService.createDesign(orgId, userId, {
       ...base,
-      previewFileId: rendered.outputPreviews[0]?.fileId,
+      previewFileId: persisted.outputPreviews[0]?.fileId,
     });
 
     return {
       designId: design.id,
       variantId,
-      ...rendered,
+      ...persisted,
     };
   }
 
@@ -106,10 +137,12 @@ export class AiDesignerSaverService {
     doc: DesignerDoc,
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult> {
-    const rendered = await this._renderAndPersistFiles(
+    const rendered = await this._renderWithinQuota(orgId, doc);
+    const persisted = await this._persistRenderedFiles(
       orgId,
       doc,
       options,
+      rendered,
       designId
     );
 
@@ -119,13 +152,13 @@ export class AiDesignerSaverService {
       // to point at, and the existing pointer must survive the QC loop.
       ...(options.registerPreviews === false
         ? {}
-        : { previewFileId: rendered.outputPreviews[0]?.fileId }),
+        : { previewFileId: persisted.outputPreviews[0]?.fileId }),
     });
 
     return {
       designId,
       variantId,
-      ...rendered,
+      ...persisted,
     };
   }
 
@@ -143,6 +176,22 @@ export class AiDesignerSaverService {
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult['outputPreviews']> {
     const baseName = options.name || 'ai-design';
+    // Measure every delivered page BEFORE minting any row, and gate the whole
+    // set once. `saveGeneratedMedia` still quota-checks each row inside the
+    // per-org lock as the final authority, but without this aggregate gate a
+    // multi-page set that only fits page-by-page would mint page 1 and fail
+    // 402 on page 2, leaving a partial registration (KAN-1678 review).
+    const previewSizes = await Promise.all(
+      result.outputPreviews.map((preview) =>
+        this._deliveredPreviewSize(orgId, designId, preview.url)
+      )
+    );
+    if (result.outputPreviews.length > 0) {
+      await this._storageService.assertWithinQuota(
+        orgId,
+        previewSizes.reduce((total, size) => total + size, 0)
+      );
+    }
     // The set this registration supersedes: every live page row the previous
     // registration minted for this design — and, when a chat revision created
     // a NEW Design row, for the design it replaced (KAN-2104). Only the
@@ -174,6 +223,13 @@ export class AiDesignerSaverService {
         ? await this._designService.getDesign(orgId, options.supersedesDesignId)
         : null;
     const retainedPreviewFileId = replacedDesign?.previewFileId ?? null;
+    // The buffers were written by _renderAndPersistFiles through the adapter the
+    // save folder resolves to; record that same backend as the row's provenance.
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
+        options.saveFolderId ?? null,
+        orgId
+      );
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
     const registeredIds: string[] = [];
     let pageIndex = 0;
@@ -184,6 +240,11 @@ export class AiDesignerSaverService {
           path: preview.url,
           type: 'image/png',
           folderId: options.saveFolderId ?? null,
+          storageProviderId,
+          // The delivered rows are what the org's Files usage (and hosted
+          // quota) count — a size-less row stores 0 and is invisible to the
+          // meter (KAN-1678). `saveGeneratedMedia` quota-checks this count too.
+          fileSize: previewSizes[pageIndex],
           // Stamp every page so the NEXT registration can retire this whole
           // set (KAN-2104). Deliberately not `aiDesigner`/`internal`: these
           // rows are deliverables and must stay visible in Files.
@@ -193,7 +254,11 @@ export class AiDesignerSaverService {
             pageIndex,
           },
         });
-        outputPreviews.push({ ...preview, fileId: file.id });
+        outputPreviews.push({
+          ...preview,
+          fileId: file.id,
+          fileSize: previewSizes[pageIndex],
+        });
         registeredIds.push(file.id);
         pageIndex++;
       }
@@ -210,7 +275,7 @@ export class AiDesignerSaverService {
     }
     // The tracked buffers are the delivered files now — never deleted by a
     // transient cleanup.
-    this._transientPreviewPaths.delete(designId);
+    this._transientPreviews.delete(designId);
     // Only after the new rows and the design pointer landed: retire the whole
     // superseded set so a multi-page design holds one current delivery and
     // counts once toward Files usage. The replaced design's page-1 row is
@@ -259,12 +324,41 @@ export class AiDesignerSaverService {
     }
   }
 
-  private async _renderAndPersistFiles(
+  /**
+   * Byte size of a buffer this design's last save wrote. Normally a map
+   * lookup (the save recorded the exact `page.length` it handed the adapter);
+   * a set this instance did not write falls back to reading the stored object
+   * so a delivery row can never silently land as 0 bytes.
+   */
+  private async _deliveredPreviewSize(
     orgId: string,
-    doc: DesignerDoc,
-    options: SaveOptions,
-    designId?: string
-  ): Promise<Omit<AiDesignerRenderResult, 'designId' | 'variantId'>> {
+    designId: string,
+    path: string
+  ): Promise<number> {
+    const tracked = this._transientPreviews
+      .get(designId)
+      ?.find((buffer) => buffer.path === path);
+    if (tracked) return tracked.size;
+    const adapter = await this._storageService.getLocalAdapterForOrg(orgId);
+    return (await adapter.readFile(path)).length;
+  }
+
+  /**
+   * Render every output once and gate the WHOLE page set against the org's
+   * remaining hosted storage before any row exists or any object is written.
+   * Per-page checks in `_persistRenderedFiles` remain a backstop, but a set
+   * whose combined bytes exceed the cap must fail as a unit with the storage
+   * 402 instead of writing pages and partially registering them (KAN-1678
+   * review).
+   */
+  private async _renderWithinQuota(
+    orgId: string,
+    doc: DesignerDoc
+  ): Promise<{
+    pages: Buffer[];
+    contactSheetUrl: string;
+    contrastViolations?: AiDesignerRenderResult['contrastViolations'];
+  }> {
     // Render every output once; the contact sheet composites the same buffers
     // (rendering twice would double CPU and re-fetch every image element).
     // VIDEO outputs render through their t=0 POSTER projection (synthetic
@@ -345,62 +439,11 @@ export class AiDesignerSaverService {
 
     const contrastViolations = violations.length > 0 ? violations : undefined;
 
-    const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
-    const register = options.registerPreviews !== false;
-
-    // The caller-supplied name is the FULL base — do not append the variantId
-    // here. Callers already embed it (or a `-revised` suffix / timestamp) in
-    // the name, so appending again compounded on every critic pass:
-    // `announcement-<id>-revised-<id>-revised-ig-post.png`.
-    const baseName = options.name || 'ai-design';
-
-    const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
-    const writtenPaths: string[] = [];
-    let pageIndex = 0;
-    for (const page of pages) {
-      const output = doc.outputs[pageIndex];
-      const path = await adapter.writeBuffer(page, 'image/png');
-      writtenPaths.push(path);
-      if (register) {
-        const file = await this._fileService.saveGeneratedMedia(orgId, {
-          name: `${baseName}-${output?.formatId || pageIndex}.png`,
-          path,
-          type: 'image/png',
-          folderId: options.saveFolderId ?? null,
-          fileSize: page.length,
-        });
-        outputPreviews.push({
-          formatId: output?.formatId || `output-${pageIndex}`,
-          fileId: file.id,
-          url: file.path,
-        });
-      } else {
-        // Unregistered intermediate render: reachable URL for the critic and
-        // the progressive preview, but no File row and no quota — the fileId
-        // is minted by registerPreviews at delivery.
-        outputPreviews.push({
-          formatId: output?.formatId || `output-${pageIndex}`,
-          fileId: '',
-          url: path,
-        });
-      }
-      pageIndex++;
-    }
-
-    if (!register && designId) {
-      // Superseded intermediate buffers are trash the moment the new set is
-      // written. Best-effort: a delete failure must not fail the save.
-      const previous = this._transientPreviewPaths.get(designId) ?? [];
-      this._transientPreviewPaths.set(designId, writtenPaths);
-      for (const stale of previous) {
-        try {
-          await adapter.removeFile(stale);
-        } catch (err) {
-          this._logger.warn(
-            `Failed to remove a superseded preview buffer ${stale}: ${aiDesignerFailureLog(err)}`
-          );
-        }
-      }
+    if (pages.length > 0) {
+      await this._storageService.assertWithinQuota(
+        orgId,
+        pages.reduce((total, page) => total + page.length, 0)
+      );
     }
 
     // The contact sheet exists ONLY to feed the vision critic — it is a QC
@@ -411,9 +454,118 @@ export class AiDesignerSaverService {
     const contactSheetUrl = `data:image/png;base64,${contactSheet.toString('base64')}`;
 
     return {
-      outputPreviews,
+      pages,
       contactSheetUrl,
       ...(contrastViolations ? { contrastViolations } : {}),
+    };
+  }
+
+  private async _persistRenderedFiles(
+    orgId: string,
+    doc: DesignerDoc,
+    options: SaveOptions,
+    rendered: {
+      pages: Buffer[];
+      contactSheetUrl: string;
+      contrastViolations?: AiDesignerRenderResult['contrastViolations'];
+    },
+    designId?: string
+  ): Promise<Omit<AiDesignerRenderResult, 'designId' | 'variantId'>> {
+    // Write delivery files to the backend the save folder belongs to — the
+    // folder picker may target a BYO mount, and recording the file under that
+    // folder while writing to platform storage would break later reads/deletes.
+    const { adapter, configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        options.saveFolderId ?? null,
+        orgId,
+        { forWrite: true }
+      );
+    const register = options.registerPreviews !== false;
+
+    // The caller-supplied name is the FULL base — do not append the variantId
+    // here. Callers already embed it (or a `-revised` suffix / timestamp) in
+    // the name, so appending again compounded on every critic pass:
+    // `announcement-<id>-revised-<id>-revised-ig-post.png`.
+    const baseName = options.name || 'ai-design';
+
+    const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
+    const written: { path: string; size: number }[] = [];
+    const mintedIds: string[] = [];
+    let pageIndex = 0;
+    try {
+      for (const page of rendered.pages) {
+        const output = doc.outputs[pageIndex];
+        // Per-page backstop after the aggregate gate above: a concurrent
+        // upload between the aggregate check and this write still cannot
+        // push the org over quota.
+        await this._storageService.assertWithinQuota(orgId, page.length);
+        const path = await adapter.writeBuffer(page, 'image/png');
+        written.push({ path, size: page.length });
+        if (register) {
+          const file = await this._fileService.saveGeneratedMedia(orgId, {
+            name: `${baseName}-${output?.formatId || pageIndex}.png`,
+            path,
+            type: 'image/png',
+            folderId: options.saveFolderId ?? null,
+            storageProviderId: configId,
+            fileSize: page.length,
+          });
+          mintedIds.push(file.id);
+          outputPreviews.push({
+            formatId: output?.formatId || `output-${pageIndex}`,
+            fileId: file.id,
+            url: file.path,
+          });
+        } else {
+          // Unregistered intermediate render: reachable URL for the critic and
+          // the progressive preview, but no File row and no quota — the fileId
+          // is minted by registerPreviews at delivery.
+          outputPreviews.push({
+            formatId: output?.formatId || `output-${pageIndex}`,
+            fileId: '',
+            url: path,
+          });
+        }
+        pageIndex++;
+      }
+    } catch (err) {
+      // A failed persist must not leave a partial set behind: roll back any
+      // rows minted in this call and remove the objects it wrote.
+      await this._rollbackDeliveryRows(orgId, mintedIds);
+      for (const item of written) {
+        try {
+          await adapter.removeFile(item.path);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to remove a rolled-back preview buffer ${item.path}: ${aiDesignerFailureLog(cleanupErr)}`
+          );
+        }
+      }
+      throw err;
+    }
+
+    if (!register && designId) {
+      // Superseded intermediate buffers are trash the moment the new set is
+      // written. Best-effort: a delete failure must not fail the save.
+      const previous = this._transientPreviews.get(designId) ?? [];
+      this._transientPreviews.set(designId, written);
+      for (const stale of previous) {
+        try {
+          await adapter.removeFile(stale.path);
+        } catch (err) {
+          this._logger.warn(
+            `Failed to remove a superseded preview buffer ${stale.path}: ${aiDesignerFailureLog(err)}`
+          );
+        }
+      }
+    }
+
+    return {
+      outputPreviews,
+      contactSheetUrl: rendered.contactSheetUrl,
+      ...(rendered.contrastViolations
+        ? { contrastViolations: rendered.contrastViolations }
+        : {}),
     };
   }
 }

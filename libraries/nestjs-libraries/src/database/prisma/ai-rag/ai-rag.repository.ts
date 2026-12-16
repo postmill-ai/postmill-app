@@ -93,33 +93,141 @@ export class AiRagRepository {
   }
 
   /**
+   * Allocates the next monotonically increasing submission version for a source.
+   * Called before an index job is queued, so job order is submission order even
+   * when workers process jobs concurrently (or out of order).
+   */
+  async allocateSourceVersion(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<bigint> {
+    const row = await this._raw.aIRagSourceVersion.upsert({
+      where: {
+        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
+      },
+      create: { organizationId, sourceType, sourceId, version: BigInt(1) },
+      update: { version: { increment: BigInt(1) } },
+      select: { version: true },
+    });
+    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  }
+
+  /**
+   * True when every given chunk row is still present for this org/source. A
+   * replacement deletes the previous generation in the same transaction, so a
+   * missing id means the job's local generation has been replaced or deleted.
+   */
+  async sourceRowsStillPresent(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    ids: string[],
+  ): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const rows = (await this._aiContentIndex.model.aIContentIndex.findMany({
+      where: { organizationId, sourceType, sourceId, id: { in: ids } },
+      select: { id: true },
+    })) as Array<{ id: string }>;
+    const present = new Set(rows.map((row) => row.id));
+    return ids.every((id) => present.has(id));
+  }
+
+  /**
+   * True when every chunk row for the source has a stored pgvector embedding.
+   * Legacy sources indexed before embedding resolution was fixed carry a content
+   * hash but no side-table rows; the backfill treats that as changed and
+   * re-embeds them instead of skipping them forever. Partial generations count
+   * as missing too, because vector search cannot find the unembedded chunks.
+   */
+  async sourceHasVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "total",
+              COUNT(e."contentIndexId")::int AS "embedded"
+       FROM "AIContentIndex" ci
+       LEFT JOIN "AIContentEmbedding" e ON e."contentIndexId" = ci.id
+       WHERE ci."organizationId" = $1
+         AND ci."sourceType" = $2
+         AND ci."sourceId" = $3`,
+      organizationId,
+      sourceType,
+      sourceId,
+    )) as Array<{ total: number | bigint; embedded: number | bigint }>;
+    const row = rows[0];
+    if (!row) return false;
+    const total = Number(row.total);
+    const embedded = Number(row.embedded);
+    return total > 0 && embedded === total;
+  }
+
+  /**
+   * Clears the content hash of one index generation after its external store
+   * write failed. The hash is the skip-gate marker, so leaving it on rows whose
+   * vectors never reached the external store would make the next save or
+   * backfill treat the source as indexed. Scoped to the generation's row ids:
+   * a newer replacement (or a delete) that landed in the meantime is untouched.
+   */
+  async clearContentHash(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    rowIds: string[],
+  ): Promise<void> {
+    if (rowIds.length === 0) return;
+    await this._aiContentIndex.model.aIContentIndex.updateMany({
+      where: { organizationId, sourceType, sourceId, id: { in: rowIds } },
+      data: { contentHash: '' },
+    });
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *
    * Order preserved exactly: deleteMany → create N rows → raw embedding upserts
-   * (skipping empty embeddings) — all inside a single `$transaction`. Returns the
-   * created chunk rows so the caller can perform the post-commit Qdrant upsert.
+   * (skipping empty embeddings) — all inside a single `$transaction`. Returns
+   * whether the batch was applied plus the created chunk rows so the caller can
+   * perform the post-commit Qdrant upsert.
+   *
+   * Out-of-order protection: the transaction first locks the source's version row
+   * (the same row allocateSourceVersion increments) and compares the job's
+   * captured version. A job older than the newest submitted version is a no-op,
+   * so a slow worker can never overwrite content committed by a newer job.
    */
   async replaceSourceChunks(params: {
     organizationId: string;
     sourceType: string;
     sourceId: string;
     contentHash: string;
+    indexVersion: bigint | string;
     chunks: string[];
     embeddings: number[][];
     pgvectorAvailable: boolean;
     brandProfileId?: string;
+    // Optional caller-supplied primary keys (one per chunk). The service derives
+    // them from (org, source, version, chunk) so the external point ids and the
+    // local chunk-row ids match, letting a job identify its own generation.
+    rowIds?: string[];
     formatVector: (arr: number[]) => string;
-  }): Promise<Array<{ id: string; chunkIndex: number; chunk: string }>> {
+  }): Promise<{
+    applied: boolean;
+    rows: Array<{ id: string; chunkIndex: number; chunk: string }>;
+  }> {
     const {
       organizationId,
       sourceType,
       sourceId,
       contentHash,
+      indexVersion,
       chunks,
       embeddings,
       pgvectorAvailable,
       brandProfileId,
+      rowIds,
       formatVector,
     } = params;
 
@@ -128,6 +236,45 @@ export class AiRagRepository {
     }
 
     return this._raw.$transaction(async (tx: any) => {
+      // Materialize the version row before taking the lock. A job queued before
+      // version capture existed has no row yet; without this insert the SELECT
+      // below would find nothing to lock, and a submission made after the
+      // upgrade could commit while the legacy replacement is still in flight.
+      // The baseline row uses version 0, so a legacy job still applies when it
+      // is the only work, while any post-upgrade allocation waits on (or wins
+      // against) the same row.
+      await tx.aIRagSourceVersion.createMany({
+        data: [
+          {
+            organizationId,
+            sourceType,
+            sourceId,
+            version: BigInt(0),
+            updatedAt: new Date(),
+          },
+        ],
+        skipDuplicates: true,
+      });
+
+      // Serializes with allocateSourceVersion (an UPDATE of this same row) and
+      // with any other replacement for this source. The lock is held through the
+      // delete/insert, so no newer version can be allocated mid-replacement.
+      const versionRows = (await tx.$queryRawUnsafe(
+        `SELECT "version" FROM "AIRagSourceVersion" WHERE "organizationId" = $1 AND "sourceType" = $2 AND "sourceId" = $3 FOR UPDATE`,
+        organizationId,
+        sourceType,
+        sourceId,
+      )) as Array<{ version: bigint | string | number }>;
+
+      const newest = versionRows?.[0]?.version;
+      if (newest !== undefined && newest !== null) {
+        const incoming = BigInt(indexVersion);
+        const current = typeof newest === 'bigint' ? newest : BigInt(newest);
+        if (incoming < current) {
+          return { applied: false, rows: [] };
+        }
+      }
+
       await tx.aIContentIndex.deleteMany({
         where: { organizationId, sourceType, sourceId },
       });
@@ -143,6 +290,7 @@ export class AiRagRepository {
         if (chunk === undefined) break;
         const record = await tx.aIContentIndex.create({
           data: {
+            ...(rowIds?.[i] ? { id: rowIds[i] } : {}),
             organizationId,
             sourceType,
             sourceId,
@@ -170,7 +318,7 @@ export class AiRagRepository {
         }
       }
 
-      return indices;
+      return { applied: true, rows: indices };
     });
   }
 

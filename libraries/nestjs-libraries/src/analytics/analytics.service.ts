@@ -43,6 +43,7 @@ import {
   METRIC_REGISTRY,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { isMetricGroup } from './analytics-groups';
 
@@ -58,10 +59,11 @@ const DEFAULT_DAILY_RETENTION_DAYS = 548; // ~18 months
 const DEFAULT_POST_RETENTION_DAYS = 90;
 // R1.8: the post rollup only re-reads/deletes/re-creates rows within this
 // window below the post-retention cutoff each sweep (instead of the org's entire
-// pre-cutoff history). Chronological aging guarantees every week receiving newly
-// aged dailies has its weekly row (dated startOf('isoWeek')) inside the window,
-// so bounded delete+recreate stays correct and — with R1.7 latest-wins —
-// idempotent. Rows that miss the window after a >30-day sweep outage stay daily.
+// pre-cutoff history). The floor is rounded down to the start of its ISO week so
+// no weekly row can precede it: every weekly row is dated inside
+// [floor, cutoff), which the bounded range delete clears, so delete+recreate
+// stays correct and — with R1.7 latest-wins — idempotent. Rows that miss the
+// window after a >30-day sweep outage stay daily.
 const POST_ROLLUP_LOOKBACK_DAYS = 30;
 
 // Float env reader (for ANALYTICS_ANOMALY_Z) — invalid/≤0 falls back.
@@ -201,14 +203,16 @@ export class AnalyticsService {
     orgId: string,
     integrationMap: Record<string, string>,
     from: Date,
-    to: Date
+    to: Date,
+    utcDayWindow = false
   ) {
     return this.liveFallbackService.convertLiveToSnapshots(
       providerData,
       orgId,
       integrationMap,
       from,
-      to
+      to,
+      utcDayWindow
     );
   }
 
@@ -352,7 +356,7 @@ export class AnalyticsService {
     date: string,
     metric: string,
     integrationIds: string[],
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; from?: string; to?: string } = {}
   ) {
     if (isMetricGroup(metric)) {
       const from = dayjs(date).format('YYYY-MM-DD');
@@ -516,7 +520,7 @@ export class AnalyticsService {
       const clicks = Math.max(0, snap.clicks - previous);
       previousByLink.set(snap.shortLinkId, snap.clicks);
 
-      const dateKey = dayjs(snap.date).format('YYYY-MM-DD');
+      const dateKey = dayjs.utc(snap.date).format('YYYY-MM-DD');
       const current = dateMap.get(dateKey) || 0;
       dateMap.set(dateKey, current + clicks);
     }
@@ -587,19 +591,21 @@ export class AnalyticsService {
     return this.analyticsRepository.getSnapshots(orgId, integrationIds, from, to);
   }
 
-  async getMetricDetailTopPosts(
+  async getTopPostContributions(
     orgId: string,
     integrationIds: string[],
     metric: string,
     from: Date,
     to: Date,
+    take = 10,
   ) {
-    return this.analyticsRepository.getMetricDetailTopPosts(
+    return this.detailService.getTopPostContributions(
       orgId,
       integrationIds,
       metric,
       from,
       to,
+      take,
     );
   }
 
@@ -634,6 +640,7 @@ export class AnalyticsService {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this.analyticsRepository.getDayPostSnapshots(
       orgId,
@@ -641,6 +648,7 @@ export class AnalyticsService {
       metric,
       dateStart,
       dateEnd,
+      campaignIds,
     );
   }
 
@@ -742,13 +750,14 @@ export class AnalyticsService {
   }
 
   async pruneAndRollupSnapshots(orgId: string): Promise<void> {
+    // Hours subtract as exact milliseconds; `day` rounds 0.5 to zero.
     const dailyCutoff = dayjs()
       .subtract(
         getRetentionDays(
           'ANALYTICS_DAILY_RETENTION_DAYS',
           DEFAULT_DAILY_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -757,8 +766,8 @@ export class AnalyticsService {
         getRetentionDays(
           'ANALYTICS_POST_RETENTION_DAYS',
           DEFAULT_POST_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -772,9 +781,10 @@ export class AnalyticsService {
     //    cases. Bounded below by `postFloor` (R1.8) so the sweep only compacts a
     //    fixed recent window, not the org's whole pre-cutoff history. Same atomic
     //    delete+createMany-in-$transaction machinery as the channel rollup below.
-    const postFloor = dayjs(postCutoff)
+    const postFloor = dayjs
+      .utc(postCutoff)
       .subtract(POST_ROLLUP_LOOKBACK_DAYS, 'day')
-      .startOf('day')
+      .startOf('isoWeek')
       .toDate();
 
     // No silent truncation: report rows aging past the bounded window (they stay
@@ -809,8 +819,10 @@ export class AnalyticsService {
       >();
 
       for (const row of oldPostRows) {
-        const weekStart = dayjs
-          .utc(row.date)
+        // Snapshot rows are UTC days; bucket by the UTC ISO week so a Monday row
+        // never falls into the previous local week (west of UTC) and the weekly
+        // row is stamped with the same UTC day the daily row would have had.
+        const weekStart = dayjs.utc(row.date)
           .startOf('isoWeek')
           .startOf('day')
           .toDate();
@@ -853,7 +865,19 @@ export class AnalyticsService {
 
     // 2. Roll up channel snapshots older than the daily-retention window into
     //    a single weekly row per (integration, metric, ISO week): flow metrics
-    //    are summed, stock metrics keep the latest value in the week.
+    //    are summed, percent-format flow metrics are averaged, and stock metrics
+    //    keep the latest value in the week.
+    //
+    //    Only complete ISO weeks are compacted. A row does not record how many
+    //    daily observations it represents, so folding newly-aged days into an
+    //    already-compacted partial week would average a stored mean with raw
+    //    percentages and irreversibly skew the week. The boundary week stays
+    //    daily until all of its days are older than the cutoff.
+    const rollupEnd = dayjs
+      .utc(dailyCutoff)
+      .startOf('isoWeek')
+      .startOf('day')
+      .toDate();
     const oldRows = await this.analyticsRepository.findChannelSnapshotsBefore(
       orgId,
       dailyCutoff
@@ -869,12 +893,14 @@ export class AnalyticsService {
         metric: string;
         weekStart: Date;
         sum: number;
+        count: number;
         latestDate: Date;
         latestValue: number;
       }
     >();
 
     for (const row of oldRows) {
+      if (!dayjs.utc(row.date).isBefore(rollupEnd)) continue;
       const weekStart = dayjs
         .utc(row.date)
         .startOf('isoWeek')
@@ -888,21 +914,34 @@ export class AnalyticsService {
           metric: row.metric,
           weekStart,
           sum: row.value,
+          count: 1,
           latestDate: row.date,
           latestValue: row.value,
         });
         continue;
       }
       existing.sum += row.value;
+      existing.count++;
       if (dayjs(row.date).isAfter(dayjs(existing.latestDate))) {
         existing.latestDate = row.date;
         existing.latestValue = row.value;
       }
     }
 
+    if (!groups.size) {
+      return;
+    }
+
     const weeklyRows = Array.from(groups.values()).map((g) => {
       const def = METRIC_REGISTRY[g.metric];
-      const value = def?.kind === 'stock' ? g.latestValue : g.sum;
+      let value: number;
+      if (def?.kind === 'stock') {
+        value = g.latestValue;
+      } else if (def?.format === 'percent') {
+        value = g.sum / g.count;
+      } else {
+        value = g.sum;
+      }
       return {
         organizationId: orgId,
         integrationId: g.integrationId,
@@ -912,12 +951,12 @@ export class AnalyticsService {
       };
     });
 
-    // Replace the rolled-up daily rows with their weekly aggregates atomically.
-    // Re-running is idempotent: a weekly row dated on its own week-start
-    // collapses to itself, and newly-aged days fold into the existing weekly row.
+    // Replace the completed weeks' daily rows with their weekly aggregates
+    // atomically. Re-running is idempotent: a weekly row dated on its own
+    // week-start collapses to itself; the partial boundary week is untouched.
     await this.analyticsRepository.replaceRolledUpSnapshots(
       orgId,
-      dailyCutoff,
+      rollupEnd,
       weeklyRows
     );
   }
@@ -934,11 +973,13 @@ export class AnalyticsService {
       // for flow metrics, and testing that partial against a 28-full-day
       // baseline systematically fires false "drop" alerts. Yesterday is the
       // newest complete day — it becomes the candidate for the detector AND for
-      // alert-rule evaluation (both read the series' last point).
-      const todayStart = dayjs().startOf('day');
+      // alert-rule evaluation (both read the series' last point). Snapshot rows
+      // are UTC days, so compare against the UTC day; a local midnight would let
+      // today's partial through west of UTC.
+      const todayStart = dayjs.utc().startOf('day');
       const yesterdayStart = todayStart.subtract(1, 'day');
       const snapshots = loaded.filter((s) =>
-        dayjs(s.date).isBefore(todayStart)
+        dayjs.utc(s.date).isBefore(todayStart)
       );
       if (snapshots.length === 0) return;
 
@@ -966,9 +1007,24 @@ export class AnalyticsService {
       }
 
       const cooldownFrom = dayjs()
-        .subtract(cooldownDays, 'day')
+        .subtract(cooldownDays * 24, 'hour')
         .startOf('day')
         .toDate();
+
+      type RuleFiring = {
+        ruleId: string;
+        // Normalized spike/drop for this rule firing, used for notification metadata.
+        direction: 'spike' | 'drop';
+        // The evaluation context forwarded to notifyAnalyticsAnomaly.
+        rule: {
+          comparator: string;
+          threshold: number;
+          direction: string;
+          value: number;
+          baseline: number;
+          deviation: number;
+        };
+      };
 
       type Pending = {
         row: {
@@ -987,14 +1043,10 @@ export class AnalyticsService {
         canNotify: boolean;
         integrationName: string;
         topPostTitle?: string;
-        rule?: {
-          comparator: string;
-          threshold: number;
-          direction: string;
-          value: number;
-          baseline: number;
-          deviation: number;
-        };
+        // KAN-1956: every rule that fired on this shared anomaly key. The row
+        // carries one ruleId (the first), but each firing keeps its own
+        // evaluation context so no rule's notification is silently dropped.
+        rules: RuleFiring[];
       };
       const pending: Pending[] = [];
 
@@ -1025,9 +1077,9 @@ export class AnalyticsService {
         // the duplicate insert dispatches nothing. Alert rules use the same gate
         // via `freshGroupKeys`.
         const isFreshCandidate =
-          dayjs(candidate.date).isSame(yesterdayStart, 'day') ||
+          dayjs.utc(candidate.date).isSame(yesterdayStart, 'day') ||
           (candidate.createdAt !== undefined &&
-            !dayjs(candidate.createdAt).isBefore(yesterdayStart));
+            !dayjs.utc(candidate.createdAt).isBefore(yesterdayStart));
         if (!isFreshCandidate) continue;
 
         const groupKey = `${g.integrationId}::${g.metric}`;
@@ -1111,7 +1163,7 @@ export class AnalyticsService {
               rootCauseByGroup.set(key, {
                 topPostId: top.postId,
                 topPostTitle: content
-                  ? stripHtmlTags(content).slice(0, 80).trim()
+                  ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
                   : undefined,
               });
             }
@@ -1145,7 +1197,7 @@ export class AnalyticsService {
                 rootCauseByGroup.set(`${fg.integrationId}::${fg.metric}`, {
                   topPostId: top.postId,
                   topPostTitle: content
-                    ? stripHtmlTags(content).slice(0, 80).trim()
+                    ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
                     : undefined,
                 });
               }
@@ -1184,6 +1236,7 @@ export class AnalyticsService {
           integrationName:
             intById.get(fg.integrationId)?.name || 'a channel',
           topPostTitle: rc?.topPostTitle,
+          rules: [],
         });
       }
 
@@ -1220,13 +1273,17 @@ export class AnalyticsService {
             if (!evaluated) continue;
 
             firedRuleIds.add(rule.id);
-            const notificationRule = {
-              comparator: rule.comparator,
-              threshold: rule.threshold,
-              direction: rule.direction,
-              value: evaluated.value,
-              baseline: evaluated.baseline,
-              deviation: evaluated.deviation,
+            const firing: RuleFiring = {
+              ruleId: rule.id,
+              direction: evaluated.direction as 'spike' | 'drop',
+              rule: {
+                comparator: rule.comparator,
+                threshold: rule.threshold,
+                direction: rule.direction,
+                value: evaluated.value,
+                baseline: evaluated.baseline,
+                deviation: evaluated.deviation,
+              },
             };
 
             // R4.3: a detector row may already be pending for the SAME
@@ -1235,6 +1292,11 @@ export class AnalyticsService {
             // losing the ruleId attribution while both notifications still fire.
             // Instead, attach the rule to the existing row and ensure it notifies
             // (a user-defined rule fire is always notify-worthy).
+            //
+            // KAN-1956: multiple rules can match the same key. Attach every
+            // firing so each one keeps its own evaluation context and gets its
+            // own notification; the row keeps the first rule's attribution and
+            // stored evaluation.
             const existing = pending.find(
               (pp) =>
                 pp.row.integrationId === g.integrationId &&
@@ -1242,9 +1304,23 @@ export class AnalyticsService {
                 dayjs(pp.row.date).isSame(dayjs(evaluated.date), 'day')
             );
             if (existing) {
-              existing.row.ruleId = rule.id;
+              if (!existing.row.ruleId) {
+                // KAN-1957: the single ledger row for this key must describe
+                // what its baseline IS: a rule row's baseline is the rule
+                // threshold (gte/lte) or the prior 7-day sum (change_pct), never
+                // the detector's trailing mean. Overwrite the detector
+                // evaluation so the persisted row agrees with the rule
+                // comparator the card and notification use — otherwise a 500
+                // threshold is rendered as `vs 100 avg` off the detector's
+                // baseline. Keep the detector's root-cause hint (topPostId).
+                existing.row.ruleId = rule.id;
+                existing.row.value = evaluated.value;
+                existing.row.baseline = evaluated.baseline;
+                existing.row.deviation = evaluated.deviation;
+                existing.row.direction = evaluated.direction;
+              }
               existing.canNotify = true;
-              existing.rule = notificationRule;
+              existing.rules.push(firing);
               continue;
             }
 
@@ -1264,7 +1340,7 @@ export class AnalyticsService {
               canNotify: true,
               integrationName:
                 intById.get(g.integrationId)?.name || 'a channel',
-              rule: notificationRule,
+              rules: [firing],
             });
           }
         }
@@ -1276,9 +1352,12 @@ export class AnalyticsService {
 
       if (pending.length === 0) return;
 
-      // Notification cap: 3/org/day, highest |deviation| first. Cooldown-passing
-      // anomalies are stamped even when they fall outside the cap: they still
-      // reach the webhook channel, and cooldown must cover every delivery path.
+      // Notification cap: 3 anomaly keys/org/day, highest |deviation| first;
+      // every rule that fired on a selected key still gets its own notification
+      // (KAN-1956), while cap-suppressed keys still persist their rows.
+      // Cooldown-passing anomalies are stamped even when they fall outside the
+      // cap: they still reach the webhook channel, and cooldown must cover every
+      // delivery path.
       const notifiable = pending
         .filter((p) => p.canNotify)
         .sort((a, b) => Math.abs(b.row.deviation) - Math.abs(a.row.deviation));
@@ -1362,26 +1441,36 @@ export class AnalyticsService {
       }
 
       for (const p of createdForUsers) {
-        try {
-          await this._notificationService.notifyAnalyticsAnomaly({
-            orgId,
-            integrationName: p.integrationName,
-            metric: METRIC_REGISTRY[p.row.metric]?.label || p.row.metric,
-            metricKey: p.row.metric,
-            direction: p.row.direction as 'spike' | 'drop',
-            value: p.row.value,
-            baseline: p.row.baseline,
-            deviation: p.row.deviation,
-            integrationId: p.row.integrationId,
-            topPostTitle: p.topPostTitle,
-            rule: p.rule,
-          });
-        } catch (err) {
-          this.logger.warn('notifyAnalyticsAnomaly failed', {
-            error: (err as Error)?.message,
-            integrationId: p.row.integrationId,
-            metric: p.row.metric,
-          });
+        // KAN-1956: one notification per fired rule (or one detector
+        // notification when no rule fired). A pending row shared by several
+        // rules must not collapse them into the last rule's context.
+        const firings: (RuleFiring | null)[] =
+          p.rules.length > 0 ? p.rules : [null];
+        for (const firing of firings) {
+          try {
+            await this._notificationService.notifyAnalyticsAnomaly({
+              orgId,
+              integrationName: p.integrationName,
+              metric: METRIC_REGISTRY[p.row.metric]?.label || p.row.metric,
+              metricKey: p.row.metric,
+              direction: firing
+                ? firing.direction
+                : (p.row.direction as 'spike' | 'drop'),
+              value: firing ? firing.rule.value : p.row.value,
+              baseline: firing ? firing.rule.baseline : p.row.baseline,
+              deviation: firing ? firing.rule.deviation : p.row.deviation,
+              integrationId: p.row.integrationId,
+              topPostTitle: p.topPostTitle,
+              ...(firing ? { rule: firing.rule } : {}),
+            });
+          } catch (err) {
+            this.logger.warn('notifyAnalyticsAnomaly failed', {
+              error: (err as Error)?.message,
+              integrationId: p.row.integrationId,
+              metric: p.row.metric,
+              ruleId: firing?.ruleId,
+            });
+          }
         }
       }
     } catch (err) {

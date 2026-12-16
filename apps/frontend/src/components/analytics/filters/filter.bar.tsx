@@ -11,6 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { DatePicker } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -43,11 +44,12 @@ interface AnalyticsFilterBarProps {
 }
 
 // The dashboard boots on the last 30 days; used to decide whether the date
-// filter counts as "applied" and what "Clear" resets to.
+// filter counts as "applied" and what "Clear" resets to. Read the configured
+// timezone so the reset matches the Today button and the Home tile.
 function defaultRange() {
   return {
-    from: dayjs().subtract(30, 'day').format(FMT),
-    to: dayjs().format(FMT),
+    from: newDayjs().subtract(29, 'day').format(FMT),
+    to: newDayjs().format(FMT),
   };
 }
 
@@ -111,6 +113,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   exportSlot,
 }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const [open, setOpen] = useState(false);
   const [win, setWin] = useState<WindowMode>(() => inferWindow(from, to));
   const [customOpen, setCustomOpen] = useState(false);
@@ -163,10 +166,13 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ ...rangeFor(mode, newDayjs()), compare });
   }, [win, compare, onRangeChange]);
 
-  const displayText = useMemo(() => formatAnalyticsRange(from, to), [from, to]);
+  const displayText = useMemo(
+    () => formatAnalyticsRange(from, to, language),
+    [from, to, language]
+  );
   const previousDisplayText = useMemo(
-    () => formatPreviousAnalyticsRange(from, to),
-    [from, to]
+    () => formatPreviousAnalyticsRange(from, to, language),
+    [from, to, language]
   );
 
   // --- Applied filters (chips) ----------------------------------------------
@@ -236,9 +242,12 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
         !open && 'pointer-events-none'
       )}
     >
-      <div
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         className={clsx(
-          'absolute inset-0 bg-black/50 transition-opacity duration-200',
+          'absolute inset-0 cursor-default bg-black/50 transition-opacity duration-200',
           open ? 'opacity-100' : 'opacity-0'
         )}
         onClick={() => setOpen(false)}

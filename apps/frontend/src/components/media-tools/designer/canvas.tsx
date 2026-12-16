@@ -74,6 +74,7 @@ import {
   type ImageDropResolution,
 } from './image-drop';
 import { textureFillProps } from './textures';
+import { useContentPackImport } from './use-content-pack-import';
 import { svgToPathElements } from '@postmill-ai/nestjs-libraries/media/designer-doc/svg-import';
 import {
   type PenDraft,
@@ -121,7 +122,12 @@ import {
   nearestSnap,
   movingNodesForSnap,
 } from './canvas-snap';
-import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  effectivelyLockedIds,
+  isEffectivelyHidden,
+  isEffectivelyLocked,
+  selectionLeafIds,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
@@ -285,6 +291,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const showGrid = store((s: any) => s.showGrid);
   const gridSize = store((s: any) => s.gridSize);
   const snapToGrid = store((s: any) => s.snapToGrid);
+  // Ends the image filter guard even when Konva never delivers the per-node
+  // transformend (the Transformer detaches its nodes before emitting it).
+  const gestureDepth = store((s: any) => s.gestureDepth);
   const docGuides = ((store((s: any) => s.doc.outputs[s.currentOutput]) as
     | DesignerOutput
     | undefined)?.guides || { x: [], y: [] }) as { x: number[]; y: number[] };
@@ -341,6 +350,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const rafIdRef = useRef<number | null>(null);
   const snapFeedbackRef = useRef<SnapFeedback | null>(null);
   const transformOriginalsRef = useRef(new Map<string, DesignerElement>());
+  // The nodes bound to the Transformer when the gesture began. Konva's
+  // Transformer.destroy() detaches its nodes (and nulls out the ref) before it
+  // fires `transformend` with `target: undefined`, so by the time the handler
+  // runs the live transformer no longer knows what was being resized. Capturing
+  // them here lets an unmount mid-drag still commit the in-flight geometry.
+  const transformNodesRef = useRef<Konva.Node[]>([]);
   const pinchRef = useRef<{
     startDistance: number;
     startScale: number;
@@ -353,6 +368,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const toaster = useToaster();
   const fetch = useFetch();
   const t = useT();
+  const importContentPack = useContentPackImport();
 
   const doc = store((s) => s.doc);
   const selectedIds = store((s) => s.selectedIds);
@@ -507,9 +523,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       const clip = vo?.tracks
         .find((track) => track.id === ref.trackId)
         ?.clips.find((item) => item.id === ref.clipId);
-      return clip && s.playheadMs >= clip.startMs && s.playheadMs <= clip.endMs + (clip.freezeAtMs || 0)
-        ? `${ref.trackId}:${ref.clipId}`
-        : '';
+      if (!clip || !vo) return '';
+      const end = clip.endMs + (clip.freezeAtMs || 0);
+      const visible = s.playheadMs >= clip.startMs
+        && (s.playheadMs < end || (s.playheadMs >= vo.durationMs && s.playheadMs <= end));
+      return visible ? `${ref.trackId}:${ref.clipId}` : '';
     }).join('|');
   });
   void selectedClipsAtPlayhead;
@@ -562,8 +580,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       ? { width: cropTarget.naturalWidth, height: cropTarget.naturalHeight }
       : getImageNaturalSize(cropTarget.src)
     : null;
+  // Crop writes geometry just like a drag or resize, so it must honor the
+  // inherited lock too. Video clips keep using their own track lock, matching
+  // release behavior.
+  const cropLocked = !!cropTarget && (isVideo
+    ? !!cropTarget.locked
+    : isEffectivelyLocked((pageOutput as DesignerOutput | undefined)?.children || [], cropTarget));
   const cropEnabled = !!cropTarget && !!cropNatural && cropNatural.width > 0 && cropNatural.height > 0 &&
-    !cropTarget.locked && !cropTarget.hidden && !outputFrozen;
+    !cropLocked && !cropTarget.hidden && !outputFrozen;
   const cropRatio = store((s) => String(s.toolOptions['crop']?.ratio ?? 'free'));
   const cropSessionKey = cropTarget
     ? `${currentOutput}:${currentPage}:${isVideo ? selectedClip?.trackId : 'element'}:${cropTarget.id}:${cropRatio}`
@@ -608,6 +632,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           (c) => c.id === selectedIds[0] && c.type === 'path'
         )
       : undefined;
+  // Lock is inherited, so a path inside a locked group is read-only here even
+  // when its own `locked` flag is false. Keep the target resolved so the user
+  // gets the lock message rather than the misleading "Select a path first".
+  const penEditLocked =
+    !!penEditTarget &&
+    isEffectivelyLocked(
+      (pageOutput as DesignerOutput | undefined)?.children || [],
+      penEditTarget
+    );
 
   const mousePosRef = useRef({ x: 0, y: 0 });
   const awarenessThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -896,9 +929,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           .filter((ref) => !videoOutput?.tracks.find((track) => track.id === ref.trackId)?.locked)
           .map((ref) => ref.clipId)
       : selectedIds;
+    const activeChildren = (pageOutput as DesignerOutput | undefined)?.children || [];
     const nodeIds = isVideo
       ? ids
-      : selectionLeafIds((pageOutput as DesignerOutput | undefined)?.children || [], ids);
+      : (() => {
+          // Lock is inherited. A selected group expands to its leaves, but a
+          // leaf inside a locked group must not get transform handles — the
+          // Layers panel already shows it as locked, and resizing here would
+          // write geometry the lock is supposed to protect.
+          const lockedIds = effectivelyLockedIds(activeChildren);
+          return selectionLeafIds(activeChildren, ids).filter((id) => !lockedIds.has(id));
+        })();
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
@@ -1051,15 +1092,25 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             );
             return;
           }
+          if (penEditLocked) {
+            toaster.show(
+              t('designer_layer_locked', 'Layer is locked'),
+              'warning'
+            );
+            return;
+          }
           const local = { x: pos.x - target.x, y: pos.y - target.y };
           if (effectiveTool === 'pen-add-anchor') {
-            updateElement(target.id, refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local)));
-            pushHistory();
+            const accepted = updateElement(
+              target.id,
+              refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local))
+            );
+            if (accepted) pushHistory();
             return;
           }
           const idx = findNodeAt(target.nodes || [], local, hitRadius);
           if (idx >= 0) {
-            updateElement(
+            const accepted = updateElement(
               target.id,
               refitPathElement(
                 target,
@@ -1068,7 +1119,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   : convertAnchorAt(target.nodes || [], idx, !!target.closed)
               )
             );
-            pushHistory();
+            if (accepted) pushHistory();
           }
           return;
         }
@@ -1174,6 +1225,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       setSelectedIds,
       store,
       penEditTarget,
+      penEditLocked,
       selectedIds,
       addElement,
       updateElement,
@@ -1572,12 +1624,29 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const bakeTransform = useCallback(
     (e: Konva.KonvaEventObject<Event>) => {
       const trNodes = transformerRef.current?.nodes() || [];
-      const nodes = trNodes.length > 0 ? trNodes : [e.target];
+      const target = e.target as Konva.Node | undefined;
+      // Prefer the live transformer, fall back to the nodes captured at
+      // transformstart (the transformer destroys itself before emitting the
+      // final `transformend`), then to the event target, and finally to
+      // nothing: a missing target must not reach `node.id()`.
+      const nodes = trNodes.length > 0
+        ? trNodes
+        : transformNodesRef.current.length > 0
+          ? transformNodesRef.current
+          : target
+            ? [target]
+            : [];
       const anchor = transformerRef.current?.getActiveAnchor();
       const children =
         (store.getState().doc.outputs[store.getState().currentOutput] as
           | DesignerOutput
           | undefined)?.children || [];
+      // Same inherited-lock rule as the Transformer binding. The handles are
+      // already filtered, but a stale gesture or a programmatic transform end
+      // must still not bake geometry for a locked layer.
+      const lockedIds = effectivelyLockedIds(
+        (pageOutput as DesignerOutput | undefined)?.children || children
+      );
 
       const patches: { id: string; patch: ReturnType<typeof buildResizePatch> }[] = [];
       if (transformOriginalsRef.current.size === 0) {
@@ -1589,7 +1658,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       }
       nodes.forEach((node) => {
         const id = node.id();
-        if (!id) return;
+        if (!id || lockedIds.has(id)) return;
         const el = children.find((c) => c.id === id);
         if (!el) return;
         // Konva's `Line` overrides `width()` to return the bbox of its POINTS,
@@ -1626,7 +1695,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       });
       return patches;
     },
-    [store]
+    [store, pageOutput]
   );
 
   const handleTransform = useCallback(
@@ -1665,9 +1734,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           rafIdRef.current = null;
         }
         const patches = bakeTransform(e);
-        if (!patches.length) return;
         const originals = new Map(transformOriginalsRef.current);
+        // The gesture is over either way: do not let a later transformend (or a
+        // second one from a destroyed Transformer) reuse this gesture's nodes.
+        transformNodesRef.current = [];
         transformOriginalsRef.current.clear();
+        if (!patches.length) return;
         const history = store.getState().history;
         patches.forEach(({ id, patch }) => updateElement(id, patch));
 
@@ -2061,10 +2133,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return;
         }
         if (selectedIds.length === 0) return;
+        const children = (pageOutput as DesignerOutput | undefined)?.children || [];
         let moved = false;
-        selectedIds.forEach((id) => {
-          const el = ((pageOutput as any)?.children || []).find((c: any) => c.id === id);
-          if (!el || el.locked || el.hidden) return;
+        selectionLeafIds(children, selectedIds).forEach((id) => {
+          const el = children.find((candidate) => candidate.id === id);
+          if (!el || isEffectivelyLocked(children, el) || isEffectivelyHidden(children, el)) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
         if (moved) pushHistory('nudge_layers');
@@ -2137,22 +2210,33 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           ? findImageDropTarget(e.clientX, e.clientY, rect)
           : null;
         if (replacement) {
-          void replaceMediaImageAtDropTarget({
-            store,
-            target: replacement.target,
-            item: stock.item,
-          })
-            .then(async (replaced) => {
-              if (replaced && stock.item.fileId) {
-                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+          void (async () => {
+            let item = stock.item;
+            // Content packs only expose preview URLs from search, so mint the
+            // licensed asset before it replaces the target. Free stock replaces
+            // directly, as before.
+            try {
+              item = await importContentPack(item);
+            } catch (error) {
+              toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+              return;
+            }
+            try {
+              const replaced = await replaceMediaImageAtDropTarget({
+                store,
+                target: replacement.target,
+                item,
+              });
+              if (replaced && item.fileId) {
+                await recordFileUsage(fetch, item.fileId, 'replace');
               }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
-            })
-            .catch((error) => {
+            } catch (error) {
               toaster.show(imageDropErrorMessage(error, t), 'warning');
-            });
+            }
+          })();
           return;
         }
         void onInsertMedia?.(stock.kind, stock.item, { x: px, y: py });
@@ -2308,7 +2392,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           toaster.show(t('failed_to_upload_file', 'Failed to upload file'), 'warning');
         });
     },
-    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia]
+    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia, importContentPack]
   );
 
   const bg = pageOutput?.bg;
@@ -2489,6 +2573,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             symbols={doc.symbols}
             editingTextId={editingTextId}
             geometryNonce={geometryNonce}
+            gestureDepth={gestureDepth}
             // Re-cache the adjustment scopes once the bg image arrives — see
             // `backdropKey` on ElementsProps.
             backdropKey={bgImage ? 'bg-loaded' : 'bg-pending'}
@@ -2743,12 +2828,16 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             </>
           )}
 
-          {/* Direct Selection: expose the selected path's anchors for dragging. */}
+          {/* Direct Selection: expose the selected path's anchors for dragging.
+              A locked path (own lock or a locked parent group) keeps its
+              anchors visible for inspection, but they refuse to drag and say
+              why instead of silently editing geometry. */}
           {effectiveTool === 'direct-select' && penEditTarget && (
             <>
               {(penEditTarget.nodes || []).map((n, i) => (
                 <Rect
                   key={`node-${i}`}
+                  name="path-anchor"
                   x={penEditTarget.x + n.x - 4 / zoom}
                   y={penEditTarget.y + n.y - 4 / zoom}
                   width={8 / zoom}
@@ -2756,8 +2845,23 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   fill="#ffffff"
                   stroke="#2B5CD3"
                   strokeWidth={1 / zoom}
-                  draggable={true}
+                  draggable={!penEditLocked}
+                  onMouseDown={() => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                    }
+                  }}
                   onDragEnd={(e) => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                      return;
+                    }
                     const node = e.target;
                     const nodes = (penEditTarget.nodes || []).slice();
                     const dx = node.x() + 4 / zoom - (penEditTarget.x + nodes[i].x);
@@ -2773,8 +2877,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         ? { outX: (nodes[i].outX as number) + dx, outY: (nodes[i].outY as number) + dy }
                         : {}),
                     };
-                    updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory('edit_path');
+                    if (updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes))) {
+                      pushHistory('edit_path');
+                    }
                   }}
                 />
               ))}
@@ -2918,6 +3023,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               rotateAnchorOffset={coarsePointer ? 40 : 24}
               onTransformStart={() => {
                 if (isVideo) return;
+                const transformer = transformerRef.current;
+                transformNodesRef.current = transformer ? transformer.nodes().slice() : [];
+                transformOriginalsRef.current.clear();
                 noteGestureStart();
                 store.getState().beginGesture();
               }}

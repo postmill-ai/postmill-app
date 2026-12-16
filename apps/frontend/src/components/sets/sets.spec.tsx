@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   toasterShow: vi.fn(),
   openModal: vi.fn(),
   closeAll: vi.fn(),
+  closeById: vi.fn(),
   deleteDialog: vi.fn(async () => true),
 }));
 
@@ -48,6 +49,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({
     openModal: (...args: any[]) => h.openModal(...args),
     closeAll: (...args: any[]) => h.closeAll(...args),
+    closeById: (...args: any[]) => h.closeById(...args),
   }),
 }));
 
@@ -131,9 +133,12 @@ describe('Sets template save', () => {
 
     fireEvent.click(screen.getByTestId('mock-composer-submit'));
     const saveChildren = h.openModal.mock.calls[1][0].children;
+    const closeSaveDialog = vi.fn();
     view.rerender(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-        {saveChildren}
+        {typeof saveChildren === 'function'
+          ? saveChildren(closeSaveDialog)
+          : saveChildren}
       </SWRConfig>
     );
 
@@ -143,6 +148,8 @@ describe('Sets template save', () => {
 
     expect(await screen.findByText('You cannot create post templates')).toBeTruthy();
     expect(h.closeAll).not.toHaveBeenCalled();
+    expect(h.closeById).not.toHaveBeenCalled();
+    expect(closeSaveDialog).not.toHaveBeenCalled();
     expect(h.toasterShow).not.toHaveBeenCalledWith(
       'Template saved successfully',
       'success'
@@ -163,9 +170,12 @@ describe('Sets template save', () => {
 
     fireEvent.click(screen.getByTestId('mock-composer-submit'));
     const saveChildren = h.openModal.mock.calls[1][0].children;
+    const closeSaveDialog = vi.fn();
     view.rerender(
       <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
-        {saveChildren}
+        {typeof saveChildren === 'function'
+          ? saveChildren(closeSaveDialog)
+          : saveChildren}
       </SWRConfig>
     );
 
@@ -174,7 +184,9 @@ describe('Sets template save', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(h.closeAll).toHaveBeenCalled());
+    await waitFor(() => expect(closeSaveDialog).toHaveBeenCalled());
+    expect(h.closeById).toHaveBeenCalledWith('add-edit-modal');
+    expect(h.closeAll).not.toHaveBeenCalled();
     expect(h.toasterShow).toHaveBeenCalledWith(
       'Template saved successfully',
       'success'

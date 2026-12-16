@@ -49,7 +49,9 @@ describe('IdempotencyFactory', () => {
     // restore defaults for the next test
     mockConnect.mockResolvedValue(undefined);
     mockIdempotentExpress.mockReturnValue(mockIdempotentMiddlewareFn);
-    mockRedisAdapterConstructor.mockImplementation((_redis: any) => { /* no-op */ });
+    mockRedisAdapterConstructor.mockImplementation((_redis: any) => {
+      /* no-op */
+    });
   });
 
   describe('onModuleInit()', () => {
@@ -57,7 +59,9 @@ describe('IdempotencyFactory', () => {
       const factory = freshFactory();
       await factory.onModuleInit();
 
-      expect(mockRedisAdapterConstructor).toHaveBeenCalledWith(expect.any(Object));
+      expect(mockRedisAdapterConstructor).toHaveBeenCalledWith(
+        expect.any(Object),
+      );
     });
 
     it('calls adapter.connect()', async () => {
@@ -134,6 +138,11 @@ describe('IdempotencyFactory', () => {
       expect(factory.getMiddleware()).toBeNull();
     });
 
+    it('returns null from getReplayMiddleware() before initialization', () => {
+      const factory = freshFactory();
+      expect(factory.getReplayMiddleware()).toBeNull();
+    });
+
     describe('when Redis is unavailable', () => {
       it('gracefully degrades when connect throws', async () => {
         mockConnect.mockRejectedValueOnce(new Error('ECONNREFUSED'));
@@ -197,6 +206,19 @@ describe('IdempotencyFactory', () => {
       const mw1 = factory.getMiddleware();
       const mw2 = factory.getMiddleware();
       expect(mw1).toBe(mw2);
+    });
+
+    it('creates the disconnect-safe replay middleware after init', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const mw1 = factory.getReplayMiddleware();
+      const mw2 = factory.getReplayMiddleware();
+      expect(typeof mw1).toBe('function');
+      expect(mw1).toBe(mw2);
+      // The legacy close-releases-the-claim middleware and the replay-safe one
+      // are distinct implementations.
+      expect(mw1).not.toBe(factory.getMiddleware());
     });
   });
 });

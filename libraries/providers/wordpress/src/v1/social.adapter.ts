@@ -16,6 +16,8 @@ import slugify from 'slugify';
 // import FormData from 'form-data';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -293,12 +295,16 @@ export class WordpressProvider
         platformCommentId: String(c.id),
         parentPlatformCommentId: c.parent ? String(c.parent) : undefined,
         author: {
-          id: String(c.author_name),
+          // Registered commenters expose their user id as `author`;
+          // integration.internalId is `<domain>_<user id>`.
+          id: c.author ? `${body.domain}_${c.author}` : '',
           name: c.author_name || '',
           username: c.author_name,
           picture: c.author_avatar_urls?.['96'],
         },
-        content: c.content?.rendered || '',
+        // WordPress comments arrive as rendered HTML; the plain-text inbox and
+        // post thread render them literally, so normalize to readable text.
+        content: htmlToText(c.content?.rendered, { preserveAnchorText: true }),
         createdAt: c.date,
         raw: c,
       }));
@@ -310,6 +316,53 @@ export class WordpressProvider
       return { comments, nextCursor };
     } catch (err) {
       throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration
+  ): Promise<SocialCommentDTO> {
+    try {
+      const body = parseWordPressCallback(accessToken);
+      const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+
+      // WordPress distinguishes the post (`post`) from a parent comment
+      // (`parent`); a root comment sends only the post id.
+      const response = await this.fetch(`${body.domain}/wp-json/wp/v2/comments`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          post: parseInt(postId, 10),
+          content: message,
+        }),
+      });
+      const data = await response.json() as any;
+
+      return {
+        platformCommentId: String(data.id),
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      return {
+        platformCommentId: '',
+        author: { id: integration?.internalId || '', name: integration?.name || '' },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
     }
   }
 
@@ -362,18 +415,6 @@ export class WordpressProvider
     }
   }
 
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
-  }
-
   async deletePost(
     _id: string,
     accessToken: string,
@@ -417,7 +458,9 @@ export class WordpressProvider
           method: 'POST',
           headers: {
             Authorization: `Basic ${auth}`,
-            'Content-Disposition': `attachment; filename="${postDetails[0].settings.main_image.path
+            'Content-Disposition': `attachment; filename="${stripUrlQuery(
+              postDetails[0].settings.main_image.path
+            )
               .split('/')
               .pop()}"`,
             'Content-Type': blob.type,

@@ -17,6 +17,7 @@ import {
 } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { resolveTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 import { createRoot } from 'react-dom/client';
 import { EditorContent, useEditor } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -38,6 +39,7 @@ const h = vi.hoisted(() => ({
   getAllValues: [] as any[],
   toasterShow: vi.fn(),
   closeAll: vi.fn(),
+  closeCurrent: vi.fn(),
   openModal: vi.fn(),
   routerPush: vi.fn(),
   copilotChatProps: vi.fn(),
@@ -130,6 +132,7 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({
     openModal: (...a: any[]) => h.openModal(...a),
     closeAll: (...a: any[]) => h.closeAll(...a),
+    closeCurrent: (...a: any[]) => h.closeCurrent(...a),
   }),
 }));
 
@@ -153,9 +156,11 @@ vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
   deleteDialog: vi.fn(async () => true),
 }));
 
-vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => ({
-  makeId: () => 'grp-generated',
-}));
+vi.mock('@postmill-ai/nestjs-libraries/services/make.is', () => {
+  // Unique per call so a test can tell a reused group id from a re-minted one.
+  let i = 0;
+  return { makeId: (n: number) => `gen-${n}-${++i}` };
+});
 
 // ShowAllProviders exposes getAllValues through its ref — the composer reads it.
 vi.mock(
@@ -341,6 +346,7 @@ describe('ManageModal', () => {
   beforeEach(() => {
     h.toasterShow = vi.fn();
     h.closeAll = vi.fn();
+    h.closeCurrent = vi.fn();
     h.openModal = vi.fn();
     h.routerPush = vi.fn();
     h.copilotChatProps = vi.fn();
@@ -389,6 +395,9 @@ describe('ManageModal', () => {
       ],
       setSelectedIntegrations: vi.fn(),
       locked: false,
+      hasPendingOperations: () => false,
+      submissionPending: false,
+      setSubmissionPending: vi.fn(),
       activateExitButton: false,
       setActivateExitButton: vi.fn(),
       setGlobalValueMedia: vi.fn(),
@@ -697,6 +706,54 @@ describe('ManageModal', () => {
     });
   });
 
+  // KAN-1519 — Settings → Templates stores the `addEditSets` payload verbatim.
+  // It must carry the v2 envelope, or editing a template loses the shared draft
+  // and turns every channel's effective content into a per-channel override.
+  it('saves Settings → Templates payloads with the v2 shared/per-channel split', async () => {
+    h.state.global = [
+      { id: 'g1', content: '<p>Shared</p>', delay: 0, media: [] },
+    ];
+    h.state.internal = [
+      {
+        integration: { id: 'int1', providerName: 'X' },
+        integrationValue: [
+          { id: 'i1', content: '<p>Only X</p>', delay: 5, media: [] },
+        ],
+      },
+    ];
+    const addEditSets = vi.fn();
+
+    renderModal({ addEditSets });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Set' }));
+    });
+
+    await waitFor(() => expect(addEditSets).toHaveBeenCalledTimes(1));
+    const payload = addEditSets.mock.calls[0][0];
+
+    expect(payload.version).toBe(2);
+    expect(payload.global).toEqual([
+      expect.objectContaining({ content: '<p>Shared</p>', delay: 0 }),
+    ]);
+    expect(payload.internal).toEqual([
+      expect.objectContaining({
+        integration: { id: 'int1' },
+        value: [
+          expect.objectContaining({ content: '<p>Only X</p>', delay: 5 }),
+        ],
+      }),
+    ]);
+
+    const plan = resolveTemplateContent(JSON.stringify(payload));
+    expect(plan.global.map((value) => value.content)).toEqual(['<p>Shared</p>']);
+    expect(
+      plan.internal.map((entry) => [
+        entry.integrationId,
+        entry.values[0].content,
+      ])
+    ).toEqual([['int1', '<p>Only X</p>']]);
+  });
+
   it('saves global content without a channel or fallback date', async () => {
     h.state.selectedIntegrations = [];
     h.getAllValues = [];
@@ -717,6 +774,61 @@ describe('ManageModal', () => {
       id: 'g1',
       content: '<p>hi</p>',
     });
+  });
+
+  it('saves a mixed group edit from the healthy channel under a fresh group', async () => {
+    h.existing = {
+      group: 'group-1',
+      integration: 'int1',
+      posts: [
+        {
+          id: 'post-detached',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+          integration: { id: 'channel-1' },
+        },
+        {
+          id: 'post-detached-reply',
+          parentPostId: 'post-detached',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'channel-1',
+        },
+        {
+          id: 'post-connected',
+          parentPostId: null,
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+          integration: { id: 'int1' },
+        },
+        {
+          id: 'post-connected-reply',
+          parentPostId: 'post-connected',
+          state: 'QUEUE',
+          publishDate: '2030-01-01T10:00:00.000Z',
+          integrationId: 'int1',
+        },
+      ],
+    };
+    renderModal();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save draft/i }));
+    });
+
+    await waitFor(() => expect(postCalls()).toBe(1));
+    const postCall = (h.fetchImpl as any).mock.calls.find(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const postedBody = JSON.parse(postCall[1].body);
+    expect(postedBody.posts[0].integration).toEqual({ id: 'int1' });
+    // Moving the submitted connected channel to a fresh group leaves the
+    // detached channel's live rows in the old group untouched instead of
+    // reconciling (soft-deleting) them.
+    expect(postedBody.posts[0].group).not.toBe('group-1');
   });
 
   it('saves a disconnected-post recovery as a fresh channel-less draft', async () => {
@@ -962,6 +1074,245 @@ describe('ManageModal', () => {
     // Modal stays open (never closed) and the button is re-enabled.
     expect(h.closeAll).not.toHaveBeenCalled();
     await waitFor(() => expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  // KAN-656 — a retry after an ambiguous failure must reuse the submit's key
+  // and the same payload (the server binds the key to the payload fingerprint).
+  it('KAN-656: retries a failed submit with the same x-idempotency-key and body', async () => {
+    // A future date keeps the payload stable across the two attempts (an
+    // untouched expired date is snapped forward on each submit).
+    h.state.date = dayjs().add(1, 'day');
+    let fail = true;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts') {
+        return fail
+          ? res(false, 502, { message: 'bad gateway' })
+          : res(true, 200, {});
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+    );
+
+    fail = false;
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(2));
+
+    const calls = (h.fetchImpl as any).mock.calls.filter(
+      (c: any[]) => c[0] === '/posts'
+    );
+    const keys = calls.map((c: any[]) => c[1]?.headers?.['x-idempotency-key']);
+    const bodies = calls.map((c: any[]) => JSON.parse(c[1].body));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1].posts[0].group).toBe(bodies[0].posts[0].group);
+  });
+
+  // KAN-656 — a 409 means the key already belongs to a create; retrying it
+  // would loop, so ask for a refresh and leave the submit locked.
+  it('KAN-656: handles a 409 by asking for a refresh and keeping the submit locked', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts')
+        return res(false, 409, { message: 'This post is already being created' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      'This post is already being created',
+      'warning'
+    );
+    await waitFor(() =>
+      expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true)
+    );
+  });
+  it.each([
+    { failureUrl: '/posts/valid', malformed: false, expectedPostCalls: 0 },
+    { failureUrl: '/posts/valid', malformed: true, expectedPostCalls: 0 },
+  ])(
+    'releases the loading lock when $failureUrl fails (malformed: $malformed)',
+    async ({ failureUrl, malformed, expectedPostCalls }) => {
+      h.fetchImpl = vi.fn(async (url: string) => {
+        if (url === failureUrl) {
+          if (malformed) {
+            return {
+              ok: true,
+              json: async () => {
+                throw new SyntaxError('Invalid JSON');
+              },
+            };
+          }
+          throw new Error('Network unavailable');
+        }
+        if (url === '/posts/valid') return res(true, 200, VALID_OK);
+        return res(true, 200, {});
+      });
+
+      renderModal();
+      await act(async () => {
+        fireEvent.click(scheduleButton());
+      });
+
+      await waitFor(() =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          'Failed to save your post',
+          'warning'
+        )
+      );
+      expect(postCalls()).toBe(expectedPostCalls);
+      expect(h.closeAll).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
+      );
+    }
+  );
+
+  it('keeps the loading lock after an ambiguous final save rejection', async () => {
+    const mutate = vi.fn();
+    let saveAttempts = 0;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(true, 200, VALID_OK);
+      if (url === '/posts' && ++saveAttempts === 1) {
+        throw new TypeError('Failed to fetch');
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal({ mutate });
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'We are experiencing some difficulty, try to refresh the page',
+        'warning'
+      )
+    );
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(1);
+    expect(mutate).toHaveBeenCalled();
+    expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // KAN-1810 — once the payload is frozen, a late upload can no longer be
+  // attached; the editor relies on this flag to surface it instead.
+  it('freezes the submission before the payload snapshot and keeps it frozen after a successful save', async () => {
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    expect(h.state.setSubmissionPending).toHaveBeenCalledWith(true);
+    expect(h.state.setSubmissionPending).not.toHaveBeenCalledWith(false);
+  });
+
+  it('clears the frozen submission when validation keeps the modal open', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(false, 500, { message: 'nope' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(h.toasterShow).toHaveBeenCalled());
+
+    expect(h.state.setSubmissionPending).toHaveBeenNthCalledWith(1, true);
+    expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not submit while a Composer upload or media generation is pending', async () => {
+    h.state.hasPendingOperations = () => true;
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect((h.runPreflightImpl as any)).not.toHaveBeenCalled();
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
+  });
+
+  it('re-checks pending media that starts during preflight before server validation', async () => {
+    let pending = false;
+    h.state.hasPendingOperations = () => pending;
+    h.runPreflightImpl = vi.fn(async () => {
+      // Simulate a second editor starting an upload while preflight is in flight.
+      pending = true;
+      return PASSING_PREFLIGHT;
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter(
+        (c: any[]) => c[0] === '/posts/valid'
+      )
+    ).toHaveLength(0);
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
+  });
+
+  it('re-checks pending media that starts during server validation before sending the payload', async () => {
+    let pending = false;
+    h.state.hasPendingOperations = () => pending;
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        // Simulate a second editor starting an upload while validation is in flight.
+        pending = true;
+        return res(true, 200, VALID_OK);
+      }
+      if (url === '/posts') return res(true, 200, {});
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(h.fetchImpl).toHaveBeenCalledWith('/posts/valid', expect.anything());
+    expect(postCalls()).toBe(0);
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
   });
 
   // 3.8 — double-submit window before setLoading(true).
@@ -2025,7 +2376,11 @@ describe('ManageModal', () => {
     await waitFor(() => expect(h.openModal).toHaveBeenCalled());
 
     const modal = h.openModal.mock.calls.at(-1)![0];
-    render(modal.children);
+    render(
+      typeof modal.children === 'function'
+        ? modal.children(vi.fn())
+        : modal.children
+    );
 
     fireEvent.change(
       screen.getByPlaceholderText('e.g. Product launch boilerplate'),

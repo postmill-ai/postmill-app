@@ -27,6 +27,11 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      # Railway builds with nixpacks, not this workflow. Keep its Node pin (in
+      # railway.toml) aligned with the engines.node range CI and Docker enforce.
+      - name: Railway Node version matches engines.node
+        run: node tools/deploy/check-node-version.mjs
+
       - name: Install pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -55,6 +60,11 @@ jobs:
 
       - name: Lint
         run: pnpm exec eslint . --report-unused-disable-directives
+
+      - name: Type-check provider packages
+        # Each provider tsconfig includes its specs, so this catches spec type
+        # errors that the backend/frontend build programs never see.
+        run: pnpm run typecheck:providers
 
   test:
     runs-on: ubuntu-latest
@@ -149,6 +159,12 @@ jobs:
 
       - name: Stripe orphaned add-on selection unit tests
         run: node --test tools/stripe/orphaned-addons.test.mjs
+
+      - name: Release deploy verification unit tests
+        run: node --test tools/release/verify-deploy.test.mjs
+
+      - name: SDK publish workflow unit tests
+        run: node --test tools/release/publish-sdk-workflow.test.mjs
 
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch

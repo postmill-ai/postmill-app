@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   SocialProvider,
@@ -25,6 +26,7 @@ import {
   isEnvEnabled,
 } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
+import { CommsConfigRepository } from '@postmill-ai/nestjs-libraries/comms/comms-config.repository';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -38,6 +40,9 @@ import {
   PROVIDER_CAPABILITIES,
   ProviderCapability,
 } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import { serializeChannelCredentials } from '@postmill-ai/nestjs-libraries/integrations/channel-credentials';
 
 const RATE_LIMIT_PATTERN = /rate[_ -]?limit|ratelimited|too many requests/i;
 
@@ -119,6 +124,11 @@ export class IntegrationManager {
     private _integrationRepository: IntegrationRepository,
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService: ChannelEgressService,
+    // Optional so the many unit-test constructions (and lean command contexts)
+    // do not need the comms module; production resolves it from the @Global
+    // CommsDeliveryModule.
+    @Optional() private _commsConfigs?: CommsConfigRepository,
   ) {}
 
   // Raw social provider singletons, sourced through ProviderResolutionService so
@@ -203,6 +213,10 @@ export class IntegrationManager {
               isExternal: !!p.externalUrl,
               isWeb3: !!p.isWeb3,
               isChromeExtension: !!p.isChromeExtension,
+              usesStagedConnectCode: !!p.usesStagedConnectCode,
+              // Add Channel routes on this: token-auth providers (LINE) have no
+              // composer connect flow and are configured in Settings → Channels.
+              authType: p.setupDescriptor?.authType ?? null,
               // True when the deployment env provides a platform app for this
               // provider — the frontend renders it as one-click Connect.
               platformConfigured: isEnvEnabled(p.identifier),
@@ -356,6 +370,7 @@ export class IntegrationManager {
       isExternal: boolean;
       isWeb3: boolean;
       isChromeExtension: boolean;
+      usesStagedConnectCode: boolean;
       platformConfigured: boolean;
       customFields: boolean | any[];
       scopes: string;
@@ -378,6 +393,7 @@ export class IntegrationManager {
         isExternal: !!p.externalUrl,
         isWeb3: !!p.isWeb3,
         isChromeExtension: !!p.isChromeExtension,
+        usesStagedConnectCode: !!p.usesStagedConnectCode,
         // True when the deployment env provides a platform app for this provider
         // — a per-org BYO app is then an advanced option, not a requirement.
         platformConfigured: isEnvEnabled(p.identifier),
@@ -492,20 +508,58 @@ export class IntegrationManager {
         ? await this._orgProviderConfigManager.getClientInfoById(orgId, configId)
         : undefined;
       if (orgInfo?.client_id || orgInfo?.token) {
-        return { ...orgInfo, version: configVersion };
+        return this._withTelegramCommsWebhookToken(
+          { ...orgInfo, version: configVersion },
+          integration,
+          orgId,
+        );
       }
       // Platform-owned OAuth app (deployment env) — powers click-connect when the
       // org hasn't brought its own keys.
       const envInfo = getEnvClientInfo(integration);
       if (envInfo) {
-        return { ...envInfo, version: configVersion };
+        return this._withTelegramCommsWebhookToken(
+          { ...envInfo, version: configVersion },
+          integration,
+          orgId,
+        );
       }
-      return orgInfo ? { ...orgInfo, version: configVersion } : undefined;
+      return orgInfo
+        ? this._withTelegramCommsWebhookToken(
+            { ...orgInfo, version: configVersion },
+            integration,
+            orgId,
+          )
+        : undefined;
     }
     // No org context: the platform env app is the only live credential source
     // (the deprecated global DB scope is read nowhere).
     const envInfo = getEnvClientInfo(integration);
     return envInfo ? { ...envInfo, version: configVersion } : undefined;
+  }
+
+  /**
+   * Telegram channel polling needs to know whether a webhook on the polled bot
+   * belongs to THIS org's comms config. Attach the org's per-org comms routing
+   * token so the Telegram adapter can scope its getUpdates self-heal: a webhook
+   * registered by another org (or another deployment sharing the bot) must be
+   * left alone, with the 409 surfaced. Best-effort — a comms lookup failure
+   * yields no token, which disables the detach rather than deleting blindly.
+   */
+  private async _withTelegramCommsWebhookToken<T extends Record<string, any>>(
+    info: T,
+    integration: string,
+    orgId: string,
+  ): Promise<T> {
+    if (integration !== 'telegram' || !this._commsConfigs) return info;
+    try {
+      const config = await this._commsConfigs.getByIdentifier(orgId, 'telegram');
+      return config?.webhookToken
+        ? { ...info, commsWebhookToken: config.webhookToken }
+        : info;
+    } catch {
+      return info;
+    }
   }
 
   /**
@@ -608,8 +662,10 @@ export class IntegrationManager {
               picture: p.picture || '/no-picture.jpg',
               identifier: p.providerIdentifier,
               providerName: this.getSocialProviderName(p.providerIdentifier),
+              providerConfigId: p.providerConfigId,
               inBetweenSteps: p.inBetweenSteps,
               refreshNeeded: p.refreshNeeded,
+              commentsRefreshNeeded: p.commentsRefreshNeeded,
               isCustomFields: !!findIntegration.customFields,
               ...(findIntegration.customFields
                 ? { customFields: await findIntegration.customFields() }
@@ -672,7 +728,7 @@ export class IntegrationManager {
     );
 
     if (integrationProvider.externalUrl && !options.externalUrl) {
-      throw new Error('Missing external url');
+      throw new BadRequestException('Missing external url');
     }
 
     // Dynamic per-instance client registration (the `externalUrl` hook —
@@ -733,6 +789,64 @@ export class IntegrationManager {
     return { url };
   }
 
+  /**
+   * Direct-connect / browser-extension credentials are submitted in a request
+   * body, validated against the provider descriptor, and stored server-side
+   * under the OAuth state. The callback URL then carries only the opaque state,
+   * so passwords/tokens/cookies never reach browser history or URL logs.
+   */
+  async prepareChannelCredentials(
+    integration: string,
+    orgId: string,
+    state: string,
+    credentials: unknown
+  ): Promise<void> {
+    const organization = await ioRedis.get(`organization:${state}`);
+    if (!organization || organization !== orgId) {
+      throw new BadRequestException('Invalid or expired state');
+    }
+
+    const integrationProvider = await this.getSocialIntegration(
+      integration,
+      orgId
+    );
+    const code = await serializeChannelCredentials(
+      integrationProvider,
+      credentials
+    );
+
+    await ioRedis.set(
+      `custom:${state}:${integration}`,
+      AuthService.fixedEncryption(code),
+      'EX',
+      3600
+    );
+  }
+
+  /**
+   * Consumes the server-side credential blob for a custom-fields/extension
+   * callback. Returns the base64 payload the provider's authenticate() expects,
+   * deleting the one-time entry so a replayed state cannot reconnect again.
+   */
+  async consumeChannelCredentials(
+    state: string,
+    integration: string
+  ): Promise<string | undefined> {
+    const key = `custom:${state}:${integration}`;
+    const stored = await ioRedis.get(key);
+    if (!stored) {
+      return undefined;
+    }
+
+    await ioRedis.del(key);
+
+    try {
+      return AuthService.fixedDecryption(stored);
+    } catch {
+      throw new BadRequestException('Invalid or expired state');
+    }
+  }
+
   // ── Function dispatch whitelist (A-19) ──
 
   /**
@@ -746,7 +860,14 @@ export class IntegrationManager {
     name: string,
     data: any
   ): Promise<any> {
-    const getIntegration = await this._integrationRepository.getIntegrationById(
+    // 4.2c parity with the public /public/v1/integration-trigger/:id route:
+    // bound the token-refresh retries. A provider that keeps throwing
+    // RefreshToken (for example after provider-side revocation, or because the
+    // refresh returns a token the provider still rejects) must terminate after
+    // the initial call plus at most two retries instead of recursing forever.
+    const MAX_REFRESH_RETRIES = 2;
+
+    let getIntegration = await this._integrationRepository.getIntegrationById(
       orgId,
       integrationId
     );
@@ -779,18 +900,50 @@ export class IntegrationManager {
       throw new Error('Function not found');
     }
 
-    try {
-      // @ts-ignore
-      return await integrationProvider[name](
-        getIntegration.token,
-        data,
-        getIntegration.internalId,
+    for (let attempt = 0; attempt <= MAX_REFRESH_RETRIES; attempt++) {
+      // Scope the provider call to the channel's VPN exit (undefined = direct
+      // egress). Dynamic tool dispatch (POST /integrations/function, plus mention
+      // autocomplete through the same chokepoint) runs outside publish, so it
+      // shares the publish path's per-channel egress resolution. Each attempt
+      // re-resolves the dispatcher against the (possibly refreshed) row.
+      const vpnDispatcher = await this._channelEgressService.resolve(
         getIntegration
       );
-    } catch (err) {
-      if (err instanceof RefreshTokenError) {
-        const refreshed = await this._refreshIntegrationService.refresh(
-          getIntegration
+
+      try {
+        // Resolve credentials from the channel's bound OrgProviderConfiguration
+        // so dynamic tools authenticate as the app bound to this channel.
+        const clientInformation = await this.requireClientInformation(
+          getIntegration.providerIdentifier,
+          orgId,
+          getIntegration.providerConfigId
+        ).catch(() => undefined);
+
+        // @ts-ignore
+        return await runWithVpnDispatcher(vpnDispatcher, () =>
+          integrationProvider[name](
+            getIntegration.token,
+            data,
+            getIntegration.internalId,
+            getIntegration,
+            clientInformation
+          )
+        );
+      } catch (err) {
+        if (!(err instanceof RefreshTokenError)) {
+          throw toToolCallError(err, integrationProvider);
+        }
+
+        if (attempt >= MAX_REFRESH_RETRIES) {
+          this._logger.warn(
+            `Integration tool ${name} still rejected its token after ${MAX_REFRESH_RETRIES} refresh retries ` +
+              `(org ${orgId}, integration ${integrationId}); giving up`
+          );
+          throw toToolCallError(err, integrationProvider);
+        }
+
+        const refreshed = await runWithVpnDispatcher(vpnDispatcher, () =>
+          this._refreshIntegrationService.refresh(getIntegration)
         );
         if (!refreshed || !refreshed.accessToken) {
           // The credential is dead and could not be refreshed — callers need an
@@ -800,9 +953,21 @@ export class IntegrationManager {
         if (integrationProvider.refreshWait) {
           await timer(10000);
         }
-        return this.callTool(orgId, integrationId, name, data);
+
+        // Refresh persists the new token; re-read the row so the retry uses it
+        // (and picks up any other fields the refresh updated).
+        const reloaded = await this._integrationRepository.getIntegrationById(
+          orgId,
+          integrationId
+        );
+        if (!reloaded) {
+          throw toToolCallError(err, integrationProvider);
+        }
+        getIntegration = reloaded;
       }
-      throw toToolCallError(err, integrationProvider);
     }
+
+    // Unreachable: the loop returns or throws on every iteration.
+    return false;
   }
 }

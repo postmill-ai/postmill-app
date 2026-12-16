@@ -66,6 +66,10 @@ import { useDefaultPostDate } from '@postmill-ai/frontend/components/launches/he
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { MediaComponentInner } from '@postmill-ai/frontend/components/launches/helpers/media.settings.component';
 import { serializeComposerMedia } from '@postmill-ai/frontend/components/composer/media';
+import {
+  buildTemplateContent,
+  buildTemplatePayload,
+} from '@postmill-ai/frontend/components/composer/template.content';
 
 const ColorPick: FC<{
   initial: string | null;
@@ -107,6 +111,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     !!existingData?.posts?.[0]?.state &&
     existingData.posts[0].state !== 'DRAFT';
   const [loading, setLoading] = useState(false);
+  const saveSent = useRef(false);
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
@@ -123,6 +128,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const { data: shortlinkPreferenceData } = useShortlinkPreference();
   const [shortLinkEnabled, setShortLinkEnabled] = useState(false);
   const shortlinkUserToggled = useRef(false);
+  // One idempotency key and one group id per submit attempt: reused while the
+  // request may still have succeeded server-side, so a 502/504 retry dedups
+  // instead of creating a second group (or publishing twice). The server binds
+  // the key to the payload, so the retry must send the same group too. Cleared
+  // after a successful response so the next deliberate submit is a new create.
+  const submitIdempotencyKey = useRef<string | null>(null);
+  const submitGroup = useRef<string | null>(null);
   const {
     runPreflight,
     data: preflightData,
@@ -176,11 +188,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     setTags,
     integrations,
     locked,
+    hasPendingOperations,
     current,
     setCurrent,
     settingsRevision,
     activateExitButton,
     setHide,
+    setSubmissionPending,
     brandId,
     campaignId,
     global,
@@ -204,6 +218,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       current: state.current,
       setCurrent: state.setCurrent,
       settingsRevision: state.settingsRevision,
+      hasPendingOperations: state.hasPendingOperations,
+      setSubmissionPending: state.setSubmissionPending,
       activateExitButton: state.activateExitButton,
       brandId: state.brandId,
       campaignId: state.campaignId,
@@ -257,10 +273,31 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         !(props.integrations || []).some(
           (item) => item.id === existingData.integration
         );
+      // A mixed group can contain a disconnected channel that is not part of
+      // the connected channel scope passed to the composer. Saving a connected
+      // channel back under the old group would reconcile (soft-delete) that
+      // detached channel's live rows, so move the submitted channels to a
+      // fresh group and leave the detached rows untouched.
+      const hasUnavailableGroupChannel =
+        !isDisconnectedRecovery &&
+        (existingData.posts || []).some((post: any) => {
+          if (post.parentPostId) {
+            return false;
+          }
+          const integrationId = post.integration?.id || post.integrationId;
+          return (
+            !!integrationId &&
+            !(props.integrations || []).some(
+              (item) => item.id === integrationId
+            )
+          );
+        });
       const group =
-        existingData.group && !isDisconnectedRecovery
+        existingData.group &&
+        !isDisconnectedRecovery &&
+        !hasUnavailableGroupChannel
           ? existingData.group
-          : makeId(10);
+          : (submitGroup.current ??= makeId(10));
       if (type === 'draft' && selectedIntegrations.length === 0) {
         return [
           {
@@ -314,6 +351,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       colorize,
       existingData.group,
       existingData.integration,
+      existingData.posts,
       global,
       props.integrations,
       selectedIntegrations.length,
@@ -554,7 +592,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       customClose();
       return;
     }
-    modal.closeAll();
+    // The post is gone — close the composer, but never every modal on the
+    // stack: the composer may itself sit above unrelated dialogs.
+    modal.closeCurrent();
     return;
   }, [existingData, mutate, modal, customClose, fetch, t, toaster]);
 
@@ -571,10 +611,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         image: (value?.media || []).map(serializeComposerMedia),
       })),
     }));
+    // `getAllValues` returns each channel's effective content, so it cannot tell
+    // a customized channel from one using the shared draft. Persist the store's
+    // global/internal split alongside it; apply restores both layers.
+    const content = buildTemplateContent({ inter, posts, global, internal });
 
     modal.openModal({
       title: t('save_as_template', 'Save as Template'),
-      children: (
+      // Close only this dialog on save/cancel — closeAll() would also close the
+      // composer (and any modal beneath it), discarding the post.
+      children: (close) => (
         <div className="flex flex-col gap-4 p-[16px]">
           <form
             onSubmit={async (e) => {
@@ -587,16 +633,10 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               try {
                 const res = await fetch('/sets', {
                   method: 'POST',
-                  body: JSON.stringify({
-                    name,
-                    content: JSON.stringify({
-                      ...(inter ? { inter } : {}),
-                      posts,
-                    }),
-                  }),
+                  body: JSON.stringify({ name, content }),
                 });
                 if (!res.ok) throw new Error('template_save_failed');
-                modal.closeAll();
+                close();
                 toaster.show(
                   t('template_saved', 'Template saved successfully'),
                   'success'
@@ -623,11 +663,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             />
 
             <div className="flex gap-2 justify-end">
-              <Button
-                type="button"
-                secondary
-                onClick={() => modal.closeAll()}
-              >
+              <Button type="button" secondary onClick={close}>
                 {t('cancel', 'Cancel')}
               </Button>
               <Button type="submit">{t('save', 'Save')}</Button>
@@ -636,7 +672,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         </div>
       ),
     });
-  }, [fetch, modal, toaster, t, colorize, repeater]);
+  }, [fetch, modal, toaster, t, colorize, global, internal, repeater]);
 
   const fixPreflightFinding = useCallback(
     (finding: PreflightFinding) => {
@@ -778,7 +814,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     ]
   );
 
-  const schedule = useCallback(
+  const submit = useCallback(
     (type: SubmitType) => async () => {
       // The footer sits outside the channel picker, so a submit click must not
       // silently discard the picker's uncommitted draft and save the previous
@@ -796,6 +832,25 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
+
+      // An upload/media-generation operation can still be in flight even if the
+      // button was enabled by a stale render. Never construct or send a payload
+      // while the store reports unfinished Composer media work.
+      const blockIfPendingOperation = () => {
+        if (!hasPendingOperations()) return false;
+        toaster.show(
+          t(
+            'upload_in_progress',
+            'Upload current in progress, please wait and then try again.'
+          ),
+          'warning'
+        );
+        setLoading(false);
+        return true;
+      };
+
+      if (blockIfPendingOperation()) return;
+
       runInlinePreflight.cancel();
       inlinePreflightController.current?.abort();
       if (
@@ -838,6 +893,8 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
+                        // Resolve before closing: close() runs the modal's
+                        // onClose synchronously, which resolves to 'cancel'.
                         resolve('update');
                         close();
                       }}
@@ -850,6 +907,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                       type="button"
                       className="flex-1"
                       onClick={() => {
+                        // Resolve before closing — see the update handler.
                         resolve('republish');
                         close();
                       }}
@@ -890,7 +948,18 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       // Pull the local values to build the payload, but rely on the server
       // (`/posts/valid`) for the actual validation — checkValidity now lives
       // server-side so it can't be bypassed.
+      if (blockIfPendingOperation()) return;
+      // From here on the payload is being frozen. An upload that completes
+      // after this snapshot cannot be attached to the post, so the editor
+      // turns it into a persistent saved-to-Files notice instead.
+      setSubmissionPending(true);
       const posts = await buildPosts(type);
+      // buildPosts can await provider work, so re-check before the payload is
+      // used for validation or sent with whatever media has been attached.
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
+      }
       if (type === 'schedule' || type === 'now') {
         const preflightResult = await runPreflight({
           type,
@@ -900,6 +969,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         if (preflightResult?.blocking.length) {
           setPreflightExpanded(true);
           setLoading(false);
+          setSubmissionPending(false);
+          return;
+        }
+        // Preflight is another network round-trip: an upload might have started
+        // while it was in flight. Stop before the validation request too.
+        if (blockIfPendingOperation()) {
+          setSubmissionPending(false);
           return;
         }
       }
@@ -923,6 +999,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           return;
         }
         const checkAllValid = await validRes.json();
@@ -944,6 +1021,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
             'warning'
           );
           setLoading(false);
+          setSubmissionPending(false);
           focus(item.id, 'preview');
           return;
         }
@@ -964,6 +1042,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               setShowSettings(true);
               focus(item.id, 'fix');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -976,6 +1055,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
 
@@ -993,10 +1073,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
               );
               focus(item.id, 'preview');
               setLoading(false);
+              setSubmissionPending(false);
               return;
             }
           }
         }
+      }
+
+      // Validation is another network round-trip: an upload might have started
+      // while it was in flight. This is the final guard before the payload is
+      // sent (or handed to the caller as a set/output).
+      if (blockIfPendingOperation()) {
+        setSubmissionPending(false);
+        return;
       }
 
       // The composer's short-link provider picker decides application; publish
@@ -1004,6 +1093,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       const shortLink = !dummy && shortLinkEnabled;
 
       const data = {
+        // Settings → Templates stores this payload verbatim, so persist the
+        // composer's shared/per-channel split in the same v2 format its own
+        // "Save as Template" path writes. Without it, reopening the template
+        // treats the effective per-channel values as a legacy template and
+        // loses the shared draft.
+        ...(addEditSets
+          ? buildTemplatePayload({ posts, global, internal })
+          : {}),
         type,
         ...(repeater ? { inter: repeater } : {}),
         tags,
@@ -1035,32 +1132,65 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         });
 
         setLoading(false);
+        setSubmissionPending(false);
       }
 
       if (!dummy) {
         if (addEditSets) {
           addEditSets(data);
+          setSubmissionPending(false);
         } else {
           const url =
             campaignId && type === 'draft'
               ? `/campaigns/${campaignId}/drafts`
               : '/posts';
+          if (!submitIdempotencyKey.current) {
+            submitIdempotencyKey.current = makeId(20);
+          }
+          saveSent.current = true;
           const res = await fetch(url, {
             method: 'POST',
             body: JSON.stringify(data),
+            headers: {
+              'x-idempotency-key': submitIdempotencyKey.current,
+            },
           });
+          if (res.status === 409) {
+            // The key already belongs to a create that finished or is still
+            // running: a changed payload after a 502, a concurrent duplicate,
+            // or a process that crashed mid-create. Retrying with the same key
+            // would keep returning 409, so keep the loading lock and ask for a
+            // refresh (the new submit gets a fresh key). Same treatment as an
+            // ambiguous final save (#983).
+            mutate();
+            toaster.show(
+              t(
+                'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+                'We are experiencing some difficulty, try to refresh the page'
+              ),
+              'warning'
+            );
+            setSubmissionPending(false);
+            return;
+          }
           if (!res.ok) {
             // 0.11: the shared fetch does not throw on 4xx/5xx — surface the
             // server message, keep the modal open, and clear loading so the
-            // user can retry without losing their composed content.
+            // user can retry without losing their composed content. Keep the
+            // idempotency key: the server may have created the post before the
+            // error, and the retry must replay that result rather than duplicate.
             toaster.show(
               (await res.json().catch(() => null))?.message ||
                 t('failed_to_save_post', 'Failed to save your post'),
               'warning'
             );
             setLoading(false);
+            setSubmissionPending(false);
             return;
           }
+          // Success is final for this submit → the next one is a new create.
+          submitIdempotencyKey.current = null;
+          submitGroup.current = null;
         }
 
         if (!addEditSets) {
@@ -1081,7 +1211,9 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         }
 
         if (!addEditSets) {
-          modal.closeAll();
+          // Close the composer modal only; closeAll() would tear down unrelated
+          // dialogs stacked beneath it.
+          modal.closeCurrent();
         }
       }
     },
@@ -1105,12 +1237,54 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
-      channelPickerOpen,
       setShowSettings,
+      internal,
       props.dateExplicit,
+      hasPendingOperations,
+      setSubmissionPending,
       t,
       toaster,
     ]
+  );
+
+  const schedule = useCallback(
+    (type: SubmitType) => async () => {
+      // The footer sits outside the channel picker, so a submit click must not
+      // silently discard the picker's uncommitted draft and save the previous
+      // selection. Ask the user to apply it with Done first.
+      if (channelPickerOpen) {
+        toaster.show(
+          t(
+            'apply_channel_changes_before_saving',
+            'Select Done to apply your channel changes before saving'
+          ),
+          'warning'
+        );
+        return;
+      }
+      // 3.8: claim the loading lock at the very top so a second click during the
+      // (network) preflight/getAllValues round-trip can't start a duplicate flow.
+      setLoading(true);
+      saveSent.current = false;
+      try {
+        await submit(type)();
+      } catch {
+        if (saveSent.current) {
+          mutate();
+          toaster.show(
+            t(
+              'we_are_experiencing_some_difficulty_try_to_refresh_the_page',
+              'We are experiencing some difficulty, try to refresh the page'
+            ),
+            'warning'
+          );
+          return;
+        }
+        toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
+        setLoading(false);
+      }
+    },
+    [channelPickerOpen, mutate, submit, t, toaster]
   );
 
   const renderTags = useCallback(
@@ -1147,13 +1321,15 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     modal.openModal({
       title: t('post_color', 'Post color'),
       withCloseButton: true,
-      children: (
+      // Close only this picker on apply — closeAll() would close the composer
+      // too and discard the post.
+      children: (close) => (
         <ColorPick
           initial={groupColor}
           onApply={(color) => {
             colorUserToggled.current = true;
             setGroupColor(color);
-            modal.closeAll();
+            close();
           }}
         />
       ),
@@ -1163,13 +1339,13 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
   const openRepeat = useCallback(() => {
     modal.openModal({
       title: t('repeat', 'Repeat'),
-      children: (
+      children: (close) => (
         <div className="min-w-[280px]">
           <RepeatComponent
             repeat={repeater}
             onChange={(value) => {
               setRepeater(value);
-              modal.closeAll();
+              close();
             }}
           />
         </div>
@@ -1260,14 +1436,22 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                         onClick={() =>
                           modal.openModal({
                             title: t('templates_and_drafts', 'Templates & drafts'),
-                            children: (
+                            // Applying a template/signature closes only the
+                            // library — the composer must stay open with its
+                            // content. Loading a draft navigates to it, so that
+                            // one also closes this composer when it is
+                            // modal-mounted (no-op on the route composer).
+                            children: (close) => (
                               <ComposerLibraryModal
-                                onLoadDraft={
-                                  props.onLoadDraft ||
-                                  ((group) =>
-                                    router.push(`/posts/post/${group}`))
-                                }
-                                onClose={() => modal.closeAll()}
+                                onLoadDraft={(group) => {
+                                  if (props.onLoadDraft) {
+                                    props.onLoadDraft(group);
+                                  } else {
+                                    router.push(`/posts/post/${group}`);
+                                  }
+                                  modal.closeCurrent();
+                                }}
+                                onClose={close}
                               />
                             ),
                           })
@@ -1498,13 +1682,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
                   modal.openModal({
                     title: t('color_on_the_calendar', 'Color on the calendar'),
                     withCloseButton: true,
-                    children: (
+                    // Self-close on apply so the composer (and the post) stay.
+                    children: (close) => (
                       <ColorPick
                         initial={groupColor}
                         onApply={(color) => {
                           colorUserToggled.current = true;
                           setGroupColor(color);
-                          modal.closeAll();
+                          close();
                         }}
                       />
                     ),
