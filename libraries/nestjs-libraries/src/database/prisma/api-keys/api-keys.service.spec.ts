@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NotFoundException } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeysRepository } from './api-keys.repository';
@@ -24,7 +25,7 @@ describe('ApiKeysService', () => {
       listForUserOrg: vi.fn().mockResolvedValue([]),
       findActiveByHash: vi.fn().mockResolvedValue(null),
       findOwnedExpiry: vi.fn().mockResolvedValue({ expiresAt: null }),
-      revoke: vi.fn().mockResolvedValue({ id: 'key-1', revokedAt: new Date() }),
+      revoke: vi.fn().mockResolvedValue({ count: 1 }),
       rotate: vi.fn().mockResolvedValue({ id: 'key-2' }),
       touchLastUsed: vi.fn().mockResolvedValue({ count: 1 }),
     };
@@ -126,6 +127,39 @@ describe('ApiKeysService', () => {
       expect(repo.create).not.toHaveBeenCalled();
     });
 
+    it('returns 404 and no replacement when the key is already revoked', async () => {
+      // The conditional revoke found no active row, so the repository returns
+      // null instead of creating a replacement.
+      repo.findOwnedExpiry.mockResolvedValue(null);
+      repo.rotate.mockResolvedValue(null);
+
+      await expect(
+        service.rotateKey('revoked-key-id', 'user-1', 'org-1', 'rotated'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
+      expect(repo.revoke).not.toHaveBeenCalled();
+      expect(repo.create).not.toHaveBeenCalled();
+    });
+
+    it('still answers 404 for a revoked key when the request carries a past expiry', async () => {
+      repo.findOwnedExpiry.mockResolvedValue(null);
+      repo.rotate.mockResolvedValue(null);
+
+      await expect(
+        service.rotateKey(
+          'revoked-key-id',
+          'user-1',
+          'org-1',
+          'rotated',
+          '2020-01-01T00:00:00.000Z',
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.rotate).toHaveBeenCalledTimes(1);
+      expect(repo.create).not.toHaveBeenCalled();
+    });
+
     it('preserves the old key\'s expiry when no new expiry is supplied', async () => {
       const oldExpiry = new Date('2030-01-01T00:00:00.000Z');
       repo.findOwnedExpiry.mockResolvedValue({ expiresAt: oldExpiry });
@@ -214,8 +248,21 @@ describe('ApiKeysService', () => {
 
   describe('revokeKey', () => {
     it('revokes scoped to the requesting user and org', async () => {
-      await service.revokeKey('key-1', 'user-1', 'org-1');
+      const result = await service.revokeKey('key-1', 'user-1', 'org-1');
       expect(repo.revoke).toHaveBeenCalledWith('key-1', 'user-1', 'org-1');
+      expect(result).toEqual({ count: 1 });
+    });
+
+    it('answers 404 when no active key was revoked', async () => {
+      // A missing, foreign, or already-revoked key matches no row in the
+      // conditional updateMany. The controller must not answer 200 for it.
+      repo.revoke.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.revokeKey('unknown-key-id', 'user-1', 'org-1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(repo.revoke).toHaveBeenCalledTimes(1);
     });
   });
 
