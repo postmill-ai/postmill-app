@@ -141,7 +141,11 @@ const response = (body: unknown) => ({
   json: async () => body,
 });
 
-const rendered = (active = true, cancelOnUnmount?: boolean) => {
+const rendered = (
+  active = true,
+  cancelOnUnmount?: boolean,
+  onUploadFinished?: (...args: any[]) => any
+) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   type HostProps = {
@@ -160,6 +164,7 @@ const rendered = (active = true, cancelOnUnmount?: boolean) => {
     (props: HostProps) =>
       useUppyUploader({
         onUploadSuccess,
+        ...(onUploadFinished ? { onUploadFinished } : {}),
         onFileUploadSuccess,
         onStart: vi.fn(),
         onEnd: vi.fn(),
@@ -643,5 +648,62 @@ describe('useUppyUploader when the open folder changes mid-batch', () => {
       'Open folder',
       true,
     ]);
+  });
+
+  it('shows the destination notice instead of combined completion when the folder changed', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const onUploadFinished = vi.fn();
+    const { uppy, onUploadSuccess, rerender } = rendered(
+      true,
+      undefined,
+      onUploadFinished
+    );
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({
+      folderId: 'folder-2',
+      folderName: 'Campaigns',
+      folderHref: '/files/Campaigns',
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(onUploadFinished).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toContainEqual([
+      'The upload finished after this page closed. Your files were saved to “Brand assets / Logos”.',
+      'success',
+      '/files/Brand%20assets/Logos',
+      'Open folder',
+      true,
+    ]);
+  });
+
+  it('delivers combined completion to a host still viewing the add-time folder', async () => {
+    h.transloadit = ['transloadit-key'];
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const onUploadFinished = vi.fn();
+    const { uppy } = rendered(true, undefined, onUploadFinished);
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+    });
+
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'media-a.png' })],
+      []
+    );
+    expect(h.toasts).toHaveLength(0);
   });
 });
