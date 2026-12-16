@@ -5,7 +5,8 @@ const h = vi.hoisted(() => ({
   instances: [] as any[],
   transloadit: [] as string[],
   fetch: vi.fn(),
-  setLocked: vi.fn(),
+  acquireLock: vi.fn(),
+  releaseLock: vi.fn(),
   toast: vi.fn(),
 }));
 
@@ -92,7 +93,7 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({ acquireLock: h.acquireLock, releaseLock: h.releaseLock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -157,7 +158,8 @@ beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
   h.fetch.mockReset();
-  h.setLocked.mockReset();
+  h.acquireLock.mockReset();
+  h.releaseLock.mockReset();
   h.toast.mockReset();
   h.fetch.mockImplementation(async (url: string) => {
     if (url === '/files/limits') {
@@ -175,7 +177,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the plugin completes with an empty assembly list', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly([]);
 
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');
@@ -187,7 +189,7 @@ describe('useUppyUploader with no Transloadit assembly', () => {
   it('releases the composer lock when the completion has no transloadit field', async () => {
     const { onUploadSuccess, onEnd } = await completeWithNoAssembly(undefined);
 
-    expect(h.setLocked).toHaveBeenLastCalledWith(false);
+    expect(h.releaseLock).toHaveBeenLastCalledWith(expect.any(String));
     expect(onEnd).toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toast).toHaveBeenCalledWith('Upload failed', 'warning');

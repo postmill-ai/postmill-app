@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
   saveRequests: [] as Array<{ resolve: (value: any) => void }>,
   locks: [] as boolean[],
+  lockOwners: [] as string[],
   thumbnailsPending: false,
   assembly: null as any,
   toast: vi.fn(),
@@ -141,8 +142,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locks.push(locked);
+      acquireLock: (owner: string) => {
+        if (!h.lockOwners.includes(owner)) {
+          h.lockOwners.push(owner);
+          h.locks.push(true);
+        }
+      },
+      releaseLock: (owner: string) => {
+        h.lockOwners = h.lockOwners.filter((id) => id !== owner);
+        h.locks.push(h.lockOwners.length > 0);
       },
     }),
 }));
@@ -254,6 +262,7 @@ beforeEach(() => {
   h.fetch = null;
   h.saveRequests = [];
   h.locks = [];
+  h.lockOwners = [];
   h.thumbnailsPending = false;
   h.assembly = null;
   h.toast.mockClear();

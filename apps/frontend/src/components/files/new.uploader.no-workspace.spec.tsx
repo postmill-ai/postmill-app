@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   transloadit: [] as string[],
   fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
   setLocked: vi.fn(),
+  lockOwners: [] as string[],
   toast: vi.fn(),
   navigateToNoWorkspace: vi.fn(),
 }));
@@ -111,7 +112,15 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({
+      acquireLock: (owner: string) => {
+        if (!h.lockOwners.includes(owner)) h.lockOwners.push(owner);
+      },
+      releaseLock: (owner: string) => {
+        h.lockOwners = h.lockOwners.filter((id) => id !== owner);
+        if (h.lockOwners.length === 0) h.setLocked(false);
+      },
+    }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -142,11 +151,15 @@ const limits = {
   document: { maxBytes: 50 * 1024 * 1024 },
 };
 
-const saveMediaResponse = (status: number, body: Record<string, unknown>) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: async () => body,
-});
+const saveMediaResponse = (status: number, body: Record<string, unknown>): any => {
+  const res = {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  };
+  res.clone = () => saveMediaResponse(status, body);
+  return res;
+};
 
 const noWorkspaceResponse = () =>
   saveMediaResponse(403, {
@@ -221,6 +234,7 @@ beforeEach(() => {
   h.instances = [];
   h.transloadit = ['transloadit-key'];
   h.setLocked.mockReset();
+  h.lockOwners = [];
   h.toast.mockReset();
   h.navigateToNoWorkspace.mockReset();
   window.sessionStorage.clear();

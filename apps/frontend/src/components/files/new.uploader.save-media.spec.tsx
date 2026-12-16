@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   fetch: null as null | ((url: string, init?: any) => Promise<any>),
   locked: false,
   lockedCalls: [] as boolean[],
+  lockOwners: [] as string[],
   toast: vi.fn(),
 }));
 
@@ -106,9 +107,17 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
-        h.lockedCalls.push(locked);
+      acquireLock: (owner: string) => {
+        if (!h.lockOwners.includes(owner)) {
+          h.lockOwners.push(owner);
+          h.locked = true;
+          h.lockedCalls.push(true);
+        }
+      },
+      releaseLock: (owner: string) => {
+        h.lockOwners = h.lockOwners.filter((id) => id !== owner);
+        h.locked = h.lockOwners.length > 0;
+        h.lockedCalls.push(h.locked);
       },
     }),
 }));
@@ -210,6 +219,7 @@ beforeEach(() => {
   h.transloadit = ['transloadit-key'];
   h.locked = false;
   h.lockedCalls = [];
+  h.lockOwners = [];
   h.toast.mockReset();
   useSaveMedia(async ({ name }) =>
     response({ ok: true, status: 200, body: savedMedia(name) })

@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 // @ts-ignore
 import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
@@ -246,7 +246,12 @@ export function useUppyUploader(props: {
     validateBeforeAdd = false,
   } = props;
   useUppyDashboardA11y();
-  const setLocked = useLaunchStore((state) => state.setLocked);
+  const acquireLock = useLaunchStore((state) => state.acquireLock);
+  const releaseLock = useLaunchStore((state) => state.releaseLock);
+  // Every uploader instance owns its slice of the composer lock. A stale
+  // unmounted uploader can therefore only release its own slice, never the
+  // lock held by a newer composer.
+  const lockOwner = `uploader:${useId()}`;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
@@ -273,7 +278,8 @@ export function useUppyUploader(props: {
   const transloaditRef = useRef(transloadit);
   const fetchRef = useRef(fetch);
   const toastRef = useRef(toast);
-  const setLockedRef = useRef(setLocked);
+  const acquireLockRef = useRef(acquireLock);
+  const releaseLockRef = useRef(releaseLock);
   const tRef = useRef(t);
 
   allowedFileTypesRef.current = allowedFileTypes;
@@ -292,7 +298,8 @@ export function useUppyUploader(props: {
   transloaditRef.current = transloadit;
   fetchRef.current = fetch;
   toastRef.current = toast;
-  setLockedRef.current = setLocked;
+  acquireLockRef.current = acquireLock;
+  releaseLockRef.current = releaseLock;
   tRef.current = t;
 
   const uppyRef = useRef<Uppy | null>(null);
@@ -308,9 +315,13 @@ export function useUppyUploader(props: {
     return () => {
       disposedRef.current = true;
       uppyRef.current?.cancelAll();
-      setLockedRef.current(false);
+      // Unmounting must release this uploader's own lock slice even if its
+      // queued batches are still in flight; otherwise a closed composer would
+      // pin the shared lock forever. Settling later is harmless: releaseLock
+      // ignores an owner that no longer holds the lock.
+      releaseLockRef.current(lockOwner);
     };
-  }, []);
+  }, [lockOwner]);
 
   // Fetch the shared server limits once on mount and update the live Uppy
   // restriction so the client pre-check can never drift from the server pipe.
@@ -436,7 +447,7 @@ export function useUppyUploader(props: {
       }
       if (pendingFileIds.size > 0) return;
 
-      setLockedRef.current(false);
+      releaseLockRef.current(lockOwner);
     };
 
     const removeSuccessfulFiles = (fileIds: string[]) => {
@@ -542,15 +553,14 @@ export function useUppyUploader(props: {
 
             if (response.ok === false) {
               let noWorkspace = false;
-              try {
-                const body =
-                  typeof response.clone === 'function'
-                    ? await response.clone().json()
-                    : await response.json();
-                noWorkspace =
-                  response.status === 403 && body?.error === 'NO_WORKSPACE';
-              } catch {
-                // A non-JSON refusal is handled by the warning path below.
+              if (typeof response.clone === 'function') {
+                try {
+                  const body = await response.clone().json();
+                  noWorkspace =
+                    response.status === 403 && body?.error === 'NO_WORKSPACE';
+                } catch {
+                  // A non-JSON refusal is handled by the warning path below.
+                }
               }
               if (noWorkspace) {
                 return { status: 'noWorkspace' as const, name, order };
@@ -803,7 +813,7 @@ export function useUppyUploader(props: {
         }
       }
       pendingFileIds.add(file.id);
-      setLockedRef.current(true);
+      acquireLockRef.current(lockOwner);
       uppy.setFileMeta(file.id, {
         addedOrder: fileOrderIndex++, // Track original order for sorting after upload
         // Uppy appends allowed meta fields to the FormData verbatim, so
@@ -844,7 +854,7 @@ export function useUppyUploader(props: {
       // The failed file stayed visible for retry and was already settled from
       // its original batch; the retry is a new transfer that holds the lock.
       pendingFileIds.add(file.id);
-      setLockedRef.current(true);
+      acquireLockRef.current(lockOwner);
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;

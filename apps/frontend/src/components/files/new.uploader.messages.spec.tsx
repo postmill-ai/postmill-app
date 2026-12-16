@@ -73,8 +73,11 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
-      setLocked: (locked: boolean) => {
-        h.locked = locked;
+      acquireLock: () => {
+        h.locked = true;
+      },
+      releaseLock: () => {
+        h.locked = false;
       },
     }),
 }));

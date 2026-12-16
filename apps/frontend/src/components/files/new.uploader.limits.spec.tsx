@@ -106,7 +106,10 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
-    selector({ setLocked: h.setLocked }),
+    selector({
+      acquireLock: () => {},
+      releaseLock: () => {},
+    }),
 }));
 
 const messages: Record<string, string> = {

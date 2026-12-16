@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 
 const mockToast = vi.fn();
-const mockSetLocked = vi.fn();
+const mockAcquireLock = vi.fn();
+const mockReleaseLock = vi.fn();
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mockToast }),
 }));
@@ -23,8 +24,12 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: { setLocked: (locked: boolean) => void }) => unknown) =>
-    selector({ setLocked: mockSetLocked }),
+  useLaunchStore: (
+    selector: (state: {
+      acquireLock: (owner: string) => void;
+      releaseLock: (owner: string) => void;
+    }) => unknown
+  ) => selector({ acquireLock: mockAcquireLock, releaseLock: mockReleaseLock }),
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -183,7 +188,8 @@ const setup = (props: Record<string, unknown> = {}) => {
 beforeEach(() => {
   FakeXMLHttpRequest.requests = [];
   mockToast.mockClear();
-  mockSetLocked.mockClear();
+  mockAcquireLock.mockClear();
+  mockReleaseLock.mockClear();
   mockFetch.mockReset();
   mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
   vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
@@ -282,7 +288,7 @@ describe('useUppyUploader', () => {
       preserveFilesOnError: true,
     });
     const id = uppy.addFile(makeFile('large.mp4', 'video/mp4', 200 * 1024 ** 2));
-    expect(mockSetLocked).toHaveBeenLastCalledWith(true);
+    expect(mockAcquireLock).toHaveBeenLastCalledWith(expect.any(String));
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
 
     act(() => FakeXMLHttpRequest.requests[0].progress(50 * 1024 ** 2, 200 * 1024 ** 2));
@@ -292,7 +298,7 @@ describe('useUppyUploader', () => {
     expect(uppy.getState().files[id]).toBeUndefined();
     expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
     expect(onFileUploadSuccess).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String)));
   });
 
   it('keeps a readable failed file for retry while other files finish independently', async () => {
@@ -321,7 +327,7 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
     await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
     await waitFor(() => expect(onFileUploadSuccess).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String)));
     expect(uppy.getFile(failedId).error).toBe('Storage is full');
     expect(onFileUploadError.mock.calls[0][1]).toBe('Storage is full');
     expect(JSON.stringify(uppy.getState().info)).not.toContain('{"message"');
@@ -423,11 +429,11 @@ describe('useUppyUploader', () => {
     });
     expect(FakeXMLHttpRequest.requests).toHaveLength(1);
     expect(uppy.getFile(id).error).toBe('Upload rejected');
-    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String)));
 
     act(() => uppy.removeFile(id));
     expect(uppy.getState().files[id]).toBeUndefined();
-    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
+    expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String));
   });
 
   it.each(['network', 500] as const)('retries a transient %s failure', async (failure) => {
@@ -454,7 +460,7 @@ describe('useUppyUploader', () => {
       await FakeXMLHttpRequest.requests[0].fail(400, { message: 'Upload rejected' });
     });
     await waitFor(() => expect(uppy.getFiles()).toHaveLength(0));
-    await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String)));
   });
 
   it('cancels an in-flight upload when the owning editor unmounts', async () => {
