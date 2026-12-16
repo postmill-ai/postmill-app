@@ -95,6 +95,7 @@ export default defineConfig({
       'src/components/settings/notifications/**/*.spec.{ts,tsx}',
       'src/components/launches/continue.integration.spec.{ts,tsx}',
       'src/components/launches/add.provider.component.init-failure.spec.{ts,tsx}',
+      'src/components/launches/web3/**/*.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.catalog.spec.{ts,tsx}',
       'src/components/launches/ai.content.tools.options.spec.{ts,tsx}',

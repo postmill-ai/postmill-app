@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { DiscordProvider } from './social.adapter';
+
+const installMediaPorts = () =>
+  setSocialFetchPorts({
+    safeFetch: vi.fn(async () => new Response(Buffer.from('png-bytes'))),
+  } as any);
 
 describe('DiscordProvider.analytics', () => {
   it('logs a warning and returns [] when the fetch throws', async () => {
@@ -199,6 +205,56 @@ describe('DiscordProvider.likeComment', () => {
   });
 });
 
+describe('DiscordProvider media filenames', () => {
+  const postDetails = [
+    {
+      id: 'p1',
+      message: 'hello',
+      media: [{ path: 'https://host/pic.png?x=1' }],
+      settings: { channel: 'chan-1' },
+    },
+  ] as any;
+
+  it('strips the query string from post attachment names', async () => {
+    installMediaPorts();
+    const provider = new DiscordProvider();
+    let form: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, init: any) => {
+      form = init.body;
+      return { json: async () => ({ id: 'msg-1' }) } as any;
+    });
+
+    await provider.post('guild-1', 'token', postDetails);
+
+    const payload = JSON.parse(form!.get('payload_json') as string);
+    expect(payload.attachments[0].filename).toBe('pic.png');
+    expect((form!.get('files[0]') as File).name).toBe('pic.png');
+  });
+
+  it('strips the query string from comment attachment names', async () => {
+    installMediaPorts();
+    const provider = new DiscordProvider();
+    let form: FormData | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, init: any) => {
+      form = init.body;
+      return { json: async () => ({ id: 'comment-1' }) } as any;
+    });
+
+    await provider.comment(
+      'guild-1',
+      'msg-1',
+      'last-comment',
+      'token',
+      postDetails,
+      {} as any
+    );
+
+    const payload = JSON.parse(form!.get('payload_json') as string);
+    expect(payload.attachments[0].filename).toBe('pic.png');
+    expect((form!.get('files[0]') as File).name).toBe('pic.png');
+  });
+});
+
 describe('DiscordProvider.authenticate', () => {
   const client = { client_id: 'id', client_secret: 'secret' } as any;
 
@@ -346,6 +402,135 @@ describe('DiscordProvider.fetchComments', () => {
     ]);
     expect(result.comments[0].parentPlatformCommentId).toBe(postId);
     expect(result.comments[1].parentPlatformCommentId).toBe('thread-comment-1');
+  });
+
+  it('marks only messages from the connected bot as own', async () => {
+    const provider = new DiscordProvider();
+    const fetched: string[] = [];
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      fetched.push(url);
+      if (url.endsWith('/users/@me')) {
+        return { json: async () => ({ id: 'bot-user' }) };
+      }
+      if (isPostUrl(url)) return postResponse('thread-1');
+      if (url.includes('/channels/thread-1/messages')) {
+        return {
+          json: async () => [
+            message('1001', {
+              author: { id: 'bot-user', bot: true, username: 'postmill' },
+            }),
+            message('1002', {
+              author: { id: 'other-bot', bot: true, username: 'other' },
+            }),
+            message('1003', {
+              author: { id: 'customer-1', username: 'customer' },
+            }),
+          ],
+        };
+      }
+      return { json: async () => [] };
+    });
+
+    const result = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
+    );
+
+    expect(
+      result.comments.map((comment) => [
+        comment.platformCommentId,
+        comment.author.id,
+        comment.isOwn,
+      ])
+    ).toEqual([
+      ['1001', 'bot-user', true],
+      ['1002', 'other-bot', undefined],
+      ['1003', 'customer-1', undefined],
+    ]);
+    expect(fetched.filter((url) => url.endsWith('/users/@me'))).toHaveLength(1);
+  });
+
+  it('marks a bot reply in the channel as own and looks the bot up once per sweep', async () => {
+    const provider = new DiscordProvider();
+    const fetched: string[] = [];
+    const pages = [
+      [
+        message('1001', {
+          type: 19,
+          message_reference: { message_id: postId },
+          author: { id: 'bot-user', bot: true, username: 'postmill' },
+        }),
+        ...Array.from({ length: 99 }, (_, i) => message(String(1002 + i))),
+      ],
+      [
+        message('1300', {
+          type: 19,
+          message_reference: { message_id: postId },
+          author: { id: 'bot-user', bot: true, username: 'postmill' },
+        }),
+      ],
+    ];
+    let page = 0;
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      fetched.push(url);
+      if (url.endsWith('/users/@me')) {
+        return { json: async () => ({ id: 'bot-user' }) };
+      }
+      if (isPostUrl(url)) return postResponse();
+      return { json: async () => pages[page++] };
+    });
+
+    const first = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      undefined,
+      integration,
+      client
+    );
+    const second = await provider.fetchComments(
+      'channel-1',
+      'token',
+      postId,
+      first.nextCursor,
+      integration,
+      client
+    );
+
+    expect(first.comments.map((comment) => comment.isOwn)).toEqual([true]);
+    expect(second.comments.map((comment) => comment.isOwn)).toEqual([true]);
+    expect(fetched.filter((url) => url.endsWith('/users/@me'))).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'a rejected lookup',
+      async () => {
+        throw new Error('users/@me failed');
+      },
+    ],
+    ['a lookup without an id', async () => ({ json: async () => ({}) })],
+  ])('rejects a bot-authored page when the bot lookup fails with %s', async (_label, response) => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/users/@me')) return response();
+      if (isPostUrl(url)) return postResponse('thread-1');
+      return {
+        json: async () => [
+          message('1001', {
+            author: { id: 'bot-user', bot: true, username: 'postmill' },
+          }),
+        ],
+      };
+    });
+
+    await expect(
+      provider.fetchComments('channel-1', 'token', postId, undefined, integration, client)
+    ).rejects.toThrow();
   });
 
   it('reads past unrelated channel pages until it finds a reply in the same call', async () => {

@@ -316,7 +316,10 @@ export class PaymentsService {
 
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
-   * checkout; an org that already has a subscription row → in-place upgrade.
+   * checkout; an org whose subscription is billed by this provider → in-place
+   * upgrade. Manual (admin-granted) and lifetime rows have no vendor
+   * subscription, so they take the checkout path instead — the plan-change path
+   * must never create a customer.
    * Response shapes are the historical wire contract.
    */
   async startCheckout(
@@ -336,10 +339,14 @@ export class PaymentsService {
     ) as Record<string, string>;
 
     const current = await this._subscriptionService.getSubscription(organizationId);
-    if (current && !current.isLifetime) {
-      const customerRef = await this._ensureCustomer(org, binding);
+    // A manual (admin-granted) row has no vendor subscription. Treat it like a
+    // first purchase: start a fresh checkout (which creates the customer
+    // legitimately) instead of attempting an in-place change at the vendor.
+    // Also never create a customer just to attempt an in-place upgrade.
+    if (current && !current.isLifetime && current.provider !== MANUAL_PROVIDER && binding.customerRef) {
+      const customerRef = this._requireCustomer(binding);
       const result = await this._require(binding, 'changePlan')({
-        customerRef: customerRef!,
+        customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
         period,
@@ -583,7 +590,7 @@ export class PaymentsService {
         return { success: false };
       }
       const nextPackage: BillingTier = 'AGENCY';
-      await this._subscriptionService.createOrUpdateSubscription(
+      const granted = await this._subscriptionService.createOrUpdateSubscription(
         false,
         makeId(10),
         organizationId,
@@ -595,7 +602,9 @@ export class PaymentsService {
         organizationId,
         MANUAL_PROVIDER
       );
-      return { success: true };
+      // `false` means a concurrent request reserved the code first; the
+      // repository transaction rolled back this org's grant.
+      return { success: granted !== false };
     } catch (err) {
       this._logger.warn((err as Error)?.message ?? String(err));
       return { success: false };
@@ -917,6 +926,7 @@ export class PaymentsService {
         .filter(
           (member) =>
             member.roleRef?.key === 'owner' &&
+            member.roleRef.isSystem &&
             !member.disabled &&
             member.user.activated !== false,
         )

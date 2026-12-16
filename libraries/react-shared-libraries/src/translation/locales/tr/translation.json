@@ -694,6 +694,7 @@
   "billing_hosted_description": "Aboneliği onaylamak için {{provider}} sayfasına yönlendirilecek ve ardından buraya geri getirileceksiniz.",
   "billing_continue_with_provider": "{{provider}} ile devam et",
   "billing_native_only": "Bu kurulumdaki abonelikler mobil uygulama mağazası üzerinden yönetilir.",
+  "billing_managed_by_admin": "Yöneticiniz tarafından yönetiliyor",
   "billing_managed_by_store": "Aboneliğiniz telefonunuzdaki uygulama mağazası üzerinden yönetiliyor.",
   "billing_manage_in_store": "Aboneliği yönet",
   "billing_resubscribe_after_end": "Mevcut dönem sona erdiğinde yeniden abone olabilirsiniz.",
@@ -4251,6 +4252,7 @@
   "design_save_conflict_version_name": "Çakışma kaydından önce",
   "design_saved": "Tasarım kaydedildi",
   "saved_as_template": "Şablon olarak kaydedildi",
+  "new_template_created_original_unavailable": "Orijinal şablon artık kullanılamıyor, bu yüzden yeni bir şablon oluşturuldu.",
   "failed_to_save_as_template": "Şablon olarak kaydedilemedi",
   "could_not_add_media_to_timeline": "Medya zaman çizelgesine eklenemedi",
   "discard_unsaved_changes_confirm": "Kaydedilmemiş değişiklikler atılsın mı? Geçerli tasarımınız değiştirilecek.",
@@ -8574,5 +8576,8 @@
   "remote_delete_confirmation_one": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
   "remote_delete_confirmation_other": "{{count}} yayınlanmış yayını Postmill'den ve desteklenen tüm platformlardan kalıcı olarak silin. Bu işlem geri alınamaz.",
   "transcript_label": "Transkript",
-  "transcript_empty": "Konuşma algılanmadı"
+  "transcript_empty": "Konuşma algılanmadı",
+  "telegram_bot_webhook_conflict": "Bu bot zaten başka bir çalışma alanında veya dağıtımda sohbet mesajları alıyor. Telegram bir botun ya sohbet güncellemelerini almasına ya da bir kanala gönderi paylaşmasına izin verir, ikisine birden değil. Bu kanal için @BotFather ile ayrı bir bot oluşturun.",
+  "telegram_bot_in_use_by_channel": "Bu bot zaten başka bir çalışma alanında veya dağıtımda gönderi kanalı olarak bağlı. Sohbetin kendi botuna ihtiyacı var. Sohbet için @BotFather ile ayrı bir bot oluşturun.",
+  "telegram_bot_in_use_by_comms": "Bu bot zaten bu çalışma alanında veya başka bir çalışma alanında sohbet mesajları alıyor. Bu kanalın kendi botuna ihtiyacı var. Bu kanal için @BotFather ile ayrı bir bot oluşturun."
 }

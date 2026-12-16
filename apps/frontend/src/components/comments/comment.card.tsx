@@ -12,6 +12,7 @@ import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon'
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { TeamMemberItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 dayjs.extend(relativeTime);
 
@@ -30,6 +31,8 @@ export interface InboxComment {
   likedByMe?: boolean;
   /** Provider supports liking comments (`commentsCapabilities.like`). */
   canLike?: boolean;
+  /** Provider supports replying to comments (`commentsCapabilities.reply`). */
+  canReply?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
@@ -119,8 +122,12 @@ export const CommentCard: FC<CommentCardProps> = ({
   const fetch = useFetch();
   const { show: showToast } = useToaster();
   const modal = useModals();
+  const { data: brands } = useBrands();
   const postId = comment.post?.id;
   const integration = comment.post?.integration;
+  const brandTimezone = brands?.find(
+    (brand) => brand.id === comment.post?.brandId
+  )?.timezone || undefined;
 
   // A stable callback identity matters here: an inline ref is detached and
   // re-attached on every render, so scrollIntoView would re-fire (smooth
@@ -148,10 +155,10 @@ export const CommentCard: FC<CommentCardProps> = ({
       classNames: {
         modal: 'w-[100%] max-w-[1100px] text-textColor',
       },
-      children: <PostDetailModal postId={postId} />,
+      children: <PostDetailModal postId={postId} timezone={brandTimezone} />,
       size: '80%',
     });
-  }, [modal, postId]);
+  }, [modal, postId, brandTimezone]);
 
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -343,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && postId && (
+          {enableReply && comment.canReply !== false && postId && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -394,7 +401,7 @@ export const CommentCard: FC<CommentCardProps> = ({
           </div>
         )}
 
-        {replying && postId && integration && (
+        {replying && comment.canReply !== false && postId && integration && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}

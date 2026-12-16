@@ -774,6 +774,7 @@ export class OrganizationRepository {
             roleRef: {
               select: {
                 key: true,
+                isSystem: true,
               },
             },
           },

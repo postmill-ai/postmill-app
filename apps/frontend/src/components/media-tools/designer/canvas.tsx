@@ -74,6 +74,7 @@ import {
   type ImageDropResolution,
 } from './image-drop';
 import { textureFillProps } from './textures';
+import { useContentPackImport } from './use-content-pack-import';
 import { svgToPathElements } from '@postmill-ai/nestjs-libraries/media/designer-doc/svg-import';
 import {
   type PenDraft,
@@ -341,6 +342,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const rafIdRef = useRef<number | null>(null);
   const snapFeedbackRef = useRef<SnapFeedback | null>(null);
   const transformOriginalsRef = useRef(new Map<string, DesignerElement>());
+  // The nodes bound to the Transformer when the gesture began. Konva's
+  // Transformer.destroy() detaches its nodes (and nulls out the ref) before it
+  // fires `transformend` with `target: undefined`, so by the time the handler
+  // runs the live transformer no longer knows what was being resized. Capturing
+  // them here lets an unmount mid-drag still commit the in-flight geometry.
+  const transformNodesRef = useRef<Konva.Node[]>([]);
   const pinchRef = useRef<{
     startDistance: number;
     startScale: number;
@@ -353,6 +360,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const toaster = useToaster();
   const fetch = useFetch();
   const t = useT();
+  const importContentPack = useContentPackImport();
 
   const doc = store((s) => s.doc);
   const selectedIds = store((s) => s.selectedIds);
@@ -507,9 +515,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       const clip = vo?.tracks
         .find((track) => track.id === ref.trackId)
         ?.clips.find((item) => item.id === ref.clipId);
-      return clip && s.playheadMs >= clip.startMs && s.playheadMs <= clip.endMs + (clip.freezeAtMs || 0)
-        ? `${ref.trackId}:${ref.clipId}`
-        : '';
+      if (!clip || !vo) return '';
+      const end = clip.endMs + (clip.freezeAtMs || 0);
+      const visible = s.playheadMs >= clip.startMs
+        && (s.playheadMs < end || (s.playheadMs >= vo.durationMs && s.playheadMs <= end));
+      return visible ? `${ref.trackId}:${ref.clipId}` : '';
     }).join('|');
   });
   void selectedClipsAtPlayhead;
@@ -1572,7 +1582,18 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const bakeTransform = useCallback(
     (e: Konva.KonvaEventObject<Event>) => {
       const trNodes = transformerRef.current?.nodes() || [];
-      const nodes = trNodes.length > 0 ? trNodes : [e.target];
+      const target = e.target as Konva.Node | undefined;
+      // Prefer the live transformer, fall back to the nodes captured at
+      // transformstart (the transformer destroys itself before emitting the
+      // final `transformend`), then to the event target, and finally to
+      // nothing: a missing target must not reach `node.id()`.
+      const nodes = trNodes.length > 0
+        ? trNodes
+        : transformNodesRef.current.length > 0
+          ? transformNodesRef.current
+          : target
+            ? [target]
+            : [];
       const anchor = transformerRef.current?.getActiveAnchor();
       const children =
         (store.getState().doc.outputs[store.getState().currentOutput] as
@@ -1665,9 +1686,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           rafIdRef.current = null;
         }
         const patches = bakeTransform(e);
-        if (!patches.length) return;
         const originals = new Map(transformOriginalsRef.current);
+        // The gesture is over either way: do not let a later transformend (or a
+        // second one from a destroyed Transformer) reuse this gesture's nodes.
+        transformNodesRef.current = [];
         transformOriginalsRef.current.clear();
+        if (!patches.length) return;
         const history = store.getState().history;
         patches.forEach(({ id, patch }) => updateElement(id, patch));
 
@@ -2138,22 +2162,33 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           ? findImageDropTarget(e.clientX, e.clientY, rect)
           : null;
         if (replacement) {
-          void replaceMediaImageAtDropTarget({
-            store,
-            target: replacement.target,
-            item: stock.item,
-          })
-            .then(async (replaced) => {
-              if (replaced && stock.item.fileId) {
-                await recordFileUsage(fetch, stock.item.fileId, 'replace');
+          void (async () => {
+            let item = stock.item;
+            // Content packs only expose preview URLs from search, so mint the
+            // licensed asset before it replaces the target. Free stock replaces
+            // directly, as before.
+            try {
+              item = await importContentPack(item);
+            } catch (error) {
+              toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+              return;
+            }
+            try {
+              const replaced = await replaceMediaImageAtDropTarget({
+                store,
+                target: replacement.target,
+                item,
+              });
+              if (replaced && item.fileId) {
+                await recordFileUsage(fetch, item.fileId, 'replace');
               }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
-            })
-            .catch((error) => {
+            } catch (error) {
               toaster.show(imageDropErrorMessage(error, t), 'warning');
-            });
+            }
+          })();
           return;
         }
         void onInsertMedia?.(stock.kind, stock.item, { x: px, y: py });
@@ -2309,7 +2344,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           toaster.show(t('failed_to_upload_file', 'Failed to upload file'), 'warning');
         });
     },
-    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia]
+    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia, importContentPack]
   );
 
   const bg = pageOutput?.bg;
@@ -2919,6 +2954,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               rotateAnchorOffset={coarsePointer ? 40 : 24}
               onTransformStart={() => {
                 if (isVideo) return;
+                const transformer = transformerRef.current;
+                transformNodesRef.current = transformer ? transformer.nodes().slice() : [];
+                transformOriginalsRef.current.clear();
                 noteGestureStart();
                 store.getState().beginGesture();
               }}

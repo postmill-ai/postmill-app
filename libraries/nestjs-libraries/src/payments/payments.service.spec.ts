@@ -3,6 +3,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { pricing, ADDONS, addonPackSize } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 // ---------------------------------------------------------------------------
 // PaymentsService — the DB-transition half of the former StripeService and the
@@ -83,7 +84,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
       users: [
         {
           disabled: false,
-          roleRef: { key: 'owner' },
+          roleRef: { key: 'owner', isSystem: true },
           user: { id: 'owner-1', email: 'owner@x.y', activated: true },
         },
       ],
@@ -1048,6 +1049,17 @@ describe('web checkout + plan changes', () => {
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ portal: 'https://portal' });
   });
 
+  it('an upgrade from a manual grant starts a new checkout instead of an in-place change', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: 'user-1', paymentProvider: 'manual' });
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'MONTHLY', isLifetime: false, provider: 'manual' });
+    capability.createCheckout.mockResolvedValue({ kind: 'client_secret', clientSecret: 'cs' });
+    expect(await service.startCheckout('embedded', undefined, 'org-1', 'user-1', { billing: 'AGENCY', period: 'MONTHLY' } as any, true)).toEqual({ client_secret: 'cs' });
+    expect(capability.changePlan).not.toHaveBeenCalled();
+    expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ customerRef: 'cus_new', plan: expect.objectContaining({ tier: 'AGENCY' }) }));
+    // The customer is created by the checkout, never by an in-place plan change.
+    expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'cus_new', 'stripe');
+  });
+
   it('a hosted provider asked for embedded checkout gets a redirect', async () => {
     const cap = fakeCapability({ name: 'paypal', capabilities: { ...fakeCapability().capabilities, checkoutMode: 'hosted' } });
     const { service, capability } = build(cap, { paymentId: null, paymentProvider: null });
@@ -1357,5 +1369,72 @@ describe('lifetimeDeal', () => {
     });
     expect(subscriptionService.getCode).not.toHaveBeenCalled();
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+  });
+  const plainCode = 'lifetime-race-code';
+  const encryptedCode = () => AuthService.fixedEncryption(plainCode);
+
+  it('grants AGENCY and records the decrypted code', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.createOrUpdateSubscription.mockResolvedValue(undefined);
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: true,
+    });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      expect.any(String),
+      'org-1',
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      plainCode,
+      'org-1',
+      'manual'
+    );
+  });
+
+  it('rejects a code the pre-check finds already used', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getCode.mockResolvedValue({ id: 'used', code: plainCode });
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: false,
+    });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+  });
+
+  it('reports failure when a concurrent request won the unique insert', async () => {
+    const { service, subscriptionService } = build();
+    // Both requests pass the pre-check — the race window. The repository's
+    // unique-code insert loses and resolves false after rolling back.
+    subscriptionService.getCode.mockResolvedValue(null);
+    subscriptionService.createOrUpdateSubscription.mockResolvedValue(false);
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).resolves.toEqual({
+      success: false,
+    });
+  });
+
+  it('rejects a code that cannot be decrypted', async () => {
+    const { service, subscriptionService } = build();
+
+    await expect(service.lifetimeDeal('org-1', 'not-a-code')).resolves.toEqual({
+      success: false,
+    });
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
+  });
+
+  it('refuses to replace an existing non-lifetime subscription', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'TEAM',
+      isLifetime: false,
+    });
+
+    await expect(service.lifetimeDeal('org-1', encryptedCode())).rejects.toThrow(
+      'You already have a non lifetime subscription'
+    );
+    expect(subscriptionService.getCode).not.toHaveBeenCalled();
   });
 });

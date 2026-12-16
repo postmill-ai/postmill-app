@@ -82,19 +82,19 @@ export const nordvpnVpnModule: ProviderModule<any, any> = {
 | Auth | `resolveProxyAuth` parses `serviceCredentials` (`user:pass`) | `resolveProxyAuth` returns stored `username`/`password` verbatim |
 | `healthCheck` | stub `{ ok: true }` | real 5s TCP connect to the configured host:port |
 
-Effective catalog resolution lives in `OrgVpnConfigService._regionsFor` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts:76`): `resolveRegions` wins if present, else `proxyRegions ?? []`.
+Effective catalog resolution lives in `OrgVpnConfigService._regionsFor` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts`): `resolveRegions` wins if present, else `proxyRegions ?? []`.
 
 ## Database
 
 `OrgVpnConfig` (`libraries/nestjs-libraries/src/database/prisma/schema.prisma:1431`): per-org row keyed `@@unique([organizationId, identifier, version])`. Columns: `credentials` (AES-GCM encrypted JSON via `EncryptionService`), `regions` (JSON `string[]` of enabled static-catalog ids), `enabled` (default false), `version` (default `"v1"`, pinned until explicit upgrade). No schema change is needed to add a provider. Credentials are per-org only — there is no env fallback.
 
-Channel opt-in: `OrgProviderConfiguration.vpnSelection` (`schema.prisma:875`) — plaintext JSON `{ enabled, identifier, regionId, vpnVersion }` on the *channel* config. At publish time `post.activity.ts` (`libraries/nestjs-libraries/src/inngest/activities/post.activity.ts:119`) resolves it through `OrgVpnConfigService.resolveProxyForChannel` → `VpnDispatcherService.get`; a null resolution (provider disabled, region removed, creds missing/malformed) means the post egresses from the server IP with a logged warning. Deleting a VPN config nulls orphaned `vpnSelection` rows (`_clearOrphanedChannelSelections`).
+Channel opt-in: `OrgProviderConfiguration.vpnSelection` (`schema.prisma:875`) — plaintext JSON `{ enabled, identifier, regionId, vpnVersion }` on the *channel* config. At publish time `post.activity.ts` (`libraries/nestjs-libraries/src/inngest/activities/post.activity.ts:119`) resolves it through `OrgVpnConfigService.resolveProxyForChannel` → `VpnDispatcherService.get`; a null resolution (provider disabled, region removed, creds missing/malformed) means the post egresses from the server IP with a logged warning. Root posts, thread/first comments, publish-time token refreshes, and internal/global plugs enter that dispatcher through `ChannelEgressService.run`; plug execution resolves the target plug channel's selection. Deleting a VPN config nulls orphaned `vpnSelection` rows (`_clearOrphanedChannelSelections`).
 
 Out-of-publish provider calls must resolve the same per-channel selection and run inside `runWithVpnDispatcher()`; otherwise they egress from the server IP. The authenticated dynamic tool dispatch in `IntegrationManager.callTool` (backing `/integrations/function` and mention autocomplete) follows this pattern.
 
 ## Backend runtime path (no new code needed)
 
-- Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts:341`) — kernel is the sole path.
+- Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts`) — kernel is the sole path.
 - Service: `OrgVpnConfigService` (`libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts`) — lists adapters from `kernel.listManifests('vpn')`, validates the pinned version via `resolveWriteVersion` (deprecated rejects fresh writes, retired 410), encrypts creds only when supplied, and invalidates dispatcher + kernel caches on upsert/delete.
 - Controller: `OrgVpnSettingsController` (`apps/backend/src/api/routes/org-vpn-settings.controller.ts`) — `GET /settings/vpn/providers`, `GET /settings/vpn/config`, `PUT /settings/vpn/config/:identifier`, `POST .../test` (throttled 10/min), `DELETE .../config/:identifier`; RBAC `settings:read`/`settings:update`. There is intentionally **no set-active/primary route** — egress selection is per-channel.
 - Dispatch: `vpn-dispatcher.factory.ts` builds an undici `Dispatcher` per (org, provider, creds-fingerprint); SOCKS5 sockets go through the `socks` package, HTTP-CONNECT through undici `ProxyAgent`.
