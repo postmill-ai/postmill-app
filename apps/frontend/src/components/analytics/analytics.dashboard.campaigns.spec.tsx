@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
@@ -14,11 +14,15 @@ const paymentRequiredEnvelope = {
   message: 'You have reached your monthly posts limit',
 };
 
-const parseEnvelope = vi.fn(async () => paymentRequiredEnvelope);
+let mockStatus = 402;
+const parseEnvelope = vi.fn(async () => ({
+  ...paymentRequiredEnvelope,
+  statusCode: mockStatus,
+}));
 
 const mockFetch = vi.fn(async () => ({
   ok: false,
-  status: 402,
+  status: mockStatus,
   json: parseEnvelope,
 }));
 
@@ -85,22 +89,32 @@ vi.mock('@mantine/dates', () => ({ DatePicker: () => <div /> }));
 import { AnalyticsDashboard } from './analytics.dashboard';
 
 describe('AnalyticsDashboard campaign list 402 (KAN-1708)', () => {
-  it('renders instead of crashing when /campaigns returns a readable 402 envelope', async () => {
-    render(
-      <SWRConfig
-        value={{ provider: () => new Map(), dedupingInterval: 0, errorRetryCount: 0 }}
-      >
-        <AnalyticsDashboard />
-      </SWRConfig>
-    );
-
-    await waitFor(() =>
-      expect(mockFetch).toHaveBeenCalledWith('/campaigns?limit=100&cursor=0')
-    );
-    await waitFor(() => expect(screen.getByTestId('overview-tab')).toBeTruthy());
-    expect(parseEnvelope).not.toHaveBeenCalled();
-    expect(screen.queryByText('Something went wrong')).toBeNull();
+  beforeEach(() => {
+    mockStatus = 402;
+    mockFetch.mockClear();
+    parseEnvelope.mockClear();
   });
+
+  it.each([402, 500])(
+    'renders instead of crashing when /campaigns returns a readable %i envelope',
+    async (status) => {
+      mockStatus = status;
+      render(
+        <SWRConfig
+          value={{ provider: () => new Map(), dedupingInterval: 0, errorRetryCount: 0 }}
+        >
+          <AnalyticsDashboard />
+        </SWRConfig>
+      );
+
+      await waitFor(() =>
+        expect(mockFetch).toHaveBeenCalledWith('/campaigns?limit=100&cursor=0')
+      );
+      await waitFor(() => expect(screen.getByTestId('overview-tab')).toBeTruthy());
+      expect(parseEnvelope).not.toHaveBeenCalled();
+      expect(screen.queryByText('Something went wrong')).toBeNull();
+    }
+  );
 
   it('renders when the shared /campaigns cache holds a non-array error envelope', () => {
     render(
