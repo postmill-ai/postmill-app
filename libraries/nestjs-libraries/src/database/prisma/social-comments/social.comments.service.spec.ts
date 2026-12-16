@@ -1572,7 +1572,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       };
       syncRepository = {
         getActiveCommentIds: vi.fn().mockResolvedValue([
-          { id: 'stored-comment', platformCommentId: 'platform-old' },
+          { id: 'stored-comment', platformCommentId: 'platform-old', parentPlatformCommentId: null },
         ]),
         getPostsByCommentQueueTargets: vi.fn().mockResolvedValue([]),
         getCommentsByCommentQueueReplyTargets: vi.fn().mockResolvedValue([]),
@@ -1873,6 +1873,79 @@ describe('SocialCommentsService — controller-moved logic', () => {
         ['stored-comment'],
         'org-1',
         expect.any(Date),
+      );
+    });
+
+    it('keeps a locally posted reply that a top-level-only sweep does not return', async () => {
+      // Hashnode's post.comments lists top-level comments only. The reply we
+      // posted (own row, parent id set) is live on the platform but absent from
+      // this sweep, so reconciliation must not treat it as deleted.
+      provider.fetchComments.mockResolvedValue({
+        comments: [
+          {
+            platformCommentId: 'platform-current',
+            author: { id: 'author-1', name: 'Author' },
+            content: 'still here',
+            createdAt: '2026-12-12T00:00:00.000Z',
+          },
+        ],
+      });
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        {
+          id: 'stored-top-level-removed',
+          platformCommentId: 'platform-old',
+          parentPlatformCommentId: null,
+        },
+        {
+          id: 'stored-own-reply',
+          platformCommentId: 'platform-reply',
+          parentPlatformCommentId: 'platform-current',
+        },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-top-level-removed'],
+        'org-1',
+        expect.any(Date),
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalledWith(
+        expect.arrayContaining(['stored-own-reply']),
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it('reconciles a direct comment anchored to the post id but keeps a reply to another comment', async () => {
+      // Slack, Telegram, the Mastodon/Misskey families, and Bluesky store a
+      // direct comment with the post's platform id as its parent. Those rows
+      // are top-level and must still be reconciled when the sweep omits them.
+      provider.fetchComments.mockResolvedValue({ comments: [] });
+      syncRepository.getActiveCommentIds.mockResolvedValue([
+        {
+          id: 'stored-post-anchored',
+          platformCommentId: 'platform-anchored',
+          parentPlatformCommentId: 'release-1',
+        },
+        {
+          id: 'stored-reply-to-comment',
+          platformCommentId: 'platform-reply',
+          parentPlatformCommentId: 'platform-anchored',
+        },
+      ]);
+
+      await syncService.syncComments('org-1', post);
+
+      expect(syncRepository.softDeleteCommentsByIds).toHaveBeenCalledWith(
+        ['stored-post-anchored'],
+        'org-1',
+        expect.any(Date),
+      );
+      expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalledWith(
+        expect.arrayContaining(['stored-reply-to-comment']),
+        expect.anything(),
+        expect.anything(),
       );
     });
 

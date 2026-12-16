@@ -1129,14 +1129,27 @@ export class SocialCommentsService {
     // Reconcile on-platform deletions only when we have the authoritative full
     // set; otherwise we'd soft-delete comments we simply didn't page to. Queue
     // sources (Telegram) opt out entirely: an empty queue is not an empty list.
+    //
+    // Only top-level comments are reconciled. Most platform comment listings
+    // (Hashnode's `post.comments` included) enumerate top-level comments and not
+    // their replies, so a stored reply missing from `syncedIds` is not evidence
+    // that it was deleted on the platform. Soft-deleting it would hide a reply
+    // we just posted (a reply row is written locally with its parent id and is
+    // never returned by a top-level-only sweep).
     if (fullySynced && provider.commentsCapabilities?.reconcileDeletions !== false) {
       const existing = await this._socialCommentsRepository.getActiveCommentIds(
         post.id,
         orgId,
         snapshotAt,
       );
+      // Some adapters anchor a direct comment to the post id instead of leaving
+      // its parent empty (Slack, Telegram, the Mastodon-API and Misskey-API
+      // families, Bluesky). Those rows are still top-level for reconciliation;
+      // only rows whose parent is another comment id are replies we must keep.
+      const isReconcilable = (c: { parentPlatformCommentId?: string | null }) =>
+        !c.parentPlatformCommentId || c.parentPlatformCommentId === post.releaseId;
       const toDelete = existing
-        .filter((c) => !syncedIds.has(c.platformCommentId))
+        .filter((c) => isReconcilable(c) && !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
       await this._socialCommentsRepository.softDeleteCommentsByIds(
         toDelete,
