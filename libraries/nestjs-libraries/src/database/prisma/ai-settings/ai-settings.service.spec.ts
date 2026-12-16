@@ -33,6 +33,9 @@ const mockRepo = {
   getMediaJobById: vi.fn(),
   getMediaJobByIdUnscoped: vi.fn(),
   claimMediaJobStatus: vi.fn(),
+  getPendingExtraArtifactBatches: vi.fn(),
+  claimExtraArtifactBatchState: vi.fn(),
+  clearExtraArtifactBatch: vi.fn(),
   // AIPromptLibraryItem
   getPromptLibraryItems: vi.fn(),
   createPromptLibraryItem: vi.fn(),
@@ -1007,6 +1010,73 @@ describe('AiSettingsService', () => {
 
       expect(mockRepo.updateMediaJob).toHaveBeenCalledWith('org-1', 'mj1', { status: 'completed' });
       expect(result.status).toBe('completed');
+    });
+  });
+
+  describe('claimMediaJobStatus', () => {
+    it('delegates the conditional transition and its outcome patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'completed', {
+        artifactUrl: 'https://cdn.example.com/x.zip',
+        error: null,
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['processing'],
+        'completed',
+        { artifactUrl: 'https://cdn.example.com/x.zip', error: null }
+      );
+      expect(count).toBe(1);
+    });
+
+    it('delegates an expiry error patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'payload expired',
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['pending'],
+        'failed',
+        { error: 'payload expired' }
+      );
+      expect(count).toBe(1);
+    });
+  });
+
+  describe('extra-artifact batch plan (§6.2 crash-recovery)', () => {
+    it('delegates pending batch lookup with the requested limit', () => {
+      mockRepo.getPendingExtraArtifactBatches.mockReturnValue([{ id: 'primary-1' }]);
+
+      expect(service.getPendingExtraArtifactBatches(10)).toEqual([{ id: 'primary-1' }]);
+      expect(mockRepo.getPendingExtraArtifactBatches).toHaveBeenCalledWith(10);
+    });
+
+    it('delegates the plan compare-and-swap', () => {
+      mockRepo.claimExtraArtifactBatchState.mockReturnValue(true);
+
+      expect(
+        service.claimExtraArtifactBatchState('org-1', 'primary-1', 'old', 'next'),
+      ).toBe(true);
+      expect(mockRepo.claimExtraArtifactBatchState).toHaveBeenCalledWith(
+        'org-1',
+        'primary-1',
+        'old',
+        'next',
+      );
+    });
+
+    it('delegates clearing a finalized plan', () => {
+      mockRepo.clearExtraArtifactBatch.mockReturnValue(1);
+
+      expect(service.clearExtraArtifactBatch('org-1', 'primary-1')).toBe(1);
+      expect(mockRepo.clearExtraArtifactBatch).toHaveBeenCalledWith('org-1', 'primary-1');
     });
   });
 

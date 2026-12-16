@@ -149,6 +149,40 @@ describe('DatePicker (composer/calendar date editor)', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('references the popover only while it is mounted', () => {
+    const view = render(
+      <DatePicker
+        date={dayjs('2026-08-28T15:36:00Z')}
+        onChange={vi.fn()}
+        showTime={false}
+        showTimezone={false}
+      />
+    );
+
+    const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+    const expectMountedReference = () => {
+      const controls = trigger.getAttribute('aria-controls');
+      expect(controls).toBeTruthy();
+      expect(document.getElementById(controls!)).not.toBeNull();
+    };
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expectMountedReference();
+    fireEvent.click(view.getByText('Close'));
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expectMountedReference();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expectMountedReference();
+    fireEvent.mouseDown(document.body);
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+  });
+
   it('keeps Escape in the picker from closing the surrounding modal', () => {
     const view = render(<ModalEscapeHarness />);
     const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });

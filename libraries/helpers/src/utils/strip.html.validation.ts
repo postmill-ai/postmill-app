@@ -7,7 +7,7 @@ import { sanitizeTextStyleAttributes } from './text.style';
  * browser, so the helper stays client-safe and never pulls a Node-only parser
  * into frontend bundles.
  */
-const normalizeHtml = (html: string): string => {
+export const normalizeHtml = (html: string): string => {
   // Explicit allow-list: these tags + attributes are what the downstream
   // `stripHtmlValidation` branches need (mentions, html/markdown/normal paths).
   // `false` does NOT mean "allow all" in DOMPurify, so a concrete list is

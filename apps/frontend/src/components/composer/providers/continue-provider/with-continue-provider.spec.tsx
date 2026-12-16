@@ -93,6 +93,23 @@ describe('withContinueProvider', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
+  it('explains that every provider account is already connected', () => {
+    mocks.state = {
+      items: [{ id: 'p1', name: 'Acme Page' }],
+      error: null,
+      loading: false,
+      reload: mocks.reload,
+    };
+
+    render(<Continue onSave={vi.fn()} existingId={['p1']} />);
+
+    expect(
+      screen.getByText('All available accounts are already connected.'),
+    ).toBeTruthy();
+    expect(screen.queryByText('No pages found.')).toBeNull();
+    expect(screen.queryByText('Acme Page')).toBeNull();
+  });
+
   it('skips the provider call when initial data is supplied', () => {
     mocks.state = {
       items: [],

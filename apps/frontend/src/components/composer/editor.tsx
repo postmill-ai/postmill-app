@@ -100,6 +100,11 @@ import { getUnsupportedScheduledCommentPlatforms } from '@postmill-ai/frontend/c
 
 const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 const MAX_FOLLOW_UP_QUOTE_LENGTH = 160;
+const COMPOSER_LATE_SAVE_NOTICE = {
+  key: 'upload_finished_after_composer_closed',
+  fallback:
+    'The upload finished after the composer closed. Saved to Files: {{files}}',
+};
 
 // Rich-text formatting (links / bullets / headings) in the markdown/html editor
 // is gated on the shared provider-capabilities matrix (`richText`) rather than an
@@ -455,7 +460,7 @@ export const EditorWrapper: FC<{
   }
 
   return (
-    <Fragment key={mountKey}>
+    <Fragment>
       <div
         className={clsx(
           // min-w-0 all the way down this chain: flex items default to
@@ -514,6 +519,7 @@ export const EditorWrapper: FC<{
                 editorType={editor}
                 allValues={items}
                 onChange={changeValue(index)}
+                refreshKey={mountKey}
                 key={g.key}
                 num={index}
                 totalPosts={global.length}
@@ -533,6 +539,8 @@ export const EditorWrapper: FC<{
                 chars={chars}
                 firstCommentTargets={firstCommentTargets}
                 moveDisabledReason={moveDisabledReason}
+                postId={g.key}
+                draftIntegrationId={internal ? current : undefined}
                 childButton={
                   <>
                     {(canEdit && items.length - 1 === index) || !comments ? (
@@ -594,16 +602,24 @@ export const EditorWrapper: FC<{
                   onChange={changeOrder(index)}
                 />
                 {items.length > 1 && (
-                  <TrashIcon
+                  <button
+                    type="button"
                     onClick={deletePost(index)}
+                    aria-label={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     data-tooltip-id="tooltip"
                     data-tooltip-content={
                       index > 0
                         ? followUpDeleteCopy.action
                         : t('delete_post_tooltip', 'Delete Post')
                     }
-                    className="cursor-pointer text-[#FF3F3F]"
-                  />
+                    className="cursor-pointer bg-transparent border-0 p-0 flex items-center rounded-[4px] text-[#FF3F3F] focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
+                  >
+                    <TrashIcon aria-hidden="true" />
+                  </button>
                 )}
                 {index > 0 && (
                   <DelayComponent currentIndex={index} currentDelay={g.delay} />
@@ -660,6 +676,8 @@ export const Editor: FC<{
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
   appendImages?: (value: any[]) => boolean | void;
+  /** Disable drop/paste uploads for fields that cannot store media (thread finisher). */
+  disableMedia?: boolean;
   editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
@@ -672,6 +690,17 @@ export const Editor: FC<{
   moveDisabledReason?: string;
   childButton?: React.ReactNode;
   ariaLabel?: string;
+  /** Owning post slot id in the composer store, when this editor is store-backed. */
+  postId?: string;
+  /** `current` integration id when the post belongs to a per-network draft. */
+  draftIntegrationId?: string;
+  /**
+   * Bumped when the composer needs to refresh the rich-text document (for
+   * example returning from a per-channel draft to global mode). Only the
+   * TipTap surface remounts: this component and its in-flight uploader stay
+   * alive, and uploads stay bound to the thread item's client key.
+   */
+  refreshKey?: number;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -681,10 +710,14 @@ export const Editor: FC<{
     num,
     identifier,
     appendImages,
+    disableMedia,
     dummy,
     chars,
     childButton,
     comments,
+    postId,
+    draftIntegrationId,
+    refreshKey,
   } = props;
   const [id] = useState(makeId(10));
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -727,6 +760,8 @@ export const Editor: FC<{
   }, [emojiPickerOpen]);
   const t = useT();
   const toaster = useToaster();
+  const fetch = useFetch();
+  const [savedNotice, setSavedNotice] = useState<{ count: number } | null>(null);
   const [editorInstance, setEditorInstance] = useState<any>(null);
   const editorRef = useCallback(
     (instance: { editor: any } | null) => {
@@ -736,30 +771,271 @@ export const Editor: FC<{
   );
   const [loading, setLoading] = useState(false);
 
-  const uppy = useUppyUploader({
-    onUploadSuccess: (result: any) => {
-      // Resolve by the thread item's client key, never by the slot index: a
-      // reorder or delete can put a different item in the original slot before
-      // a slow upload finishes.
-      const attached = appendImages?.(result) !== false;
-      uppy.clear();
-      if (!attached) {
-        toaster.show(
-          t(
-            'upload_target_removed',
-            'The post this upload belonged to was removed, so the attachment was not added to another post.'
-          ),
-          'warning'
-        );
+  // Fields that cannot store media (the thread finisher) must never start an
+  // upload: the file would be saved to Files but could not be attached anywhere.
+  const mediaDisabled = !!disableMedia || !appendImages;
+  const notifyMediaUnavailable = useCallback(() => {
+    toaster.show(
+      t(
+        'media_upload_not_available',
+        "Media can't be added to this field. Add it to your post instead."
+      ),
+      'warning'
+    );
+  }, [toaster, t]);
+  // Record the durable in-app notification for rows that persisted after the
+  // editor unmounted or completed too late. The uploader already showed the
+  // sticky Files toast with the destination folder, so this only owns the
+  // persistent notification row.
+  const recordLateSavedMediaNotice = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
+        });
+      } catch {
+        // Best-effort: the uploader's toast still points at Files, so a failed
+        // notice must not surface an upload error.
       }
     },
+    [fetch]
+  );
+  // Some hosts (the thread finisher) intentionally have no media destination
+  // and a host's append handler can fail after the upload has already persisted
+  // the File row. Surface the media instead of losing it silently: toast +
+  // inline notice + a persistent in-app notification that links to Files.
+  const notifySavedToFiles = useCallback(
+    async (result: any[]) => {
+      const saved = (Array.isArray(result) ? result : []).filter(
+        (item) => item && typeof item.id === 'string'
+      );
+      setSavedNotice({ count: Math.max(saved.length, 1) });
+      toaster.show(
+        t(
+          'media_saved_to_files_notice',
+          'Media was saved to Files because this field cannot attach it.'
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      if (!saved.length) {
+        return;
+      }
+
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: saved.map((item) => item.id) }),
+        });
+      } catch {
+        // The toast and inline notice still tell the user where the file went.
+      }
+    },
+    [fetch, toaster, t]
+  );
+
+  // The Uppy instance outlives this editor: a batch can finish after a rekey
+  // (reorder/delete remount) or after the composer was closed. Resolve the
+  // owning draft from the live store rather than from this component's mount
+  // state, so a surviving draft still receives the media and only a genuinely
+  // gone draft produces the late-upload notice.
+  const attachToLiveDraft = useCallback(
+    (files: any[]) => {
+      if (!postId) {
+        if (!appendImages) return false;
+        return appendImages(files) !== false;
+      }
+
+      const state = useLaunchStore.getState();
+      if (draftIntegrationId) {
+        const integration = state.internal.find(
+          (item) => item.integration.id === draftIntegrationId
+        );
+        if (
+          !integration?.integrationValue.some((value) => value.key === postId)
+        ) {
+          return false;
+        }
+        return state.appendInternalValueMedia(draftIntegrationId, postId, files);
+      }
+
+      if (!state.global.some((value) => value.key === postId)) return false;
+      return state.appendGlobalValueMedia(postId, files);
+    },
+    [appendImages, draftIntegrationId, postId]
+  );
+
+  const notifyLateUpload = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+
+      toaster.show(
+        t(
+          'media_saved_after_leaving_composer',
+          '{{count}} file(s) finished uploading to Files but could not be attached to your post. Open Files to find them.',
+          { count: files.length }
+        ),
+        'warning',
+        '/files',
+        t('open_files', 'Open Files')
+      );
+
+      // The toast is immediate; the notification row keeps the completed upload
+      // discoverable after it fades (or after a reload) in the header bell.
+      await recordLateSavedMediaNotice(files);
+    },
+    [t, toaster, recordLateSavedMediaNotice]
+  );
+
+  // The Uppy instance outlives this editor, so a batch can complete after the
+  // composer was closed or the user navigated away. Remember whether this
+  // editor can still take the media before the uploader's callback fires.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const notifyUnattachedUpload = useCallback(
+    (files: any[]) => {
+      const saved = files.filter(
+        (file) => file && typeof file === 'object' && file.id
+      );
+      if (!saved.length) {
+        return;
+      }
+
+      // The rows are already durable in Files (the uploader saved them), but
+      // they could not be attached to the post. A transient toast would be
+      // gone before the user returns, so keep it up until dismissed and point
+      // straight at Files.
+      toaster.show(
+        `${t('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: saved.length,
+        })} — ${t('saved_to_files', 'Saved to Files')}`,
+        'warning',
+        '/files',
+        t('open_in_files', 'Open in Files'),
+        true
+      );
+    },
+    [t, toaster]
+  );
+
+  const notifyTargetRemoved = useCallback(() => {
+    toaster.show(
+      t(
+        'upload_target_removed',
+        'The post this upload belonged to was removed, so the attachment was not added to another post.'
+      ),
+      'warning'
+    );
+  }, [toaster, t]);
+
+  const uppy = useUppyUploader({
+    onUploadSuccess: (result: any) => {
+      if (mediaDisabled) {
+        // The uploader has already persisted the file to Files, so surface it
+        // with the same durable notice as an unattachable append: toast,
+        // inline status, and persistent in-app notification. The uploader
+        // removes only the completed batch's successful files; clearing the
+        // whole queue here would drop a second batch that is still queued or
+        // uploading.
+        void notifySavedToFiles(result);
+        return;
+      }
+      const files = Array.isArray(result) ? result : [];
+      const saved = files.filter((file: any) => file?.id);
+      // The payload snapshot has already been taken (submit). Appending now
+      // would mutate a post that is already being saved, so surface the file
+      // as saved to Files instead.
+      if (useLaunchStore.getState().submissionPending) {
+        if (saved.length) void notifyLateUpload(saved);
+        return;
+      }
+      // Resolve by the thread item's client key, never by the slot index: a
+      // reorder or delete can put a different item in the original slot before
+      // a slow upload finishes. For store-backed editors resolve against the
+      // live draft so a remounted editor still receives the media and only a
+      // genuinely gone draft produces the late-upload notice. A reset composer
+      // maps over an empty list, which used to look like a successful hand-off;
+      // treat "not mounted" and "nothing was attached" as a failed delivery so
+      // the completed media cannot disappear silently.
+      const hasSavedFiles = saved.length > 0;
+      try {
+        const attached = postId
+          ? attachToLiveDraft(files)
+          : mountedRef.current &&
+            !!appendImages &&
+            appendImages(files) !== false;
+        if (!attached) {
+          if (postId) {
+            // Store-backed target: the draft itself is gone, so tell the user
+            // the media is safe in Files (or, if nothing was saved, that the
+            // post was removed).
+            if (hasSavedFiles) {
+              void notifyLateUpload(files);
+            } else {
+              notifyTargetRemoved();
+            }
+          } else if (!mountedRef.current) {
+            // Truly detached upload: the editor is gone, so keep the
+            // persistent Files notice for the rows the uploader saved.
+            if (hasSavedFiles) {
+              notifyUnattachedUpload(files);
+            }
+          } else if (!hasSavedFiles || dummy) {
+            // A mounted host whose appendImages reported the target deleted
+            // must keep its removed-target warning. (The dummy modal owns its
+            // append handler rather than a composer-store draft.)
+            notifyTargetRemoved();
+          } else {
+            notifyUnattachedUpload(files);
+          }
+        }
+      } catch (error) {
+        // A host append handler can fail after the row was saved (see
+        // KAN-1814). Never lose the media silently when that happens.
+        console.error('Failed to attach uploaded media', error);
+        void notifySavedToFiles(result);
+      }
+      // The uploader removes only the completed batch's successful files.
+      // Clearing the whole queue here would delete a second batch that is
+      // still queued or uploading.
+    },
+    onLateSavedMedia: (saved: any[]) => {
+      void recordLateSavedMediaNotice(saved);
+    },
     allowedFileTypes: 'image/*,video/mp4',
+    // A failed file must not clear the siblings the upload endpoint already
+    // saved; keep the batch so completion can deliver them.
+    preserveFilesOnError: true,
+    // The composer cannot show the failed file once its upload overlay hides,
+    // so keep a persistent notice that names Files.
+    notifySavedFilesOnPartialFailure: true,
+    // The composer hides upload retry/cancel controls, so do not leave a
+    // failed file in the queue for Uppy to retry silently on the next add.
+    removeFailedFilesOnComplete: true,
+    lateSaveNotice: COMPOSER_LATE_SAVE_NOTICE,
     onStart: () => {},
     onEnd: () => setLoading(false),
   });
 
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
+      if (mediaDisabled) {
+        notifyMediaUnavailable();
+        return;
+      }
+
       const totalSize = acceptedFiles.reduce((acc, file) => acc + file.size, 0);
 
       if (totalSize > MAX_UPLOAD_SIZE) {
@@ -779,7 +1055,7 @@ export const Editor: FC<{
         uppy.addFile(file);
       }
     },
-    [uppy, toaster, t]
+    [uppy, toaster, t, mediaDisabled, notifyMediaUnavailable]
   );
 
   const paste = useCallback(
@@ -804,6 +1080,11 @@ export const Editor: FC<{
         }
       }
 
+      if (files.length > 0 && mediaDisabled) {
+        notifyMediaUnavailable();
+        return;
+      }
+
       const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
       if (totalSize > MAX_UPLOAD_SIZE) {
@@ -825,7 +1106,7 @@ export const Editor: FC<{
         uppy.addFile(file);
       }
     },
-    [uppy, num, comments, toaster, t]
+    [uppy, num, comments, toaster, t, mediaDisabled, notifyMediaUnavailable]
   );
 
   const { getRootProps, isDragActive } = useDropzone({
@@ -924,10 +1205,16 @@ export const Editor: FC<{
                 !isDragActive ? 'pointer-events-none opacity-0' : 'opacity-100'
               )}
             >
-              {t('drop_files_here_to_upload', 'Drop your files here to upload')}
+              {mediaDisabled
+                ? t(
+                    'media_upload_not_available',
+                    "Media can't be added to this field. Add it to your post instead."
+                  )
+                : t('drop_files_here_to_upload', 'Drop your files here to upload')}
             </div>
             <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
+                key={refreshKey}
                 value={props.value}
                 editorType={editorType}
                 editable={props.editable ?? true}
@@ -948,21 +1235,23 @@ export const Editor: FC<{
                 editorInstance?.commands?.focus('end');
               }}
             />
-            <div className="w-full pointer-events-none">
-              <div className="w-full h-[46px] overflow-hidden absolute left-0 bg-newBgColorInner uppyChange">
-                <Dashboard
-                  height={46}
-                  uppy={uppy}
-                  id={`prog-${num}`}
-                  showProgressDetails={true}
-                  hideUploadButton={true}
-                  hideRetryButton={true}
-                  hidePauseResumeButton={true}
-                  hideCancelButton={true}
-                  hideProgressAfterFinish={true}
-                />
+            {!mediaDisabled && (
+              <div className="w-full pointer-events-none">
+                <div className="w-full h-[46px] overflow-hidden absolute left-0 bg-newBgColorInner uppyChange">
+                  <Dashboard
+                    height={46}
+                    uppy={uppy}
+                    id={`prog-${num}`}
+                    showProgressDetails={true}
+                    hideUploadButton={true}
+                    hideRetryButton={true}
+                    hidePauseResumeButton={true}
+                    hideCancelButton={true}
+                    hideProgressAfterFinish={true}
+                  />
+                </div>
               </div>
-            </div>
+            )}
             <button
               type="button"
               aria-label={t('focus_editor', 'Focus editor')}
@@ -1089,6 +1378,26 @@ export const Editor: FC<{
             <div>{childButton}</div>
           </div>
         </div>
+        {savedNotice && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-[6px] rounded-[6px] border border-newTableBorder bg-newBgColorInner px-[10px] py-[8px] text-[12px] text-textColor"
+          >
+            <span>
+              {t(
+                'media_saved_to_files_inline',
+                '{{count}} upload(s) were saved to Files because this field cannot attach media.',
+                { count: savedNotice.count }
+              )}
+            </span>
+            <a
+              href="/files"
+              className="font-medium text-btnPrimaryAccent underline"
+            >
+              {t('open_files', 'Open Files')}
+            </a>
+          </div>
+        )}
       </div>
     </div>
     </Fragment>
