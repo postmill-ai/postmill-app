@@ -123,6 +123,13 @@ export type FileItem = {
   folder?: { id: string; name: string } | null;
 };
 
+/**
+ * A request to open a folder from outside the manager — a host acknowledging
+ * an upload receipt, for example. The nonce lets an identical request (the
+ * same folder twice) still act instead of looking unchanged.
+ */
+export type FolderRequest = { folderId: string | null; nonce: number };
+
 const SIDEBAR_STORAGE_KEY = 'files:sidebar';
 
 const readStoredSidebar = () => {
@@ -167,6 +174,25 @@ export const FileManager: FC<{
    * page owns that route — a picker modal must never rewrite the location.
    */
   urlSync?: boolean;
+  /**
+   * Ask the manager to open a folder from outside (e.g. a media-picker upload
+   * receipt). `undefined` leaves navigation entirely with the manager.
+   */
+  folderRequest?: FolderRequest | null;
+  /**
+   * Called once a `folderRequest` has been applied. The manager keeps the
+   * handled nonce in instance state, so a host that leaves the request in
+   * place after the manager unmounts (the media picker unmounts it on a stock
+   * tab) would replay it on the next mount. Clearing it here keeps a remount
+   * at the root instead of dragging the user back to the old folder.
+   */
+  onFolderRequestHandled?: (nonce: number) => void;
+  /**
+   * The fetched folder tree, for a host that needs to name a folder it only
+   * knows by id (e.g. the media picker's upload receipt) without a second
+   * `/files/folders` request.
+   */
+  onFoldersLoaded?: (folders: FolderItem[]) => void;
 }> = ({
   standalone,
   onSelect,
@@ -176,6 +202,9 @@ export const FileManager: FC<{
   sidebarMode,
   lockedType,
   urlSync,
+  folderRequest,
+  onFolderRequestHandled,
+  onFoldersLoaded,
 }) => {
   const fetch = useFetch();
   const t = useT();
@@ -328,6 +357,10 @@ export const FileManager: FC<{
   useEffect(() => {
     onFolderChange?.(selectedFolderId);
   }, [selectedFolderId, onFolderChange]);
+
+  useEffect(() => {
+    if (Array.isArray(foldersData)) onFoldersLoaded?.(foldersData);
+  }, [foldersData, onFoldersLoaded]);
 
   // A path that no longer resolves — the folder was renamed or deleted — shows
   // the root, so don't leave the dead path in the address bar.
@@ -583,6 +616,55 @@ export const FileManager: FC<{
     page === 0 &&
     sortField === 'createdAt' &&
     sortOrder === 'desc';
+  // A host can point the browse area at a folder it already knows about — the
+  // media picker acknowledging its upload receipt. Apply a non-URL-synced
+  // request during render (the same pattern as the folder-reset above), so the
+  // request is not a second render behind the click that made it.
+  const [handledFolderRequestNonce, setHandledFolderRequestNonce] = useState<
+    number | null
+  >(null);
+  if (
+    !urlSync &&
+    folderRequest &&
+    folderRequest.nonce !== handledFolderRequestNonce
+  ) {
+    setHandledFolderRequestNonce(folderRequest.nonce);
+    setManualFolderId(folderRequest.folderId);
+  }
+
+  // A request is spent once applied. Tell the host so it can drop it: the
+  // handled nonce is instance state, and a remount (the media picker swaps the
+  // manager out on a stock tab) would otherwise re-apply a request the host
+  // still holds.
+  const notifiedFolderRequestNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      handledFolderRequestNonce === null ||
+      notifiedFolderRequestNonce.current === handledFolderRequestNonce
+    ) {
+      return;
+    }
+    notifiedFolderRequestNonce.current = handledFolderRequestNonce;
+    onFolderRequestHandled?.(handledFolderRequestNonce);
+  }, [handledFolderRequestNonce, onFolderRequestHandled]);
+
+  // A URL-synced host navigates by pushing the path, which is a side effect
+  // and belongs in an effect. The nonce guard keeps a repeat render inert.
+  const handledUrlFolderRequest = useRef<number | null>(null);
+  useEffect(() => {
+    if (!urlSync || !folderRequest) return;
+    if (handledUrlFolderRequest.current === folderRequest.nonce) return;
+    handledUrlFolderRequest.current = folderRequest.nonce;
+    const segments = folderPathSegments(foldersData || [], folderRequest.folderId).map(
+      (segment) => encodeURIComponent(segment)
+    );
+    window.history.pushState(
+      null,
+      '',
+      segments.length ? `${FILES_ROUTE}/${segments.join('/')}` : FILES_ROUTE
+    );
+    onFolderRequestHandled?.(folderRequest.nonce);
+  }, [urlSync, folderRequest, foldersData, onFolderRequestHandled]);
 
   /**
    * Uploads are filed into the folder that was open when each file was added.

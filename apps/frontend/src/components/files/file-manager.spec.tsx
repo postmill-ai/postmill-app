@@ -1160,3 +1160,76 @@ describe('FileManager upload completion notice', () => {
     });
   });
 });
+
+describe('FileManager folder requests from a host', () => {
+  const manager = (props: Record<string, unknown> = {}) => (
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <FileManager standalone {...props} />
+    </SWRConfig>
+  );
+
+  it('opens a folder a host asks for, e.g. from an upload receipt', async () => {
+    const { rerender } = render(manager());
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    rerender(manager({ folderRequest: { folderId: 'd1', nonce: 1 } }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+  });
+
+  it('does not let an unchanged request override later navigation', async () => {
+    const request = { folderId: 'd1', nonce: 1 };
+    const { rerender } = render(manager());
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+
+    rerender(manager({ folderRequest: request }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    // A re-render with the same request must not drag the user back.
+    fireEvent.click(screen.getAllByLabelText(/^Open folder /)[0]);
+    rerender(manager({ folderRequest: request }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+  });
+
+  it('tells its host a request is spent so a remount starts at the root', async () => {
+    // The media picker unmounts the manager when another tab is shown; its
+    // handled nonce is instance state, so the request must not outlive it.
+    const Host = () => {
+      const [request, setRequest] = React.useState<{
+        folderId: string | null;
+        nonce: number;
+      } | null>({ folderId: 'd1', nonce: 1 });
+      const [generation, setGeneration] = React.useState(0);
+      return (
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+          <button
+            data-testid="remount"
+            onClick={() => setGeneration((value) => value + 1)}
+          />
+          <FileManager
+            key={generation}
+            standalone
+            folderRequest={request}
+            onFolderRequestHandled={(nonce) =>
+              setRequest((current) =>
+                current?.nonce === nonce ? null : current
+              )
+            }
+          />
+        </SWRConfig>
+      );
+    };
+
+    render(<Host />);
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    await waitFor(() => expect(screen.queryByLabelText('Open folder Brand assets')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('remount'));
+
+    // The spent request was dropped, so the fresh manager opens at All Files.
+    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  });
+});

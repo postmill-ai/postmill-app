@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { StockAudio } from './stock-audio';
 import { StockPhotos } from './stock-photos';
@@ -9,7 +9,12 @@ import { StockVectors } from './stock-vectors';
 import { StockStickers } from './stock-stickers';
 import { StockIcons } from './stock-icons';
 import { FileManager } from '@postmill-ai/frontend/components/files/file-manager';
-import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
+import type { FileItem, FolderRequest } from '@postmill-ai/frontend/components/files/file-manager';
+import {
+  UploadDestinationNotice,
+  type UploadDestination,
+} from '@postmill-ai/frontend/components/files/upload-destination-notice';
+import { ancestorsOf, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import {
@@ -252,6 +257,16 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const [selection, setSelection] = useState<MediaSelectorItem[]>([]);
   const [myFilesFolderId, setMyFilesFolderId] = useState<string | null>(null);
   const [myFilesRefreshKey, setMyFilesRefreshKey] = useState(0);
+  // Folders an upload landed in while another folder was on screen. Kept in
+  // state, not a toast, so the receipt outlives the folder change that hid the
+  // saved rows. `null` is All Files.
+  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>([]);
+  const [folderRequest, setFolderRequest] = useState<FolderRequest | null>(null);
+  const folderRequestNonce = useRef(0);
+  // The tree `FileManager` fetched, so a saved row's folder id can be named
+  // without a second `/files/folders` request. Names are resolved on render so
+  // a rename is reflected while the receipt is open.
+  const [myFilesFolders, setMyFilesFolders] = useState<FolderItem[]>([]);
   const [processingVideos, setProcessingVideos] = useState<Record<string, FileItem>>({});
   const [isResolving, setIsResolving] = useState(false);
   const [isMediaDragging, setIsMediaDragging] = useState(false);
@@ -264,6 +279,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   useEffect(() => {
     if (open) setSelection([]);
   }, [open]);
+
+  // Opening the folder a batch landed in makes its rows visible, so its
+  // receipt has done its job. Receipts for other destinations stay.
+  useEffect(() => {
+    setUploadDestinations((previous) =>
+      previous.filter((destination) => destination !== myFilesFolderId)
+    );
+  }, [myFilesFolderId]);
 
   // Keep active tab valid when kinds filter changes the tab list.
   useEffect(() => {
@@ -299,6 +322,21 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
         }),
         'success'
       );
+      // The uploader files each result into the folder that was open when the
+      // file was added. If the picker has moved since, the saved row is out of
+      // view — the toast above names the file, not where it went, so keep a
+      // receipt until the user opens the folder or dismisses it. "Moved" also
+      // covers a stock tab: My Files is unmounted there, even when the saved
+      // row matches the folder it was last showing.
+      const destination = savedFile?.folderId ?? null;
+      if (
+        savedFile?.id &&
+        (destination !== myFilesFolderId || activeTab !== 'My Files')
+      ) {
+        setUploadDestinations((previous) =>
+          previous.includes(destination) ? previous : [...previous, destination]
+        );
+      }
       if (savedFile.type === 'video' || savedFile.type?.startsWith('video/')) {
         setProcessingVideos((current) => ({ ...current, [savedFile.id]: savedFile }));
       }
@@ -354,6 +392,36 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       clearInterval(interval);
     };
   }, [fetch, open, pendingVideoIdsKey]);
+
+  const uploadDestinationItems: UploadDestination[] = uploadDestinations.map(
+    (folderId) => {
+      if (folderId === null) {
+        return { folderId, name: t('all_files', 'All Files') };
+      }
+      const trail = ancestorsOf(myFilesFolders, folderId);
+      return {
+        folderId,
+        name: trail.length ? trail.map((folder) => folder.name).join(' / ') : null,
+      };
+    }
+  );
+
+  const handleFolderRequestHandled = useCallback((nonce: number) => {
+    setFolderRequest((current) =>
+      current?.nonce === nonce ? null : current
+    );
+  }, []);
+
+  const openUploadDestination = (folderId: string | null) => {
+    setUploadDestinations((previous) =>
+      previous.filter((destination) => destination !== folderId)
+    );
+    // The embedded manager only exists on My Files; on a stock tab the click
+    // would otherwise discard the receipt and point a request at nothing.
+    setActiveTab('My Files');
+    folderRequestNonce.current += 1;
+    setFolderRequest({ folderId, nonce: folderRequestNonce.current });
+  };
 
   if (!open) return null;
 
@@ -570,6 +638,11 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
           />
         </div>
         <div className="flex-1 overflow-y-auto p-4">
+          <UploadDestinationNotice
+            destinations={uploadDestinationItems}
+            onOpen={openUploadDestination}
+            onDismiss={() => setUploadDestinations([])}
+          />
           {activeTab === 'Stock Audio' && (
             <StockAudio mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
@@ -659,6 +732,9 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
                   ? (file, event) => startMediaDrag(mediaItemFromFileSelection(file), event)
                   : undefined}
                 onFolderChange={setMyFilesFolderId}
+                folderRequest={folderRequest}
+                onFolderRequestHandled={handleFolderRequestHandled}
+                onFoldersLoaded={setMyFilesFolders}
                 refreshKey={myFilesRefreshKey}
                 sidebarMode="drawer"
                 lockedType={lockedKind}
