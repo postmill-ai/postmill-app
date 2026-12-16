@@ -1020,7 +1020,8 @@ describe('IntegrationService.processPlugs', () => {
         refreshToken: 'decrypted-refresh-token',
       }),
       'post-1',
-      { likesAmount: '10' }
+      { likesAmount: '10' },
+      {}
     );
   });
 });
