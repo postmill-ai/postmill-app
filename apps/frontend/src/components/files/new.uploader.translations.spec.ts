@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import i18next from 'i18next';
+import en from '@postmill-ai/react/translation/locales/en/translation.json';
 
 const localeRoot = path.resolve(
   __dirname,
@@ -43,5 +45,30 @@ describe('uploader save-failure translation', () => {
         ).toContain(placeholder);
       }
     }
+  });
+
+  it('renders file names literally through the real English catalog', async () => {
+    const instance = i18next.createInstance();
+    await instance.init({
+      lng: 'en',
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: { en: { translation: en } },
+    });
+
+    const message = instance.t('upload_save_partial', {
+      saved: 1,
+      total: 3,
+      files: "John's photo.png, R&D.png",
+      interpolation: { escapeValue: false },
+    });
+
+    // i18next escapes interpolated values by default; the toaster renders the
+    // string as text, so names must arrive with their literal characters.
+    expect(message).toBe(
+      "Saved 1 of 3 files. Could not save: John's photo.png, R&D.png",
+    );
+    expect(message).not.toContain('&#39;');
+    expect(message).not.toContain('&amp;');
   });
 });

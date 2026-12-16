@@ -158,6 +158,22 @@ describe('XProvider analytics pagination', () => {
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(10);
   });
+
+  it('does not install the VPN transport when no dispatcher is active', async () => {
+    process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '1';
+    const provider = new XProvider();
+    mockClient([{ data: { data: [{ id: 't1' }] }, meta: {} }]);
+
+    await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(MockedTwitterApi).toHaveBeenCalledTimes(1);
+    // No second `settings` argument => the library keeps its own transport.
+    expect(MockedTwitterApi.mock.calls[0]).toHaveLength(1);
+  });
 });
 
 
@@ -342,5 +358,82 @@ describe('XProvider media upload', () => {
     expect(uploadMedia).toHaveBeenCalledWith(Buffer.from('resized-image'), {
       media_type: 'image/gif',
     });
+  });
+});
+
+describe('XProvider comment sync', () => {
+  const MockedTwitterApi = vi.mocked(TwitterApi);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('requests reply references and maps the replied-to parent', async () => {
+    const search = vi.fn().mockResolvedValue({
+      data: {
+        data: [
+          {
+            id: 'reply-1',
+            author_id: 'user-2',
+            text: 'A reply',
+            created_at: '2024-01-02T00:00:00.000Z',
+            referenced_tweets: [{ type: 'replied_to', id: 'parent-1' }],
+            public_metrics: { like_count: 3, reply_count: 1 },
+          },
+          {
+            id: 'reply-to-post-1',
+            author_id: 'user-1',
+            text: 'A direct reply to the post',
+            created_at: '2024-01-01T00:00:00.000Z',
+            referenced_tweets: [{ type: 'replied_to', id: 'post-1' }],
+            public_metrics: { like_count: 1, reply_count: 1 },
+          },
+          {
+            id: 'quote-1',
+            author_id: 'user-3',
+            text: 'A quote',
+            referenced_tweets: [{ type: 'quoted', id: 'quoted-1' }],
+          },
+        ],
+      },
+      includes: {
+        users: [
+          { id: 'user-1', username: 'root', name: 'Root User' },
+          { id: 'user-2', username: 'reply', name: 'Reply User' },
+          { id: 'user-3', username: 'quote', name: 'Quote User' },
+        ],
+      },
+      meta: { next_token: 'next-page' },
+    });
+    MockedTwitterApi.mockImplementation(function () {
+      return { v2: { search } } as any;
+    });
+    const provider = new XProvider();
+
+    const result = await provider.fetchComments(
+      'user-1',
+      'token:secret',
+      'post-1',
+      undefined,
+      {} as any,
+      { client_id: 'app-key', client_secret: 'app-secret', instanceUrl: 'https://x.com' }
+    );
+
+    expect(search).toHaveBeenCalledWith(
+      'conversation_id:post-1',
+      expect.objectContaining({
+        'tweet.fields': expect.arrayContaining([
+          'author_id',
+          'created_at',
+          'public_metrics',
+          'conversation_id',
+          'referenced_tweets',
+        ]),
+      })
+    );
+    expect(result.comments[0].parentPlatformCommentId).toBe('parent-1');
+    expect(result.comments[1].parentPlatformCommentId).toBeUndefined();
+    expect(result.comments[2].parentPlatformCommentId).toBeUndefined();
+    expect(result.nextCursor).toBe('next-page');
   });
 });

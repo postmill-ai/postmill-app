@@ -49,4 +49,7 @@ export const demonrouteAiModule: ProviderModule<any, any> = {
     adapter.setSafeFetch(ctx.fetch);
     return adapter.validateCredentials(ctx.credentials);
   },
+  invalidate: () => {
+    adapter.invalidate();
+  },
 };

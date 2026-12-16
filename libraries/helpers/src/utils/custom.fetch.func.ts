@@ -27,16 +27,10 @@ export interface Params {
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
   /**
-   * Session/billing chokepoint, run before the response reaches the caller.
-   *
-   * It receives a clone of a failure response, so a handler that reads the
-   * body (the payment dialog needs the server's message) cannot consume it for
-   * the caller — the caller still needs that body to explain the refusal.
-   *
-   * The `boolean` result is legacy: the caller always receives the response.
-   * Returning `false` used to withhold it behind a never-settling promise,
-   * which stranded the caller's in-progress UI (e.g. uploading the rest of a
-   * Transloadit batch after "Move to billing").
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
    */
   afterRequest?: (
     url: string,
@@ -82,21 +76,14 @@ export const customFetch = (
         : {}),
     });
 
-    if (params?.afterRequest) {
-      // Hand the handler a copy for failures: it may read the body (the billing
-      // dialog shows the server's message) and the caller must still be able to
-      // read the same body to explain the refusal after the dialog closes.
-      // Success responses are left alone — cloning a streamed download (the
-      // export dialog fetches files through this wrapper) would buffer it.
-      const observed = fetchRequest.ok ? fetchRequest : fetchRequest.clone();
-      await params.afterRequest(url, options, observed);
-    }
-
-    // Always settle with the response. `afterRequest` may have handled the
-    // refusal (billing/trial dialog, redirect), but withholding the response
-    // used to leave the caller's spinner/lock running forever and stopped a
-    // save-media batch from confirming the rows that did persist. Callers check
-    // `res.ok` and reset; a handled refusal is not an error to swallow silently.
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead; handlers must clone before reading the body.
+    await params?.afterRequest?.(url, options, fetchRequest);
     return fetchRequest;
   };
 };

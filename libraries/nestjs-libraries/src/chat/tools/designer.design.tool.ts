@@ -7,7 +7,7 @@ import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/des
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
-import { parseOrg, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { DesignerDocStrictSchema } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { DesignerDocOpSchema } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-ops.schema';
 import { createBlankDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
@@ -55,7 +55,7 @@ Prefer the generateImageTool first if you only need a single image; use this too
       execute: async (inputData, context) => {
         try {
           checkAuth(inputData, context);
-          requireWrite(context as any);
+          requireToolPermission(context as any, 'designerDesign', inputData);
 
           const requestContext = (context as any)?.requestContext;
           const orgRaw = requestContext?.get('organization');
