@@ -325,4 +325,48 @@ describe('customFetch afterRequest', () => {
       message: 'Your plan has reached its storage limit.',
     });
   });
+
+  it('waits for afterRequest side effects before settling', async () => {
+    const response = makeResponse(402, { message: 'Limit reached.' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let releaseHandler!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const events: string[] = [];
+
+    const fetchWithSlowHandler = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async () => {
+        events.push('handler-start');
+        markStarted();
+        await gate;
+        events.push('handler-end');
+        return false;
+      },
+    });
+
+    const pending = fetchWithSlowHandler('/files/save-media', {
+      method: 'POST',
+    }).then((settled) => {
+      events.push('caller-resumed');
+      return settled;
+    });
+
+    await started;
+    expect(events).toEqual(['handler-start']);
+    releaseHandler();
+
+    await expect(settleWithin(pending)).resolves.toBe(response);
+    expect(events).toEqual([
+      'handler-start',
+      'handler-end',
+      'caller-resumed',
+    ]);
+  });
 });
