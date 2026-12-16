@@ -294,33 +294,50 @@ describe('PublicAuthMiddleware', () => {
     expect(next).toHaveBeenCalled();
   });
 
-  it('falls back to owner when the user has no UserOrganization but isSuperAdmin', async () => {
-    const apiKey = makeApiKey({
-      user: { id: 'user-1', isSuperAdmin: true, organizations: [] },
-    });
-    apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
-    const req = mockReq('pm_live_goodkey');
-    const res = mockRes();
+  it.each([
+    ['removed', []],
+    [
+      'disabled',
+      [
+        {
+          organizationId: 'org-1',
+          userId: 'user-1',
+          disabled: true,
+          roleId: 'role-admin',
+          roleRef: { id: 'role-admin', key: 'admin' },
+        },
+      ],
+    ],
+    [
+      'only in another org',
+      [
+        {
+          organizationId: 'org-2',
+          userId: 'user-1',
+          disabled: false,
+          roleId: 'role-owner',
+          roleRef: { id: 'role-owner', key: 'owner' },
+        },
+      ],
+    ],
+  ])(
+    'fails closed with 401 when the membership is %s, even for a super admin',
+    async (_name, organizations) => {
+      const apiKey = makeApiKey({
+        user: { id: 'user-1', isSuperAdmin: true, organizations },
+      });
+      apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
+      const req = mockReq('pm_live_goodkey');
+      const res = mockRes();
 
-    await middleware.use(req, res, next);
+      await middleware.use(req, res, next);
 
-    expect(req.org.users[0].users.role).toBe('owner');
-    expect(next).toHaveBeenCalled();
-  });
-
-  it('falls back to member when the user has no UserOrganization and is not a super admin', async () => {
-    const apiKey = makeApiKey({
-      user: { id: 'user-1', isSuperAdmin: false, organizations: [] },
-    });
-    apiKeysService.findActiveByHash.mockResolvedValue(apiKey);
-    const req = mockReq('pm_live_goodkey');
-    const res = mockRes();
-
-    await middleware.use(req, res, next);
-
-    expect(req.org.users[0].users.role).toBe('member');
-    expect(next).toHaveBeenCalled();
-  });
+      expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED);
+      expect(res.json).toHaveBeenCalledWith({ msg: 'Invalid API key' });
+      expect(next).not.toHaveBeenCalled();
+      expect(apiKeysService.touchLastUsed).not.toHaveBeenCalled();
+    },
+  );
 
   it('routes a read (GET) pos_ token through OAuthService and maps to the granting user\'s real org role', async () => {
     const grantingUser = {

@@ -977,7 +977,16 @@ export class OrganizationRepository {
   }
 
   async deleteTeamMember(orgId: string, userId: string) {
+    // Revoke the member's personal API keys for this org in the same
+    // transaction as the membership delete. Authentication already fails closed
+    // without an enabled membership; revoking also stops the stale key row from
+    // being revived if the user is re-invited later with a different role.
     return this._transaction.model.$transaction(async (tx) => {
+      await tx.apiKey.updateMany({
+        where: { userId, organizationId: orgId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+
       // Lock and re-check inside the mutation transaction: the service-level
       // count is only an early rejection and can race another owner change.
       await lockOwnerMembershipChanges(tx, orgId);

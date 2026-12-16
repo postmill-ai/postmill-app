@@ -25,6 +25,7 @@ const mockOrganization = {
       notificationDigestQueue: mockDigestQueue.notificationDigestQueue,
       $executeRaw: mockExecuteRaw,
       $queryRaw: mockTxQueryRaw,
+      apiKey: mockApiKey.apiKey,
     })),
   },
 };
@@ -52,6 +53,11 @@ const mockAppRole = {
   appRole: {
     findFirst: vi.fn(),
     findMany: vi.fn(),
+  },
+};
+const mockApiKey = {
+  apiKey: {
+    updateMany: vi.fn(),
   },
 };
 
@@ -1347,6 +1353,41 @@ describe('OrganizationRepository', () => {
         where: { id: { in: ['member-1', 'member-2'] } },
         data: { disabled: true },
       });
+    });
+  });
+
+  describe('deleteTeamMember', () => {
+    it('revokes the removed member\'s active API keys for the org in the same transaction', async () => {
+      mockApiKey.apiKey.updateMany.mockResolvedValue({ count: 1 });
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.deleteTeamMember('org-1', 'u-1');
+
+      expect(mockApiKey.apiKey.updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'u-1',
+          organizationId: 'org-1',
+          revokedAt: null,
+        },
+        data: { revokedAt: expect.any(Date) },
+      });
+      expect(userOrgModel.delete).toHaveBeenCalledWith({
+        where: {
+          userId_organizationId: {
+            userId: 'u-1',
+            organizationId: 'org-1',
+          },
+        },
+      });
+    });
+
+    it('does not delete the membership when key revocation fails', async () => {
+      mockApiKey.apiKey.updateMany.mockRejectedValue(new Error('db gone'));
+
+      await expect(
+        repository.deleteTeamMember('org-1', 'u-1')
+      ).rejects.toThrow('db gone');
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
     });
   });
 });
