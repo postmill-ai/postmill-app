@@ -4,22 +4,94 @@ import { EventEmitter } from 'events';
 
 const redisEmitter = new EventEmitter();
 let redisList: string[] = [];
+let processingList: string[] = [];
+const processingLists = new Map<string, string[]>();
+const livenessKeys = new Set<string>();
+const QUEUE_KEY = 'rag:index:queue';
+const LEGACY_PROCESSING_KEY = 'rag:index:processing';
+const PROCESSING_PREFIX = 'rag:index:processing:worker:';
+const WORKER_KEY_PREFIX = 'rag:index:worker:';
+
+const lockState = vi.hoisted(() => ({ held: new Set<string>() }));
+
+function redisListFor(key: string, create = false): string[] | null {
+  if (key === QUEUE_KEY) return redisList;
+  if (key === LEGACY_PROCESSING_KEY) return processingList;
+  if (key.startsWith(PROCESSING_PREFIX)) {
+    let list = processingLists.get(key);
+    if (!list && create) {
+      list = [];
+      processingLists.set(key, list);
+    }
+    return list ?? null;
+  }
+  return null;
+}
+
+function resetRedisState(): void {
+  redisList = [];
+  processingList = [];
+  processingLists.clear();
+  livenessKeys.clear();
+}
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.add(key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string) => {
+    lockState.held.delete(key);
+  }),
+}));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
   const mock: any = {
     lpush: vi.fn(async (key: string, value: string) => {
-      redisList.unshift(value);
-      redisEmitter.emit('push');
-      return redisList.length;
+      const list = redisListFor(key, true) ?? redisList;
+      list.unshift(value);
+      if (key === QUEUE_KEY) redisEmitter.emit('push');
+      return list.length;
     }),
-    rpoplpush: vi.fn(async (_src: string, _dst: string) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    rpoplpush: vi.fn(async (src: string, dst: string) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst, true);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    brpoplpush: vi.fn(async (_src: string, _dst: string, _timeout: number) => {
-      return redisList.length > 0 ? redisList.pop()! : null;
+    brpoplpush: vi.fn(async (src: string, dst: string, _timeout: number) => {
+      const from = redisListFor(src);
+      const to = redisListFor(dst, true);
+      if (!from || !to || from.length === 0) return null;
+      const value = from.pop()!;
+      to.unshift(value);
+      return value;
     }),
-    lrem: vi.fn(async (_key: string, _count: number, _value: string) => {
-      return 1;
+    lrem: vi.fn(async (key: string, count: number, value: string) => {
+      const list = redisListFor(key);
+      if (!list) return 0;
+      const limit = count === 0 ? Number.POSITIVE_INFINITY : Math.abs(count);
+      let removed = 0;
+      for (let i = list.length - 1; i >= 0 && removed < limit; i--) {
+        if (list[i] === value) {
+          list.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
+    }),
+    set: vi.fn(async (key: string, _value: string, ..._args: any[]) => {
+      livenessKeys.add(key);
+      return 'OK';
+    }),
+    exists: vi.fn(async (key: string) => (livenessKeys.has(key) ? 1 : 0)),
+    scan: vi.fn(async (_cursor: string, _match: string, pattern: string) => {
+      const prefix = pattern.endsWith('*') ? pattern.slice(0, -1) : pattern;
+      const keys = [...processingLists.keys()].filter((key) => key.startsWith(prefix));
+      return ['0', keys];
     }),
     quit: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
@@ -36,6 +108,7 @@ const mockRepo = {
   findContentHash: vi.fn().mockResolvedValue(null),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
+  sourceRowsStillPresent: vi.fn().mockResolvedValue(true),
   findChunksForBm25: vi.fn().mockResolvedValue([]),
   vectorSearch: vi.fn().mockResolvedValue([]),
   textSearchRecent: vi.fn().mockResolvedValue([]),
@@ -56,11 +129,13 @@ const mockAiSettings = {
 
 const mockQdrantSearch = vi.fn().mockResolvedValue([]);
 const mockQdrantUpsert = vi.fn().mockResolvedValue(undefined);
+const mockQdrantDelete = vi.fn().mockResolvedValue(undefined);
 const mockQdrantInit = vi.fn().mockResolvedValue(undefined);
 const mockQdrantHealth = vi.fn().mockResolvedValue(true);
 vi.mock('@reaatech/hybrid-rag-qdrant', () => ({
   QdrantClientWrapper: class MockQdrant {
     constructor(_cfg?: any) {}
+    client = { delete: mockQdrantDelete };
     initialize = mockQdrantInit;
     healthCheck = mockQdrantHealth;
     upsertBatch = mockQdrantUpsert;
@@ -123,7 +198,7 @@ function defaultReplace() {
     return {
       applied: true,
       rows: params.chunks.map((chunk: string, i: number) => ({
-        id: `idx-${i}`,
+        id: params.rowIds?.[i] ?? `idx-${i}`,
         chunkIndex: i,
         chunk,
       })),
@@ -153,10 +228,12 @@ function enableRag(overrides: Record<string, any> = {}) {
 describe('RagService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    redisList = [];
+    resetRedisState();
+    lockState.held.clear();
     mockRepo.ensurePgvectorTable.mockResolvedValue(undefined);
     mockRepo.findContentHash.mockResolvedValue(null);
     mockRepo.allocateSourceVersion.mockResolvedValue(1n);
+    mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
     mockRepo.findChunksForBm25.mockResolvedValue([]);
     mockRepo.vectorSearch.mockResolvedValue([]);
     mockRepo.textSearchRecent.mockResolvedValue([]);
@@ -175,6 +252,7 @@ describe('RagService', () => {
     mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [] });
     mockQdrantSearch.mockResolvedValue([]);
     mockQdrantUpsert.mockResolvedValue(undefined);
+    mockQdrantDelete.mockResolvedValue(undefined);
     mockQdrantInit.mockResolvedValue(undefined);
     mockQdrantHealth.mockResolvedValue(true);
     mockBm25Search.mockReturnValue([]);
@@ -914,6 +992,307 @@ describe('RagService', () => {
       (service as any)._workerRunning = true;
       await expect((service as any)._startWorker()).resolves.toBeUndefined();
     });
+
+    it('requeues a leftover legacy processing job on start and processes it once', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'recovered',
+        chunks: ['recovered chunk.'],
+        contentHash: 'recovered-hash',
+        indexVersion: '3',
+      });
+      processingList.push(job);
+
+      // Let recovery move legacy processing -> queue, then stop the loop after
+      // the first pop so the test does not spin on an empty queue.
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async (_src: string, dst: string) => {
+        (service as any)._workerRunning = false;
+        const value = redisList.pop() ?? null;
+        if (value) (redisListFor(dst, true) ?? []).unshift(value);
+        return value;
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => {
+        expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+        expect(redisListFor(processingKey) ?? []).toEqual([]);
+        expect(redisList).toEqual([]);
+      });
+
+      expect(ioRedis.rpoplpush).toHaveBeenCalledWith(LEGACY_PROCESSING_KEY, QUEUE_KEY);
+      expect(ioRedis.lrem).toHaveBeenCalledWith(processingKey, 1, job);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceId: 'recovered', indexVersion: BigInt(3) }),
+      );
+    });
+
+    it('requeues a dead worker list but leaves a live worker list alone', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'orphan',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      const deadKey = `${PROCESSING_PREFIX}dead`;
+      const liveKey = `${PROCESSING_PREFIX}live`;
+      (redisListFor(deadKey, true) ?? []).push(job);
+      (redisListFor(liveKey, true) ?? []).push(job);
+      livenessKeys.add(`${WORKER_KEY_PREFIX}live`);
+
+      await (service as any)._recoverOrphanedJobs(false);
+
+      expect(redisListFor(deadKey)).toEqual([]);
+      expect(redisListFor(liveKey)).toEqual([job]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('runs the periodic sweep off the worker connection that is blocked in BRPOPLPUSH', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'dead-worker',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      const deadKey = `${PROCESSING_PREFIX}dead`;
+      (redisListFor(deadKey, true) ?? []).push(job);
+
+      // The worker connection is parked in BRPOPLPUSH, so any command sent on it
+      // waits for the pop. The sweep must use the shared client instead.
+      const never = () => new Promise<never>(() => undefined);
+      (service as any)._workerRedis = { scan: never, exists: never, rpoplpush: never };
+
+      await (service as any)._recoverOrphanedJobs(false);
+
+      expect(redisListFor(deadKey)).toEqual([]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('drains the legacy processing list only when includeLegacy is set', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'legacy',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      processingList.push(job);
+
+      await (service as any)._recoverOrphanedJobs(false);
+      expect(processingList).toEqual([job]);
+      expect(redisList).toEqual([]);
+
+      await (service as any)._recoverOrphanedJobs(true);
+      expect(processingList).toEqual([]);
+      expect(redisList).toEqual([job]);
+    });
+
+    it('does not requeue leftovers when another replica holds the recovery lock', async () => {
+      const service = createService();
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        chunks: ['chunk.'],
+        contentHash: 'h1',
+      });
+      processingList.push(job);
+      lockState.held.add((service as any)._RECOVERY_LOCK_KEY);
+
+      await (service as any)._recoverOrphanedJobs(true);
+
+      expect(processingList).toEqual([job]);
+      expect(redisList).toEqual([]);
+    });
+
+    it('does not requeue a job another live replica is still running', async () => {
+      enableRag();
+      const replicaA = createService();
+      const replicaB = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'two-replicas',
+        chunks: ['two replica chunk.'],
+        contentHash: 'two-replica-hash',
+        indexVersion: '6',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await replicaA.onModuleInit();
+      await (replicaA as any)._recoveryPromise;
+      await vi.waitFor(() => expect((replicaA as any)._inFlightItem).toBe(job));
+
+      // B boots while A is still running the job. Its pop must not spin, and its
+      // recovery must not steal A's in-flight item.
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (replicaB as any)._workerRunning = false;
+        return null;
+      });
+      const processingKeyA = (replicaA as any)._PROCESSING_KEY;
+      const processingKeyB = (replicaB as any)._PROCESSING_KEY;
+
+      await replicaB.onModuleInit();
+      await (replicaB as any)._recoveryPromise;
+
+      expect(redisListFor(processingKeyA)).toEqual([job]);
+      expect(redisListFor(processingKeyB) ?? []).toEqual([]);
+      expect(redisList).toEqual([]);
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+
+      release();
+      await replicaA.onModuleDestroy();
+      await replicaB.onModuleDestroy();
+
+      expect(mockRepo.replaceSourceChunks).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the in-flight job finish before closing the worker connection', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-finish',
+        chunks: ['finish chunk.'],
+        contentHash: 'finish-hash',
+        indexVersion: '4',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      const shutdown = service.onModuleDestroy();
+      await new Promise((r) => setTimeout(r, 5));
+      expect(ioRedis.quit).not.toHaveBeenCalled();
+
+      release();
+      await shutdown;
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+      expect(ioRedis.lpush).not.toHaveBeenCalledWith(QUEUE_KEY, job);
+    });
+
+    it('does not start a job popped after shutdown began', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'popped-during-shutdown',
+        chunks: ['late chunk.'],
+        contentHash: 'late-hash',
+        indexVersion: '7',
+      });
+
+      let deliver!: (value: string | null) => void;
+      const pending = new Promise<string | null>((resolve) => {
+        deliver = resolve;
+      });
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async (_src: string, dst: string) => {
+        const value = await pending;
+        if (value) (redisListFor(dst, true) ?? []).unshift(value);
+        return value;
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+
+      const shutdown = service.onModuleDestroy();
+      deliver(job);
+      await shutdown;
+
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+      expect(redisListFor(processingKey)).toEqual([job]);
+      expect(redisList).toEqual([]);
+    });
+
+    it('requeues the in-flight job when the shutdown grace expires', async () => {
+      enableRag();
+      const service = createService();
+      (service as any)._shutdownGraceMs = 1;
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'shutdown-requeue',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '5',
+      });
+      redisList.push(job);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mockRepo.replaceSourceChunks.mockImplementationOnce(async (params: any) => {
+        await gate;
+        return params.chunks.map((chunk: string, i: number) => ({
+          id: `idx-${i}`,
+          chunkIndex: i,
+          chunk,
+        }));
+      });
+
+      await service.onModuleInit();
+      await (service as any)._recoveryPromise;
+      await vi.waitFor(() => expect((service as any)._inFlightItem).toBe(job));
+
+      await service.onModuleDestroy();
+
+      expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
+      expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(redisList).toContain(job);
+      expect(ioRedis.quit).toHaveBeenCalled();
+
+      // The detached job settles after shutdown without losing the requeued item.
+      release();
+      await new Promise((r) => setTimeout(r, 5));
+    });
   });
 
   describe('_formatVector', () => {
@@ -1112,20 +1491,335 @@ describe('RagService', () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'old-hash', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
     });
 
-    it('upserts to Qdrant with org-scoped payload on index', async () => {
+    it('upserts to Qdrant with org-scoped payload and submission version', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
       const service = createService();
       await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
       expect(mockQdrantUpsert).toHaveBeenCalled();
       const points = mockQdrantUpsert.mock.calls[0][0];
-      expect(points[0].payload.organizationId).toBe('org-1');
-      expect(points[0].payload.brandProfileId).toBe('brand-1');
+      expect(points[0].payload).toMatchObject({
+        organizationId: 'org-1',
+        brandProfileId: 'brand-1',
+        indexVersion: 1,
+      });
+      // Stable UUID-shaped id so a retry of the same job overwrites its points.
+      expect(points[0].id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+    });
+
+    it('prunes older external points by version filter after writing the new generation', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
+
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: {
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'post' } },
+            { key: 'sourceId', match: { value: 'p1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lt: 1 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        },
+      });
+    });
+
+    it('keeps its own points when a newer version is allocated but the local generation is unchanged', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      // An unchanged re-save allocates the next version and skips queueing, so
+      // the job's local rows are still live and must not be removed.
+      mockRepo.allocateSourceVersion.mockResolvedValue(4n);
+      mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 3n, 'utility', undefined, 'brand-1');
+
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
+      expect(mockQdrantDelete.mock.calls[0][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lt: 3 } }, { is_empty: { key: 'indexVersion' } }]);
+    });
+
+    it('drops its own points when its local generation was replaced', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValue(false);
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n, 'utility', undefined, 'brand-1');
+
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(2);
+      expect(mockQdrantDelete.mock.calls[0][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lt: 1 } }, { is_empty: { key: 'indexVersion' } }]);
+      expect(mockQdrantDelete.mock.calls[1][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lte: 1 } }, { is_empty: { key: 'indexVersion' } }]);
+    });
+
+    it('propagates a prune failure so the worker requeues the job', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantDelete.mockRejectedValueOnce(new Error('store offline'));
+      const service = createService();
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n),
+      ).rejects.toThrow('store offline');
+    });
+
+    it('prunes the pre-failure generation when a failed upsert is retried', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockQdrantUpsert.mockRejectedValueOnce(new Error('partial write'));
+      const service = createService();
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n),
+      ).rejects.toThrow('partial write');
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
+
+      // The worker replays the same job/version; the retry prunes by filter.
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 1n);
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: expect.objectContaining({
+          should: [
+            { key: 'indexVersion', range: { lt: 1 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        }),
+      });
+    });
+
+    it('completes a stale retry when its own rows are still the stored generation', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      // v3's first external write failed after its local commit. An unchanged
+      // v4 save was allocated and skipped, so v3's retry is stale by version but
+      // still owns the live local rows; it must write and prune, not no-op.
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValue(true);
+      const service = createService();
+
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'hash-1', 3n);
+      const rowIds = mockRepo.replaceSourceChunks.mock.calls[0][0].rowIds;
+      expect(mockRepo.sourceRowsStillPresent).toHaveBeenCalledWith(
+        'org-1',
+        'post',
+        'p1',
+        rowIds,
+      );
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+      const points = mockQdrantUpsert.mock.calls[0][0];
+      expect(points.map((p: any) => p.id)).toEqual(rowIds);
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
+      expect(mockQdrantDelete.mock.calls[0][1].filter.should)
+        .toEqual([{ key: 'indexVersion', range: { lt: 3 } }, { is_empty: { key: 'indexVersion' } }]);
+    });
+
+    it('skips a stale retry whose own rows are no longer the stored generation', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
+      const service = createService();
+
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['old chunk.'], 'old-hash', 3n);
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
+    });
+
+    it('a stale retry leaves only the newer generation when that has the same content', async () => {
+      enableQdrant();
+      mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
+
+      // Stateful repository: a job applies only while its version is the newest
+      // allocated, and stores the caller-supplied row ids.
+      let newest = 0;
+      let storedRows: Array<{ id: string; chunkIndex: number; chunk: string }> = [];
+      mockRepo.replaceSourceChunks.mockImplementation(async (params: any) => {
+        if (Number(params.indexVersion) < newest) {
+          return { applied: false, rows: [] };
+        }
+        newest = Number(params.indexVersion);
+        storedRows = params.chunks.map((chunk: string, i: number) => ({
+          id: params.rowIds[i],
+          chunkIndex: i,
+          chunk,
+        }));
+        return { applied: true, rows: storedRows };
+      });
+      mockRepo.sourceRowsStillPresent.mockImplementation(async (
+        _org: string,
+        _type: string,
+        _id: string,
+        ids: string[],
+      ) => {
+        if (!ids.length) return false;
+        const present = new Set(storedRows.map((row) => row.id));
+        return ids.every((id) => present.has(id));
+      });
+
+      // Stateful external store: upserts record the version, deletes apply the
+      // range filter the adapter would send.
+      const store = new Map<string, number>();
+      const originalUpsert = mockQdrantUpsert.getMockImplementation();
+      const originalDelete = mockQdrantDelete.getMockImplementation();
+      mockQdrantUpsert.mockImplementation(async (points: any[]) => {
+        for (const point of points) {
+          store.set(point.id, point.payload.indexVersion);
+        }
+      });
+      mockQdrantDelete.mockImplementation(async (_collection: string, args: any) => {
+        const range = args.filter.should?.[0]?.range;
+        for (const [id, version] of store) {
+          const remove =
+            range?.lt !== undefined ? version < range.lt : version <= range.lte;
+          if (remove) store.delete(id);
+        }
+      });
+
+      try {
+        const service = createService();
+        // v3 (content A) commits locally, then its upsert fails and is requeued.
+        mockQdrantUpsert.mockRejectedValueOnce(new Error('store blip'));
+        await expect(
+          (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 3n),
+        ).rejects.toThrow('store blip');
+
+        // v4 (content B) and v5 (content A) both apply and write.
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['B.'], 'hash-b', 4n);
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 5n);
+
+        // v3 retries: it is stale, and its own row ids are gone even though the
+        // stored content hash matches. It must not write alongside v5.
+        await (service as any)._doIndex('org-1', 'post', 'p1', ['A.'], 'hash-a', 3n);
+
+        expect(Array.from(store.values())).toEqual([5]);
+      } finally {
+        mockQdrantUpsert.mockReset();
+        mockQdrantDelete.mockReset();
+        if (originalUpsert) mockQdrantUpsert.mockImplementation(originalUpsert);
+        if (originalDelete) mockQdrantDelete.mockImplementation(originalDelete);
+      }
+    });
+
+    it('enqueues a durable source-removal job when a Knowledge item is deleted', async () => {
+      enableQdrant();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      await service.deleteItem('org-1', 'text', 'source-1');
+
+      expect(mockRepo.allocateSourceVersion).toHaveBeenCalledWith('org-1', 'text', 'source-1');
+      expect(mockRepo.deleteContentIndexEntries).toHaveBeenCalledWith(
+        'org-1', 'text', 'source-1', undefined, false,
+      );
+      expect(ioRedis.lpush).toHaveBeenCalledWith('rag:index:queue', JSON.stringify({
+        kind: 'delete-source',
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'source-1',
+        indexVersion: '1',
+      }));
+      expect(mockQdrantDelete).not.toHaveBeenCalled();
+    });
+
+    it('processes a queued source-removal job against the external store', async () => {
+      enableQdrant();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          kind: 'delete-source',
+          organizationId: 'org-1',
+          sourceType: 'text',
+          sourceId: 'source-1',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: {
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'text' } },
+            { key: 'sourceId', match: { value: 'source-1' } },
+          ],
+        },
+      });
+      expect(ioRedis.lrem).toHaveBeenCalled();
+    });
+
+    it('limits a versioned source-removal job to points at or below its version', async () => {
+      enableQdrant();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          kind: 'delete-source',
+          organizationId: 'org-1',
+          sourceType: 'text',
+          sourceId: 'source-1',
+          indexVersion: '2',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: {
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'text' } },
+            { key: 'sourceId', match: { value: 'source-1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lte: 2 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        },
+      });
+    });
+
+    it('requeues a source-removal job when the external delete fails', async () => {
+      enableQdrant();
+      mockQdrantDelete.mockRejectedValueOnce(new Error('store offline'));
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return JSON.stringify({
+          kind: 'delete-source',
+          organizationId: 'org-1',
+          sourceType: 'text',
+          sourceId: 'source-1',
+        });
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(ioRedis.lpush).toHaveBeenCalledWith('rag:index:queue', expect.stringContaining('delete-source'));
     });
   });
 

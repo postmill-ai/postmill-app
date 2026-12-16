@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiRagRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-rag/ai-rag.repository';
 import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
@@ -9,6 +9,7 @@ import { SCOPE_TO_CATEGORY } from '../defaults/default-categories';
 import { BudgetService } from './budget.service';
 import { BudgetExceeded } from './errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { acquireLockWithOwner, releaseLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { PgVectorStoreAdapter } from '../rag/pgvector.adapter';
 import { QdrantVectorStoreAdapter } from '../rag/qdrant.adapter';
 import { PineconeVectorStoreAdapter } from '../rag/pinecone.adapter';
@@ -310,6 +311,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings = await this._computeEmbeddings(chunks, organizationId, scope, userId);
     }
 
+    // Derive the local chunk-row ids from the same tuple as the external point
+    // ids, so a job can recognise its own generation. Content hashes are not
+    // enough: a newer generation can legitimately carry the same content.
+    const version = BigInt(indexVersion);
+    const rowIds = chunks.map((_, i) =>
+      this._externalPointId(organizationId, sourceType, sourceId, version, i),
+    );
+
     const replacement = await this._aiRagRepository.replaceSourceChunks({
       organizationId,
       sourceType,
@@ -320,35 +329,126 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       embeddings,
       pgvectorAvailable,
       brandProfileId,
+      rowIds,
       formatVector: (arr) => this._formatVector(arr),
     });
 
+    let created = replacement.rows;
     if (!replacement.applied) {
-      this._logger.debug(
-        `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+      // A newer submission can allocate a version and then skip queueing because
+      // the content it saw matches what is stored. In that case this job's local
+      // generation is still the live one, and a retry after a failed external
+      // write must still complete its write and prune. Skip only when this job's
+      // own rows are no longer the stored generation: a newer generation with the
+      // same content must not be mistaken for this one.
+      const stillOwn = await this._aiRagRepository.sourceRowsStillPresent(
+        organizationId,
+        sourceType,
+        sourceId,
+        rowIds,
       );
-      return;
+      if (!stillOwn) {
+        this._logger.debug(
+          `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
+        );
+        return;
+      }
+      created = rowIds.map((id, chunkIndex) => ({
+        id,
+        chunkIndex,
+        chunk: chunks[chunkIndex],
+      }));
     }
-
-    const created = replacement.rows;
 
     if (useExternal && embeddings.length === created.length) {
       const points = created
         .map((idx, i) => ({
+          // Deterministic per (org, source, version, chunk) so a retry of the
+          // same job overwrites any partially written attempt instead of
+          // leaving duplicate points behind. These are also the local row ids,
+          // so the self-removal check can identify this job's own generation.
           id: idx.id,
           vector: embeddings[i],
           text: idx.chunk,
           sourceType,
           sourceId,
           brandProfileId,
+          indexVersion: Number(version),
         }))
         .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
       await store.adapter.upsertBatch(organizationId, points);
+      // External stores do not know about the local delete above, so prune the
+      // previous generation by version filter once the new batch is written.
+      // Failures throw: the worker requeues the job and the retry prunes again
+      // by filter rather than depending on remembered point ids.
+      if (points.length > 0) {
+        await this._pruneExternalSource(
+          store.adapter,
+          organizationId,
+          sourceType,
+          sourceId,
+          version,
+          created.map((row) => row.id),
+        );
+      }
     }
 
     this._logger.log(
       `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
+  }
+
+  // External point ids must be stable across retries of the same job. They are
+  // formatted as UUIDs because Qdrant accepts only UUID/uint ids.
+  private _externalPointId(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    indexVersion: bigint,
+    chunkIndex: number,
+  ): string {
+    const hex = createHash('sha256')
+      .update(
+        `${organizationId}\u0000${sourceType}\u0000${sourceId}\u0000${indexVersion.toString()}\u0000${chunkIndex}`,
+      )
+      .digest('hex')
+      .slice(0, 32)
+      .split('');
+    // Mark it as a UUID v5-shaped value with the RFC variant bits.
+    hex[12] = '5';
+    hex[16] = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+    return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20, 32).join('')}`;
+  }
+
+  // After writing generation V, drop every older (and pre-versioning) point.
+  // Drop our own generation only when its local chunk rows no longer exist: a
+  // newer submission may have allocated a version without replacing them (an
+  // unchanged save skips queueing), and deleting then would leave a live source
+  // with no vectors. When a newer replacement did apply, the old ids are gone and
+  // the slow writer removes its own points. Both deletes are filtered by
+  // org/source/version so retries are idempotent.
+  private async _pruneExternalSource(
+    adapter: VectorStoreAdapter,
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    indexVersion: bigint,
+    generationRowIds: string[],
+  ): Promise<void> {
+    await adapter.removeSource(organizationId, sourceType, sourceId, {
+      below: indexVersion,
+    });
+    const stillCurrent = await this._aiRagRepository.sourceRowsStillPresent(
+      organizationId,
+      sourceType,
+      sourceId,
+      generationRowIds,
+    );
+    if (!stillCurrent) {
+      await adapter.removeSource(organizationId, sourceType, sourceId, {
+        atOrBelow: indexVersion,
+      });
+    }
   }
 
   private async _computeEmbeddings(
@@ -479,7 +579,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private async _resolveStore(): Promise<{
+  private async _resolveStore(strictExternal = false): Promise<{
     kind: 'local' | 'external';
     adapter: VectorStoreAdapter;
   }> {
@@ -499,7 +599,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (!this._externalAdapter) {
+      if (strictExternal) {
+        throw new Error(`${rag.vectorStore} vector store is not configured`);
+      }
       return { kind: 'local', adapter: this._pgVectorAdapter };
+    }
+
+    // Cleanup must not silently fall back to the local store when the external
+    // store is configured but unreachable: that would drop the delete instead of
+    // letting the worker retry it.
+    if (strictExternal) {
+      return { kind: 'external', adapter: this._externalAdapter };
     }
 
     try {
@@ -822,12 +932,57 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       : { ok: false, error: 'pgvector extension is not available in PostgreSQL' };
   }
 
-  async onModuleInit(): Promise<void> {
-    this._startWorker();
+  onModuleInit(): void {
+    // The liveness key must exist before the first pop: peers use it to tell
+    // this worker's in-flight list from a crashed worker's leftover list.
+    this._startHeartbeat();
+    // Recovery is best-effort and must not block application boot when Redis is
+    // unreachable. The worker starts once recovery has finished (or failed).
+    this._recoveryPromise = this._recoverOrphanedJobs(true)
+      .catch((err) => {
+        this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+      })
+      .finally(() => {
+        this._startWorker();
+        this._startRecoveryTimer();
+      });
   }
 
   async onModuleDestroy(): Promise<void> {
+    this._shuttingDown = true;
     this._workerRunning = false;
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = undefined;
+    }
+    if (this._heartbeatTimer) {
+      clearInterval(this._heartbeatTimer);
+      this._heartbeatTimer = undefined;
+    }
+    if (this._recoveryTimer) {
+      clearInterval(this._recoveryTimer);
+      this._recoveryTimer = undefined;
+    }
+
+    // Stop taking new jobs, then give the one in flight a bounded chance to
+    // finish. Only after the job settles (or is safely requeued) may the
+    // worker's connection close: closing it first would leave the item in the
+    // worker's processing list with no lrem/requeue.
+    const inFlight = this._inFlightItem;
+    const drained = inFlight ? await this._waitForInFlight(this._shutdownGraceMs) : true;
+    if (!drained && inFlight) {
+      try {
+        await this._requeue(inFlight);
+        this._logger.warn(
+          `RAG worker shutdown timed out after ${this._shutdownGraceMs}ms; requeued ${this._sourceLabel(inFlight)}`,
+        );
+      } catch (err) {
+        this._logger.error(
+          `RAG worker shutdown could not requeue the in-flight job: ${(err as Error).message}`,
+        );
+      }
+    }
+
     // Closing the duplicate client unblocks any in-flight BRPOP so the worker
     // loop can exit instead of hanging on shutdown.
     try {
@@ -835,22 +990,153 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Ignore shutdown races.
     }
-    try {
-      await this._workerPromise;
-    } catch {
-      // Ignore worker errors during shutdown.
+    if (drained) {
+      try {
+        await this._workerPromise;
+      } catch {
+        // Ignore worker errors during shutdown.
+      }
+    } else {
+      // The job is still running and has already been requeued. Do not block
+      // shutdown on it; the process is about to exit.
+      void this._workerPromise?.catch(() => undefined);
     }
   }
 
   private _workerRunning = false;
+  private _shuttingDown = false;
   private _workerDelayMs = 2000;
+  private _shutdownGraceMs = 15_000;
+  private _restartTimer?: ReturnType<typeof setTimeout>;
+  private _heartbeatTimer?: ReturnType<typeof setInterval>;
+  private _recoveryTimer?: ReturnType<typeof setInterval>;
+  private _inFlightItem: string | null = null;
+  private _inFlightDone: Promise<void> = Promise.resolve();
+  private _markInFlightDone: (() => void) | null = null;
+  private readonly _workerId = randomUUID();
   private readonly _QUEUE_KEY = 'rag:index:queue';
-  private readonly _PROCESSING_KEY = 'rag:index:processing';
+  private readonly _LEGACY_PROCESSING_KEY = 'rag:index:processing';
+  private readonly _PROCESSING_PREFIX = 'rag:index:processing:worker:';
+  private readonly _PROCESSING_KEY = `${this._PROCESSING_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_PREFIX = 'rag:index:worker:';
+  private readonly _WORKER_KEY = `${this._WORKER_KEY_PREFIX}${this._workerId}`;
+  private readonly _WORKER_KEY_TTL_SEC = 30;
+  private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
+  private readonly _RECOVERY_INTERVAL_MS = 60_000;
+  private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
+  private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
   private _workerPromise?: Promise<void>;
+  private _recoveryPromise?: Promise<void>;
+
+  // Every worker owns a private processing list and a short-lived liveness
+  // key. A crashed or stopped worker's key expires, which lets a peer tell its
+  // leftover list apart from a live worker's in-flight job. Recovery requeues
+  // only lists whose liveness key is gone, so a rolling deploy or scale-out
+  // never requeues work another replica is still running.
+  private _startHeartbeat(): void {
+    const renew = () => {
+      ioRedis
+        .set(this._WORKER_KEY, '1', 'EX', this._WORKER_KEY_TTL_SEC)
+        .catch((err) => {
+          this._logger.warn(`RAG worker heartbeat failed: ${(err as Error).message}`);
+        });
+    };
+    renew();
+    this._heartbeatTimer = setInterval(renew, this._HEARTBEAT_INTERVAL_MS);
+    this._heartbeatTimer.unref?.();
+  }
+
+  private _startRecoveryTimer(): void {
+    if (this._recoveryTimer || this._shuttingDown) return;
+    this._recoveryTimer = setInterval(() => {
+      // A worker that crashed moments before a fast restart still had a live
+      // liveness key at boot, so boot recovery skipped its list. Keep sweeping:
+      // a crashed replica never runs boot recovery itself.
+      this._recoverOrphanedJobs(false).catch((err) => {
+        this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+      });
+    }, this._RECOVERY_INTERVAL_MS);
+    this._recoveryTimer.unref?.();
+  }
+
+  private async _orphanedProcessingKeys(): Promise<string[]> {
+    const orphaned: string[] = [];
+    let cursor = '0';
+    do {
+      const [next, keys] = await ioRedis.scan(
+        cursor,
+        'MATCH',
+        `${this._PROCESSING_PREFIX}*`,
+        'COUNT',
+        100,
+      );
+      cursor = next;
+      for (const key of keys) {
+        if (key === this._PROCESSING_KEY) continue;
+        const workerId = key.slice(this._PROCESSING_PREFIX.length);
+        if (!workerId) continue;
+        if (await ioRedis.exists(`${this._WORKER_KEY_PREFIX}${workerId}`)) continue;
+        orphaned.push(key);
+      }
+    } while (cursor !== '0');
+    return orphaned;
+  }
+
+  // Recovery runs on the shared client: the periodic sweep overlaps the worker's
+  // BRPOPLPUSH, and a command sent on the blocked worker connection waits for
+  // the pop to time out. SCAN, EXISTS and RPOPLPUSH never block, so the shared
+  // client is safe.
+  //
+  // Move orphaned processing items back to the queue. The short distributed
+  // lock keeps the sweep single-flight, so concurrent recoverers do not drain
+  // the same processing list. Requeued jobs are idempotent: versioned index
+  // writes no-op when a newer submission won, and versioned deletes only touch
+  // points at or below their captured version.
+  private async _recoverOrphanedJobs(includeLegacy = false): Promise<void> {
+    let owner: string | null;
+    try {
+      owner = await acquireLockWithOwner(this._RECOVERY_LOCK_KEY, this._RECOVERY_LOCK_TTL_SEC);
+    } catch (err) {
+      this._logger.warn(`RAG worker recovery lock failed: ${(err as Error).message}`);
+      return;
+    }
+    if (!owner) {
+      this._logger.debug('RAG worker recovery skipped: another replica holds the lock');
+      return;
+    }
+
+    try {
+      const orphaned = await this._orphanedProcessingKeys();
+      const keys = includeLegacy
+        ? [this._LEGACY_PROCESSING_KEY, ...orphaned]
+        : orphaned;
+      let requeued = 0;
+      for (const key of keys) {
+        for (;;) {
+          const item = await ioRedis.rpoplpush(key, this._QUEUE_KEY);
+          if (!item) break;
+          requeued += 1;
+        }
+      }
+      if (requeued > 0) {
+        this._logger.warn(
+          `Requeued ${requeued} RAG index job(s) left in an orphaned processing list by a previous run`,
+        );
+      }
+    } catch (err) {
+      this._logger.warn(`RAG worker recovery failed: ${(err as Error).message}`);
+    } finally {
+      try {
+        await releaseLock(this._RECOVERY_LOCK_KEY, owner);
+      } catch {
+        // The lock TTL will reclaim it.
+      }
+    }
+  }
 
   private async _startWorker(): Promise<void> {
-    if (this._workerRunning) return;
+    if (this._workerRunning || this._shuttingDown) return;
     this._workerRunning = true;
 
     // Drain the queue on a dedicated duplicate Redis client using a blocking
@@ -859,8 +1145,56 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     this._workerPromise = this._runWorker().catch((err) => {
       this._logger.error(`RAG worker crashed: ${err.message}`);
       this._workerRunning = false;
-      setTimeout(() => this._startWorker(), 10_000);
+      if (this._shuttingDown) return;
+      this._restartTimer = setTimeout(() => {
+        this._restartTimer = undefined;
+        this._startWorker();
+      }, 10_000);
+      this._restartTimer.unref?.();
     });
+  }
+
+  private _beginInFlight(item: string): void {
+    this._inFlightItem = item;
+    this._inFlightDone = new Promise<void>((resolve) => {
+      this._markInFlightDone = resolve;
+    });
+  }
+
+  private _endInFlight(): void {
+    this._inFlightItem = null;
+    const resolve = this._markInFlightDone;
+    this._markInFlightDone = null;
+    resolve?.();
+  }
+
+  private async _waitForInFlight(timeoutMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this._inFlightDone.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async _requeue(item: string): Promise<void> {
+    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+    await this._workerRedis.lpush(this._QUEUE_KEY, item);
+  }
+
+  private _sourceLabel(item: string): string {
+    try {
+      const job = JSON.parse(item);
+      return `${job.sourceType}:${job.sourceId}`;
+    } catch {
+      return 'unknown item';
+    }
   }
 
   private async _runWorker(): Promise<void> {
@@ -886,36 +1220,65 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      const job = JSON.parse(item);
+      if (this._shuttingDown) {
+        // Shutdown began while we were blocked in BRPOPLPUSH. Do not start the
+        // popped job: it stays in this worker's processing list, and recovery
+        // requeues it once this worker's liveness key expires.
+        return;
+      }
+
+      this._beginInFlight(item);
       try {
-        // Jobs queued before this fix have no captured version. Treat them as
-        // the oldest possible submission (version 0) instead of allocating a
-        // fresh version while processing: a pre-deploy job must never outrank a
-        // submission made after the upgrade. With no version row it still
-        // applies (as it did before this fix); once any version row exists, it
-        // came from a post-upgrade submission and wins.
-        const indexVersion =
-          job.indexVersion !== undefined && job.indexVersion !== null
-            ? BigInt(job.indexVersion)
-            : BigInt(0);
-        await this._doIndex(
-          job.organizationId,
-          job.sourceType,
-          job.sourceId,
-          job.chunks,
-          job.contentHash,
-          indexVersion,
-          'utility',
-          undefined,
-          job.brandProfileId,
-        );
-        await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-      } catch (err) {
-        this._logger.error(
-          `RAG worker failed for ${job.sourceType}:${job.sourceId}: ${(err as Error).message}`,
-        );
-        await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-        await this._workerRedis.lpush(this._QUEUE_KEY, item);
+        const job = JSON.parse(item);
+        try {
+          if (job.kind === 'delete-source') {
+            // Removal jobs are idempotent and retried until the external store
+            // accepts the delete (or the deployment no longer uses one). Jobs
+            // queued before versioning existed have no indexVersion and keep the
+            // unfiltered delete; newer jobs only remove points at or below the
+            // version allocated by deleteItem.
+            const deleteVersion =
+              job.indexVersion !== undefined && job.indexVersion !== null
+                ? BigInt(job.indexVersion)
+                : undefined;
+            await this._removeSourceVectors(
+              job.organizationId,
+              job.sourceType,
+              job.sourceId,
+              deleteVersion,
+            );
+          } else {
+            // Jobs queued before this fix have no captured version. Treat them as
+            // the oldest possible submission (version 0) instead of allocating a
+            // fresh version while processing: a pre-deploy job must never outrank a
+            // submission made after the upgrade. With no version row it still
+            // applies (as it did before this fix); once any version row exists, it
+            // came from a post-upgrade submission and wins.
+            const indexVersion =
+              job.indexVersion !== undefined && job.indexVersion !== null
+                ? BigInt(job.indexVersion)
+                : BigInt(0);
+            await this._doIndex(
+              job.organizationId,
+              job.sourceType,
+              job.sourceId,
+              job.chunks,
+              job.contentHash,
+              indexVersion,
+              'utility',
+              undefined,
+              job.brandProfileId,
+            );
+          }
+          await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
+        } catch (err) {
+          this._logger.error(
+            `RAG worker failed for ${job.sourceType}:${job.sourceId}: ${(err as Error).message}`,
+          );
+          await this._requeue(item);
+        }
+      } finally {
+        this._endInFlight();
       }
     }
   }
@@ -1151,12 +1514,85 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     unassigned = false,
   ): Promise<void> {
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
+    const storedSourceId = this._storedSourceId(sourceId, brandProfileId);
+
+    // Allocate a version before deleting the local rows. This invalidates any
+    // in-flight index job for the source, and the removal job carries the version
+    // so a retried delete cannot wipe a generation indexed after the delete.
+    const indexVersion = await this._aiRagRepository.allocateSourceVersion(
+      organizationId,
+      sourceType,
+      storedSourceId,
+    );
+
     await this._aiRagRepository.deleteContentIndexEntries(
       organizationId,
       sourceType,
-      this._storedSourceId(sourceId, brandProfileId),
+      storedSourceId,
       brandProfileId,
       unassigned,
     );
+
+    // Remove the source's external points through the durable RAG queue. The job
+    // retries until the store accepts the delete instead of being dropped after
+    // one best-effort call.
+    await this._enqueueSourceRemoval(
+      organizationId,
+      sourceType,
+      storedSourceId,
+      indexVersion,
+    );
+  }
+
+  private async _removeSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    atOrBelow?: bigint,
+  ): Promise<void> {
+    // strictExternal: if a remote store is configured, an unreachable one must
+    // surface as a failed remove (and a retry), never a silent local fallback.
+    const store = await this._resolveStore(true);
+    if (store.kind === 'external') {
+      await store.adapter.removeSource(
+        organizationId,
+        sourceType,
+        sourceId,
+        atOrBelow !== undefined ? { atOrBelow } : undefined,
+      );
+    }
+  }
+
+  private async _enqueueSourceRemoval(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    indexVersion: bigint,
+  ): Promise<void> {
+    const job = JSON.stringify({
+      kind: 'delete-source',
+      organizationId,
+      sourceType,
+      sourceId,
+      indexVersion: indexVersion.toString(),
+    });
+    try {
+      await ioRedis.lpush(this._QUEUE_KEY, job);
+    } catch (err) {
+      // Queue unavailable: try the removal inline so the delete is not lost.
+      // If that also fails, surface it — the local rows are already gone, so
+      // replaying the delete is safe and will enqueue the removal again.
+      this._logger.warn(
+        `[RAG] removal queue unavailable for ${sourceType}:${sourceId}, attempting inline: ${(err as Error).message}`,
+      );
+      try {
+        await this._removeSourceVectors(organizationId, sourceType, sourceId, indexVersion);
+      } catch (inlineErr) {
+        this._logger.error(
+          `[RAG] failed to remove external vectors for ${sourceType}:${sourceId}: ${(inlineErr as Error).message}`,
+        );
+        throw inlineErr;
+      }
+    }
   }
 }

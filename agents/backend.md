@@ -258,11 +258,32 @@ Invariants:
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
-  External vector stores persist and filter brand metadata natively. Brand backfills include only
+  External vector stores persist and filter brand metadata natively. Each point carries its
+  submission `indexVersion`; after a successful write the service deletes older (and pre-versioning)
+  points for the same org + source by version filter. It deletes its own generation only when its
+  local chunk-row ids no longer exist, because a newer submission can allocate a version and then
+  skip the write for unchanged content. Local chunk-row ids are derived from
+  org + source + version + chunk (the same ids as the external points), so a job
+  rejected as stale whose own rows are still the stored generation completes its
+  external write and prune, and a failed upsert retry converges. Prune
+  failures throw so the worker retries, and retries reuse stable point ids, so concurrent or failed
+  workers converge on the newest generation. Deleting a Knowledge item allocates a version and
+  enqueues a source-removal job that only removes points at or below that version; removal failures
+  are requeued, never dropped. Brand backfills include only
   posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
   submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
   version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
-  a slower older batch. Manual Knowledge mutations require
+  a slower older batch. Index and removal jobs live in `rag:index:queue`; each worker moves one at a
+  time into its own `rag:index:processing:worker:<id>` list, renews a 30 s liveness key
+  (`rag:index:worker:<id>`), and removes the item only after the job succeeds or is requeued.
+  Recovery runs at boot and every 60 s: a short Redis lock makes one replica the recoverer, and it
+  requeues only the lists of workers whose liveness key has expired, plus the pre-upgrade shared
+  `rag:index:processing` list at boot. A live replica's in-flight job is therefore never requeued,
+  even during a rolling deploy or scale-out. Shutdown stops taking new jobs, waits up to 15 s for
+  the one in flight, and requeues it if that wait times out before closing its Redis connection.
+  Requeues are safe because versions make stale index writes no-ops and deletes only remove points
+  at or below their captured version.
+  Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
   chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
