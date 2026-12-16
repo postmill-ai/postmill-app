@@ -252,6 +252,30 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     ]);
   });
 
+  it('keeps an explicit root upload at the root after the uploader opens a folder', async () => {
+    const { rerender } = renderUploader(null);
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // The empty metadata folder is the add-time answer (library root). A
+    // folder opened while the assembly runs must not re-file it.
+    await act(async () => {
+      rerender({ folderId: 'folder-1' });
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: '' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
   it('falls back to the uploader folder when a result omits its metadata', async () => {
     renderUploader('folder-1');
     await act(async () => {});
