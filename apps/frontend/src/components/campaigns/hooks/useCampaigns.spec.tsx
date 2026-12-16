@@ -68,4 +68,32 @@ describe('useCampaigns (KAN-1708)', () => {
     await waitFor(() => expect(result.current.data).toEqual(campaigns));
     expect(result.current.error).toBeUndefined();
   });
+
+  it('rejects a 402 envelope on a later catalog page without parsing its body', async () => {
+    const { useCampaigns } = await import('./campaign.hooks');
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `c${index}`,
+      name: `Campaign ${index}`,
+      startDate: null,
+    }));
+    const parseEnvelope = vi.fn(async () => ({
+      statusCode: 402,
+      error: 'Payment Required',
+      message: 'You have reached your monthly posts limit',
+    }));
+    mockFetch.mockResolvedValueOnce(jsonResponse(firstPage));
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 402,
+      json: parseEnvelope,
+    } as unknown as Response);
+
+    const { result } = renderHook(() => useCampaigns(), { wrapper });
+
+    await waitFor(() => expect(result.current.error).toBeDefined());
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenNthCalledWith(2, '/campaigns?limit=100&cursor=100');
+    expect(parseEnvelope).not.toHaveBeenCalled();
+    expect(result.current.data).toBeUndefined();
+  });
 });
