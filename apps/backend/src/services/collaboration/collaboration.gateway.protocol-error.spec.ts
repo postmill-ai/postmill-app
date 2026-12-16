@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as crypto from 'crypto';
 import * as http from 'http';
 import * as net from 'net';
@@ -53,7 +54,8 @@ function validContext() {
 }
 
 async function createHarness(
-  resolveAuth: (token: string) => Promise<unknown>
+  resolveAuth: (token: string) => Promise<unknown>,
+  options: { designExists?: boolean } = {}
 ): Promise<Harness> {
   process.env.FRONTEND_URL = FRONTEND_ORIGIN;
   delete process.env.MAIN_URL;
@@ -62,7 +64,8 @@ async function createHarness(
     resolve: ({ jwt }: { jwt: string }) => resolveAuth(jwt),
   } as unknown as AuthContextResolver;
   const designService = {
-    getDesign: async (_orgId: string, id: string) => ({ id }),
+    getDesign: async (_orgId: string, id: string) =>
+      options.designExists === false ? null : { id },
   } as unknown as DesignService;
   const rolesService = {
     getEffectivePermissions: async () => ({
@@ -176,17 +179,31 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     await harness?.close();
     harness = null;
     process.env = { ...ORIGINAL_ENV };
+    vi.restoreAllMocks();
   });
+
+  const expectSocketErrorLogged = (
+    warn: ReturnType<typeof vi.spyOn>
+  ) => {
+    expect(
+      warn.mock.calls.some(
+        (call) =>
+          String(call[0]).includes('Socket error') ||
+          String(call[1]).includes('Socket error')
+      )
+    ).toBe(true);
+  };
 
   it('handles an unmasked frame after the 4003 invalid-origin rejection without an uncaught error', async () => {
     harness = await createHarness(async () => {
       throw new Error('auth should not run for a rejected origin');
     });
+    const warn = vi.spyOn(Logger.prototype, 'warn');
     uncaught = captureUncaught();
 
     const raw = await rawUpgrade(
       harness.port,
-      '/collaboration?token=good',
+      '/collaboration?token=good&room=design_design-1',
       'https://attacker.example.com'
     );
     sockets.push(raw.socket);
@@ -194,20 +211,23 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     await wait(300);
 
     expect(uncaught.errors).toEqual([]);
+    expectSocketErrorLogged(warn);
   });
 
   it('handles an unmasked frame after the 4001 unauthenticated rejection without an uncaught error', async () => {
     harness = await createHarness(async (token) =>
       token === 'good' ? validContext() : { ok: false, reason: 'invalid_jwt' }
     );
+    const warn = vi.spyOn(Logger.prototype, 'warn');
     uncaught = captureUncaught();
 
-    const raw = await rawUpgrade(harness.port, '/collaboration');
+    const raw = await rawUpgrade(harness.port, '/collaboration?room=design_design-1');
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
     await wait(300);
 
     expect(uncaught.errors).toEqual([]);
+    expectSocketErrorLogged(warn);
 
     // The backend must still be serving: a valid handshake joins and gets room state.
     const client = await openClient(harness.port, 'good');
@@ -220,27 +240,56 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
       ok: false,
       reason: 'invalid_jwt',
     }));
+    const warn = vi.spyOn(Logger.prototype, 'warn');
     uncaught = captureUncaught();
 
-    const raw = await rawUpgrade(harness.port, '/collaboration?token=bad');
+    const raw = await rawUpgrade(
+      harness.port,
+      '/collaboration?token=bad&room=design_design-1'
+    );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
     await wait(300);
 
     expect(uncaught.errors).toEqual([]);
+    expectSocketErrorLogged(warn);
   });
 
   it('handles an unmasked frame when token authentication rejects without an uncaught error', async () => {
     harness = await createHarness(async () => {
       throw new Error('lookup failed');
     });
+    const warn = vi.spyOn(Logger.prototype, 'warn');
     uncaught = captureUncaught();
 
-    const raw = await rawUpgrade(harness.port, '/collaboration?token=bad');
+    const raw = await rawUpgrade(
+      harness.port,
+      '/collaboration?token=bad&room=design_design-1'
+    );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
     await wait(300);
 
     expect(uncaught.errors).toEqual([]);
+    expectSocketErrorLogged(warn);
+  });
+
+  it('handles an unmasked frame after the 4003 design-access rejection without an uncaught error', async () => {
+    harness = await createHarness(async () => validContext(), {
+      designExists: false,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn');
+    uncaught = captureUncaught();
+
+    const raw = await rawUpgrade(
+      harness.port,
+      '/collaboration?token=good&room=design_missing'
+    );
+    sockets.push(raw.socket);
+    raw.socket.write(UNMASKED_TEXT_FRAME);
+    await wait(300);
+
+    expect(uncaught.errors).toEqual([]);
+    expectSocketErrorLogged(warn);
   });
 });
