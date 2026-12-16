@@ -3018,6 +3018,58 @@ describe('FileService — discarding a refused import', () => {
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
+
+  it('removes an object through its path owner instead of the destination folder adapter', async () => {
+    const owner = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter: owner, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(storage.resolveAdapterForPathWithConfigId).toHaveBeenCalledWith(
+      filePath,
+      'org-1',
+    );
+    expect(owner.removeFile).toHaveBeenCalledWith(filePath);
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(false);
+
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
 });
 
 describe('FileService — storage destination forwarding (KAN-1175)', () => {
