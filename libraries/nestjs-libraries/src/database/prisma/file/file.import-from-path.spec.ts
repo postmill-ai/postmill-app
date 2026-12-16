@@ -193,6 +193,58 @@ describe('FileService.importFromPath — cross-provider save (KAN-1886)', () => 
   });
 });
 
+describe('FileService.importFromPath — same-provider save error mapping (KAN-2044)', () => {
+  it('preserves a hosted-quota 402 for a base-provider folder at the cap', async () => {
+    const buffer = Buffer.from('exported-bytes');
+    const { service, storage, source, destination } = setup({
+      sourceConfigId: null,
+      destinationConfigId: null,
+    });
+    destination.readFile.mockResolvedValue(buffer);
+    storage.assertWithinQuota.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      ),
+    );
+
+    await expect(
+      service.importFromPath('org-1', SOURCE_PATH, 'folder-b'),
+    ).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+
+    expect(source.readFile).not.toHaveBeenCalled();
+    expect(destination.readFile).toHaveBeenCalledWith(SOURCE_PATH);
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      buffer.length,
+      null,
+    );
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+
+  it('still maps a same-provider read failure to 404 without charging quota', async () => {
+    const { service, storage, destination } = setup({
+      sourceConfigId: null,
+      destinationConfigId: null,
+    });
+    destination.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(
+      service.importFromPath('org-1', SOURCE_PATH, 'folder-b'),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+});
+
 describe('FileService.bulkSave — cross-provider cleanup (KAN-1886)', () => {
   it('removes a copied object when its File row cannot be saved', async () => {
     const { service, repository } = setup();
