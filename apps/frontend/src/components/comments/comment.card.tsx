@@ -350,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && comment.canLike !== false && postId && (
+          {enableLike && comment.canLike === true && postId && (
             <button
               type="button"
               onClick={toggleLike}

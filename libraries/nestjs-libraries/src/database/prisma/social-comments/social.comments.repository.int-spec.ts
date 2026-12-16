@@ -15,6 +15,7 @@ describe('SocialCommentsRepository cursor pagination (integration)', () => {
       new PrismaRepository<'postCommentRead'>(prisma as unknown as PrismaService),
       new PrismaRepository<'userOrganization'>(prisma as unknown as PrismaService),
       new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'inboxSavedReply'>(prisma as unknown as PrismaService),
     );
     const organizationId = randomUUID();
     const integrationId = randomUUID();

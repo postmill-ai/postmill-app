@@ -100,7 +100,7 @@ describe('GenerateImageTool', () => {
   it('generates and saves an image in user mode', async () => {
     safeFetchMock.mockResolvedValue(okResponse());
     const res = await run();
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat');
+    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a cat', { userId: user.id });
     expect(res).toEqual({ id: 'file-1', path: '/uploads/x.png' });
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, 3);
     expect(writeBuffer).toHaveBeenCalled();

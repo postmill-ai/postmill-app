@@ -10,15 +10,16 @@ import {
   SubscriptionException,
   getSubscriptionMessage,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
 
-@Catch(SubscriptionException)
+@Catch(SubscriptionException, QuotaExceededException)
 export class SubscriptionExceptionFilter implements ExceptionFilter {
   catch(exception: HttpException, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse();
     const status = exception.getStatus();
     const error = exception.getResponse() as {
-      section: Sections;
+      section: Sections | string;
       action: AuthorizationActions;
       message?: string;
     };
@@ -29,7 +30,7 @@ export class SubscriptionExceptionFilter implements ExceptionFilter {
     const message =
       typeof error.message === 'string' && error.message
         ? error.message
-        : getSubscriptionMessage(error);
+        : getSubscriptionMessage({ section: error.section as Sections });
 
     // Unified error envelope: { statusCode, error, message, ...context }.
     // `url` (the billing upsell link) is preserved as an extra context field.
@@ -41,3 +42,4 @@ export class SubscriptionExceptionFilter implements ExceptionFilter {
     });
   }
 }
+

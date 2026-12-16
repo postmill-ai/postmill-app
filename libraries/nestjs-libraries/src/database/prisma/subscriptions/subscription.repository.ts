@@ -12,7 +12,7 @@ import { Organization } from '@prisma/client';
 // daily backfill retries it (see findSubscriptionsMissingSchedule).
 const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
 
-/** True for a Prisma unique violation on `UsedCodes.code` (not `id`). */
+/** True for a Prisma unique violation on a redeemed code (not row `id`). */
 function isUsedCodeViolation(err: unknown): boolean {
   const error = err as { code?: string; meta?: { target?: unknown } };
   if (error?.code !== 'P2002') {
@@ -40,12 +40,19 @@ export class SubscriptionRepository {
     private _prisma: PrismaService,
   ) {}
 
-  getCode(code: string) {
-    return this._usedCodes.model.usedCodes.findFirst({
-      where: {
-        code,
-      },
-    });
+  async getCode(code: string) {
+    return (
+      (await this._usedCodes.model.usedCodes.findFirst({
+        where: {
+          code,
+        },
+      })) ??
+      (await this._prisma.redeemedLifetimeCode.findUnique({
+        where: {
+          code,
+        },
+      }))
+    );
   }
 
   getSubscriptionByOrganizationId(organizationId: string) {
@@ -137,7 +144,11 @@ export class SubscriptionRepository {
     code?: string,
     org?: { id: string },
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -152,9 +163,15 @@ export class SubscriptionRepository {
       // written, or neither happens.
       return await this._prisma.$transaction(async (tx) => {
         if (code) {
-          // Reserve the code first. `UsedCodes.code` is unique, so two
-          // simultaneous redemptions of the same code serialize here; the
+          // Record the permanent tombstone before granting anything. It has no
+          // organization link, so it outlives the redeeming org. Both tables
+          // key on `code`, so two simultaneous redemptions serialize here; the
           // second insert blocks until the first commits, then fails P2002.
+          await tx.redeemedLifetimeCode.create({
+            data: {
+              code,
+            },
+          });
           await tx.usedCodes.create({
             data: {
               code,
@@ -186,6 +203,9 @@ export class SubscriptionRepository {
             ...(provider === MANUAL_PROVIDER_ID
               ? { gracePeriodEnd: null, pendingTier: null }
               : {}),
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -203,6 +223,9 @@ export class SubscriptionRepository {
             identifier,
             deletedAt: null,
             provider,
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -336,6 +359,15 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
       data: { cancelAt },
+    });
+  }
+
+  // `Organization.isTrailing` is the historical trial marker; the dunning state
+  // lives on the row's `gracePeriodEnd`. Only the trial marker is cleared here.
+  clearTrial(organizationId: string) {
+    return this._organization.model.organization.updateMany({
+      where: { id: organizationId, isTrailing: true },
+      data: { isTrailing: false },
     });
   }
 

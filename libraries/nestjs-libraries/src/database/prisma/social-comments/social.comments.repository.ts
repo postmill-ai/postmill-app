@@ -168,7 +168,13 @@ export class SocialCommentsRepository {
   ) {
     if (!commentIds.length) return { count: 0 };
     return this._socialComment.model.socialComment.updateMany({
-      where: { id: { in: commentIds }, organizationId, status: 'needs_reply' },
+      where: {
+        id: { in: commentIds },
+        organizationId,
+        status: 'needs_reply',
+        deletedAt: null,
+        post: { deletedAt: null },
+      },
       data: {
         status: 'handled',
         handledAt: new Date(),
@@ -221,34 +227,43 @@ export class SocialCommentsRepository {
     });
   }
 
+  // Only live comments are addressable by user actions (reply/like/status/
+  // assignment). Soft-deleted rows stay retained but must not be actionable.
   getCommentById(id: string, organizationId: string) {
     return this._socialComment.model.socialComment.findFirst({
-      where: { id, organizationId, post: { deletedAt: null } },
+      where: { id, organizationId, deletedAt: null, post: { deletedAt: null } },
     });
   }
 
-  async upsertComment(data: {
-    organizationId: string;
-    postId: string;
-    integrationId: string;
-    platformCommentId: string;
-    parentPlatformCommentId?: string;
-    authorId: string;
-    authorName: string;
-    authorUsername?: string;
-    authorPicture?: string;
-    content: string;
-    likeCount?: number;
-    replyCount?: number;
-    likedByMe?: boolean;
-    isOwn?: boolean;
-    // Optional on purpose: the provider may not return a usable timestamp ('' or
-    // missing). On update, an absent value must leave the stored one untouched so
-    // a provider that never returns a time isn't re-stamped with "now" on every
-    // sync. On create it still needs a value, so fall back to the current time.
-    platformCreatedAt?: Date;
-    raw?: string;
-  }) {
+  // `restoreDeleted` is opt-in and reserved for authoritative platform syncs: a
+  // comment that disappeared and later reappears upstream may be un-pruned.
+  // Action-driven upserts (e.g. a like toggle) must leave `deletedAt` untouched
+  // so they can never resurrect a retention-pruned row.
+  async upsertComment(
+    data: {
+      organizationId: string;
+      postId: string;
+      integrationId: string;
+      platformCommentId: string;
+      parentPlatformCommentId?: string;
+      authorId: string;
+      authorName: string;
+      authorUsername?: string;
+      authorPicture?: string;
+      content: string;
+      likeCount?: number;
+      replyCount?: number;
+      likedByMe?: boolean;
+      isOwn?: boolean;
+      // Optional on purpose: the provider may not return a usable timestamp ('' or
+      // missing). On update, an absent value must leave the stored one untouched so
+      // a provider that never returns a time isn't re-stamped with "now" on every
+      // sync. On create it still needs a value, so fall back to the current time.
+      platformCreatedAt?: Date;
+      raw?: string;
+    },
+    options?: { restoreDeleted?: boolean },
+  ) {
     const row = await this._socialComment.model.socialComment.upsert({
       where: {
         integrationId_platformCommentId: {
@@ -284,7 +299,7 @@ export class SocialCommentsRepository {
         // account's own must stay own even if a later sync cannot prove it.
         ...(data.isOwn ? { isOwn: true } : {}),
         ...(data.raw !== undefined ? { raw: data.raw } : {}),
-        deletedAt: null,
+        ...(options?.restoreDeleted ? { deletedAt: null } : {}),
       },
     });
 
@@ -334,6 +349,9 @@ export class SocialCommentsRepository {
    * insert as well as update, so this protects both concurrent replies and
    * concurrent sync writes.
    */
+  // Returns `parentPlatformCommentId` so the reconciler can tell a top-level
+  // comment (reconcilable) from a reply (not reconcilable from a top-level-only
+  // sweep).
   getActiveCommentIds(postId: string, orgId: string, snapshotAt?: Date) {
     return this._socialComment.model.socialComment.findMany({
       where: {
@@ -342,8 +360,99 @@ export class SocialCommentsRepository {
         post: { organizationId: orgId, deletedAt: null },
         ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
       },
-      select: { id: true, platformCommentId: true },
+      select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
     });
+  }
+
+  // Resolve stored comments that a bot-wide comment queue refers to. A nested
+  // reply's `reply_to_message.message_id` is another comment, not the post, so
+  // a post lookup by that id misses. Match (chat, platform comment id) instead
+  // and return the post/org the comment belongs to; the sync service then stores
+  // the reply with `parentPlatformCommentId` set to this comment. Like the post
+  // lookup below this crosses organizations (a shared bot drains every org's
+  // replies) and may not compare the encrypted integration token in SQL.
+  async getCommentsByCommentQueueReplyTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    platformCommentIds: string[]
+  ) {
+    if (!chatIds.length || !platformCommentIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const candidates = await this._socialComment.model.socialComment.findMany({
+      where: {
+        platformCommentId: { in: platformCommentIds },
+        post: {
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier,
+              deletedAt: null,
+            },
+          },
+        },
+      },
+      select: {
+        platformCommentId: true,
+        postId: true,
+        organizationId: true,
+        integrationId: true,
+        raw: true,
+        post: {
+          select: {
+            integration: { select: { token: true } },
+          },
+        },
+      },
+    });
+
+    const targets: Array<{
+      chatPlatformId: string;
+      platformCommentId: string;
+      postId: string;
+      organizationId: string;
+      integrationId: string;
+    }> = [];
+    for (const candidate of candidates) {
+      const chatPlatformId = this._commentChatId(candidate);
+      if (!chatPlatformId || !chats.has(chatPlatformId)) continue;
+      targets.push({
+        chatPlatformId,
+        platformCommentId: candidate.platformCommentId,
+        postId: candidate.postId,
+        organizationId: candidate.organizationId,
+        integrationId: candidate.integrationId,
+      });
+    }
+    return targets;
+  }
+
+  // A comment's chat is in its stored raw payload (Telegram `raw.chat.id`).
+  // Legacy rows without a usable payload fall back to the post's connected chat
+  // — correct for same-chat replies, but never for a discussion group, so a row
+  // that cannot be placed is skipped instead of guessed.
+  private _commentChatId(candidate: {
+    raw?: string | null;
+    post?: { integration?: { token?: string | null } | null } | null;
+  }): string | undefined {
+    if (candidate.raw) {
+      try {
+        const chatId = JSON.parse(candidate.raw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return String(chatId);
+        }
+      } catch {
+        // Not JSON: fall through to the post chat.
+      }
+    }
+    const token = candidate.post?.integration?.token;
+    if (!token) return undefined;
+    try {
+      return decryptIntegrationTokens({ token }).token || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // Resolve the posts a bot-wide comment queue refers to. The caller drains one
@@ -518,14 +627,14 @@ export class SocialCommentsRepository {
         : { status, handledAt: null, handledById: null };
 
     return this._socialComment.model.socialComment.update({
-      where: { id: commentId, organizationId },
+      where: { id: commentId, organizationId, deletedAt: null },
       data,
     });
   }
 
   assignComment(commentId: string, organizationId: string, assigneeId: string | null) {
     return this._socialComment.model.socialComment.update({
-      where: { id: commentId, organizationId },
+      where: { id: commentId, organizationId, deletedAt: null },
       data: { assigneeId },
     });
   }

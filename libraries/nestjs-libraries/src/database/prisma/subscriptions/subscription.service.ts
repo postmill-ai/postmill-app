@@ -200,23 +200,30 @@ export class SubscriptionService {
     totalChannels: number,
     billing: BillingTier,
     provider?: string,
-    preserveEffectiveLimits = true
+    preserveEffectiveLimits = true,
+    organizationId?: string
   ) {
-    if (!customerId) {
+    if (!customerId && !organizationId) {
       return false;
     }
 
-    const getOrgByCustomerId =
-      await this._subscriptionRepository.getOrganizationByCustomerId(
-        customerId,
-        provider
-      );
+    // When the caller already knows the org (manual grants, webhook events),
+    // resolve by id. A customer ref is not unique in the manual namespace: the
+    // same operator can grant several orgs, and older grants stored the user id
+    // in Organization.paymentId.
+    const getOrgByCustomerId = organizationId
+      ? { id: organizationId }
+      : await this._subscriptionRepository.getOrganizationByCustomerId(
+          customerId,
+          provider
+        );
 
-    const getCurrentSubscription =
-      (await this._subscriptionRepository.getSubscriptionByCustomerId(
-        customerId,
-        provider
-      ))!;
+    const getCurrentSubscription = organizationId
+      ? await this._subscriptionRepository.getSubscription(organizationId)
+      : (await this._subscriptionRepository.getSubscriptionByCustomerId(
+          customerId,
+          provider
+        ))!;
 
     if (
       !getOrgByCustomerId ||
@@ -246,20 +253,26 @@ export class SubscriptionService {
     code?: string,
     org?: string,
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     if (!code) {
       // Prune to the new plan BEFORE the upsert, and let every failure escape.
-      // The webhook pipeline records its idempotency ledger only after a
-      // successful apply, so swallowing a transient lookup/pruning error here
-      // would ack the vendor and permanently discard a paid activation. A
+      // The webhook pipeline claims its idempotency ledger before applying and
+      // releases the claim on failure, so swallowing a transient lookup/pruning
+      // error here would ack the vendor and permanently discard a paid activation. A
       // `false` result is the deliberate no-op (unknown customer ref or a
       // lifetime row) and is safe to acknowledge.
       const modified = await this.modifySubscription(
         customerId,
         totalChannels,
         billing,
-        provider
+        provider,
+        true,
+        org
       );
       if (!modified) {
         return {};
@@ -291,11 +304,15 @@ export class SubscriptionService {
   }
 
   async addSubscription(orgId: string, userId: string, subscription: BillingTier) {
-    await this._subscriptionRepository.setCustomerId(orgId, userId, 'manual');
+    // Manual customer refs must identify one org. Using the granting user's id
+    // made every org that operator granted share a paymentId, so a later lookup
+    // by that ref could resolve (and prune) the wrong organization.
+    const customerId = `manual:${orgId}`;
+    await this._subscriptionRepository.setCustomerId(orgId, customerId, 'manual');
     return this.createOrUpdateSubscription(
       false,
       makeId(5),
-      userId,
+      customerId,
       pricing[subscription].channel,
       subscription,
       'MONTHLY',
@@ -347,6 +364,16 @@ export class SubscriptionService {
 
   markScheduleChecked(organizationId: string, checkedAt: Date) {
     return this._subscriptionRepository.markScheduleChecked(organizationId, checkedAt);
+  }
+
+  /**
+   * Clear the organization's trial marker. A trial that could not charge ends
+   * in dunning, not in a still-running trial: `GET /billing/is-trial-finished`
+   * must report finished for the whole grace window, while the subscription's
+   * `gracePeriodEnd` (written separately) carries the dunning state.
+   */
+  endTrial(organizationId: string) {
+    return this._subscriptionRepository.clearTrial(organizationId);
   }
 
   findExpiredCancellations(before: Date, limit?: number) {

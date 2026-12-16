@@ -12,7 +12,10 @@ import { makeId, makeOauthState } from '../social-make-id';
 import sharp from 'sharp';
 import { lookup } from 'mime-types';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import {
   BadBody,
@@ -628,7 +631,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
 
   private async prepareMediaBuffer(mediaUrl: string): Promise<Buffer> {
     const isVideo = hasExtension(mediaUrl, 'mp4');
-    const isGif = lookup(mediaUrl) === 'image/gif';
+    // mime-types looks at the extension of the whole string, so a query string
+    // would hide it; strip it the same way hasExtension does.
+    const isGif = lookup(stripUrlQuery(mediaUrl)) === 'image/gif';
 
     if (isVideo || isGif) {
       return Buffer.from(await readOrFetch(mediaUrl));
@@ -1174,7 +1179,25 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     );
 
     const json = await response.json() as any;
-    return json?.elements || [];
+
+    // An empty list is authoritative for comment reconciliation, so only a
+    // real elements array may produce one. A 2xx error envelope or a body
+    // without `elements` must throw, otherwise the sync treats it as proof
+    // that every stored comment was deleted (agents/providers/social.md §7).
+    if (!Array.isArray(json?.elements)) {
+      const detail =
+        (typeof json?.error?.message === 'string' && json.error.message.trim()) ||
+        (typeof json?.message === 'string' && json.message.trim()) ||
+        undefined;
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(json),
+        '{}',
+        detail || 'LinkedIn comment fetch returned a malformed response'
+      );
+    }
+
+    return json.elements;
   }
 
   private mapComment(el: any, fallbackParentId?: string): SocialCommentDTO {

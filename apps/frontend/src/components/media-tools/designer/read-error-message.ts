@@ -40,10 +40,17 @@ const GENERIC_REASONS = new Set([
 // that notice with untranslated internals.
 const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
 
-export async function readErrorMessage(
+export interface ErrorEnvelope {
+  /** Human-readable reason, same precedence as {@link readErrorMessage}. */
+  message: string;
+  /** Machine-readable code from the body's `error` field, when it is a string. */
+  code: string;
+}
+
+export async function readErrorEnvelope(
   res: Response,
   fallback: string
-): Promise<string> {
+): Promise<ErrorEnvelope> {
   try {
     const body = await res.json();
     const message = (() => {
@@ -59,6 +66,7 @@ export async function readErrorMessage(
     })();
     const error =
       typeof body?.error === 'string' && body.error ? body.error : null;
+    const code = error ?? '';
     const reason =
       message && error
         ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
@@ -67,13 +75,23 @@ export async function readErrorMessage(
         : message || error;
     const throttled = res.status === 429 || body?.statusCode === 429;
     if (throttled && reason && THROTTLER_REASON.test(reason.trim())) {
-      return i18next.t(
-        'rate_limited',
-        'Too many requests. Please slow down and try again in a moment.'
-      );
+      return {
+        message: i18next.t(
+          'rate_limited',
+          'Too many requests. Please slow down and try again in a moment.'
+        ),
+        code,
+      };
     }
-    return reason || fallback;
+    return { message: reason || fallback, code };
   } catch {
-    return fallback;
+    return { message: fallback, code: '' };
   }
+}
+
+export async function readErrorMessage(
+  res: Response,
+  fallback: string
+): Promise<string> {
+  return (await readErrorEnvelope(res, fallback)).message;
 }

@@ -18,7 +18,7 @@ import { Organization, User } from '@prisma/client';
 import { ApiTags } from '@nestjs/swagger';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { RagService, RagSettings } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
+import { RagService, RagSettings, resolveStoredRagSecrets } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { RagSearchDto } from '@postmill-ai/backend/dtos/rag/rag-search.dto';
@@ -227,6 +227,8 @@ export class RagController {
       pineconeIndex: rag.pineconeIndex || '',
       pineconeHost: rag.pineconeHost || '',
       pineconeConfigured: !!(secret.pineconeApiKey || rag.pineconeApiKey),
+      // Empty means "use the AI provider's default embedding model".
+      embeddingModel: typeof rag.embeddingModel === 'string' ? rag.embeddingModel : '',
       embeddingDimension: rag.embeddingDimension || 1536,
       chunkSize: rag.chunkSize || 500,
       chunkOverlap: rag.chunkOverlap || 100,
@@ -268,6 +270,7 @@ export class RagController {
       pineconeApiKey?: string | null;
       pineconeIndex?: string;
       pineconeHost?: string;
+      embeddingModel?: string;
       embeddingDimension?: number;
       chunkSize?: number;
       chunkOverlap?: number;
@@ -312,6 +315,13 @@ export class RagController {
     if (body.pgTable !== undefined) rag.pgTable = body.pgTable;
     if (body.pineconeIndex !== undefined) rag.pineconeIndex = body.pineconeIndex;
     if (body.pineconeHost !== undefined) rag.pineconeHost = body.pineconeHost;
+    if (body.embeddingModel !== undefined) {
+      const trimmed = body.embeddingModel.trim();
+      // An empty value clears the override and falls back to the provider's
+      // catalog default embedding model.
+      if (trimmed) rag.embeddingModel = trimmed;
+      else delete rag.embeddingModel;
+    }
     if (body.embeddingDimension !== undefined) rag.embeddingDimension = body.embeddingDimension;
     if (body.chunkSize !== undefined) rag.chunkSize = body.chunkSize;
     if (body.chunkOverlap !== undefined) rag.chunkOverlap = body.chunkOverlap;
@@ -358,23 +368,27 @@ export class RagController {
       );
     }
 
-    // Fall back to stored (encrypted) secrets only when the form omits a secret.
-    // An explicit empty string or null means "test with no secret", so pass it through.
+    // Fall back to stored secrets only when the form omits a secret. An explicit
+    // empty string or null means "test with no secret", so pass it through.
+    // Stored resolution matches runtime indexing: encrypted secretSettings
+    // first, then any legacy plaintext value still living in ragSettings.
     const settings = await this._aiSettingsManager.getSettings();
-    const secret = (settings as any)?.secretSettings || {};
+    const storedSecrets = resolveStoredRagSecrets(settings);
 
     const result = await this._ragService.testConnection({
       enabled: true,
       vectorStore: body.vectorStore as RagSettings['vectorStore'],
       qdrantUrl: body.qdrantUrl,
       qdrantApiKey:
-        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : secret.qdrantApiKey,
+        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : storedSecrets.qdrantApiKey,
       qdrantCollection: body.qdrantCollection,
       distance: body.distance as RagSettings['distance'],
-      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : secret.pgUrl,
+      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : storedSecrets.pgUrl,
       pgTable: body.pgTable,
       pineconeApiKey:
-        body.pineconeApiKey !== undefined ? body.pineconeApiKey ?? '' : secret.pineconeApiKey,
+        body.pineconeApiKey !== undefined
+          ? body.pineconeApiKey ?? ''
+          : storedSecrets.pineconeApiKey,
       pineconeIndex: body.pineconeIndex,
       pineconeHost: body.pineconeHost,
       embeddingDimension: body.embeddingDimension,
