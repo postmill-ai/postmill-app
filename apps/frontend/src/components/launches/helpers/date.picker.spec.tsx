@@ -160,14 +160,26 @@ describe('DatePicker (composer/calendar date editor)', () => {
     );
 
     const trigger = view.getByRole('button', { name: 'Aug 28, 2026' });
+    const expectMountedReference = () => {
+      const controls = trigger.getAttribute('aria-controls');
+      expect(controls).toBeTruthy();
+      expect(document.getElementById(controls!)).not.toBeNull();
+    };
     expect(trigger.getAttribute('aria-controls')).toBeNull();
 
     fireEvent.click(trigger);
-    const controls = trigger.getAttribute('aria-controls');
-    expect(controls).toBeTruthy();
-    expect(document.getElementById(controls!)).not.toBeNull();
-
+    expectMountedReference();
     fireEvent.click(view.getByText('Close'));
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expectMountedReference();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expectMountedReference();
+    fireEvent.mouseDown(document.body);
     expect(trigger.getAttribute('aria-controls')).toBeNull();
   });
 
