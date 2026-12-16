@@ -1,7 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
-import { getAccess, parseOrg, parseUser } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import {
+  getAccess,
+  parseOrg,
+  parseUser,
+  requireToolPermission,
+} from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { summarizeToolCall } from '@postmill-ai/nestjs-libraries/chat/tools/comms-action-summary';
 
 export type PendingAction = {
@@ -70,6 +75,11 @@ export class CommsConfirmationGate {
       if (access?.mode !== 'comms') {
         return original(inputData, context);
       }
+
+      // Authorize the acting member against the tool's REST-equivalent
+      // resource/action before parking the call, and again on the confirmed
+      // run below (the tool's own guard). A YES can never override a denial.
+      requireToolPermission(context, name, inputData);
 
       const threadId = context?.requestContext?.get?.('thread');
       if (!threadId) {

@@ -21,6 +21,11 @@ export interface ModelDetail {
   name: string;
   coverImageUrl: string | null;
   warm: boolean;
+  /**
+   * The model's Replicate version. Informational only: the run endpoints
+   * resolve and dispatch the version server-side from the allowlisted modelId,
+   * so this must never be forwarded as a client override (KAN-1622).
+   */
   versionId: string;
   inputSchema: Record<string, unknown> | null;
 }
