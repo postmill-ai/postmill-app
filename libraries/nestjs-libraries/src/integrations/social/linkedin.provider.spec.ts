@@ -138,34 +138,40 @@ describe('LinkedIn - comment capabilities', () => {
       );
     });
 
-    it('posts a top-level comment when the parent is the post itself (KAN-710)', async () => {
-      const postId = 'urn:li:share:123';
-      const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-1' }));
-      globalThis.fetch = fetchMock;
+    it.each([
+      ['the post itself', 'urn:li:share:123'],
+      ['empty', ''],
+    ])(
+      'posts a top-level comment when the parent is %s (KAN-710)',
+      async (_label, parent) => {
+        const postId = 'urn:li:share:123';
+        const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-1' }));
+        globalThis.fetch = fetchMock;
 
-      await provider.replyToComment(
-        'user-123',
-        'tok',
-        postId,
-        postId,
-        'Thanks!',
-        mockIntegration
-      );
+        await provider.replyToComment(
+          'user-123',
+          'tok',
+          postId,
+          parent,
+          'Thanks!',
+          mockIntegration
+        );
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0];
-      expect(url).toBe(
-        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postId)}/comments`
-      );
-      expect(init).toMatchObject({ method: 'POST' });
-      const body = JSON.parse((init as RequestInit).body as string);
-      expect(body).toMatchObject({
-        actor: 'urn:li:person:user-123',
-        object: postId,
-        message: { text: 'Thanks!' },
-      });
-      expect(body).not.toHaveProperty('parentComment');
-    });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchMock.mock.calls[0];
+        expect(url).toBe(
+          `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postId)}/comments`
+        );
+        expect(init).toMatchObject({ method: 'POST' });
+        const body = JSON.parse((init as RequestInit).body as string);
+        expect(body).toEqual({
+          actor: 'urn:li:person:user-123',
+          object: postId,
+          message: { text: 'Thanks!' },
+        });
+        expect(body).not.toHaveProperty('parentComment');
+      }
+    );
 
     it('resolves the activity-based parent URN and posts a nested reply (KAN-710)', async () => {
       const postId = 'urn:li:share:123';

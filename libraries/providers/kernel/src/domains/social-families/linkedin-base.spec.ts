@@ -360,7 +360,7 @@ describe('LinkedinProvider comment URNs', () => {
     expect((init as RequestInit).method).toBe('DELETE');
   });
 
-  it('posts a nested reply to the parent comment URN with the post as object', async () => {
+  it('posts a nested reply to the parent comment URN with the post as object (KAN-710)', async () => {
     const provider = new LinkedinProvider();
     const fetchMock = vi
       .spyOn(provider, 'fetch')
@@ -376,11 +376,17 @@ describe('LinkedinProvider comment URNs', () => {
       integration,
     );
 
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+        postId,
+      )}/comments/${commentId}`,
+    );
     const [url, init] = fetchMock.mock.calls[1];
     expect(url).toBe(
       `https://api.linkedin.com/rest/socialActions/${encodedUrn}/comments`,
     );
-    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
       actor: actorUrn,
       object: postId,
       parentComment: commentUrn,
@@ -389,7 +395,7 @@ describe('LinkedinProvider comment URNs', () => {
   });
 
   it.each(['', postId])(
-    'treats %j as a top-level parent',
+    'treats %j as a top-level parent (KAN-710)',
     async (parentId) => {
       const provider = new LinkedinProvider();
       const fetchMock = vi
