@@ -1244,7 +1244,10 @@ budget plus a 60 s grace, only after an atomic `processing → failed` claim —
 never late-completed (its late artifact File row + blob is removed instead). A payload missing at
 dispatch (TTL expired) is failed through a `pending → failed` claim carrying the error, and the Bulk
 Create runner starts only after winning a `pending → processing` claim — so a late dispatch cannot
-overwrite a job another runner already claimed or completed. Import
+overwrite a job another runner already claimed or completed. The exporter likewise claims its own
+`pending → processing` transition before work and records `processing → completed` with the
+`artifactUrl` in one conditional write, so a late runner cannot overwrite a sweep outcome and only
+one outcome is recorded. Import
 (`POST /media/designs/import`, disk-spooled, 1 GB cap via
 `upload/design-import.validation.ts` — NOT `CustomFileValidationPipe`, which rejects zips and
 renames files) streams the unzip, re-uploads each bundled asset into the importing org, rewrites
