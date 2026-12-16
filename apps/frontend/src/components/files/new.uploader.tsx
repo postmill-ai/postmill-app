@@ -453,6 +453,10 @@ export function useUppyUploader(props: {
     // Track file order to maintain original sequence after upload
     let fileOrderIndex = 0;
     const retryingFileIds = new Set<string>();
+    // An assembly may be observed by both its `transloadit:complete` event
+    // (retried file) and the upload's `complete` event (the batch it belongs
+    // to). Persist and announce each assembly from exactly one path.
+    const persistedAssemblyIds = new Set<string>();
     // Successful files can stay in Uppy while thumbnail generation finishes.
     // Remember what has already been handed to the host so a later batch's
     // completion cannot deliver the same saved media twice.
@@ -1409,6 +1413,58 @@ export function useUppyUploader(props: {
         acquireLockRef.current(lockOwner);
       }
     });
+    // A per-file retry resolves without emitting `complete` (only `retryAll`
+    // does), so the retried Transloadit assembly has to be persisted from its
+    // own completion event. Normal batches are still saved from `complete`.
+    uppy.on('transloadit:complete', (status: any) => {
+      if (disposedRef.current) return;
+      const assemblyId = status?.assembly_id;
+      if (!assemblyId) return;
+      const retriedFileIds = uppy
+        .getFiles()
+        .filter(
+          (file) =>
+            retryingFileIds.has(file.id) &&
+            (file as any).transloadit?.assembly === assemblyId
+        )
+        .map((file) => file.id);
+      if (retriedFileIds.length === 0) return;
+      retriedFileIds.forEach((fileId) => retryingFileIds.delete(fileId));
+
+      if (persistedAssemblyIds.has(assemblyId)) {
+        // The batch's `complete` already saved and announced this assembly.
+        removeSuccessfulFiles(retriedFileIds);
+        return;
+      }
+      persistedAssemblyIds.add(assemblyId);
+
+      return (async () => {
+        try {
+          const saved = await saveTransloaditMedia(status.results ?? {});
+          if (disposedRef.current) return;
+          await warnSaveOutcomes(
+            saved.savedRows.length,
+            saved.total,
+            saved.refused,
+            saved.unconfirmedNames
+          );
+          if (saved.savedRows.length > 0) {
+            for (const savedFile of saved.savedRows) {
+              callbacksRef.current.onFileUploadSuccess?.(savedFile);
+            }
+            callbacksRef.current.onUploadSuccess(saved.savedRows);
+          }
+          if (saved.lostWorkspace) {
+            markNoWorkspaceRedirectPending();
+            if (consumeNoWorkspaceRedirectPending()) {
+              navigateToNoWorkspace();
+            }
+          }
+        } finally {
+          removeSuccessfulFiles(retriedFileIds);
+        }
+      })();
+    });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
       try {
@@ -1539,7 +1595,8 @@ export function useUppyUploader(props: {
           // finally block release the lock instead of dereferencing an absent
           // assembly and leaving the composer locked forever.
           // @ts-ignore
-          const allRes = result.transloadit?.[0]?.results;
+          const transloaditResult = result.transloadit?.[0];
+          const allRes = transloaditResult?.results;
           if (!allRes) {
             toastRef.current.show(
               tRef.current('upload_failed', 'Upload failed'),
@@ -1547,6 +1604,12 @@ export function useUppyUploader(props: {
             );
             return;
           }
+          const assemblyId = transloaditResult?.assembly_id;
+          if (assemblyId && persistedAssemblyIds.has(assemblyId)) {
+            // A per-file retry already saved and announced this assembly.
+            return;
+          }
+          if (assemblyId) persistedAssemblyIds.add(assemblyId);
           const { savedRows, refused, unconfirmedNames, total, lostWorkspace } =
             await saveTransloaditMedia(allRes);
 
