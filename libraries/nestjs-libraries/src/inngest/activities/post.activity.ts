@@ -7,7 +7,10 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
-import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  AuthTokenDetails,
+  PostResponse,
+} from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import type { PostRelease } from '@postmill-ai/provider-kernel';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@postmill-ai/helpers/utils/timer';
@@ -323,6 +326,34 @@ export class PostActivity {
     );
   }
 
+  /**
+   * A provider can return HTTP 200 yet report that the post was not sent
+   * (Kick/Twitch chat drop the message). Never let that reach `updatePost` or
+   * the published notification: fail the publish step instead. BadBodyError is
+   * non-retryable, so a permanently rejected post does not hammer the provider.
+   */
+  private _assertPostResponsesAccepted(
+    responses: PostResponse[] | undefined | null,
+    providerIdentifier = ''
+  ): PostResponse[] {
+    const rejected = (responses || []).find((response) => {
+      const status = String(response?.status || '').toLowerCase();
+      return status === 'error' || status === 'failed';
+    });
+
+    if (rejected) {
+      throw new BadBodyError(
+        providerIdentifier,
+        '{}',
+        '',
+        rejected.error ||
+          `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+      );
+    }
+
+    return responses as PostResponse[];
+  }
+
   async getPost(orgId: string, postId: string) {
     if (billingEnabled()) {
       const subscription = await this._subscriptionService.getSubscription(
@@ -472,15 +503,18 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        lastPostId,
-        integration.token,
-        commentPayload,
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          lastPostId,
+          integration.token,
+          commentPayload,
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -531,32 +565,35 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        undefined,
-        integration.token,
-        [
-          {
-            id: makeId(10),
-            message: stripHtmlValidation(
-              getIntegration.editor,
-              firstComment,
-              true,
-              false,
-              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-              getIntegration.mentionFormat
-            ),
-            // Providers whose comments need the original post's targeting (e.g.
-            // Discord's settings.channel for the thread's parent channel) must
-            // see it — an empty settings object 404s the thread creation.
-            settings: originalSettings || {},
-            media: [],
-          },
-        ],
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          undefined,
+          integration.token,
+          [
+            {
+              id: makeId(10),
+              message: stripHtmlValidation(
+                getIntegration.editor,
+                firstComment,
+                true,
+                false,
+                !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+                getIntegration.mentionFormat
+              ),
+              // Providers whose comments need the original post's targeting (e.g.
+              // Discord's settings.channel for the thread's parent channel) must
+              // see it — an empty settings object 404s the thread creation.
+              settings: originalSettings || {},
+              media: [],
+            },
+          ],
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -733,7 +770,10 @@ export class PostActivity {
       );
     }
 
-    return postNow;
+    return this._assertPostResponsesAccepted(
+      postNow,
+      integration.providerIdentifier
+    );
   }
 
   async notifyChannelError(

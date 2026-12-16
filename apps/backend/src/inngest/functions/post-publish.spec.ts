@@ -378,6 +378,36 @@ describe('runPostPublish handler', () => {
     expect(activity.sendWebhooks).not.toHaveBeenCalled();
   });
 
+  it('rejects a provider result with status error without marking the post published', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          id: 'post-1',
+          postId: '',
+          releaseURL: 'https://kick.com/channel',
+          status: 'error',
+          error: 'Kick rejected the chat message',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostFailed.mock.calls[0][4]).toBe(
+      'Kick rejected the chat message'
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
   it('KAN-1219 — a result without a platform post id fails instead of persisting PUBLISHED', async () => {
     const activity = makeActivity({
       postSocial: vi.fn(async () => [

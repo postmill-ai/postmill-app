@@ -72,6 +72,7 @@ export type PostResponse = {
   postId: string;     // platform-side post id (the primary/final object)
   releaseURL: string; // public URL of the published post
   status: string;     // e.g. 'completed'
+  error?: string;     // provider rejection reason when status is error/failed
   settings?: Record<string, any>; // provider-resolved settings persisted with the post
   // Every other platform object created by this publish, when one local post
   // fans out to more than one remote object (e.g. a multi-media story).
@@ -273,6 +274,7 @@ The narrow exception to the publishing-credential rule is a provider `NotEnoughS
   - `{ type: 'bad-body', value }` → throws `BadBodyError` → post marked failed with `value` as the user-facing message; no retry (devto example: `libraries/providers/devto/src/v1/social.adapter.ts:37`). When the same rejection surfaces over HTTP (comments reply/like), `ProviderExceptionFilter` answers **422** with that sanitized `value` and keeps it out of Sentry — never echo `BadBodyError.json`/`body`.
   - `{ type: 'retry', value }` → 5s sleep then retry (up to three retries); if it still fails, the response is raised as `BadBodyError` unless it was detected as throttling (then `SocialRateLimitError`).
 - Throw `RefreshTokenError`/`BadBodyError` via the deprecated kernel aliases `RefreshToken`/`BadBody` (Proxy constructors in `social-base.ts`) only in legacy-style code; new code should let `handleErrors` + `this.fetch()` raise them.
+- **A 2xx response can still be a rejection.** When a provider reports an in-body failure (Kick/Twitch chat `is_sent: false`, a drop reason, or a missing platform id), throw `BadBody` with the provider reason. Never return a synthetic/fallback `postId` or `status: 'error'` as a success: the publish pipeline rejects `error`/`failed` statuses, marks the post `ERROR`, and only accepted sends may update the post or notify `post_published`.
 - `runInConcurrent(fn)` wraps a call with the same `handleErrors` mapping for code paths that bypass `this.fetch()`.
 
 ## 9. Frontend (required)

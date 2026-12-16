@@ -182,6 +182,7 @@ export type PostResponse = {
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  error?: string; // Provider rejection reason when status is a failure
   settings?: Record<string, any>; // Provider-resolved settings to persist with the post
   /**
    * Every other platform object created by this publish, when one local post

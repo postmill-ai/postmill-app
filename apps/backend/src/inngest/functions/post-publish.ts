@@ -14,6 +14,34 @@ import { capitalize, sortBy } from 'lodash';
 const MAX_RETRIES = 5;
 
 /**
+ * A provider can answer HTTP 200 yet reject the publication (e.g. Kick/Twitch
+ * chat set `is_sent: false`). Never let a failed response reach `updatePost` or
+ * the root published notification — fail the step instead so the post is marked
+ * ERROR and the failure is surfaced.
+ */
+const assertPublishResponsesAccepted = (
+  responses: any[] | undefined | null,
+  providerIdentifier: string
+) => {
+  const rejected = (responses || []).find((response) => {
+    const status = String(response?.status || '').toLowerCase();
+    return status === 'error' || status === 'failed';
+  });
+
+  if (rejected) {
+    throw new BadBodyError(
+      providerIdentifier,
+      '{}',
+      '',
+      rejected.error ||
+        `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+    );
+  }
+
+  return responses;
+};
+
+/**
  * A provider response is only a success if it carries a platform post id.
  * Without one we cannot build a release URL, and persisting PUBLISHED would
  * tell the user a post went live when the platform never confirmed it (see
@@ -277,6 +305,10 @@ const runPostPublish = (postActivity: PostActivity) =>
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           } else {
             if (postsList[i].delay) {
@@ -304,6 +336,10 @@ const runPostPublish = (postActivity: PostActivity) =>
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           }
 
@@ -546,11 +582,14 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
 
         try {
-          const firstCommentResult = await postActivity.postFirstComment(
-            postsResults[0].postId,
-            post.integration,
-            firstComment,
-            JSON.parse(post.settings || '{}')
+          const firstCommentResult = assertPublishResponsesAccepted(
+            await postActivity.postFirstComment(
+              postsResults[0].postId,
+              post.integration,
+              firstComment,
+              JSON.parse(post.settings || '{}')
+            ),
+            post.integration?.providerIdentifier ?? ''
           );
           const postedComment = Array.isArray(firstCommentResult)
             ? firstCommentResult[0]
