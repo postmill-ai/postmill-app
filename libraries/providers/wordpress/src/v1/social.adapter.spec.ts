@@ -24,6 +24,36 @@ beforeEach(() => {
   } as any);
 });
 
+describe('WordpressProvider.createComment', () => {
+  it('posts a root comment with the post id and no parent field', async () => {
+    const provider = new WordpressProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({ id: 42 }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const token = encodeCallback({
+      domain: 'https://example.com',
+      username: 'admin',
+      password: 'secret',
+    });
+    const result = await provider.createComment(
+      'id',
+      token,
+      '123',
+      'hello',
+      { internalId: 'i', name: 'N', profile: 'p' } as any,
+    );
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'https://example.com/wp-json/wp/v2/comments'
+    );
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body).toEqual({ post: 123, content: 'hello' });
+    expect(result.platformCommentId).toBe('42');
+  });
+});
+
 describe('WordpressProvider.authenticate (S-10)', () => {
   it('accepts a valid HTTPS domain callback', async () => {
     const provider = new WordpressProvider();
@@ -174,5 +204,56 @@ describe('WordpressProvider.post (media filename)', () => {
       'attachment; filename="pic.png"'
     );
     expect(result[0].postId).toBe('34');
+  });
+});
+
+describe('WordpressProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new WordpressProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
+describe('WordpressProvider.fetchComments', () => {
+  it('converts rendered HTML comment bodies to readable plain text', async () => {
+    const provider = new WordpressProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      json: async () => [
+        {
+          id: 11,
+          parent: 0,
+          author_name: 'Ada',
+          content: {
+            rendered:
+              '<p>Hello <strong>world</strong></p>\n<p>Line &amp; two, <a href="https://example.com/full">read more</a></p>\n',
+          },
+          date: '2026-01-01T00:00:00Z',
+        },
+      ],
+      headers: { get: () => '1' },
+    })) as any;
+
+    const result = await provider.fetchComments(
+      'id',
+      encodeCallback({
+        domain: 'https://example.com',
+        username: 'admin',
+        password: 'secret',
+      }),
+      'post-id',
+      undefined,
+      {} as any
+    );
+
+    expect(result.comments[0].content).toBe(
+      'Hello world\n\nLine & two, read more'
+    );
+    expect(result.comments[0].content).not.toContain('<');
   });
 });

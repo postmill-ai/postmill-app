@@ -59,6 +59,9 @@ export const EffectsList: FC<EffectsListProps> = ({ element, ids, store }) => {
       styles: next.length ? next : undefined,
     });
     if (accepted && commit) store.getState().pushHistory();
+    // The gradient editor defers its own commit until it knows the write
+    // landed; a frozen format rejects it, so nothing is pushed.
+    return accepted;
   };
 
   const patch = (index: number, u: Partial<DesignerLayerStyle>, commit = true) =>

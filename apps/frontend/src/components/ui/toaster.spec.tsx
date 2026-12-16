@@ -1,7 +1,15 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback?: string) => fallback ?? key,
+}));
+
 import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
+
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
 
 const ToastControls = () => {
   const toast = useToaster();

@@ -1,34 +1,16 @@
 'use client';
 
 import { FC } from 'react';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
-import useSWR from 'swr';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import Link from 'next/link';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { useCampaignEngagement } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 
 dayjs.extend(utc);
-
-interface CampaignEngagement {
-  totalViews: number;
-  totalLikes: number;
-  totalComments: number;
-  avgViews: number;
-  avgLikes: number;
-  avgComments: number;
-  topPost: {
-    id: string;
-    title: string;
-    lastViews: number | null;
-    lastLikes: number | null;
-    lastComments: number | null;
-    integration: string;
-  } | null;
-}
 
 interface CampaignCardProps {
   campaign: Campaign;
@@ -54,17 +36,7 @@ export const CampaignCard: FC<CampaignCardProps> = ({
   canDelete,
 }) => {
   const t = useT();
-  const fetch = useFetch();
-
-  const { data: engagement } = useSWR<CampaignEngagement>(
-    `campaign-engagement-${campaign.id}`,
-    async () => {
-      const r = await fetch(`/campaigns/${campaign.id}/engagement`);
-      if (!r.ok) throw new Error(t('failed_to_load_campaign_engagement', 'Failed to load campaign engagement'));
-      return r.json();
-    },
-    { revalidateOnFocus: false },
-  );
+  const { data: engagement } = useCampaignEngagement(campaign.id);
 
   return (
     <Link

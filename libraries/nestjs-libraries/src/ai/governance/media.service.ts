@@ -1,7 +1,15 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { randomBytes } from 'crypto';
 import sharp from 'sharp';
+import type { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
@@ -29,7 +37,9 @@ import {
   MediaProviderAdapter,
   MediaProviderCapabilities,
   MediaGenerationResult,
+  MediaJobSubmission,
 } from '@postmill-ai/nestjs-libraries/media/media-provider-adapter.interface';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { MediaGenerateOptions, OutpaintMode } from '@postmill-ai/provider-kernel';
 import { buildOutpaintPrompt } from '@postmill-ai/provider-kernel';
 // Type-only imports: SlideService/CaptionService both inject back into this AI module
@@ -45,12 +55,17 @@ import type {
   GenerationOperation,
   MediaOperation,
 } from '@postmill-ai/nestjs-libraries/ai/governance/media-operation.types';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 import {
   AI_MEDIA_CATEGORIES,
   MEDIA_CATEGORY_OPERATION,
   type AiMediaCategory,
 } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
+import {
+  serializeTimelineDesignTarget,
+  type TimelineMediaContext,
+} from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // Read-only, credential-free view of which media providers are active per operation.
 // Surfaced to non-admin users (4F) so they can see what media capabilities the org
@@ -77,6 +92,50 @@ export interface MediaToolStatusEntry {
 export interface MediaToolStatus {
   operations: Record<MediaOperation, { available: boolean; provider?: string }>;
   tools: Record<AiMediaCategory, MediaToolStatusEntry>;
+}
+
+export type VideoOrientation = 'vertical' | 'horizontal';
+
+// Public API video requests speak in terms of the finished clip's orientation,
+// while media adapters consume provider-neutral aspect hints (`aspect`) or an
+// explicit ratio (`aspectRatio`). Map once here so every downstream path (the
+// tracked and untracked async job submissions) receives the same setting.
+export function videoOrientationToGenerationOptions(
+  orientation?: VideoOrientation,
+): { aspect?: 'tall' | 'wide'; aspectRatio?: string } {
+  if (orientation === 'vertical') return { aspect: 'tall', aspectRatio: '9:16' };
+  if (orientation === 'horizontal') return { aspect: 'wide', aspectRatio: '16:9' };
+  return {};
+}
+
+export interface VideoGenerationResult {
+  artifact: string;
+  /**
+   * Whether the selected provider can honour the requested orientation.
+   * `null` when the caller did not request one (internal studio/agent calls).
+   */
+  orientationApplied: boolean | null;
+}
+
+export interface VideoOrientationInputJson {
+  orientation: VideoOrientation;
+  orientationApplied: boolean;
+}
+
+// Read back the orientation decision recorded on a tracked job so the public
+// poll route can return the same flag as the submit response.
+export function videoOrientationAppliedFromInputJson(
+  inputJson?: string | null,
+): boolean | null {
+  if (!inputJson) return null;
+  try {
+    const parsed = JSON.parse(inputJson) as Partial<VideoOrientationInputJson>;
+    return typeof parsed.orientationApplied === 'boolean'
+      ? parsed.orientationApplied
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 const ALL_MEDIA_OPERATIONS: MediaOperation[] = [
@@ -136,28 +195,6 @@ const OPERATION_CREDIT_TYPE: Record<MediaOperation, undefined> = {
   caption: undefined,
   'video-bg': undefined,
   'video-upscale': undefined,
-};
-
-// Rough default per-operation USD cost. The @reaatech/media-pipeline-mcp-cost ledger
-// records the `usd` it is given (it carries no pricing table), so the facade supplies
-// these estimates. They populate AIMediaJob.costUsd and feed the §6 budget view as the
-// $-denominated layer on top of the count-based credit allowance (§6.4).
-const OPERATION_COST_USD: Record<MediaOperation, number> = {
-  image: 0.04,
-  video: 0.5,
-  audio: 0.1,
-  avatar: 0.5,
-  upscale: 0.01,
-  'bg-remove': 0.01,
-  inpaint: 0.02,
-  outpaint: 0.05,
-  tts: 0.015,
-  stt: 0.01,
-  'focal-point': 0.005,
-  slide: 0.5,
-  caption: 0.05,
-  'video-bg': 0.5,
-  'video-upscale': 0.5,
 };
 
 // Operations whose output is freshly generated/edited visual media — eligible for
@@ -228,6 +265,10 @@ interface ResolvedMediaProvider {
 }
 
 type AsyncOperation = 'video' | 'audio' | 'avatar';
+
+// Removes a temporary inline image-edit input (File row + stored object) after
+// the provider call that needed it has finished.
+type TransientInputCleanup = () => Promise<void>;
 
 @Injectable()
 export class AiMediaService {
@@ -421,12 +462,16 @@ export class AiMediaService {
     }
   }
 
-  private async _assertMediaBudget(orgId: string | undefined, providerId: string): Promise<void> {
-    if (!this._budget) return;
+  private async _assertMediaBudget(
+    orgId: string | undefined,
+    providerId: string,
+  ): Promise<string | undefined> {
+    if (!this._budget) return undefined;
     const check = await this._budget.checkBudget('media', orgId, providerId);
     if (!check.allowed) {
       throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
     }
+    return check.reservationId;
   }
 
   // Lazy, guarded singletons for the @reaatech media-pipeline infra packages.
@@ -476,7 +521,7 @@ export class AiMediaService {
 
   async detectFocalPoint(
     imageUrl: string,
-    options?: { orgId?: string },
+    options?: { orgId?: string; userId?: string },
   ): Promise<{ x: number; y: number; source: 'provider' | 'fallback' }> {
     const fallback = { x: 0.5, y: 0.5, source: 'fallback' as const };
     if (!options?.orgId || !this._defaultsResolution) {
@@ -750,7 +795,13 @@ export class AiMediaService {
     orgId: string,
     url: string,
     namePrefix: string,
-    options: { internal?: 'design-asset' } = {},
+    options: {
+      internal?: 'design-asset';
+      source?: string;
+      jobId?: string;
+      /** Run the paid storage write + File insert under the caller's fence/lease. */
+      writeGuard?: <T>(write: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
@@ -761,23 +812,41 @@ export class AiMediaService {
     // file save below checks again with the same bytes; passing them also lets
     // the row carry a size for cloud URLs, which cannot be stat()-ed.
     await this._storageService.assertWithinQuota(orgId, bytes.length);
-    const path = await adapter.writeBuffer(bytes, mime);
     const fileName = `${namePrefix}-${Date.now()}.${ext}`;
+    const persist = async () => {
+      const path = await adapter.writeBuffer(bytes, mime);
+      try {
+        const saved = await this._fileService!.saveFile(
+          orgId,
+          fileName,
+          path,
+          fileName,
+          undefined,
+          bytes.length,
+          {
+            internal: options.internal,
+            ...(options.source ? { source: options.source } : {}),
+            ...(options.jobId ? { jobId: options.jobId } : {}),
+          },
+        );
+        return { id: saved.id, path: saved.path, name: saved.name };
+      } catch (err) {
+        // The object is already written; a failed row save must not leave it orphaned.
+        // Cleanup is warn-only and never masks the original refusal.
+        await this._discardOrphanedObject(adapter, path);
+        throw err;
+      }
+    };
+    return options.writeGuard ? options.writeGuard(persist) : persist();
+  }
+
+  private async _discardOrphanedObject(adapter: IStorageAdapter, path: string): Promise<void> {
     try {
-      const saved = await this._fileService.saveFile(
-        orgId,
-        fileName,
-        path,
-        fileName,
-        undefined,
-        bytes.length,
-        { internal: options.internal },
+      await adapter.removeFile(path);
+    } catch (cleanupErr) {
+      this._logger.warn(
+        `Could not remove orphaned object ${path}: ${(cleanupErr as Error)?.message}`,
       );
-      return { id: saved.id, path: saved.path, name: saved.name };
-    } catch (err) {
-      // The object is already written; a failed row save must not leave it orphaned.
-      await adapter.removeFile(path).catch(() => undefined);
-      throw err;
     }
   }
 
@@ -843,36 +912,57 @@ export class AiMediaService {
 
   async textToSpeechAndSave(
     text: string,
-    options: { orgId: string; voice?: string; instructions?: string; provider?: string },
+    options: { orgId: string; userId?: string; voice?: string; instructions?: string; provider?: string },
   ): Promise<{ id: string; path: string; name: string }> {
     if (!this._storageService || !this._fileService) {
       throw new Error('Storage/file services are not available');
     }
     const buffer = await this.textToSpeech(text, options);
+    const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64');
     const adapter = await this._storageService.getLocalAdapterForOrg(options.orgId, true);
+    // Check the hosted quota against the real byte count BEFORE writing. The
+    // file save below checks again with the same bytes; passing them also lets
+    // the row carry a size for cloud URLs, which cannot be stat()-ed.
+    await this._storageService.assertWithinQuota(options.orgId, bytes.length);
     const fileName = `voiceover-${Date.now()}.mp3`;
-    const path = await adapter.writeBuffer(
-      Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer, 'base64'),
-      'audio/mpeg',
-    );
-    const saved = await this._fileService.saveFile(options.orgId, fileName, path, fileName);
+    const path = await adapter.writeBuffer(bytes, 'audio/mpeg');
+    let saved: { id: string; path: string; name: string };
+    try {
+      saved = await this._fileService.saveFile(
+        options.orgId,
+        fileName,
+        path,
+        fileName,
+        undefined,
+        bytes.length,
+      );
+    } catch (err) {
+      // The object is already written; a failed row save must not leave it orphaned.
+      await adapter.removeFile(path).catch(() => undefined);
+      throw err;
+    }
     // TTS is synchronous: the artifact is saved before this response returns, so
     // unlike an async media job there is no later lifecycle completion to notify
     // the user. The Designer can be unmounted (or switched away) by then, which
     // suppresses its toast, so record a persistent in-app notice here — the one
-    // point where the file is known to be in Files.
-    try {
-      await this._notificationService?.notify({
-        orgId: options.orgId,
-        category: 'media',
-        title: 'Voiceover ready',
-        message: 'Your generated voiceover is ready in Files.',
-        link: '/files',
-        metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
-        channels: { email: false, push: false, inApp: true },
-      });
-    } catch (err) {
-      this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+    // point where the file is known to be in Files. Address it to the requesting
+    // member only; never create an org-wide row when no initiator is known.
+    if (options.userId) {
+      try {
+        await this._notificationService?.notify({
+          orgId: options.orgId,
+          category: 'media',
+          title: 'Voiceover ready',
+          message: 'Your generated voiceover is ready in Files.',
+          link: '/files',
+          metadata: { fileId: saved.id, path: saved.path, operation: 'tts' },
+          targetUserIds: [options.userId],
+          inAppTargetUserId: options.userId,
+          channels: { email: false, push: false, inApp: true },
+        });
+      } catch (err) {
+        this._logger.warn(`Voiceover notification failed: ${(err as Error).message}`);
+      }
     }
     return { id: saved.id, path: saved.path, name: saved.name };
   }
@@ -911,8 +1001,29 @@ export class AiMediaService {
     }
     if (operation === 'image' && sourceUrl) return resolved;
 
+    // A source-driven video request must never fall through to a text-to-video
+    // provider: those ignore `sourceUrl`, so the fallback silently drops the
+    // source and (per KAN-1440) still bills the submit. Filter fallbacks to the
+    // category actually requested — the explicit `category` when the caller
+    // pinned one (video-to-video), otherwise the image-to-video/video-to-video
+    // pair that `_defaultCategoriesForOperation` uses for a source video.
+    // Image-to-image already stops after the default; a source-driven video with
+    // no eligible fallback does the same.
+    const sourceCategories =
+      category !== undefined
+        ? [category]
+        : operation === 'video' && sourceUrl
+          ? ['image-to-video', 'video-to-video']
+          : null;
+    const categoryForProvider = sourceCategories
+      ? await this._sourceCategoryCandidates(orgId, sourceCategories)
+      : null;
+
     for (const cfg of [...enabled].sort((a, b) => a.identifier.localeCompare(b.identifier))) {
       if (defaultProvider && cfg.identifier === defaultProvider.adapter.identifier) continue;
+
+      const matchedCategory = categoryForProvider?.get(cfg.identifier);
+      if (categoryForProvider && !matchedCategory) continue;
 
       const adapter = this._resolveMediaAdapter(cfg.identifier);
       if (!adapter || !this._supportsOperation(adapter, operation)) continue;
@@ -932,9 +1043,63 @@ export class AiMediaService {
           orgId,
         }) ?? adapter;
 
-      resolved.push({ adapter: pinned, credentials: full.credentials, version: full.version });
+      // A source-driven fallback runs the model that belongs to the matched
+      // category, not the provider's generic video default.
+      const model = matchedCategory
+        ? await this._defaultsResolution
+            ?.resolveCategoryModel(
+              'media',
+              matchedCategory,
+              cfg.identifier,
+              full.version ?? 'v1',
+              orgId,
+            )
+            .catch((err) => {
+              this._logger.warn(
+                `Could not resolve ${matchedCategory} model for ${cfg.identifier}: ${(err as Error).message}`,
+              );
+              return undefined;
+            })
+        : undefined;
+
+      resolved.push({
+        adapter: pinned,
+        credentials: full.credentials,
+        version: full.version,
+        ...(model ? { model } : {}),
+      });
     }
     return resolved;
+  }
+
+  // Providers eligible as source-driven video fallbacks, keyed by provider id and
+  // mapped to the first requested category they advertise. Uses the same
+  // metadata/category + enabled/credential filtering as the defaults resolver, so
+  // text-to-video-only providers (Google AI Studio, Vertex) cannot be selected
+  // for an image-to-video/video-to-video request. An empty map means "no eligible
+  // fallback": keep the default's failure instead of degrading to text-only.
+  private async _sourceCategoryCandidates(
+    orgId: string,
+    categories: string[],
+  ): Promise<Map<string, string>> {
+    const byProvider = new Map<string, string>();
+    if (!this._defaultsResolution) return byProvider;
+
+    for (const category of categories) {
+      try {
+        const candidates = await this._defaultsResolution.candidates('media', category, orgId);
+        for (const candidate of candidates) {
+          if (!byProvider.has(candidate.providerId)) {
+            byProvider.set(candidate.providerId, category);
+          }
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Could not resolve ${category} media candidates: ${(err as Error).message}`,
+        );
+      }
+    }
+    return byProvider;
   }
 
   // Resolve a caller-pinned provider to a single candidate, validating it the way
@@ -1065,6 +1230,8 @@ export class AiMediaService {
     provider: string,
     model: string,
     orgId?: string,
+    reservationId?: string,
+    chargeId?: string,
   ): Promise<number> {
     const usd = OPERATION_COST_USD[operation] ?? 0;
     const ledger = await this._getCostLedger();
@@ -1095,6 +1262,9 @@ export class AiMediaService {
     if (this._budget) {
       try {
         await this._budget.recordSpend({
+          // A tracked async job gets a deterministic charge id so the lifecycle
+          // can reverse exactly this charge (and only if the row exists).
+          ...(chargeId ? { id: chargeId } : {}),
           scope: 'media',
           organizationId: orgId,
           provider,
@@ -1102,6 +1272,7 @@ export class AiMediaService {
           inputTokens: 0,
           outputTokens: 0,
           costUsd: usd,
+          reservationId,
         });
       } catch (err) {
         this._logger.warn(`Media spend recording failed: ${(err as Error)?.message}`);
@@ -1123,9 +1294,23 @@ export class AiMediaService {
     artifactUrl?: string;
     status?: string;
     error?: string;
-  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number }> {
+    reservationId?: string;
+    designId?: string;
+    designTarget?: TimelineMediaContext['designTarget'];
+    // The caller's cancellation/timeout signal. When it is already aborted at
+    // persistence time, the artifact was paid for but the caller has discarded
+    // (or is about to discard) the result — announce it instead of leaving only
+    // a passive media-queue row.
+    signal?: AbortSignal;
+  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number; jobId?: string }> {
     const model = params.model || params.provider;
-    const costUsd = await this._chargeCost(params.operation, params.provider, model, params.orgId);
+    const costUsd = await this._chargeCost(
+      params.operation,
+      params.provider,
+      model,
+      params.orgId,
+      params.reservationId,
+    );
     const provenance = await this._signProvenance(
       params.operation,
       params.provider,
@@ -1133,22 +1318,103 @@ export class AiMediaService {
       params.artifactUrl,
     );
 
+    let jobId: string | undefined;
     if (params.orgId) {
-      await this._aiSettings.createMediaJob({
-        organizationId: params.orgId,
-        userId: params.userId,
-        provider: params.provider,
-        operation: params.operation,
-        status: params.status ?? 'done',
-        artifactUrl: params.artifactUrl || undefined,
-        provenance,
-        costUsd,
-        creditType: OPERATION_CREDIT_TYPE[params.operation],
-        error: params.error,
-      });
+      // The provider has already produced (and been charged for) this result. A
+      // history-row write failure must not escape to the caller's fallback catch:
+      // that would discard the result, submit a second provider, and charge again.
+      try {
+        const job = await this._aiSettings.createMediaJob({
+          organizationId: params.orgId,
+          userId: params.userId,
+          provider: params.provider,
+          operation: params.operation,
+          status: params.status ?? 'done',
+          artifactUrl: params.artifactUrl || undefined,
+          provenance,
+          costUsd,
+          creditType: OPERATION_CREDIT_TYPE[params.operation],
+          error: params.error,
+          ...(params.designId ? { designId: params.designId } : {}),
+          ...(params.designTarget
+            ? { designTarget: serializeTimelineDesignTarget(params.designTarget) }
+            : {}),
+        });
+        jobId = job?.id;
+      } catch (err) {
+        this._logger.warn(
+          `Media job history write failed (non-fatal) provider=${params.provider} operation=${params.operation}: ${(err as Error).message}`,
+        );
+      }
+      if (params.signal?.aborted) {
+        await this._notifyAbandonedGeneration({
+          jobId,
+          orgId: params.orgId,
+          userId: params.userId,
+          operation: params.operation,
+        });
+      }
     }
 
-    return { artifactUrl: params.artifactUrl, provenance, costUsd };
+    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId };
+  }
+
+  /**
+   * The provider call cannot be interrupted (media adapters take no
+   * AbortSignal), so a cancelled Designer run or its per-asset timeout can
+   * finish AFTER the caller stopped listening — the cost ledger was charged
+   * and an AIMediaJob row was written, but the caller discards the URL. Record
+   * a requester-targeted notice that points at the completed job so the paid
+   * artifact is not undisclosed. Best-effort: a notification failure must never
+   * turn a completed generation into an error.
+   *
+   * The artifact URL is deliberately NOT copied into the notice metadata: the
+   * notification row is organization-shared (every member's inbox returns it),
+   * and image adapters may return an inline `data:...;base64,` artifact that
+   * would put a multi-megabyte payload into every org member's inbox. The
+   * `/media/queue?job=<id>` link and the job row already disclose it.
+   */
+  private async _notifyAbandonedGeneration(params: {
+    jobId?: string;
+    orgId: string;
+    userId?: string;
+    operation: MediaOperation;
+  }): Promise<void> {
+    if (!this._notificationService || !params.userId) return;
+    try {
+      const noun = params.operation === 'image' ? 'image' : params.operation;
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: `AI ${noun} ready`,
+        message: `Your AI ${noun} finished after the request was cancelled or timed out. The generated result is available in the media queue.`,
+        link: params.jobId ? `/media/queue?job=${params.jobId}` : '/media/queue',
+        metadata: {
+          mediaJobId: params.jobId,
+          operation: params.operation,
+          reason: 'abandoned',
+        },
+        targetUserIds: [params.userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Abandoned media notification failed: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
+  // The job-history row is internal bookkeeping. Once a provider has produced output,
+  // a failed write must never discard that output or fail over to another provider —
+  // the next provider is a second paid call for work already done. Log and continue.
+  private async _persistJobNonFatal(
+    params: Parameters<AiMediaService['_persistJob']>[0],
+  ): Promise<void> {
+    try {
+      await this._persistJob(params);
+    } catch (err) {
+      this._logger.warn(`Media job history write failed (non-fatal): ${(err as Error)?.message}`);
+    }
   }
 
   // ── Image (synchronous, §10.3/§11.2) ──
@@ -1185,20 +1451,45 @@ export class AiMediaService {
     // A data: URI source (image-to-image from a pasted/unsaved image) is
     // persisted to org storage first — adapters hand sourceUrl to providers
     // that reject inline data. Falls back to the raw value on any failure.
+    const transientInputs: TransientInputCleanup[] = [];
     let sourceUrl = options?.sourceUrl;
     if (sourceUrl && options?.orgId && this._storageService && /^data:image\//i.test(sourceUrl)) {
-      sourceUrl =
-        (await this._persistInlineEditInput(options.orgId, sourceUrl, 'generateImage sourceUrl')) ??
-        sourceUrl;
+      const persisted = await this._persistInlineEditInput(
+        options.orgId,
+        sourceUrl,
+        'generateImage sourceUrl',
+      );
+      if (persisted) {
+        sourceUrl = persisted.url;
+        transientInputs.push(persisted.cleanup);
+      }
     }
+    try {
+      return await this._generateImageResultWithSource(prompt, options, size, sourceUrl);
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
+  }
+
+  private async _generateImageResultWithSource(
+    prompt: string,
+    options: { size?: string; aspect?: 'square' | 'wide' | 'tall'; orgId?: string; userId?: string; isVertical?: boolean; sourceUrl?: string; signal?: AbortSignal } | undefined,
+    size: string | undefined,
+    sourceUrl: string | undefined,
+  ): Promise<MediaGenerationResult> {
     const candidates = await this._resolveForOperation(options?.orgId, 'image', sourceUrl);
 
     for (const candidate of candidates) {
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         // MediaGenerateOptions carries no AbortSignal, so a cancel cannot
-        // interrupt an in-flight adapter HTTP call here — callers check the
-        // signal around this await. Only the facade fallback below aborts.
+        // interrupt an in-flight adapter HTTP call here. Callers check the
+        // signal around this await; `_persistJob` announces the artifact when
+        // the caller has already abandoned it. The facade fallback below can
+        // abort its own call.
         const result = await candidate.adapter.generateImage(prompt, {
           credentials: candidate.credentials,
           model: candidate.model,
@@ -1219,6 +1510,8 @@ export class AiMediaService {
           orgId: options?.orgId,
           userId: options?.userId,
           artifactUrl: first,
+          reservationId,
+          signal: options?.signal,
         });
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
@@ -1230,6 +1523,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} image generation failed: ${(err as Error).message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1260,6 +1555,7 @@ export class AiMediaService {
       orgId: options?.orgId,
       userId: options?.userId,
       artifactUrl: generated.image,
+      signal: options?.signal,
     });
 
     return { multi: false, image: generated.image, images: [generated.image] };
@@ -1286,8 +1582,10 @@ export class AiMediaService {
       sourceUrl?: string;
       voice?: string;
       category?: string;
-    },
-  ): Promise<string> {
+      orientation?: VideoOrientation;
+    } & TimelineMediaContext,
+  ): Promise<VideoGenerationResult> {
+    const orientation = videoOrientationToGenerationOptions(options?.orientation);
     const candidates = await this._resolveForOperation(
       options?.orgId,
       operation,
@@ -1302,34 +1600,114 @@ export class AiMediaService {
     }
 
     let lastError: Error | undefined;
+    let orientationApplied: boolean | null = options?.orientation ? false : null;
     for (const candidate of candidates) {
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
+      try {
+        // Provider-wide support is not enough: the selected model/operation may
+        // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
+        // Ask the adapter about this request so the response can report the
+        // truth instead of silently ignoring the orientation.
+        const appliedForCandidate =
+          options?.orientation && operation === 'video'
+            ? candidate.adapter.capabilities.videoOrientation !== false &&
+              (candidate.adapter.videoOrientationApplies?.({
+                model: candidate.model,
+                input: candidate.settings as MediaGenerateOptions['input'],
+                sourceUrl: options?.sourceUrl,
+              }) ??
+                true)
+            : null;
+        if (appliedForCandidate !== null) orientationApplied = appliedForCandidate;
+        // An adapter that cannot set the frame must receive exactly the same
+        // options as before the public API started sending an orientation.
+        const generationOptions = appliedForCandidate === false ? {} : orientation;
 
-      const method =
-        operation === 'video'
-          ? candidate.adapter.generateVideo.bind(candidate.adapter)
-          : operation === 'audio'
-            ? candidate.adapter.generateAudio.bind(candidate.adapter)
-            : candidate.adapter.generateAvatar.bind(candidate.adapter);
+        const method =
+          operation === 'video'
+            ? candidate.adapter.generateVideo.bind(candidate.adapter)
+            : operation === 'audio'
+              ? candidate.adapter.generateAudio.bind(candidate.adapter)
+              : candidate.adapter.generateAvatar.bind(candidate.adapter);
 
-      // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
-      if (options?.orgId && this._lifecycle) {
-        const costUsd = await this._chargeCost(
-          operation,
-          candidate.adapter.identifier,
-          candidate.adapter.identifier,
-          options.orgId,
-        );
-        const job = await this._lifecycle.createPendingJob({
-          organizationId: options.orgId,
-          userId: options.userId,
-          provider: candidate.adapter.identifier,
-          operation,
-          costUsd,
-          creditType: OPERATION_CREDIT_TYPE[operation],
-          version: candidate.version ?? 'v1',
-        });
+        // Tracked path — requires an org (the job ledger is org-scoped) and the lifecycle service.
+        if (options?.orgId && this._lifecycle) {
+          // Completion-time work reads the resolved provider settings from
+          // inputJson.input (e.g. Reel.Farm's local aspect/duration conversion).
+          // The studio path already records them; the defaults path must too,
+          // otherwise a job resolved from the org's saved default silently falls
+          // back to the adapter's built-in values. Keep the studio-shaped envelope
+          // and merge the public-API orientation decision when present.
+          const jobInput: Record<string, unknown> = {
+            operation,
+            model: candidate.model,
+            prompt,
+            input: candidate.settings ?? {},
+          };
+          if (appliedForCandidate !== null) {
+            jobInput.orientation = options!.orientation as VideoOrientation;
+            jobInput.orientationApplied = appliedForCandidate;
+          }
+          const job = await this._lifecycle.createPendingJob({
+            organizationId: options.orgId,
+            userId: options.userId,
+            provider: candidate.adapter.identifier,
+            operation,
+            creditType: OPERATION_CREDIT_TYPE[operation],
+            version: candidate.version ?? 'v1',
+            inputJson: JSON.stringify(jobInput),
+            designId: options?.designId,
+            designTarget: options?.designTarget,
+          });
 
+          let submission: MediaJobSubmission;
+          try {
+            submission = await method(prompt, {
+              credentials: candidate.credentials,
+              model: candidate.model,
+              input: candidate.settings as MediaGenerateOptions['input'],
+              sourceUrl: options?.sourceUrl,
+              voice: options?.voice,
+              webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
+              ...generationOptions,
+            });
+          } catch (err) {
+            lastError = err as Error;
+            this._logger.warn(
+              `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
+            );
+            await this._lifecycle.failJob(job, lastError.message, { notify: false });
+            continue;
+          }
+
+          // The provider has accepted the submission — only now charge. Charging before
+          // the call debited every failed fallback candidate, and all-failed runs left the
+          // org paying for a job that produced nothing.
+          const costUsd = await this._chargeCost(
+            operation,
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            options.orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+
+          if (submission.artifactUrl) {
+            // Synchronous provider — complete immediately (download + store + notify).
+            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            return { artifact: finished?.artifactUrl || job.id, orientationApplied };
+          }
+
+          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          return { artifact: job.id, orientationApplied };
+        }
+
+        // Untracked path (no org context) — submit and return the provider's raw job id.
         try {
           const submission = await method(prompt, {
             credentials: candidate.credentials,
@@ -1337,49 +1715,27 @@ export class AiMediaService {
             input: candidate.settings as MediaGenerateOptions['input'],
             sourceUrl: options?.sourceUrl,
             voice: options?.voice,
-            webhookUrl: this._lifecycle.webhookUrlFor(job.id, options.orgId),
+            ...generationOptions,
           });
-
-          if (submission.artifactUrl) {
-            // Synchronous provider — complete immediately (download + store + notify).
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
-            return finished?.artifactUrl || job.id;
-          }
-
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
-          return job.id;
+          await this._persistJob({
+            operation,
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            reservationId,
+          });
+          return {
+            artifact: submission.artifactUrl || submission.jobId,
+            orientationApplied,
+          };
         } catch (err) {
           lastError = err as Error;
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
           );
-          await this._lifecycle.failJob(job, lastError.message, { notify: false });
         }
-        continue;
-      }
-
-      // Untracked path (no org context) — submit and return the provider's raw job id.
-      try {
-        const submission = await method(prompt, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          sourceUrl: options?.sourceUrl,
-          voice: options?.voice,
-        });
-        await this._persistJob({
-          operation,
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          userId: options?.userId,
-        });
-        return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} ${operation} failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1392,25 +1748,44 @@ export class AiMediaService {
     );
   }
 
-  async generateVideo(
+  async generateVideoResult(
     prompt: string,
-    options?: { orgId?: string; userId?: string; sourceUrl?: string; category?: string },
-  ): Promise<string> {
+    options?: {
+      orgId?: string;
+      userId?: string;
+      sourceUrl?: string;
+      category?: string;
+      orientation?: VideoOrientation;
+    } & TimelineMediaContext,
+  ): Promise<VideoGenerationResult> {
     return this._startAsyncJob('video', prompt, options);
   }
 
-  generateAudio(
+  async generateVideo(
     prompt: string,
-    options?: { orgId?: string; userId?: string; voice?: string },
+    options?: {
+      orgId?: string;
+      userId?: string;
+      sourceUrl?: string;
+      category?: string;
+      orientation?: VideoOrientation;
+    } & TimelineMediaContext,
   ): Promise<string> {
-    return this._startAsyncJob('audio', prompt, options);
+    return (await this.generateVideoResult(prompt, options)).artifact;
   }
 
-  generateAvatar(
+  async generateAudio(
     prompt: string,
-    options?: { orgId?: string; userId?: string; sourceUrl?: string },
+    options?: { orgId?: string; userId?: string; voice?: string } & TimelineMediaContext,
   ): Promise<string> {
-    return this._startAsyncJob('avatar', prompt, options);
+    return (await this._startAsyncJob('audio', prompt, options)).artifact;
+  }
+
+  async generateAvatar(
+    prompt: string,
+    options?: { orgId?: string; userId?: string; sourceUrl?: string } & TimelineMediaContext,
+  ): Promise<string> {
+    return (await this._startAsyncJob('avatar', prompt, options)).artifact;
   }
 
   // ── Speech (synchronous) ──
@@ -1430,7 +1805,10 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.textToSpeech) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const result = await candidate.adapter.textToSpeech(text, {
           credentials: candidate.credentials,
@@ -1444,6 +1822,7 @@ export class AiMediaService {
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
           userId: options?.userId,
+          reservationId,
         });
         if (Buffer.isBuffer(result)) return result;
         if (typeof result === 'string') return Buffer.from(result, 'base64');
@@ -1453,6 +1832,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} TTS failed: ${lastError.message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1471,33 +1852,40 @@ export class AiMediaService {
 
   async speechToText(
     audio: Buffer,
-    options?: { orgId?: string; userId?: string },
+    options?: { orgId?: string; userId?: string; persistTranscript?: boolean },
   ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'stt');
 
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToText) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const text = await candidate.adapter.speechToText(audio, {
           credentials: candidate.credentials,
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        // §11.1: persist the transcript as a document under documents/ (best-effort)
-        // BEFORE writing the job row, so the completed row references its stored
-        // transcript. The media queue's Copy / To composer actions fetch
-        // `artifactUrl`; a row written without it renders actions that always fail
-        // ("Could not load transcript"). A failed store leaves the row artifact-less
-        // and the queue hides those actions for it.
+        // §11.1: persist the transcript as a document under documents/ only when the
+        // caller explicitly asks for it (best-effort) BEFORE writing the job row, so
+        // the completed row references its stored transcript. The media queue's Copy /
+        // To composer actions fetch `artifactUrl`; a row written without it renders
+        // actions that always fail ("Could not load transcript"). Sync STT is also the
+        // auto-caption fallback when no word-capable adapter resolves; storing a
+        // transcript file on that path litters Files with a document the user never
+        // requested. A failed store leaves the row artifact-less and the queue hides
+        // those actions for it.
         let transcriptPath: string | undefined;
-        if (options?.orgId && this._lifecycle) {
+        if (options?.persistTranscript && options.orgId && this._lifecycle) {
           try {
             const stored = await this._lifecycle.storeTranscript({
               organizationId: options.orgId,
               provider: candidate.adapter.identifier,
               text,
+              ...(options.userId ? { userId: options.userId } : {}),
             });
             transcriptPath = stored.path;
           } catch (err) {
@@ -1517,6 +1905,7 @@ export class AiMediaService {
             orgId: options?.orgId,
             userId: options?.userId,
             artifactUrl: transcriptPath,
+            reservationId,
           });
         } catch (err) {
           this._logger.warn(
@@ -1530,6 +1919,8 @@ export class AiMediaService {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -1554,29 +1945,37 @@ export class AiMediaService {
 
     for (const candidate of candidates) {
       if (!candidate.adapter.speechToTextWords) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const reservationId = await this._assertMediaBudget(
+        options?.orgId,
+        candidate.adapter.identifier,
+      );
       try {
         const result = await candidate.adapter.speechToTextWords(audio, {
           credentials: candidate.credentials,
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        await this._persistJob({
+        await this._persistJobNonFatal({
           operation: 'stt',
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
           userId: options?.userId,
+          reservationId,
         });
         return result;
       } catch (err) {
         this._logger.warn(
           `Media provider ${candidate.adapter.identifier} word-level STT failed: ${(err as Error).message} — trying next`,
         );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
-    // Fallback: use plain STT and split heuristically by duration if word timestamps unavailable.
-    const text = await this.speechToText(audio, options);
+    // Fallback: use plain STT and split heuristically by duration if word timestamps
+    // unavailable. This path is caption generation, not a request for a transcript
+    // file, so it must never persist the result into Files.
+    const text = await this.speechToText(audio, { ...options, persistTranscript: false });
     const words = text.split(/\s+/).filter(Boolean).map((word, i, arr) => ({
       word,
       start: i / arr.length,
@@ -1597,16 +1996,25 @@ export class AiMediaService {
   // relative /uploads/... path or a private host is unfetchable — route every
   // image-edit input through the same resolution the vision paths use (inline
   // local uploads as data URIs, pass verified/reachable remotes through).
-  private async _resolveEditImageUrl(url: string, label: string, orgId?: string): Promise<string | null> {
+  private async _resolveEditImageUrl(
+    url: string,
+    label: string,
+    orgId?: string,
+    transient?: TransientInputCleanup[],
+  ): Promise<string | null> {
     // A data: URI input (pasted image, canvas-drawn inpaint mask) is persisted
     // to the org's storage first: strict edit models reject data: URIs outright
     // (bria: "image_url must be a valid HTTP or HTTPS URL"), and the write
     // yields a plain /uploads URL the normal resolution below can publicize or
-    // re-inline. No File row — transient edit inputs must not clutter the Files
-    // library. Any persist failure falls through to the previous pass-through.
+    // re-inline. The stored object is temporary: callers collect its cleanup
+    // and remove it once the provider call finishes (see _cleanupTransientInputs).
+    // Any persist failure falls through to the previous pass-through.
     if (orgId && this._storageService && /^data:image\//i.test(url)) {
       const persisted = await this._persistInlineEditInput(orgId, url, label);
-      if (persisted) url = persisted;
+      if (persisted) {
+        url = persisted.url;
+        transient?.push(persisted.cleanup);
+      }
     }
     return resolveVisionImageUrl(url, {
       warn: (message) => this._logger.warn(message),
@@ -1620,7 +2028,15 @@ export class AiMediaService {
     });
   }
 
-  private async _persistInlineEditInput(orgId: string, dataUri: string, label: string): Promise<string | null> {
+  // Persist a data-URI edit input as a real, quota-metered File row so the
+  // bytes are accounted for while the provider call is in flight, and return a
+  // cleanup that removes both the row and the stored object. Without a file
+  // service we still write the object, but the cleanup removes it directly.
+  private async _persistInlineEditInput(
+    orgId: string,
+    dataUri: string,
+    label: string,
+  ): Promise<{ url: string; cleanup: TransientInputCleanup } | null> {
     const match = dataUri.match(/^data:(image\/(?:png|jpe?g|webp));base64,(.+)$/i);
     if (!match) return null;
     // base64 inflates ~4/3, so a payload longer than this cannot decode under
@@ -1635,92 +2051,171 @@ export class AiMediaService {
       const storage = this._storageService;
       if (!storage) return null;
       const adapter = await storage.getLocalAdapterForOrg(orgId, true);
-      return await adapter.writeBuffer(buffer, match[1]);
+      const url = await adapter.writeBuffer(buffer, match[1]);
+      if (!this._fileService) {
+        return { url, cleanup: () => adapter.removeFile(url) };
+      }
+      const mime = match[1].toLowerCase();
+      const ext = mime === 'image/jpeg' || mime === 'image/jpg' ? 'jpg' : mime.split('/')[1];
+      const fileName = `inline-edit-input-${Date.now()}.${ext}`;
+      try {
+        const saved = await this._fileService.saveFile(
+          orgId,
+          fileName,
+          url,
+          fileName,
+          undefined,
+          buffer.length,
+          // `internal` hides the row from every user-facing library, search,
+          // folder, and media-picker query (same marker Designer working
+          // files use). `source` keeps its provenance queryable. Storage
+          // usage still counts it because getStorageBytes sums every
+          // non-deleted row, internal or not.
+          { internal: 'design-asset', source: 'media-inline-edit-input' },
+        );
+        return {
+          url: saved.path,
+          cleanup: async () => {
+            await this._fileService!.deleteFile(orgId, saved.id);
+          },
+        };
+      } catch (err) {
+        // The content is on disk but could not be metered — never leave it orphaned.
+        await adapter.removeFile(url).catch(() => undefined);
+        throw err;
+      }
     } catch (err) {
       this._logger.warn(`${label}: failed to persist inline image: ${(err as Error).message}`);
       return null;
     }
   }
 
-  async upscaleImage(imageUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'upscaleImage', options?.orgId);
-    if (!resolvedUrl) {
-      this._logger.warn('Upscale image URL unreadable — returning original');
-      return imageUrl;
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'upscale');
-
-    for (const candidate of candidates) {
-      if (!candidate.adapter.upscaleImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.upscaleImage(resolvedUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          scale: options?.scale,
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'upscale',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
-        );
-      }
-    }
-
-    this._logger.warn('Upscale not available — returning original');
-    return imageUrl;
+  private async _cleanupTransientInputs(cleanups: TransientInputCleanup[]): Promise<void> {
+    if (cleanups.length === 0) return;
+    await Promise.all(
+      cleanups.map(async (cleanup) => {
+        try {
+          await cleanup();
+        } catch (err) {
+          this._logger.warn(`Failed to remove a transient inline image: ${(err as Error).message}`);
+        }
+      }),
+    );
   }
 
-  async removeBackground(imageUrl: string, options?: { orgId?: string }): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'removeBackground', options?.orgId);
-    if (!resolvedUrl) {
-      throw new BadRequestException('The image could not be read for background removal.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'bg-remove');
-
-    // A candidate that resolved (configured + credentialed) but failed upstream must
-    // surface its real error — falling through to CapabilityNotAvailable would tell
-    // the client 409 "not configured" when the org's provider actually said no (the
-    // typed ProviderUpstreamError reaches the 502 envelope via ProviderExceptionFilter).
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.removeBackground) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.removeBackground(resolvedUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'bg-remove',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
-        );
+  async upscaleImage(imageUrl: string, options?: { orgId?: string; userId?: string; scale?: number }): Promise<string> {
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'upscaleImage',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        this._logger.warn('Upscale image URL unreadable — returning original');
+        return imageUrl;
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'upscale');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Background removal is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      for (const candidate of candidates) {
+        if (!candidate.adapter.upscaleImage) continue;
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
+        try {
+          const result = await candidate.adapter.upscaleImage(resolvedUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+            scale: options?.scale,
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'upscale',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: result,
+            reservationId,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
+          );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
+        }
+      }
+
+      this._logger.warn('Upscale not available — returning original');
+      return imageUrl;
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
+  }
+
+  async removeBackground(imageUrl: string, options?: { orgId?: string; userId?: string }): Promise<string> {
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'removeBackground',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        throw new BadRequestException('The image could not be read for background removal.');
+      }
+      const candidates = await this._resolveForOperation(options?.orgId, 'bg-remove');
+
+      // A candidate that resolved (configured + credentialed) but failed upstream must
+      // surface its real error — falling through to CapabilityNotAvailable would tell
+      // the client 409 "not configured" when the org's provider actually said no (the
+      // typed ProviderUpstreamError reaches the 502 envelope via ProviderExceptionFilter).
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.removeBackground) continue;
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
+        try {
+          const result = await candidate.adapter.removeBackground(resolvedUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'bg-remove',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: result,
+            reservationId,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
+          );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Background removal is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   async inpaintImage(
@@ -1729,52 +2224,75 @@ export class AiMediaService {
     prompt: string,
     options?: {
       orgId?: string;
+      userId?: string;
       input?: MediaGenerateOptions['input'];
       modelByProvider?: Record<string, string>;
     },
   ): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'inpaintImage', options?.orgId);
-    const resolvedMaskUrl = await this._resolveEditImageUrl(maskUrl, 'inpaintImage mask', options?.orgId);
-    if (!resolvedUrl || !resolvedMaskUrl) {
-      throw new BadRequestException('The image or mask could not be read for inpainting.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'inpaint');
-
-    // Same taxonomy as removeBackground: a resolved candidate that failed upstream
-    // rethrows its real error (502 envelope), 409 is only for genuinely unconfigured.
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.inpaintImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
-          credentials: candidate.credentials,
-          model: options?.modelByProvider?.[candidate.adapter.identifier] || candidate.model,
-          input: options?.input
-            ? { ...candidate.settings, ...options.input } as MediaGenerateOptions['input']
-            : candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'inpaint',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'inpaintImage',
+        options?.orgId,
+        transientInputs,
+      );
+      const resolvedMaskUrl = await this._resolveEditImageUrl(
+        maskUrl,
+        'inpaintImage mask',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl || !resolvedMaskUrl) {
+        throw new BadRequestException('The image or mask could not be read for inpainting.');
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'inpaint');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Inpainting is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      // Same taxonomy as removeBackground: a resolved candidate that failed upstream
+      // rethrows its real error (502 envelope), 409 is only for genuinely unconfigured.
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.inpaintImage) continue;
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
+        try {
+          const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
+            credentials: candidate.credentials,
+            model: options?.modelByProvider?.[candidate.adapter.identifier] || candidate.model,
+            input: options?.input
+              ? { ...candidate.settings, ...options.input } as MediaGenerateOptions['input']
+              : candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'inpaint',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            userId: options?.userId,
+            artifactUrl: result,
+            reservationId,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
+          );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Inpainting is not available. Configure a media provider with image-edit support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   private async _readMagicGrabBuffer(url: string, orgId: string): Promise<Buffer> {
@@ -1788,7 +2306,7 @@ export class AiMediaService {
     }
     const file = await this._fileService?.getFileByPath(orgId, url).catch(() => null);
     if (file && this._storageService) {
-      const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       if (buffer.length > cap) throw new BadRequestException('A Magic Grab image is too large.');
       return buffer;
@@ -1857,7 +2375,7 @@ export class AiMediaService {
     imageUrl: string,
     cutoutUrl: string,
     maskUrl: string,
-    options: { orgId: string },
+    options: { orgId: string; userId?: string },
   ): Promise<{
     background: { url: string; fileId: string };
   }> {
@@ -1876,13 +2394,29 @@ export class AiMediaService {
           },
         },
       );
-      const backgroundUrl = await this._compositeMagicGrab(imageUrl, generatedUrl, reconstructionMaskUrl, options.orgId);
-      const backgroundFile = await this.saveUrlToFile(
-        options.orgId,
-        backgroundUrl,
-        'magic-grab-background',
-        { internal: 'design-asset' }
-      );
+      let backgroundFile: { id: string; path: string; name: string };
+      try {
+        const backgroundUrl = await this._compositeMagicGrab(
+          imageUrl,
+          generatedUrl,
+          reconstructionMaskUrl,
+          options.orgId
+        );
+        backgroundFile = await this.saveUrlToFile(
+          options.orgId,
+          backgroundUrl,
+          'magic-grab-background',
+          { internal: 'design-asset' }
+        );
+      } catch (err) {
+        // The inpaint above has already been billed. Without a durable record
+        // the requester only sees the transient error, so leave a notice before
+        // rethrowing. Everything after the paid provider call is covered: a mask
+        // or inpaint failure happens before the paid result exists and must not
+        // claim a loss.
+        await this._notifyMagicGrabBackgroundNotSaved(options.orgId, options.userId, err);
+        throw err;
+      }
       return {
         background: { url: backgroundFile.path, fileId: backgroundFile.id },
       };
@@ -1896,6 +2430,28 @@ export class AiMediaService {
           await this._fileService?.deleteFile(options.orgId, file.id).catch(() => undefined);
         }
       }));
+    }
+  }
+
+  private async _notifyMagicGrabBackgroundNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown,
+  ) {
+    if (!userId || !this._notificationService) return;
+    const quotaRefusal =
+      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+    try {
+      await this._notificationService.notifyMagicGrabBackgroundNotSaved(
+        orgId,
+        userId,
+        quotaRefusal ? 'storage-quota' : 'save-failed',
+      );
+    } catch (notifyErr) {
+      // Never mask the save failure because the notice failed.
+      this._logger.warn(
+        `Magic Grab background loss notification failed: ${(notifyErr as Error).message}`,
+      );
     }
   }
 
@@ -1934,88 +2490,143 @@ export class AiMediaService {
     prompt?: string,
     options?: { orgId?: string },
   ): Promise<string> {
-    const resolvedUrl = await this._resolveEditImageUrl(imageUrl, 'outpaintImage', options?.orgId);
-    if (!resolvedUrl) {
-      throw new BadRequestException('The image could not be read for expansion.');
-    }
-    const candidates = await this._resolveForOperation(options?.orgId, 'outpaint');
-
-    // Same taxonomy as removeBackground/inpaintImage: a resolved candidate that
-    // failed upstream rethrows its real error (502 envelope), 409 is only for
-    // genuinely unconfigured.
-    let lastError: unknown;
-    for (const candidate of candidates) {
-      if (!candidate.adapter.outpaintImage) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
-      try {
-        const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (!result) continue;
-        const persisted = await this._persistJob({
-          operation: 'outpaint',
-          provider: candidate.adapter.identifier,
-          orgId: options?.orgId,
-          artifactUrl: result,
-        });
-        return persisted.artifactUrl || result;
-      } catch (err) {
-        lastError = err;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
-        );
+    const transientInputs: TransientInputCleanup[] = [];
+    try {
+      const resolvedUrl = await this._resolveEditImageUrl(
+        imageUrl,
+        'outpaintImage',
+        options?.orgId,
+        transientInputs,
+      );
+      if (!resolvedUrl) {
+        throw new BadRequestException('The image could not be read for expansion.');
       }
-    }
+      const candidates = await this._resolveForOperation(options?.orgId, 'outpaint');
 
-    if (lastError) throw lastError;
-    throw new CapabilityNotAvailable(
-      'Image expansion is not available. Configure a media provider with outpaint support (Replicate) in Settings > Media.',
-      'image_edit',
-    );
+      // Same taxonomy as removeBackground/inpaintImage: a resolved candidate that
+      // failed upstream rethrows its real error (502 envelope), 409 is only for
+      // genuinely unconfigured.
+      let lastError: unknown;
+      for (const candidate of candidates) {
+        if (!candidate.adapter.outpaintImage) continue;
+        const reservationId = await this._assertMediaBudget(
+          options?.orgId,
+          candidate.adapter.identifier,
+        );
+        try {
+          const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+          if (!result) continue;
+          const persisted = await this._persistJob({
+            operation: 'outpaint',
+            provider: candidate.adapter.identifier,
+            orgId: options?.orgId,
+            artifactUrl: result,
+            reservationId,
+          });
+          return persisted.artifactUrl || result;
+        } catch (err) {
+          lastError = err;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
+          );
+        } finally {
+          await this._budget?.releaseReservation(reservationId);
+        }
+      }
+
+      if (lastError) throw lastError;
+      throw new CapabilityNotAvailable(
+        'Image expansion is not available. Configure a media provider with outpaint support (Replicate) in Settings > Media.',
+        'image_edit',
+      );
+    } finally {
+      await this._cleanupTransientInputs(transientInputs);
+    }
   }
 
   // ── Video edits (async) ──
 
-  async upscaleVideo(videoUrl: string, options?: { orgId?: string; scale?: number }): Promise<string> {
+  async upscaleVideo(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; scale?: number } & TimelineMediaContext,
+  ): Promise<string> {
     const candidates = await this._resolveForOperation(options?.orgId, 'video-upscale');
 
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.upscaleVideo) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
+      const reservationId = await this._assertMediaBudget(
+        orgId,
+        candidate.adapter.identifier,
+      );
       try {
-        const submission = await candidate.adapter.upscaleVideo(videoUrl, {
-          credentials: candidate.credentials,
-          model: candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-          scale: options?.scale,
-        });
-        if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost('video-upscale', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-upscale',
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-upscale'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.upscaleVideo(videoUrl, {
+            credentials: candidate.credentials,
+            model: candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+            scale: options?.scale,
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
+          const costUsd = await this._chargeCost(
+            'video-upscale',
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video upscale failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -2029,7 +2640,10 @@ export class AiMediaService {
     );
   }
 
-  async removeVideoBackground(videoUrl: string, options?: { orgId?: string; model?: string }): Promise<string> {
+  async removeVideoBackground(
+    videoUrl: string,
+    options?: { orgId?: string; userId?: string; model?: string } & TimelineMediaContext,
+  ): Promise<string> {
     // A caller-pinned model (the Designer's White/Green-screen choice) must be
     // on the curated 'video-background' allowlist — the client sends a raw
     // Replicate model id, so without this check the field would be an
@@ -2044,37 +2658,73 @@ export class AiMediaService {
     let lastError: Error | undefined;
     for (const candidate of candidates) {
       if (!candidate.adapter.removeVideoBackground) continue;
-      await this._assertMediaBudget(options?.orgId, candidate.adapter.identifier);
+      const orgId = options?.orgId;
+      const lifecycle = this._lifecycle;
+      const reservationId = await this._assertMediaBudget(
+        orgId,
+        candidate.adapter.identifier,
+      );
       try {
-        const submission = await candidate.adapter.removeVideoBackground(videoUrl, {
-          credentials: candidate.credentials,
-          model: options?.model || candidate.model,
-          input: candidate.settings as MediaGenerateOptions['input'],
-        });
-        if (options?.orgId && this._lifecycle) {
-          const costUsd = await this._chargeCost('video-bg', candidate.adapter.identifier, candidate.adapter.identifier, options.orgId);
-          const job = await this._lifecycle.createPendingJob({
-            organizationId: options.orgId,
+        // Create the ledger row BEFORE the provider call, so a failed write can never
+        // strand a provider-side job with no local row to track it.
+        let job: AIMediaJob | undefined;
+        if (orgId && lifecycle) {
+          job = await lifecycle.createPendingJob({
+            organizationId: orgId,
+            userId: options?.userId,
             provider: candidate.adapter.identifier,
             operation: 'video-bg',
-            costUsd,
             creditType: OPERATION_CREDIT_TYPE['video-bg'],
             version: candidate.version ?? 'v1',
+            designId: options?.designId,
+            designTarget: options?.designTarget,
           });
+        }
+
+        let submission: MediaJobSubmission;
+        try {
+          submission = await candidate.adapter.removeVideoBackground(videoUrl, {
+            credentials: candidate.credentials,
+            model: options?.model || candidate.model,
+            input: candidate.settings as MediaGenerateOptions['input'],
+          });
+        } catch (err) {
+          lastError = err as Error;
+          this._logger.warn(
+            `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
+          );
+          if (job && lifecycle) {
+            await lifecycle
+              .failJob(job, lastError.message, { notify: false })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+
+        // The provider accepted the submission — only now charge. Everything below is
+        // outside the fallback catch: a failed cost/job write must never submit (and
+        // charge) a second provider for the same request.
+        if (job && orgId && lifecycle) {
+          const costUsd = await this._chargeCost(
+            'video-bg',
+            candidate.adapter.identifier,
+            candidate.adapter.identifier,
+            orgId,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
           if (submission.artifactUrl) {
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
-            const finished = await this._lifecycle.getJob(job.id, options.orgId!);
+            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
-          await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
-      } catch (err) {
-        lastError = err as Error;
-        this._logger.warn(
-          `Media provider ${candidate.adapter.identifier} video background removal failed: ${lastError.message} — trying next`,
-        );
+      } finally {
+        await this._budget?.releaseReservation(reservationId);
       }
     }
 
@@ -2102,7 +2752,7 @@ export class AiMediaService {
       aspect?: 'square' | 'wide' | 'tall';
       width?: number;
       height?: number;
-    },
+    } & TimelineMediaContext,
   ): Promise<string> {
     if (!this._moduleRef) {
       throw new CapabilityNotAvailable(
@@ -2130,6 +2780,8 @@ export class AiMediaService {
       aspect: options?.aspect,
       targetWidth: options?.width,
       targetHeight: options?.height,
+      designId: options?.designId,
+      designTarget: options?.designTarget,
     });
   }
 

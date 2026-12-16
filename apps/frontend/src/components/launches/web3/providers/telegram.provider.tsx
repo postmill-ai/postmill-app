@@ -29,12 +29,11 @@ export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
   // has a webhook (another workspace/deployment's chat bot, or a BYO app).
   // Adding the chat route would break that webhook, so stop polling and show it.
   async function* load() {
-    let id = '';
     while (true) {
+      // The backend owns the bot's update cursor; the dialog only asks whether
+      // its `/connect` word has been seen yet.
       const res = await fetch(
-        `/integrations/telegram/updates?word=${word.current}${
-          id ? `&id=${id}` : ''
-        }`
+        `/integrations/telegram/updates?word=${word.current}`
       );
       if (!res.ok) {
         const body = await res.json().catch(() => null);
@@ -47,9 +46,6 @@ export const TelegramProvider: FC<Web3ProviderInterface> = (props) => {
       const data = await res.json();
       if (data?.bot?.username) {
         setBotUsername(data.bot.username);
-      }
-      if (data.lastChatId) {
-        id = data.lastChatId;
       }
       yield data;
     }

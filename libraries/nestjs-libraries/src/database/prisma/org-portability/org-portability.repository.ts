@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import {
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_JOB_TTL_HOURS,
 } from './org-portability.types';
 
@@ -108,10 +109,25 @@ export class OrgPortabilityRepository {
         kind: 'export',
         OR: [
           { status: 'pending' },
-          { status: 'processing', updatedAt: { lt: new Date(Date.now() - 3_600_000) } },
+          { status: 'processing', updatedAt: { lt: new Date(Date.now() - ORG_PORTABILITY_CLAIM_STALE_MS) } },
         ],
       },
       data: { status: 'processing', error: null },
+    });
+  }
+
+  // Interrupted exports whose claim can no longer belong to a live worker. The caller
+  // re-dispatches these so a crash between claim and completion cannot strand the job.
+  staleExportJobs(staleBefore: Date) {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+      },
+      select: { id: true, updatedAt: true, expiresAt: true },
+      orderBy: { id: 'asc' },
     });
   }
 
@@ -165,6 +181,30 @@ export class OrgPortabilityRepository {
       if (result.count === 1) expired.push(job);
     }
     return expired;
+  }
+
+  // Expired rows keep their spoolPath until an unlink succeeds, so a filesystem
+  // failure, a crash between the status write and the unlink, or a lost Inngest
+  // retry still leaves a durable pointer for the next sweep to act on.
+  expiredArchives() {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  clearExpiredArchive(id: string, spoolPath: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { spoolPath: null, error: null },
+    });
+  }
+
+  recordExpiredArchiveFailure(id: string, spoolPath: string, error: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { error },
+    });
   }
 
   organization(orgId: string) {
