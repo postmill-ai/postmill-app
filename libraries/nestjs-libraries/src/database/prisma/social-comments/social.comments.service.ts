@@ -1757,19 +1757,33 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
+      // A top-level comment belongs to the post, not to a comment. Providers
+      // with a dedicated root-comment operation use it; the rest treat the
+      // published post id as the reply target (valid on platforms whose reply
+      // endpoint accepts the post itself).
+      const targetId = this._commentTargetId(post);
       const result = await this._runWithChannelEgress(
         post.integration,
         () =>
-          provider.replyToComment(
-            this._commentTargetId(post),
-            token,
-            post.releaseId,
-            post.releaseId,
-            message,
-            post.integration,
-            clientInformation,
-            JSON.parse(post.settings || '{}'),
-          )
+          provider.createComment
+            ? provider.createComment(
+                targetId,
+                token,
+                post.releaseId,
+                message,
+                post.integration,
+                clientInformation,
+              )
+            : provider.replyToComment!(
+                targetId,
+                token,
+                post.releaseId,
+                post.releaseId,
+                message,
+                post.integration,
+                clientInformation,
+                JSON.parse(post.settings || '{}'),
+              )
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call

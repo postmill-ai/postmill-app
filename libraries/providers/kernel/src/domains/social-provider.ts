@@ -260,6 +260,20 @@ export interface ISocialMediaComments {
     clientInformation?: ClientInformation
   ): Promise<SocialCommentUpdatesResult>;
 
+  /**
+   * Creates a top-level comment on the post itself. Providers whose API uses a
+   * different endpoint or payload for root comments than for replies implement
+   * this instead of passing the post id as a reply parent.
+   */
+  createComment?(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentDTO>;
+
   replyToComment?(
     id: string,
     accessToken: string,

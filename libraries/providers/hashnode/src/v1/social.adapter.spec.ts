@@ -79,6 +79,33 @@ describe('HashnodeProvider.authenticate (S-19)', () => {
   });
 });
 
+describe('HashnodeProvider.createComment', () => {
+  it('creates a root comment without a parentId', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: { addComment: { comment: { id: 'comment-1', createdAt: 'now' } } },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.createComment(
+      'id',
+      'token',
+      'post-id',
+      'hello',
+      { internalId: 'i', name: 'N' } as any,
+    );
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.variables.input).toEqual({
+      postId: 'post-id',
+      contentMarkdown: 'hello',
+    });
+    expect(result.platformCommentId).toBe('comment-1');
+  });
+});
+
 describe('HashnodeProvider.fetchComments', () => {
   it('throws for an HTTP-200 GraphQL error payload', async () => {
     const provider = new HashnodeProvider();
