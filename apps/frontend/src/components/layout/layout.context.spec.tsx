@@ -5,11 +5,16 @@ import type { FetchRequestInit } from '@postmill-ai/helpers/utils/custom.fetch.f
 import {
   NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
+  beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
+  endNoWorkspaceSaveBatch,
   flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
+  isNoWorkspaceSaveBatchActive,
+  renewNoWorkspaceSaveBatchDeferral,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockShow = vi.fn();
@@ -399,7 +404,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
   it('defers an unmarked request while a save batch is in flight', async () => {
     window.history.pushState({}, '', '/files');
-    const batch = beginNoWorkspaceBatch();
+    const batch = beginNoWorkspaceSaveBatch();
     try {
       // The app-wide unread-count poll carries no marker. It must not unload
       // the tab before the uploader can stash what the batch already saved.
@@ -412,7 +417,7 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(true);
       expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
     } finally {
-      endNoWorkspaceBatch(undefined, batch);
+      endNoWorkspaceSaveBatch(batch);
     }
 
     // The deferred poll recorded the lost workspace for the settling batch.
@@ -459,10 +464,10 @@ describe('LayoutContext afterRequest — no workspace', () => {
 
   it('stops deferring unmarked requests once a batch overruns the deadline', async () => {
     vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
     try {
       window.history.pushState({}, '', '/files');
-      beginNoWorkspaceBatch();
-      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
 
       // The save request never settled. The Deferred redirect must not hold the
       // tab hostage: the poll's NO_WORKSPACE routes as usual.
@@ -475,6 +480,91 @@ describe('LayoutContext afterRequest — no workspace', () => {
       expect(result).toBe(false);
       expect(mockNavigateToNoWorkspace).toHaveBeenCalledTimes(1);
     } finally {
+      endNoWorkspaceSaveBatch(batch);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps deferring an unmarked request while a younger batch is inside its own deadline', async () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/files');
+    const older = beginNoWorkspaceSaveBatch();
+    try {
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2);
+      const younger = beginNoWorkspaceSaveBatch();
+      try {
+        // The older batch has crossed its cap, but the younger one started
+        // halfway through that window and is still saving.
+        vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS / 2 + 1);
+
+        const result = await capturedAfterRequest(
+          '/notifications',
+          {},
+          makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+        );
+
+        expect(result).toBe(true);
+        expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+      } finally {
+        endNoWorkspaceSaveBatch(younger);
+      }
+    } finally {
+      endNoWorkspaceSaveBatch(older);
+      vi.useRealTimers();
+    }
+
+    // The deferred poll recorded the lost workspace for the settling batch.
+    expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
+  it('gives a batch that starts after an older cap its own deferral', async () => {
+    vi.useFakeTimers();
+    window.history.pushState({}, '', '/files');
+    const older = beginNoWorkspaceSaveBatch();
+    // Nothing has checked the deadline since the first batch hung.
+    vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS + 1);
+    const younger = beginNoWorkspaceSaveBatch();
+    try {
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      // The younger batch's window starts when it begins saving, so an
+      // unmarked poll must still defer instead of unloading the tab.
+      expect(result).toBe(true);
+      expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+    } finally {
+      endNoWorkspaceSaveBatch(younger);
+      endNoWorkspaceSaveBatch(older);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps deferring a poll while a local upload renews its window', async () => {
+    vi.useFakeTimers();
+    const batch = beginNoWorkspaceSaveBatch();
+    try {
+      window.history.pushState({}, '', '/files');
+
+      // Two progress signals carry the upload past the original window.
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+      renewNoWorkspaceSaveBatchDeferral(batch);
+      vi.advanceTimersByTime(NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS - 1000);
+
+      const result = await capturedAfterRequest(
+        '/notifications',
+        {},
+        makeResponse(403, {}, { error: 'NO_WORKSPACE' })
+      );
+
+      // A 1 GB upload may take minutes; the poll must not unload the tab while
+      // it is still storing rows.
+      expect(result).toBe(true);
+      expect(mockNavigateToNoWorkspace).not.toHaveBeenCalled();
+    } finally {
+      endNoWorkspaceSaveBatch(batch);
       vi.useRealTimers();
     }
   });

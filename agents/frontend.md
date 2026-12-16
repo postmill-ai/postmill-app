@@ -104,6 +104,18 @@ What the fetch wrapper does automatically:
   not only when the batch returns, and pass the same flusher to
   `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. Do not
   flush when the consume returns false or when the tab is already on `/no-workspace`.
+- Local (non-Transloadit) uploads need the same treatment because `XHRUpload` talks to
+  `/files/upload-server` with its own XMLHttpRequest and never reaches `afterRequest`. The uploader
+  begins the batch on `upload-start` and inspects the raw XHR: a `403 NO_WORKSPACE` is read from the
+  upload itself, Uppy's default retry is skipped for it, and the deferred redirect is only routed
+  once the batch settles — a sibling request may have been accepted before the revocation and store
+  its row after the error, so the completion path stashes and reports **every** stored row in
+  composer order. Until `complete`, the uploader leaves Uppy's file state intact (Uppy's `error`
+  event would otherwise clear the added-order metadata the late success still needs). A poll that
+  answers `NO_WORKSPACE` while those uploads are in flight is deferred by the active batch, then
+  picked up from `isNoWorkspaceRedirectPending()` when the last upload completes. Local uploads renew
+  their own deferral window on `upload-progress`, because a 1 GB video can legitimately outlast the
+  fixed cap; a stalled upload emits no progress and still expires.
 
 Standard pattern — one SWR hook per resource, defined per-file (no barrel exports of hooks):
 

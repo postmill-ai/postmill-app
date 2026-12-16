@@ -20,6 +20,7 @@ import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-me
 import {
   flushExpiredNoWorkspaceBatchNotices,
   isNoWorkspaceBatchActive,
+  isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   shouldDeferNoWorkspaceRedirect,
@@ -133,7 +134,8 @@ function LayoutContextInner(params: { children: ReactNode }) {
           // the workspace at the same moment.
           if (
             shouldDeferNoWorkspaceRedirect(options) ||
-            isNoWorkspaceBatchActive()
+            isNoWorkspaceBatchActive() ||
+            isNoWorkspaceSaveBatchActive()
           ) {
             // A poll may be the only request that sees the lost workspace.
             // Record it so the settling batch still routes away.
