@@ -153,7 +153,10 @@ describe('OrgImportService._stageAssets File inventory', () => {
       const service = new OrgImportService(
         {} as any,
         repository as any,
-        { getLocalAdapterForOrg: async () => adapter } as any,
+        {
+          getLocalAdapterForOrg: async () => adapter,
+          withHostedStorageQuota: async (_org: string, _bytes: number, write: () => Promise<void>) => write(),
+        } as any,
         {} as any,
         {} as any,
         {} as any,

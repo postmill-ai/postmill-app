@@ -9,9 +9,16 @@ import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
+/** The slice of a saved file row the uploader hands back on completion. */
+export type UploadedFile = { id?: string; folderId?: string | null };
+
 export const FileUploader: FC<{
   folderId: string | null;
-  onUploadComplete: () => void;
+  /**
+   * Called with the saved rows so the host can say where the batch landed —
+   * the upload can finish after the browser has moved to another folder.
+   */
+  onUploadComplete: (files: UploadedFile[]) => void;
   variant?: 'default' | 'header';
   label?: string;
 }> = ({ folderId, onUploadComplete, variant = 'default', label }) => {
@@ -22,8 +29,8 @@ export const FileUploader: FC<{
   const uppy = useUppyUploader({
     folderId,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
-    onUploadSuccess: async () => {
-      onUploadComplete();
+    onUploadSuccess: async (files) => {
+      onUploadComplete((files ?? []) as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),
