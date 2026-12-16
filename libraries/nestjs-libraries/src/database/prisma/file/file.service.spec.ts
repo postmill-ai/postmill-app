@@ -541,6 +541,84 @@ describe('FileService — retention hard-purge', () => {
     });
   });
 
+  it('skips removing a shared-base path outside the org namespace and still deletes the row', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: null,
+          path: 'https://app.example.com/uploads/org-2/secret.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi.fn().mockResolvedValue({
+      adapter: { removeFile, type: 'LOCAL' },
+      configId: null,
+    });
+    const isOrgStoragePath = vi.fn().mockResolvedValue(false);
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      isOrgStoragePath,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(isOrgStoragePath).toHaveBeenCalledWith(
+      'org-1',
+      'https://app.example.com/uploads/org-2/secret.png'
+    );
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('still removes a legacy BYO-bucket object without an org namespace prefix', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'cfg-wasabi',
+          path: 'https://media.s3.us-east-1.amazonaws.com/key.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi.fn().mockResolvedValue({
+      adapter: { removeFile, type: 'WASABI' },
+      configId: 'cfg-wasabi',
+    });
+    const isOrgStoragePath = vi.fn().mockResolvedValue(false);
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      isOrgStoragePath,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(isOrgStoragePath).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith(
+      'https://media.s3.us-east-1.amazonaws.com/key.png'
+    );
+  });
+
   it('resolves provenance from File.storageProviderId when the row is unfiled', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { fileRepo, model } = makeRepo();
