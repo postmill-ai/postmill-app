@@ -26,7 +26,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
+  useT: () => (_key: string, fallback?: string, options?: { count?: number }) =>
+    options?.count === undefined
+      ? fallback || _key
+      : (fallback || _key).replace('{{count}}', String(options.count)),
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -220,5 +223,70 @@ describe('CopyCampaignModal', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/campaigns/campaign-1/copy');
     expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copied-id');
     expect(h.closeAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns when drafts were copied without media that no longer exists', async () => {
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 2 }),
+      })
+    );
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        '2 drafts were copied without images that no longer exist',
+        'warning'
+      )
+    );
+    expect(h.toasterShow).toHaveBeenCalledWith('Campaign copied', 'success');
+    expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1');
+    expect(h.closeAll).toHaveBeenCalled();
+  });
+
+  it('reports drafts that could not be copied before the missing-media warning', async () => {
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({
+          id: 'copy-1',
+          draftsCopiedWithoutMedia: 1,
+          draftsFailedToCopy: 2,
+        }),
+      })
+    );
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        '2 drafts could not be copied. 1 drafts were copied without images that no longer exist',
+        'warning'
+      )
+    );
+  });
+
+  it('does not warn when every draft kept its media', async () => {
+    h.fetchImpl = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({ id: 'copy-1', draftsCopiedWithoutMedia: 0 }),
+      })
+    );
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-1')
+    );
+    expect(h.toasterShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('copied without images'),
+      'warning'
+    );
   });
 });
