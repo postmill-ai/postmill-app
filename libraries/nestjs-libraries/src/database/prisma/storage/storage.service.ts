@@ -1518,6 +1518,17 @@ export class StorageService {
   }
 
   /**
+   * Compatibility wrapper: resolve the provider that owns a stored path.
+   * Delegates to {@link resolveAdapterForPathWithConfigId}.
+   */
+  async resolveAdapterForPath(
+    orgId: string,
+    filePath: string
+  ): Promise<{ adapter: IStorageAdapter; configId: string | null } | null> {
+    return this.resolveAdapterForPathWithConfigId(filePath, orgId);
+  }
+
+  /**
    * Folder id that represents a provider's storage root. `null` is the base
    * provider's library root; `undefined` means the config has no mount folder,
    * so it cannot be used as a fallback destination.

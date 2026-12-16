@@ -2892,3 +2892,146 @@ describe('StorageService — path owner tenant scoping', () => {
     ).resolves.toBeNull();
   });
 });
+
+describe('StorageService — storage path ownership (KAN-1886)', () => {
+  const envKeys = [
+    'STORAGE_PROVIDER',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+    'S3_BUCKET',
+    'S3_REGION',
+    'S3_ENDPOINT',
+    'S3_PUBLIC_URL',
+    'FRONTEND_URL',
+  ];
+  const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+
+  beforeEach(() => {
+    Object.assign(process.env, {
+      STORAGE_PROVIDER: 's3',
+      S3_ACCESS_KEY_ID: 'access',
+      S3_SECRET_ACCESS_KEY: 'secret',
+      S3_BUCKET: 'platform-bucket',
+      S3_REGION: 'fsn1',
+      S3_ENDPOINT: 'https://fsn1.your-objectstorage.com',
+      S3_PUBLIC_URL: 'https://platform.example.com',
+      FRONTEND_URL: 'https://app.postmill.ai',
+    });
+  });
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      const value = originalEnv[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const byoConfig = (id: string, publicUrl: string) => ({
+    ...localConfig,
+    id,
+    type: StorageProviderType.CLOUDFLARE_R2,
+    bucket: `bucket-${id}`,
+    publicUrl,
+  });
+
+  it('resolves the org config that owns the path, not the destination folder', async () => {
+    const config = byoConfig('r2-a', 'https://cdn-a.example.com');
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([config]),
+      findById: vi.fn().mockResolvedValue(config),
+    });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://cdn-a.example.com/abc.png',
+    );
+
+    expect(result?.configId).toBe('r2-a');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1', extras: expect.objectContaining({ publicUrl: 'https://cdn-a.example.com' }) }),
+    );
+  });
+
+  it('prefers the longest matching prefix when configs overlap', async () => {
+    const broad = byoConfig('broad', 'https://cdn.example.com');
+    const narrow = byoConfig('narrow', 'https://cdn.example.com/tenant-b');
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([broad, narrow]),
+      findById: vi.fn((_org: string, id: string) => Promise.resolve(id === 'narrow' ? narrow : broad)),
+    });
+    const service = makeStorageService(repo);
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://cdn.example.com/tenant-b/file.png',
+    );
+
+    expect(result?.configId).toBe('narrow');
+  });
+
+  it('falls back to the platform base for a tenant-scoped platform prefix', async () => {
+    const service = makeStorageService(makeRepo());
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://platform.example.com/org-1/tenant/2026/01/01/file.png',
+    );
+
+    expect(result?.configId).toBeNull();
+  });
+
+  it("does not resolve another org's platform directory", async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForPath(
+        'org-1',
+        'https://platform.example.com/org-2/tenant/2026/01/01/file.png',
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      service.resolveAdapterForPath(
+        'org-1',
+        'https://app.postmill.ai/uploads/org-2/tenant/2026/01/01/file.png',
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it('returns null for a path no org provider owns', async () => {
+    const service = makeStorageService(makeRepo());
+
+    await expect(
+      service.resolveAdapterForPath('org-1', 'https://evil.example.com/uploads/x.png'),
+    ).resolves.toBeNull();
+  });
+
+  it('derives the default virtual-hosted S3 prefix for an S3 config without publicUrl', async () => {
+    const config = {
+      ...localConfig,
+      id: 's3-default',
+      type: StorageProviderType.S3,
+      bucket: 'org-bucket',
+      region: 'eu-west-1',
+      publicUrl: null,
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([config]),
+      findById: vi.fn().mockResolvedValue(config),
+    });
+    const service = makeStorageService(repo);
+    adapterMock.getFileUrl.mockReturnValueOnce(
+      'https://org-bucket.s3.eu-west-1.amazonaws.com/'
+    );
+
+    const result = await service.resolveAdapterForPath(
+      'org-1',
+      'https://org-bucket.s3.eu-west-1.amazonaws.com/key.png',
+    );
+
+    expect(result?.configId).toBe('s3-default');
+  });
+});
