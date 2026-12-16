@@ -137,6 +137,73 @@ describe('LinkedIn - comment capabilities', () => {
         })
       );
     });
+
+    it('posts a top-level comment when the parent is the post itself (KAN-710)', async () => {
+      const postId = 'urn:li:share:123';
+      const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-1' }));
+      globalThis.fetch = fetchMock;
+
+      await provider.replyToComment(
+        'user-123',
+        'tok',
+        postId,
+        postId,
+        'Thanks!',
+        mockIntegration
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postId)}/comments`
+      );
+      expect(init).toMatchObject({ method: 'POST' });
+      const body = JSON.parse((init as RequestInit).body as string);
+      expect(body).toMatchObject({
+        actor: 'urn:li:person:user-123',
+        object: postId,
+        message: { text: 'Thanks!' },
+      });
+      expect(body).not.toHaveProperty('parentComment');
+    });
+
+    it('resolves the activity-based parent URN and posts a nested reply (KAN-710)', async () => {
+      const postId = 'urn:li:share:123';
+      const activityUrn = 'urn:li:activity:999';
+      const parentUrn = `urn:li:comment:(${activityUrn},456)`;
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          resp({ id: '456', object: activityUrn, commentUrn: parentUrn })
+        )
+        .mockResolvedValueOnce(resp({ id: 'reply-2' }));
+      globalThis.fetch = fetchMock;
+
+      await provider.replyToComment(
+        'user-123',
+        'tok',
+        postId,
+        '456',
+        'Thanks!',
+        mockIntegration
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(postId)}/comments/456`
+      );
+      const [url, init] = fetchMock.mock.calls[1];
+      expect(url).toBe(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(parentUrn)}/comments`
+      );
+      expect(init).toMatchObject({ method: 'POST' });
+      expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+        actor: 'urn:li:person:user-123',
+        object: postId,
+        parentComment: parentUrn,
+        message: { text: 'Thanks!' },
+      });
+    });
   });
 
   describe('likeComment', () => {
