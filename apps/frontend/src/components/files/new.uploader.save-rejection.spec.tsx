@@ -315,6 +315,42 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
     expect(h.locked).toBe(false);
   });
 
+  it('delivers persisted siblings in add order when saves settle out of order', async () => {
+    let resolveA: (value: any) => void = () => {};
+    let rejectB: (reason: any) => void = () => {};
+    let resolveC: (value: any) => void = () => {};
+    useSaveMedia(
+      ({ name }) =>
+        new Promise((resolve, reject) => {
+          if (name === 'a.png') resolveA = resolve;
+          if (name === 'b.png') rejectB = reject;
+          if (name === 'c.png') resolveC = resolve;
+        })
+    );
+
+    const { uppy, onUploadSuccess } = renderUploader();
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png', 'c.png']);
+    await act(async () => {
+      const completed = uppy.emit('complete', completeBatch(['a.png', 'b.png', 'c.png']));
+      resolveC(response(savedMedia('c.png')));
+      rejectB(new TypeError('Failed to fetch'));
+      resolveA(response(savedMedia('a.png')));
+      await completed;
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+      expect.objectContaining({ id: 'media-c.png' }),
+    ]);
+    expect(h.toast).toHaveBeenCalledWith(
+      'Saved 2 of 3 files. Could not save: b.png',
+      'warning'
+    );
+    expect(h.locked).toBe(false);
+  });
+
   it('confirms a fully successful batch without a warning', async () => {
     const { uppy, onUploadSuccess } = renderUploader();
     await act(async () => {});
