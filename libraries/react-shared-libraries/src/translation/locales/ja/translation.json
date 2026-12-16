@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "{{count}} 件の失敗した投稿を表示",
   "uploaded_n_files_one": "{{count}} ファイルをアップロードしました",
   "uploaded_n_files_other": "{{count}} ファイルをアップロードしました",
+  "upload_saved_to_folder": "{{folder}} にアップロードしました",
+  "open_folder": "フォルダーを開く",
   "n_slots_count_one": "{{count}} スロット",
   "n_slots_count_other": "{{count}} スロット",
   "designer_n_drafts_created_one": "{{count}} 件の下書きを作成しました",

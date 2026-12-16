@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "{{count}}개의 실패한 게시물 표시",
   "uploaded_n_files_one": "{{count}}개 파일 업로드됨",
   "uploaded_n_files_other": "{{count}}개 파일 업로드됨",
+  "upload_saved_to_folder": "{{folder}}에 업로드했습니다",
+  "open_folder": "폴더 열기",
   "n_slots_count_one": "{{count}} 슬롯",
   "n_slots_count_other": "{{count}} 슬롯",
   "designer_n_drafts_created_one": "{{count}}개의 초안 생성됨",

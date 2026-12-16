@@ -5059,6 +5059,8 @@
   "show_failed_posts_count_other": "Show {{count}} failed posts",
   "uploaded_n_files_one": "Uploaded {{count}} file",
   "uploaded_n_files_other": "Uploaded {{count}} files",
+  "upload_saved_to_folder": "Uploaded to {{folder}}",
+  "open_folder": "Open folder",
   "n_slots_count_one": "{{count}} slot",
   "n_slots_count_other": "{{count}} slots",
   "designer_n_drafts_created_one": "{{count}} draft created",

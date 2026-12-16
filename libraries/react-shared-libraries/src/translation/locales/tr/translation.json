@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "{{count}} başarısız gönderiyi göster",
   "uploaded_n_files_one": "{{count}} dosya yüklendi",
   "uploaded_n_files_other": "{{count}} dosya yüklendi",
+  "upload_saved_to_folder": "{{folder}} klasörüne yüklendi",
+  "open_folder": "Klasörü aç",
   "n_slots_count_one": "{{count}} yuva",
   "n_slots_count_other": "{{count}} yuva",
   "designer_n_drafts_created_one": "{{count}} taslak oluşturuldu",

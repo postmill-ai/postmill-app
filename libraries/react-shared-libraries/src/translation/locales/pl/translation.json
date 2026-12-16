@@ -5071,6 +5071,8 @@
   "show_failed_posts_count_many": "Pokaż {{count}} nieudanych postów",
   "uploaded_n_files_one": "Przesłano {{count}} plik",
   "uploaded_n_files_other": "Przesłano {{count}} pliku",
+  "upload_saved_to_folder": "Przesłano do {{folder}}",
+  "open_folder": "Otwórz folder",
   "uploaded_n_files_few": "Przesłano {{count}} pliki",
   "uploaded_n_files_many": "Przesłano {{count}} plików",
   "n_slots_count_one": "{{count}} termin",

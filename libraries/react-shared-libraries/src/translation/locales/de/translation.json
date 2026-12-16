@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "{{count}} fehlgeschlagene Beiträge anzeigen",
   "uploaded_n_files_one": "{{count}} Datei hochgeladen",
   "uploaded_n_files_other": "{{count}} Dateien hochgeladen",
+  "upload_saved_to_folder": "Nach {{folder}} hochgeladen",
+  "open_folder": "Ordner öffnen",
   "n_slots_count_one": "{{count}} Slot",
   "n_slots_count_other": "{{count}} Slots",
   "designer_n_drafts_created_one": "{{count}} Entwurf erstellt",

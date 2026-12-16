@@ -5046,6 +5046,8 @@
   "show_failed_posts_count_other": "Mostra {{count}} post falliti",
   "uploaded_n_files_one": "{{count}} file caricato",
   "uploaded_n_files_other": "{{count}} file caricati",
+  "upload_saved_to_folder": "Caricato in {{folder}}",
+  "open_folder": "Apri cartella",
   "n_slots_count_one": "{{count}} slot",
   "n_slots_count_other": "{{count}} slot",
   "designer_n_drafts_created_one": "{{count}} bozza creata",

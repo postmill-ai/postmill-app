@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "{{count}} mislukte berichten tonen",
   "uploaded_n_files_one": "{{count}} bestand geüpload",
   "uploaded_n_files_other": "{{count}} bestanden geüpload",
+  "upload_saved_to_folder": "Geüpload naar {{folder}}",
+  "open_folder": "Map openen",
   "n_slots_count_one": "{{count}} tijdslot",
   "n_slots_count_other": "{{count}} tijdsloten",
   "designer_n_drafts_created_one": "{{count}} concept gemaakt",

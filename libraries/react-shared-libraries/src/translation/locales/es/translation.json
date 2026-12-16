@@ -5046,6 +5046,8 @@
   "show_failed_posts_count_other": "Mostrar {{count}} publicaciones fallidas",
   "uploaded_n_files_one": "{{count}} archivo subido",
   "uploaded_n_files_other": "{{count}} archivos subidos",
+  "upload_saved_to_folder": "Subido a {{folder}}",
+  "open_folder": "Abrir carpeta",
   "n_slots_count_one": "{{count}} espacio",
   "n_slots_count_other": "{{count}} espacios",
   "designer_n_drafts_created_one": "{{count}} borrador creado",

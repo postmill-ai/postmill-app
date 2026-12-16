@@ -5046,6 +5046,8 @@
   "show_failed_posts_count_other": "Afficher {{count}} publications échouées",
   "uploaded_n_files_one": "{{count}} fichier téléchargé",
   "uploaded_n_files_other": "{{count}} fichiers téléchargés",
+  "upload_saved_to_folder": "Importé dans {{folder}}",
+  "open_folder": "Ouvrir le dossier",
   "n_slots_count_one": "{{count}} emplacement",
   "n_slots_count_other": "{{count}} emplacements",
   "designer_n_drafts_created_one": "{{count}} brouillon créé",

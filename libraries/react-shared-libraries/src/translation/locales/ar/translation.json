@@ -5094,6 +5094,8 @@
   "uploaded_n_files_many": "تم رفع {{count}} ملفًا",
   "uploaded_n_files_other": "تم رفع {{count}} ملف",
   "n_slots_count_zero": "{{count}} خانة",
+  "upload_saved_to_folder": "تم الرفع إلى {{folder}}",
+  "open_folder": "فتح المجلد",
   "n_slots_count_one": "{{count}} خانة",
   "n_slots_count_two": "{{count}} خانتان",
   "n_slots_count_few": "{{count}} خانات",

@@ -5067,6 +5067,8 @@
   "uploaded_n_files_few": "Загружено {{count}} файла",
   "uploaded_n_files_many": "Загружено {{count}} файлов",
   "uploaded_n_files_other": "Загружено {{count}} файлов",
+  "upload_saved_to_folder": "Загружено в {{folder}}",
+  "open_folder": "Открыть папку",
   "n_slots_count_one": "{{count}} слот",
   "n_slots_count_few": "{{count}} слота",
   "n_slots_count_many": "{{count}} слотов",

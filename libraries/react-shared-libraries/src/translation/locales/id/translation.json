@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "Tampilkan {{count}} postingan gagal",
   "uploaded_n_files_one": "{{count}} file diunggah",
   "uploaded_n_files_other": "{{count}} file diunggah",
+  "upload_saved_to_folder": "Diunggah ke {{folder}}",
+  "open_folder": "Buka folder",
   "n_slots_count_one": "{{count}} slot",
   "n_slots_count_other": "{{count}} slot",
   "designer_n_drafts_created_one": "{{count}} draf dibuat",

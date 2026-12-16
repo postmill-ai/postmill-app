@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "Hiển thị {{count}} bài đăng thất bại",
   "uploaded_n_files_one": "Đã tải lên {{count}} tệp",
   "uploaded_n_files_other": "Đã tải lên {{count}} tệp",
+  "upload_saved_to_folder": "Đã tải lên {{folder}}",
+  "open_folder": "Mở thư mục",
   "n_slots_count_one": "{{count}} vị trí",
   "n_slots_count_other": "{{count}} vị trí",
   "designer_n_drafts_created_one": "Đã tạo {{count}} bản nháp",

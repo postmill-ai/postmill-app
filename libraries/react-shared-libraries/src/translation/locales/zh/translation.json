@@ -5041,6 +5041,8 @@
   "show_failed_posts_count_other": "显示 {{count}} 条失败帖子",
   "uploaded_n_files_one": "已上传 {{count}} 个文件",
   "uploaded_n_files_other": "已上传 {{count}} 个文件",
+  "upload_saved_to_folder": "已上传到 {{folder}}",
+  "open_folder": "打开文件夹",
   "n_slots_count_one": "{{count}} 个槽位",
   "n_slots_count_other": "{{count}} 个槽位",
   "designer_n_drafts_created_one": "已创建 {{count}} 个草稿",
