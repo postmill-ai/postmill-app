@@ -343,15 +343,14 @@ describe('useUppyUploader save-media settlement (KAN-2097)', () => {
 
     h.locked = true;
     await act(async () => {
-      await uppy.emit('complete', completeBatch(['a.png']));
+      await expect(
+        uppy.emit('complete', completeBatch(['a.png']))
+      ).rejects.toBeInstanceOf(Error);
     });
 
     expect(h.toast).toHaveBeenCalledWith(
-      'Uploaded 1 file — Saved to Files',
-      'warning',
-      '/files',
-      'Open in Files',
-      true
+      'The upload finished, but the files could not be added. Check the Files page before trying again.',
+      'warning'
     );
     expect(h.locked).toBe(false);
   });

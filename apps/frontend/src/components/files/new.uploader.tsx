@@ -2093,9 +2093,12 @@ export function useUppyUploader(props: {
                 );
               }
             } else {
+              // A throwing host callback must propagate so the completion
+              // catch/finally releases the composer lock and surfaces the
+              // failure instead of swallowing it.
               const savedCount = await deliverSavedMedia(
                 savedRows,
-                refused.length > 0 || unconfirmedNames.length > 0,
+                true,
                 true,
                 successfulFiles,
                 failedSaveFiles
