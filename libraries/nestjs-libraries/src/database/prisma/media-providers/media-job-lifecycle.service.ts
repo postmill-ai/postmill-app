@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { forwardRef, HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { AIMediaJob, StorageProviderType } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
@@ -250,6 +250,11 @@ export class MediaJobLifecycleService {
     private _videoThumbnailService: VideoThumbnailService,
     private _redis: RedisService,
     private _organizationService: OrganizationService,
+    // CommonJS require cycle (MediaJobLifecycle -> Subscription -> Integration ->
+    // Autopost -> AiMediaService -> MediaJobLifecycle) leaves the class undefined
+    // in decorator metadata when DatabaseModule loads SubscriptionService first.
+    // forwardRef keeps the token lazy so AppModule can boot.
+    @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
     private _budget: BudgetService,
   ) {}
