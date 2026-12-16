@@ -8987,5 +8987,9 @@
   "no_expiry": "Sin caducidad",
   "replacement_expires_on": "La clave de reemplazo caducará el {{date}}.",
   "replacement_no_expiry": "La clave de reemplazo no caducará.",
-  "rotation_expiry_required": "Elige una fecha de caducidad para la clave de reemplazo"
+  "rotation_expiry_required": "Elige una fecha de caducidad para la clave de reemplazo",
+  "remove_team_member_failed": "No se pudo eliminar al miembro del equipo",
+  "change_team_member_role_failed": "No se pudo cambiar el rol del miembro del equipo",
+  "remove_selected_failed": "No se pudieron eliminar los miembros seleccionados",
+  "remove_selected_partial_failed": "No se pudieron eliminar {{failed}} de {{total}} miembros seleccionados"
 }

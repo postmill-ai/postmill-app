@@ -8987,5 +8987,9 @@
   "no_expiry": "Sans expiration",
   "replacement_expires_on": "La clé de remplacement expirera le {{date}}.",
   "replacement_no_expiry": "La clé de remplacement n'expirera pas.",
-  "rotation_expiry_required": "Choisissez une date d'expiration pour la clé de remplacement"
+  "rotation_expiry_required": "Choisissez une date d'expiration pour la clé de remplacement",
+  "remove_team_member_failed": "Impossible de supprimer le membre de l'équipe",
+  "change_team_member_role_failed": "Impossible de modifier le rôle du membre de l'équipe",
+  "remove_selected_failed": "Impossible de supprimer les membres sélectionnés",
+  "remove_selected_partial_failed": "{{failed}} membres sélectionnés sur {{total}} n'ont pas pu être supprimés"
 }

@@ -8979,5 +8979,9 @@
   "no_expiry": "Kein Ablaufdatum",
   "replacement_expires_on": "Der Ersatzschlüssel läuft am {{date}} ab.",
   "replacement_no_expiry": "Der Ersatzschlüssel läuft nicht ab.",
-  "rotation_expiry_required": "Wähle ein Ablaufdatum für den Ersatzschlüssel"
+  "rotation_expiry_required": "Wähle ein Ablaufdatum für den Ersatzschlüssel",
+  "remove_team_member_failed": "Teammitglied konnte nicht entfernt werden",
+  "change_team_member_role_failed": "Rolle des Teammitglieds konnte nicht geändert werden",
+  "remove_selected_failed": "Die ausgewählten Mitglieder konnten nicht entfernt werden",
+  "remove_selected_partial_failed": "{{failed}} von {{total}} ausgewählten Mitgliedern konnten nicht entfernt werden"
 }

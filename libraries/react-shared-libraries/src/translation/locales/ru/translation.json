@@ -9147,5 +9147,9 @@
   "no_expiry": "Без срока действия",
   "replacement_expires_on": "Срок действия нового ключа истечёт {{date}}.",
   "replacement_no_expiry": "Срок действия нового ключа не истечёт.",
-  "rotation_expiry_required": "Выберите дату истечения срока действия нового ключа"
+  "rotation_expiry_required": "Выберите дату истечения срока действия нового ключа",
+  "remove_team_member_failed": "Не удалось удалить участника команды",
+  "change_team_member_role_failed": "Не удалось изменить роль участника команды",
+  "remove_selected_failed": "Не удалось удалить выбранных участников",
+  "remove_selected_partial_failed": "Не удалось удалить {{failed}} из {{total}} выбранных участников"
 }

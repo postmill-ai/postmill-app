@@ -8979,5 +8979,9 @@
   "no_expiry": "만료 없음",
   "replacement_expires_on": "교체 키는 {{date}}에 만료됩니다.",
   "replacement_no_expiry": "교체 키는 만료되지 않습니다.",
-  "rotation_expiry_required": "교체 키의 만료일을 선택하세요"
+  "rotation_expiry_required": "교체 키의 만료일을 선택하세요",
+  "remove_team_member_failed": "팀 구성원을 제거하지 못했습니다",
+  "change_team_member_role_failed": "팀 구성원의 역할을 변경하지 못했습니다",
+  "remove_selected_failed": "선택한 구성원을 제거하지 못했습니다",
+  "remove_selected_partial_failed": "선택한 구성원 {{total}}명 중 {{failed}}명을 제거하지 못했습니다"
 }

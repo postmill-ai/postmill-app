@@ -8979,5 +8979,9 @@
   "no_expiry": "Son kullanma tarihi yok",
   "replacement_expires_on": "Yeni anahtarın süresi {{date}} tarihinde dolacak.",
   "replacement_no_expiry": "Yeni anahtarın süresi dolmayacak.",
-  "rotation_expiry_required": "Yeni anahtar için son kullanma tarihi seçin"
+  "rotation_expiry_required": "Yeni anahtar için son kullanma tarihi seçin",
+  "remove_team_member_failed": "Ekip üyesi kaldırılamadı",
+  "change_team_member_role_failed": "Ekip üyesinin rolü değiştirilemedi",
+  "remove_selected_failed": "Seçilen üyeler kaldırılamadı",
+  "remove_selected_partial_failed": "Seçilen {{total}} üyeden {{failed}} tanesi kaldırılamadı"
 }

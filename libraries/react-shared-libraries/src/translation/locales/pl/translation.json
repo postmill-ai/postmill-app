@@ -9155,5 +9155,9 @@
   "no_expiry": "Bez wygaśnięcia",
   "replacement_expires_on": "Klucz zastępczy wygaśnie {{date}}.",
   "replacement_no_expiry": "Klucz zastępczy nie wygaśnie.",
-  "rotation_expiry_required": "Wybierz datę wygaśnięcia klucza zastępczego"
+  "rotation_expiry_required": "Wybierz datę wygaśnięcia klucza zastępczego",
+  "remove_team_member_failed": "Nie udało się usunąć członka zespołu",
+  "change_team_member_role_failed": "Nie udało się zmienić roli członka zespołu",
+  "remove_selected_failed": "Nie udało się usunąć wybranych członków",
+  "remove_selected_partial_failed": "Nie udało się usunąć {{failed}} z {{total}} wybranych członków"
 }

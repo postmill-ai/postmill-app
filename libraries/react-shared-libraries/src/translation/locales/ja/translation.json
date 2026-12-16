@@ -8979,5 +8979,9 @@
   "no_expiry": "有効期限なし",
   "replacement_expires_on": "代替キーは {{date}} に期限切れになります。",
   "replacement_no_expiry": "代替キーに有効期限は設定されません。",
-  "rotation_expiry_required": "代替キーの有効期限を選択してください"
+  "rotation_expiry_required": "代替キーの有効期限を選択してください",
+  "remove_team_member_failed": "チームメンバーを削除できませんでした",
+  "change_team_member_role_failed": "チームメンバーの役割を変更できませんでした",
+  "remove_selected_failed": "選択したメンバーを削除できませんでした",
+  "remove_selected_partial_failed": "選択した{{total}}人のうち{{failed}}人を削除できませんでした"
 }

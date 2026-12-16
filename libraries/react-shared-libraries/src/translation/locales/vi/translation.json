@@ -8979,5 +8979,9 @@
   "no_expiry": "Không có ngày hết hạn",
   "replacement_expires_on": "Khóa thay thế sẽ hết hạn vào {{date}}.",
   "replacement_no_expiry": "Khóa thay thế sẽ không hết hạn.",
-  "rotation_expiry_required": "Chọn ngày hết hạn cho khóa thay thế"
+  "rotation_expiry_required": "Chọn ngày hết hạn cho khóa thay thế",
+  "remove_team_member_failed": "Không thể xóa thành viên nhóm",
+  "change_team_member_role_failed": "Không thể thay đổi vai trò của thành viên nhóm",
+  "remove_selected_failed": "Không thể xóa các thành viên đã chọn",
+  "remove_selected_partial_failed": "Không thể xóa {{failed}} trong số {{total}} thành viên đã chọn"
 }

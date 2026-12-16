@@ -8987,5 +8987,9 @@
   "no_expiry": "Sem expiração",
   "replacement_expires_on": "A chave substituta expirará em {{date}}.",
   "replacement_no_expiry": "A chave substituta não expirará.",
-  "rotation_expiry_required": "Escolha uma data de expiração para a chave substituta"
+  "rotation_expiry_required": "Escolha uma data de expiração para a chave substituta",
+  "remove_team_member_failed": "Não foi possível remover o membro da equipe",
+  "change_team_member_role_failed": "Não foi possível alterar a função do membro da equipe",
+  "remove_selected_failed": "Não foi possível remover os membros selecionados",
+  "remove_selected_partial_failed": "Não foi possível remover {{failed}} de {{total}} membros selecionados"
 }

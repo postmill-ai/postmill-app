@@ -8979,5 +8979,9 @@
   "no_expiry": "Tanpa kedaluwarsa",
   "replacement_expires_on": "Kunci pengganti akan kedaluwarsa pada {{date}}.",
   "replacement_no_expiry": "Kunci pengganti tidak akan kedaluwarsa.",
-  "rotation_expiry_required": "Pilih tanggal kedaluwarsa untuk kunci pengganti"
+  "rotation_expiry_required": "Pilih tanggal kedaluwarsa untuk kunci pengganti",
+  "remove_team_member_failed": "Gagal menghapus anggota tim",
+  "change_team_member_role_failed": "Gagal mengubah peran anggota tim",
+  "remove_selected_failed": "Gagal menghapus anggota yang dipilih",
+  "remove_selected_partial_failed": "{{failed}} dari {{total}} anggota yang dipilih tidak dapat dihapus"
 }

@@ -8987,5 +8987,9 @@
   "no_expiry": "Nessuna scadenza",
   "replacement_expires_on": "La chiave sostitutiva scadrà il {{date}}.",
   "replacement_no_expiry": "La chiave sostitutiva non scadrà.",
-  "rotation_expiry_required": "Scegli una data di scadenza per la chiave sostitutiva"
+  "rotation_expiry_required": "Scegli una data di scadenza per la chiave sostitutiva",
+  "remove_team_member_failed": "Impossibile rimuovere il membro del team",
+  "change_team_member_role_failed": "Impossibile modificare il ruolo del membro del team",
+  "remove_selected_failed": "Impossibile rimuovere i membri selezionati",
+  "remove_selected_partial_failed": "Impossibile rimuovere {{failed}} membri selezionati su {{total}}"
 }

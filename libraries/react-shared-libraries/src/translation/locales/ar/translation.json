@@ -9315,5 +9315,9 @@
   "no_expiry": "بلا تاريخ انتهاء",
   "replacement_expires_on": "ستنتهي صلاحية المفتاح البديل في {{date}}.",
   "replacement_no_expiry": "لن تنتهي صلاحية المفتاح البديل.",
-  "rotation_expiry_required": "اختر تاريخ انتهاء صلاحية للمفتاح البديل"
+  "rotation_expiry_required": "اختر تاريخ انتهاء صلاحية للمفتاح البديل",
+  "remove_team_member_failed": "تعذرت إزالة عضو الفريق",
+  "change_team_member_role_failed": "تعذر تغيير دور عضو الفريق",
+  "remove_selected_failed": "تعذرت إزالة الأعضاء المحددين",
+  "remove_selected_partial_failed": "تعذرت إزالة {{failed}} من {{total}} من الأعضاء المحددين"
 }

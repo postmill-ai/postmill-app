@@ -8979,5 +8979,9 @@
   "no_expiry": "无到期时间",
   "replacement_expires_on": "替换密钥将于 {{date}} 到期。",
   "replacement_no_expiry": "替换密钥不会到期。",
-  "rotation_expiry_required": "请为替换密钥选择到期日期"
+  "rotation_expiry_required": "请为替换密钥选择到期日期",
+  "remove_team_member_failed": "无法移除团队成员",
+  "change_team_member_role_failed": "无法更改团队成员的角色",
+  "remove_selected_failed": "无法移除所选成员",
+  "remove_selected_partial_failed": "无法移除所选 {{total}} 名成员中的 {{failed}} 名"
 }
