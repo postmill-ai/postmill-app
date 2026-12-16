@@ -1237,7 +1237,6 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
       runPreflight,
       selectedIntegrations,
       global,
-      channelPickerOpen,
       setShowSettings,
       internal,
       props.dateExplicit,
@@ -1250,6 +1249,19 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
   const schedule = useCallback(
     (type: SubmitType) => async () => {
+      // The footer sits outside the channel picker, so a submit click must not
+      // silently discard the picker's uncommitted draft and save the previous
+      // selection. Ask the user to apply it with Done first.
+      if (channelPickerOpen) {
+        toaster.show(
+          t(
+            'apply_channel_changes_before_saving',
+            'Select Done to apply your channel changes before saving'
+          ),
+          'warning'
+        );
+        return;
+      }
       // 3.8: claim the loading lock at the very top so a second click during the
       // (network) preflight/getAllValues round-trip can't start a duplicate flow.
       setLoading(true);
@@ -1272,7 +1284,7 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
         setLoading(false);
       }
     },
-    [mutate, submit, t, toaster]
+    [channelPickerOpen, mutate, submit, t, toaster]
   );
 
   const renderTags = useCallback(
