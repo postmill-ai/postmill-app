@@ -6,6 +6,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { FileUsageAction, FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { Organization } from '@prisma/client';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
@@ -154,7 +155,11 @@ export class FileService {
   constructor(
     private _fileRepository: FileRepository,
     private _storageService: StorageService,
-    @Optional() private _fileUsageRepository?: FileUsageRepository
+    @Optional() private _fileUsageRepository?: FileUsageRepository,
+    // Optional so direct `new FileService(repo, storage)` in tests stays valid;
+    // Nest still injects the provider because it is registered in DatabaseModule.
+    @Optional()
+    private _notificationService?: NotificationService
   ) {}
 
   async recordUsage(
@@ -168,6 +173,64 @@ export class FileService {
     if (result === 'missing') throw new HttpException('File not found', 404);
     if (result === 'conflict') throw new HttpException('Action ID was already used for another action', 409);
     return { success: true, recorded: result === 'recorded' };
+  }
+
+  /**
+   * The composer calls this when an upload finished but the field it was
+   * dropped into cannot attach media (the thread finisher stores text only).
+   * The File rows already exist and consume quota, so the completed media must
+   * not disappear silently: create a persistent in-app notice for the person
+   * who uploaded it, pointing at Files.
+   *
+   * Only ids owned by the organization are announced — an unknown or
+   * cross-tenant id is ignored rather than leaking another org's file name.
+   */
+  async notifySavedWithoutDestination(
+    orgId: string,
+    userId: string,
+    fileIds: string[]
+  ): Promise<{ notified: boolean }> {
+    const uniqueIds = [...new Set(fileIds)].slice(0, 50);
+    const rows = await this._fileRepository.getByIds(orgId, uniqueIds);
+    if (!rows.length || !this._notificationService) {
+      return { notified: false };
+    }
+
+    const names = rows
+      .slice(0, 3)
+      .map((row) => row.originalName || row.name);
+    const label = names.join(', ');
+    const remaining = rows.length - names.length;
+    const subject =
+      rows.length === 1
+        ? `${label} was saved to Files`
+        : `${label}${remaining > 0 ? ` and ${remaining} more` : ''} were saved to Files`;
+
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: 'Media saved to Files',
+        message: `${subject} because the field it was added to cannot attach media. Open Files to find ${rows.length === 1 ? 'it' : 'them'}.`,
+        link: '/files',
+        metadata: {
+          reason: 'no-media-destination',
+          fileIds: rows.map((row) => row.id),
+        },
+        // Only the member who performed the upload, in-app only: this is a
+        // recovery notice for a just-completed action, not an email/push alert.
+        targetUserIds: [userId],
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Saved-media notice for org=${orgId} failed: ${(err as Error)?.message}`
+      );
+      return { notified: false };
+    }
+
+    return { notified: true };
   }
 
   /**
