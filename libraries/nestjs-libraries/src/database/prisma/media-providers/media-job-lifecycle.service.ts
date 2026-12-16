@@ -1485,17 +1485,21 @@ export class MediaJobLifecycleService {
       providerConfigId,
     );
 
+    // The folderId may target a BYO mount; only record provenance matching the
+    // backend the bytes were written to, and drop a mismatched folder.
+    const storageProviderId = await this._storageService.normalizeStorageProviderId(
+      params.organizationId,
+      boundStorageProviderId,
+    );
+    const ownedFolderId = await this._fileService.resolveFolderOnStorage(
+      params.organizationId,
+      params.folderId,
+      storageProviderId,
+    );
+
     const path = await adapter.writeBuffer(params.buffer, mime);
 
     try {
-      // 1.3: the folderId originates from a client (studio/heygen generate DTO);
-      // only honour it when the caller's org owns it, else fall through to the
-      // org's standard folder resolution below.
-      const ownedFolderId = await this._fileService.resolveOwnedFolderId(
-        params.organizationId,
-        params.folderId,
-      );
-
       const folderName = OPERATION_FOLDER[mediaType] || 'other';
       const folderId =
         ownedFolderId ??
@@ -1513,8 +1517,9 @@ export class MediaJobLifecycleService {
         path,
         type: mediaType,
         folderId,
+        storageProviderId,
         fileSize: params.buffer.length,
-        metadata: { ...params.metadata, mime, storageProviderId: boundStorageProviderId },
+        metadata: { ...params.metadata, mime, storageProviderId },
         // The artifact may have been written to a BYO bucket: tell the hosted
         // meter the destination so only platform writes are charged against it.
         storageConfigId: boundStorageProviderId,

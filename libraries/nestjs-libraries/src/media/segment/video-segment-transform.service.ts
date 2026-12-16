@@ -158,9 +158,7 @@ export class VideoSegmentTransformService {
   private async _readVideo(orgId: string, videoUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }

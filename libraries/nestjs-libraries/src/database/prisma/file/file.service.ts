@@ -180,10 +180,9 @@ export class FileService {
       throw new HttpException('File not found', 404);
     }
 
-    const adapter = await this._storageService.resolveAdapterForFolder(
-      file.folderId,
-      org
-    );
+    // Resolve provenance from the File row, not the folder: a folder can be
+    // detached/re-parented, but the bytes stay on their original backend.
+    const { adapter } = await this._storageService.resolveAdapterForFile(file, org);
 
     try {
       await adapter.removeFile(file.path);
@@ -380,7 +379,7 @@ export class FileService {
           continue;
         }
         try {
-          const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, org);
+          const { adapter } = await this._storageService.resolveAdapterForFile(file, org);
           const bytes = await adapter.readFile(file.path);
           const metadata = await parsePostmillFileMetadataStream(Readable.from([bytes]));
           if (!metadata) throw new Error('Invalid design document metadata');
@@ -445,6 +444,11 @@ export class FileService {
   ) {
     const { storageConfigId, ...metadata } = options ?? {};
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
+        ownedFolderId,
+        org
+      );
     return this._storageService.withHostedStorageQuota(
       org,
       fileSize ?? 0,
@@ -457,6 +461,7 @@ export class FileService {
           ownedFolderId,
           fileSize,
           metadata,
+          storageProviderId,
           tx
         ),
       storageConfigId
@@ -543,6 +548,13 @@ export class FileService {
     return this._fileRepository.findInlineAssetByHash(org, hash);
   }
 
+  /**
+   * Persist a generated artifact together with the backend that received its
+   * bytes (`storageProviderId`, null = platform base). A client-chosen folder is
+   * honoured only when it resolves to that same backend; a cross-backend
+   * combination would record the file under a folder whose adapter cannot read
+   * or delete it, so it is dropped instead.
+   */
   async saveGeneratedMedia(
     org: string,
     data: {
@@ -550,6 +562,7 @@ export class FileService {
       path: string;
       type: string;
       folderId?: string | null;
+      storageProviderId?: string | null;
       fileSize?: number;
       metadata?: Record<string, unknown>;
       /**
@@ -559,25 +572,27 @@ export class FileService {
       storageConfigId?: string | null;
     },
   ) {
-    const { storageConfigId, ...media } = data;
+    const { storageConfigId, storageProviderId: requestedStorageProviderId, ...media } = data;
+    const storageProviderId = await this._storageService.normalizeStorageProviderId(
+      org,
+      requestedStorageProviderId ?? null
+    );
+    const folderId = await this.resolveFolderOnStorage(
+      org,
+      media.folderId,
+      storageProviderId
+    );
     return this._storageService.withHostedStorageQuota(
       org,
       data.fileSize ?? 0,
-      (tx) => this._fileRepository.saveGeneratedMedia(org, media, tx),
+      (tx) =>
+        this._fileRepository.saveGeneratedMedia(
+          org,
+          { ...media, folderId, storageProviderId },
+          tx
+        ),
       storageConfigId
     );
-  }
-
-  /**
-   * The live delivery previews a design last registered — one `File` row per
-   * page, stamped by `AiDesignerSaverService.registerPreviews`.
-   */
-  findAiDesignerDeliveryPreviews(org: string, designId: string) {
-    return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
-  }
-
-  findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
-    return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
   }
 
   // ── Folder Operations ────────────────────────────────────────
@@ -638,6 +653,28 @@ export class FileService {
     }
     const folder = await this._fileRepository.getFolder(org, folderId);
     return folder ? folderId : undefined;
+  }
+
+  /**
+   * Like `resolveOwnedFolderId`, but only returns a folder whose mount root
+   * resolves to `storageProviderId` and is still mounted. Returns undefined for a
+   * foreign folder, a folder on another backend, an unmounted provider, or
+   * platform storage when a cloud provider was used (and vice versa). Callers
+   * fall back to their own default folder.
+   */
+  async resolveFolderOnStorage(
+    org: string,
+    folderId: string | null | undefined,
+    storageProviderId: string | null,
+  ): Promise<string | undefined> {
+    const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
+    if (!ownedFolderId) return undefined;
+    const binding = await this._storageService.resolveFolderBinding(ownedFolderId, org);
+    // Never attach a new file to a folder whose provider the org has detached.
+    if (binding.configId && !binding.mounted) return undefined;
+    const targetProviderId =
+      await this._storageService.normalizeStorageProviderId(org, storageProviderId);
+    return binding.configId === targetProviderId ? ownedFolderId : undefined;
   }
 
   /**
@@ -729,12 +766,9 @@ export class FileService {
       }
     }
 
-    const source = await this._storageService.resolveAdapterForFolderWithConfigId(
-      file.folderId,
-      org
-    );
+    const source = await this._storageService.resolveAdapterForFile(file, org);
     const destination =
-      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org);
+      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org, { forWrite: true });
 
     if (source.configId === destination.configId) {
       return this._fileRepository.moveFile(org, fileId, folderId);
@@ -805,7 +839,8 @@ export class FileService {
         org,
         file.id,
         folderId,
-        newPath
+        newPath,
+        destination.configId
       );
     } catch (err) {
       // The destination copy is not tracked by any row until this update
@@ -860,12 +895,12 @@ export class FileService {
       }
     }
     if (!ids.length) {
-      return this._fileRepository.bulkMove(org, ids, folderId);
+      return this._fileRepository.bulkMove(org, ids, folderId, null);
     }
 
     // Every file lands on the same destination provider; resolve it once.
     const destination =
-      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org);
+      await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org, { forWrite: true });
 
     // Files already on the destination provider take the batched cheap path;
     // the rest get their bytes migrated one by one. Per-file failures are
@@ -880,10 +915,7 @@ export class FileService {
         this._logger?.warn?.(`bulkMove: file ${id} not found, skipped`);
         continue;
       }
-      const source = await this._storageService.resolveAdapterForFolderWithConfigId(
-        file.folderId,
-        org
-      );
+      const source = await this._storageService.resolveAdapterForFile(file, org);
       if (source.configId === destination.configId) {
         cheapIds.push(id);
         continue;
@@ -900,7 +932,14 @@ export class FileService {
 
     let moved = 0;
     if (cheapIds.length) {
-      moved = (await this._fileRepository.bulkMove(org, cheapIds, folderId)).count;
+      moved = (
+        await this._fileRepository.bulkMove(
+          org,
+          cheapIds,
+          folderId,
+          destination.configId
+        )
+      ).count;
     }
     return { count: moved + migrated };
   }
@@ -1016,6 +1055,7 @@ export class FileService {
       await this._storageService.resolveAdapterForFolderWithConfigId(
         folderId,
         orgId,
+        { forWrite: true },
       );
     let buffer: Buffer;
     try {
@@ -1107,7 +1147,8 @@ export class FileService {
     const { adapter, configId } =
       await this._storageService.resolveAdapterForFolderWithConfigId(
         ownedFolderId,
-        orgId
+        orgId,
+        { forWrite: true }
       );
 
     const response = await safeFetch(data.url);
@@ -1218,6 +1259,7 @@ export class FileService {
         path,
         type: mediaCategoryFromMime(contentType),
         folderId: ownedFolderId,
+        storageProviderId: configId,
         fileSize,
         metadata: {
           ...(dimensions ? { dimensions } : {}),

@@ -223,6 +223,7 @@ export class FileRepository {
       // downgrade a known type to application/octet-stream.
       mimeType?: string;
     },
+    storageProviderId?: string | null,
     /**
      * Transaction client from `withOrgQuotaLock`. When present, the folder
      * lookup and insert run inside the lock's transaction.
@@ -294,6 +295,9 @@ export class FileRepository {
       fileSize: resolvedFileSize,
       metadata: meta as Prisma.InputJsonValue,
       ...(ownedFolderId ? { folder: { connect: { id: ownedFolderId } } } : {}),
+      ...(storageProviderId
+        ? { storageProvider: { connect: { id: storageProviderId } } }
+        : {}),
     };
 
     return fileModel.create({
@@ -318,6 +322,8 @@ export class FileRepository {
       path: string;
       type: string;
       folderId?: string | null;
+      /** StorageProviderConfig that received the bytes; null = platform base. */
+      storageProviderId?: string | null;
       fileSize?: number;
       metadata?: Record<string, unknown>;
     },
@@ -335,6 +341,9 @@ export class FileRepository {
         type: data.type.includes('/') ? mediaCategoryFromMime(data.type) : data.type,
         fileSize: data.fileSize ?? 0,
         ...(ownedFolderId ? { folder: { connect: { id: ownedFolderId } } } : {}),
+        ...(data.storageProviderId
+          ? { storageProvider: { connect: { id: data.storageProviderId } } }
+          : {}),
         ...(data.metadata
           ? { metadata: data.metadata as Prisma.InputJsonValue }
           : {}),
@@ -447,6 +456,7 @@ export class FileRepository {
         id: true,
         path: true,
         folderId: true,
+        storageProviderId: true,
         fileSize: true,
         metadata: true,
       },
@@ -490,6 +500,7 @@ export class FileRepository {
         fileSize: true,
         type: true,
         folderId: true,
+        storageProviderId: true,
         metadata: true,
       },
     });
@@ -542,6 +553,7 @@ export class FileRepository {
         fileSize: true,
         type: true,
         folderId: true,
+        storageProviderId: true,
         metadata: true,
       },
     });
@@ -919,10 +931,16 @@ export class FileRepository {
 
   // Cross-provider moves relocate the bytes, so the row's `path` changes along
   // with the folder.
-  moveFileWithPath(org: string, fileId: string, folderId: string | null, newPath: string) {
+  moveFileWithPath(
+    org: string,
+    fileId: string,
+    folderId: string | null,
+    newPath: string,
+    storageProviderId: string | null
+  ) {
     return this._file.model.file.update({
       where: { id: fileId, organizationId: org },
-      data: { folderId, path: newPath },
+      data: { folderId, path: newPath, storageProviderId },
     });
   }
 
@@ -939,10 +957,15 @@ export class FileRepository {
 
   // 1.2: org-scoped so a foreign file id can never be relocated/detached, even
   // if a future caller forgets the controller-level ownership pre-filter.
-  bulkMove(org: string, ids: string[], folderId: string | null) {
+  bulkMove(
+    org: string,
+    ids: string[],
+    folderId: string | null,
+    storageProviderId: string | null
+  ) {
     return this._file.model.file.updateMany({
       where: { id: { in: ids }, organizationId: org },
-      data: { folderId },
+      data: { folderId, storageProviderId },
     });
   }
 

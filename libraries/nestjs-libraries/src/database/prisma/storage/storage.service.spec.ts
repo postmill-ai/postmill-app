@@ -57,7 +57,8 @@ const mockFileRepository = {
 function makeStorageService(
   repo: any,
   auditService?: AuditService,
-  resolution?: ProviderResolutionService
+  resolution?: ProviderResolutionService,
+  mediaProviderSettingsRepository?: { clearStorageBindings: ReturnType<typeof vi.fn> }
 ) {
   return new StorageService(
     repo,
@@ -66,6 +67,9 @@ function makeStorageService(
     resolution ?? makeResolution(),
     mockSubscriptionService as any,
     mockFileRepository as any,
+    (mediaProviderSettingsRepository ?? {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }),
+    }) as any,
   );
 }
 
@@ -106,6 +110,7 @@ function makeRepo(overrides: Record<string, any> = {}) {
     delete: vi.fn(),
     findMountedByOrg: vi.fn().mockResolvedValue([]),
     updateHealthCheck: vi.fn(),
+    findFolderWithProvider: vi.fn().mockResolvedValue(null),
 
     getOrgQuota: vi.fn(),
     countSourceMedia: vi.fn(),
@@ -113,7 +118,8 @@ function makeRepo(overrides: Record<string, any> = {}) {
     updateMediaLocation: vi.fn(),
     findMountFolder: vi.fn(),
     createMountFolder: vi.fn(),
-    removeOrDetachMountFolders: vi.fn(),
+    removeEmptyMountFolders: vi.fn(),
+    countFilesByProvider: vi.fn().mockResolvedValue(0),
     ...overrides,
   } as any;
 }
@@ -161,7 +167,10 @@ describe('StorageService — organization-scoped configuration lookup', () => {
     ['another organization\'s configuration', { ...localConfig, organizationId: 'org-2' }],
   ])('returns 404 for %s without mutating it', async (_case, config) => {
     const repo = makeRepo({ findById: vi.fn().mockResolvedValue(config) });
-    const service = makeStorageService(repo);
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
 
     const error = await service
       .unmount('local-1', 'org-1')
@@ -169,8 +178,58 @@ describe('StorageService — organization-scoped configuration lookup', () => {
 
     expect(error).toBeInstanceOf(NotFoundException);
     expect(error).toMatchObject({ status: 404 });
-    expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
+    expect(repo.removeEmptyMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+    expect(mediaProviderSettingsRepository.clearStorageBindings).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageService — unmount detaches media-provider bindings', () => {
+  const cloudConfig = {
+    id: 'r2-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    version: 'v1',
+    name: 'R2',
+    credentials: 'enc:{}',
+    region: 'auto',
+    bucket: 'bucket',
+    endpoint: 'https://example.r2.cloudflarestorage.com',
+    publicUrl: null,
+    mounted: true,
+    quotaBytes: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+
+  it('clears media provider bindings to the unmounted config', async () => {
+    const unmounted = { ...cloudConfig, mounted: false };
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(unmounted),
+      removeEmptyMountFolders: vi.fn().mockResolvedValue(undefined),
+      update: vi.fn().mockResolvedValue(unmounted),
+    });
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 2 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
+
+    await service.unmount('r2-1', 'org-1');
+
+    expect(mediaProviderSettingsRepository.clearStorageBindings).toHaveBeenCalledWith('org-1', 'r2-1');
+  });
+
+  it('does not clear bindings when the local provider cannot be unmounted', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(localConfig) });
+    const mediaProviderSettingsRepository = {
+      clearStorageBindings: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const service = makeStorageService(repo, undefined, undefined, mediaProviderSettingsRepository);
+
+    await expect(service.unmount('local-1', 'org-1')).rejects.toThrow(
+      'Cannot unmount the local storage provider.'
+    );
+    expect(mediaProviderSettingsRepository.clearStorageBindings).not.toHaveBeenCalled();
   });
 });
 
@@ -220,7 +279,7 @@ describe('StorageService — expected refusals answer 400 (KAN-1456)', () => {
     expect(error).toBeInstanceOf(BadRequestException);
     expect(error).toMatchObject({ status: 400, message });
     expect(repo.delete).not.toHaveBeenCalled();
-    expect(repo.removeOrDetachMountFolders).not.toHaveBeenCalled();
+    expect(repo.removeEmptyMountFolders).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
     expect(auditService.create).not.toHaveBeenCalled();
   });
@@ -501,7 +560,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.migrated).toBe(1);
     expect(res.failed).toBe(0);
     expect(res.done).toBe(true);
-    expect(repo.updateMediaLocation).toHaveBeenCalledWith('org-1', 'm1', 'new-path', null);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith('org-1', 'm1', 'new-path', null, null);
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
   });
 
@@ -599,6 +658,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
       'org-1',
       'm1',
       'new-path',
+      null,
       null
     );
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
@@ -859,7 +919,8 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       'org-1',
       'm1',
       'new-path',
-      'mount-folder'
+      'mount-folder',
+      'tgt'
     );
   });
 
@@ -2341,5 +2402,140 @@ describe('StorageService — folder provider binding (KAN-1435)', () => {
     await expect(
       service.assertFolderProviderBinding('r2-1', 'org-1')
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('StorageService — file storage provenance (KAN-1171)', () => {
+  const cloud = {
+    ...localConfig,
+    id: 'r2-1',
+    type: StorageProviderType.CLOUDFLARE_R2,
+    bucket: 'byo-bucket',
+  };
+
+  it('resolves a File through its recorded provider, not its folder', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(cloud) });
+    const resolution = makeResolution();
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const result = await service.resolveAdapterForFile(
+      { folderId: 'platform-folder', storageProviderId: 'r2-1' },
+      'org-1'
+    );
+
+    expect(result.configId).toBe('r2-1');
+    expect(repo.findFolderWithProvider).not.toHaveBeenCalled();
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      'cloudflare_r2',
+      expect.objectContaining({ orgId: 'org-1' })
+    );
+  });
+
+  it('treats a null provider as platform storage even when the folder is BYO', async () => {
+    const repo = makeRepo();
+    const service = makeStorageService(repo);
+    const base = vi
+      .spyOn(service, 'getBaseAdapterForOrg')
+      .mockResolvedValue(adapterMock as any);
+
+    const result = await service.resolveAdapterForFile(
+      { folderId: 'byo-folder', storageProviderId: null },
+      'org-1'
+    );
+
+    expect(result).toEqual({ adapter: adapterMock, configId: null });
+    expect(base).toHaveBeenCalledWith('org-1', true);
+    expect(repo.findFolderWithProvider).not.toHaveBeenCalled();
+  });
+
+  it('fails loudly instead of silently repointing when the provider row is gone', async () => {
+    const repo = makeRepo({ findById: vi.fn().mockResolvedValue(undefined) });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.resolveAdapterForFile(
+        { folderId: 'folder-1', storageProviderId: 'deleted-provider' },
+        'org-1'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('walks the folder ancestry to find the mount-root provider', async () => {
+    const repo = makeRepo({
+      findFolderWithProvider: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(
+          id === 'child'
+            ? { id: 'child', organizationId: 'org-1', storageProviderId: null, parentId: 'root' }
+            : { id: 'root', organizationId: 'org-1', storageProviderId: 'r2-1', parentId: null }
+        )
+      ),
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'r2-1' ? cloud : undefined)
+      ),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(
+      service.resolveStorageConfigIdForFolder('child', 'org-1')
+    ).resolves.toBe('r2-1');
+    await expect(
+      service.resolveStorageConfigIdForFolder(null, 'org-1')
+    ).resolves.toBeNull();
+  });
+
+  it('refuses to delete a provider that still holds files', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(cloud),
+      countFilesByProvider: vi.fn().mockResolvedValue(3),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(service.deleteConfig('r2-1', 'org-1')).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(repo.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses writes into a non-empty mount root after unmount, but keeps reads working', async () => {
+    const unmounted = { ...cloud, mounted: false };
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(unmounted),
+      findFolderWithProvider: vi.fn().mockResolvedValue({
+        id: 'root-1',
+        organizationId: 'org-1',
+        parentId: null,
+        storageProviderId: 'r2-1',
+      }),
+      // Non-empty root: the repository keeps it attached.
+      removeEmptyMountFolders: vi.fn().mockResolvedValue(undefined),
+      update: vi.fn().mockResolvedValue(unmounted),
+    });
+    const service = makeStorageService(repo);
+
+    await service.unmount('r2-1', 'org-1');
+
+    await expect(
+      service.resolveAdapterForFolderWithConfigId('root-1', 'org-1', { forWrite: true })
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.resolveStorageConfigIdForFolder('root-1', 'org-1', { forWrite: true })
+    ).rejects.toMatchObject({ status: 400 });
+    // Reads and moves out still resolve the real backend.
+    await expect(
+      service.resolveStorageConfigIdForFolder('root-1', 'org-1')
+    ).resolves.toBe('r2-1');
+  });
+
+  it('normalizes a LOCAL config to platform provenance when the base is local', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'local-1' ? localConfig : id === 'r2-1' ? cloud : undefined)
+      ),
+    });
+    const service = makeStorageService(repo);
+
+    await expect(service.normalizeStorageProviderId('org-1', 'local-1')).resolves.toBeNull();
+    await expect(service.normalizeStorageProviderId('org-1', 'r2-1')).resolves.toBe('r2-1');
+    await expect(service.normalizeStorageProviderId('org-1', null)).resolves.toBeNull();
   });
 });

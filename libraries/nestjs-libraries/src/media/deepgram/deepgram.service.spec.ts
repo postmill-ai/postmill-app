@@ -11,6 +11,7 @@ function makeService() {
   const storageAdapter = { readFile };
   const storage = {
     resolveAdapterForFolder: vi.fn().mockResolvedValue(storageAdapter),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: storageAdapter, configId: null }),
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
   };
   const fileService = { getFileById: vi.fn() };

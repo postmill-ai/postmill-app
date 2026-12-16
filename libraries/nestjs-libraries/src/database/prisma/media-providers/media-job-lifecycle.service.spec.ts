@@ -149,6 +149,9 @@ function makeService() {
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     // KAN-1724: artefact landing admits the hosted storage meter before the write.
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    normalizeStorageProviderId: vi
+      .fn()
+      .mockImplementation((_orgId: string, id: string | null) => Promise.resolve(id ?? null)),
   };
 
   const mediaRepository = {
@@ -163,6 +166,10 @@ function makeService() {
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
     // null = not owned → fall through to standard folder resolution (default behaviour).
     resolveOwnedFolderId: vi.fn().mockResolvedValue(null),
+    // 1.3 (orchestrator): _writeToTenantStorage honours a client folderId only
+    // when it is owned AND on the same backend the artifact was written to;
+    // null = fall through to standard folder resolution (default behaviour).
+    resolveFolderOnStorage: vi.fn().mockResolvedValue(undefined),
   };
 
   const notificationService = {
@@ -789,6 +796,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         expect(jobs.get('job-1')!.error).toContain('db unavailable');
         expect(jobs.get('job-1')!.error).not.toContain('storage offline');
       });
+    });
+
+    it('falls back to base storage when the provider has no binding (e.g. after unmount)', async () => {
+      const { service, jobs, pollJob, orgSettings, storageService, mediaRepository } = makeService();
+      jobs.set('job-1', makeJob());
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'k' },
+        storageProviderId: null,
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      pollJob.mockResolvedValue({ status: 'completed', artifactUrl: 'data:video/mp4;base64,AAAA' });
+
+      await service.processJob('job-1');
+
+      expect(storageService.getLocalAdapterForOrg).toHaveBeenCalledWith('org-1', true);
+      expect(storageService.getAdapter).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({ storageProviderId: null }),
+      );
     });
 
     it('decodes data: URI artifacts without fetching', async () => {
@@ -2740,5 +2768,95 @@ describe('MediaJobLifecycleService artifact quota refusal (KAN-1696)', () => {
     // The cleanup failure is warn-only: the job failure and its message survive.
     expect(jobs.get('job-1')!.status).toBe('failed');
     expect(jobs.get('job-1')!.error).toContain('storage limit');
+  });
+});
+
+describe('MediaJobLifecycleService — storage provenance (KAN-1171)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSafeFetch.mockReset();
+    process.env.JWT_SECRET = 'test-secret';
+    process.env.NEXT_PUBLIC_BACKEND_URL = 'https://api.example.com';
+  });
+
+  function completedJob(ctx: ReturnType<typeof makeService>) {
+    ctx.jobs.set('job-1', makeJob());
+    ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+      credentials: { apiKey: 'luma-key' },
+      storageProviderId: 'r2-1',
+      storageRootFolderId: 'root-1',
+      version: 'v1',
+    });
+    ctx.pollJob.mockResolvedValue({
+      status: 'completed',
+      artifactUrl: 'https://provider.example.com/out.mp4',
+      metadata: {},
+    });
+    mockSafeFetch.mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    });
+  }
+
+  it('writes to the provider backend and stamps it on the File row', async () => {
+    const ctx = makeService();
+    completedJob(ctx);
+    ctx.mediaRepository.resolveFolderOnStorage.mockResolvedValue(undefined);
+
+    expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+    expect(ctx.mediaRepository.resolveFolderOnStorage).toHaveBeenCalledWith(
+      'org-1',
+      undefined,
+      'r2-1'
+    );
+    expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ folderId: 'folder-video-1', storageProviderId: 'r2-1' })
+    );
+  });
+
+  it('honours a client folder that resolves to the same backend', async () => {
+    const ctx = makeService();
+    completedJob(ctx);
+    ctx.jobs.set('job-1', makeJob({ folderId: 'client-folder' } as never));
+    ctx.mediaRepository.resolveFolderOnStorage.mockResolvedValue('client-folder');
+
+    expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+    expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ folderId: 'client-folder', storageProviderId: 'r2-1' })
+    );
+    expect(ctx.orgSettings.getStandardFolderId).not.toHaveBeenCalled();
+  });
+
+  it('normalizes a LOCAL config binding to platform provenance and keeps platform folders', async () => {
+    const ctx = makeService();
+    completedJob(ctx);
+    ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+      credentials: { apiKey: 'luma-key' },
+      storageProviderId: 'local-1',
+      storageRootFolderId: null,
+      version: 'v1',
+    });
+    ctx.storageService.normalizeStorageProviderId.mockResolvedValue(null);
+    ctx.mediaRepository.resolveFolderOnStorage.mockResolvedValue('platform-folder');
+
+    expect(await ctx.service.processJob('job-1')).toBe('completed');
+
+    expect(ctx.mediaRepository.resolveFolderOnStorage).toHaveBeenCalledWith(
+      'org-1',
+      undefined,
+      null
+    );
+    expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({
+        folderId: 'platform-folder',
+        storageProviderId: null,
+      })
+    );
   });
 });

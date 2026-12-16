@@ -349,9 +349,7 @@ export class HeyGenService {
   private async _readFileBytes(orgId: string, fileId: string): Promise<{ buffer: Buffer; mime: string }> {
     const file = await this._fileService.getFileById(orgId, fileId);
     if (!file) throw new ForbiddenException('File not found');
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
     const buffer = await adapter.readFile(file.path);
     const ext = (file.path.split('.').pop() || '').toLowerCase();
     const mime = ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext || 'unknown'}`;
@@ -402,9 +400,7 @@ export class HeyGenService {
       throw new ForbiddenException('File not found');
     }
     if (file.path.startsWith('https://')) return file.path;
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
     return adapter.getFileUrl(file.path);
   }
 

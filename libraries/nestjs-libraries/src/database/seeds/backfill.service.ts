@@ -30,6 +30,8 @@ import {
   POST_COUNTER_METRICS,
   MASTODON_FAMILY_PROVIDERS,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
 
 // Providers whose pre-KAN-1136 channel analytics stored a lifetime or
 // multi-day range total on a single day. Their stored rows are rebuilt by the
@@ -319,6 +321,20 @@ export class BackfillService {
       'agent design preview visibility',
       (tx) => this.backfillAgentDesignPreviews(tx),
       true,
+    );
+    // KAN-1171: repair the folder-derived provenance migration for generated
+    // media that was moved (or attached to a folder on another backend) after
+    // it was written. The stored path is authoritative; metadata is not.
+    // Runs outside a single interactive transaction: it pages the whole File
+    // table in idempotent batches, which would exceed Prisma's 5s transaction
+    // timeout on a real deployment. Partial progress is safe to keep.
+    await this._runStep(
+      'file storage provenance',
+      (tx) => this.backfillFileStorageProvenance(tx),
+      true,
+      false,
+      undefined,
+      { transaction: false },
     );
     await this._runStep(
       'org AI budget caps',
@@ -621,20 +637,27 @@ export class BackfillService {
     oneTime = false,
     ledgerInTransaction = false,
     timeout?: number,
+    options: { transaction?: boolean } = {},
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime && (await this._wasApplied(key))) return;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        if (oneTime && ledgerInTransaction) {
-          // Challenge the unique key BEFORE the mutation. Concurrent replicas
-          // both pass the wasApplied() read above; the loser blocks on this
-          // insert and then aborts on the unique violation, so it cannot scale
-          // the same rows again. A rolled-back step removes the marker too.
-          await tx.migrationLedger.create({ data: { key } });
-        }
-        await fn(tx);
-      }, timeout ? { timeout } : undefined);
+      if (options.transaction === false) {
+        // Long-running batch scans opt out: Prisma's interactive transactions
+        // time out after 5s, so a full-table backfill must page outside one.
+        await fn(this.prisma as unknown as Prisma.TransactionClient);
+      } else {
+        await this.prisma.$transaction(async (tx) => {
+          if (oneTime && ledgerInTransaction) {
+            // Challenge the unique key BEFORE the mutation. Concurrent replicas
+            // both pass the wasApplied() read above; the loser blocks on this
+            // insert and then aborts on the unique violation, so it cannot scale
+            // the same rows again. A rolled-back step removes the marker too.
+            await tx.migrationLedger.create({ data: { key } });
+          }
+          await fn(tx);
+        }, timeout ? { timeout } : undefined);
+      }
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
       if (oneTime && !ledgerInTransaction) await this._markApplied(key);
@@ -2054,6 +2077,64 @@ export class BackfillService {
         where: { id: row.id, deletedAt: null },
         data: { metadata: metadata as Prisma.InputJsonValue },
       });
+    }
+  }
+
+  /**
+   * KAN-1171: resolve legacy `File.storageProviderId` from the file's stored path
+   * (rewritten by every move) against each storage config's public URL / bucket
+   * plus the platform prefixes. This corrects rows the SQL migration got wrong
+   * because `metadata.storageProviderId` is not maintained on move:
+   * - generated on platform, then moved into a BYO folder → path is the BYO URL;
+   * - generated into BYO, then moved to the Files root → path is the platform URL.
+   * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
+   * are written. Includes trashed rows: `restore` puts them back into use and
+   * permanent delete removes their object, both through the provenance column.
+   */
+  private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
+    const configs = await tx.storageProviderConfig.findMany({
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        publicUrl: true,
+        bucket: true,
+        region: true,
+      },
+    });
+    const resolve = createStorageProvenanceResolver(
+      configs,
+      getPlatformStorageConfig(),
+      process.env.FRONTEND_URL || '',
+    );
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: cursor ? { id: { gt: cursor } } : {},
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        await tx.file.update({
+          where: { id: row.id },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
     }
   }
 }

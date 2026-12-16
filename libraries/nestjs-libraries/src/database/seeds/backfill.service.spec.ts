@@ -88,6 +88,7 @@ type Tx = {
   file: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
   };
   // legacy secret re-encryption targets not already listed above
   // (findMany returns [] = nothing to rewrite)
@@ -165,6 +166,7 @@ const makeTx = (): Tx => ({
   file: {
     findMany: vi.fn().mockResolvedValue([]),
     updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    update: vi.fn(),
   },
   usedCodes: { findMany: vi.fn().mockResolvedValue([]) },
   templateStoreSubmission: {
@@ -194,7 +196,7 @@ const makeService = (tx: Tx) => {
     contentPackConfig: emptyDelegate(),
     orgVpnConfig: emptyDelegate(),
     authProviderConfig: emptyDelegate(),
-    file: emptyDelegate(),
+    file: { ...emptyDelegate(), update: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
   };
   return new BackfillService(prisma as never);
@@ -836,6 +838,9 @@ describe('BackfillService — legacy secret re-encryption (v1.0.0 guard)', () =>
     const prisma = {
       ...tx,
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      // The provenance step reads its own delegates outside $transaction.
+      storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      file: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
     };
     const ledger = {
       wasApplied: vi.fn().mockResolvedValue(false),
@@ -1064,6 +1069,9 @@ describe('BackfillService — AI/media default models', () => {
         ]),
       },
       $transaction: vi.fn(async (fn: (tx: Tx) => Promise<void>) => fn(tx)),
+      // The provenance step reads its own delegates outside $transaction.
+      storageProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      file: { findMany: vi.fn().mockResolvedValue([]), update: vi.fn() },
     };
     const ledger = {
       wasApplied: mockWasApplied,
@@ -2821,5 +2829,126 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
 
     expect(posts.some((post) => post.lastLikes === null)).toBe(false);
     expect(tx.post.updateMany).toHaveBeenCalledTimes(501);
+  });
+});
+
+describe('BackfillService — file storage provenance (KAN-1171)', () => {
+  const originalFrontend = process.env.FRONTEND_URL;
+
+  afterEach(() => {
+    if (originalFrontend === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontend;
+  });
+
+  it('repairs moved rows from the stored path (cases A and B)', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'r2-1',
+        organizationId: 'org-1',
+        type: 'CLOUDFLARE_R2',
+        publicUrl: 'https://cdn.r2.example.com',
+        bucket: 'byo-bucket',
+        region: 'auto',
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // A: generated on platform, then moved into a BYO folder.
+        {
+          id: 'a',
+          organizationId: 'org-1',
+          path: 'https://cdn.r2.example.com/a.png',
+          storageProviderId: null,
+        },
+        // B: generated into BYO, then moved to the Files root.
+        {
+          id: 'b',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/b.png',
+          storageProviderId: 'r2-1',
+        },
+        // Already correct: no write.
+        {
+          id: 'c',
+          organizationId: 'org-1',
+          path: 'https://unknown.example.com/c.png',
+          storageProviderId: 'r2-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).backfillFileStorageProvenance(tx);
+
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'a' },
+      data: { storageProviderId: 'r2-1' },
+    });
+    expect(tx.file.update).toHaveBeenCalledWith({
+      where: { id: 'b' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs the whole-table scan outside $transaction and includes trashed rows', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    // The provenance step must read/write through `prisma`, not the per-step tx.
+    let provenanceCalls = 0;
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      storageProviderConfig: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'r2-1',
+            organizationId: 'org-1',
+            type: 'CLOUDFLARE_R2',
+            publicUrl: 'https://cdn.r2.example.com',
+            bucket: 'byo-bucket',
+            region: 'auto',
+          },
+        ]),
+      },
+      file: {
+        // Row A is trashed and platform-written but its bytes were moved to R2.
+        // Only the provenance scan selects `storageProviderId`; earlier scans
+        // (e.g. TIFF backfill) also read `prisma.file` and must not consume it.
+        findMany: vi.fn(async (args: any) => {
+          if (!args?.select?.storageProviderId) return [];
+          return provenanceCalls++ === 0
+            ? [
+                {
+                  id: 'a',
+                  organizationId: 'org-1',
+                  path: 'https://cdn.r2.example.com/a.png',
+                  storageProviderId: null,
+                  deletedAt: new Date(),
+                },
+              ]
+            : [];
+        }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const ledger = {
+      wasApplied: vi.fn().mockResolvedValue(false),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await new BackfillService(prisma as never, ledger as never).backfill();
+
+    expect(prisma.file.update).toHaveBeenCalledWith({
+      where: { id: 'a' },
+      data: { storageProviderId: 'r2-1' },
+    });
+    expect(ledger.markApplied).toHaveBeenCalledWith(
+      'backfill:file storage provenance',
+    );
+    const provenanceCall = prisma.file.findMany.mock.calls.find(
+      (call) => call[0]?.select?.storageProviderId,
+    );
+    expect(provenanceCall?.[0]?.where).not.toHaveProperty('deletedAt');
   });
 });
