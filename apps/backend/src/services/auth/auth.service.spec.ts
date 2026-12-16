@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as crypto from 'crypto';
 import dayjs from 'dayjs';
+import nacl from 'tweetnacl';
+import bs58 from 'bs58';
 import { Provider } from '@prisma/client';
 import { BadRequestException, Logger } from '@nestjs/common';
 
@@ -890,6 +892,113 @@ describe('AuthService (backend)', () => {
         expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
       }
     );
+
+    it('registers a valid WALLET callback through the real adapter and burns the challenge', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-valid';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({
+          extras: { redis },
+        } as never)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: `wallet_${publicKey}` } }],
+      });
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-2');
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.WALLET,
+          providerId: `wallet_${publicKey}`,
+        }),
+        'ip',
+        'ua'
+      );
+      expect(redis.getdel).toHaveBeenCalledWith(`wallet:${publicKey}`);
+      expect(redisValues.has(`wallet:${publicKey}`)).toBe(false);
+    });
+
+    it('signs in a valid WALLET callback through the real adapter', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-login';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({
+          extras: { redis },
+        } as never)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeLoginBody({ providerToken }),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.getUserByProvider).toHaveBeenCalledWith(
+        `wallet_${publicKey}`,
+        Provider.WALLET
+      );
+      expect(result.jwt).toBe('jwt:user-1');
+      expect(redisValues.has(`wallet:${publicKey}`)).toBe(false);
+    });
 
     it('consumes a single-use provider credential before resolving the account', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
