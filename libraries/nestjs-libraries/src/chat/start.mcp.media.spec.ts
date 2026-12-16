@@ -141,6 +141,8 @@ import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/pris
 const OWNER_TOKEN = 'pm_owner';
 const MEMBER_TOKEN = 'pm_member';
 const MEMBER_OAUTH_TOKEN = 'pos_member';
+const NO_MEMBERSHIP_TOKEN = 'pm_no_membership';
+const DISABLED_MEMBERSHIP_TOKEN = 'pm_disabled_membership';
 
 const ownerApiKey = {
   organization: { id: 'org-1' },
@@ -148,7 +150,35 @@ const ownerApiKey = {
   user: {
     id: 'u-1',
     isSuperAdmin: false,
-    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+    // Real system-owner role shape (KAN-716); orgApiKeyMcpScopes only grants
+    // write scopes to a system owner/admin roleRef.
+    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner', isSystem: true } }],
+  },
+};
+
+const noMembershipApiKey = {
+  organization: { id: 'org-4' },
+  organizationId: 'org-4',
+  user: {
+    id: 'u-4',
+    isSuperAdmin: false,
+    organizations: [],
+  },
+};
+
+const disabledMembershipApiKey = {
+  organization: { id: 'org-5' },
+  organizationId: 'org-5',
+  user: {
+    id: 'u-5',
+    isSuperAdmin: false,
+    organizations: [
+      {
+        organizationId: 'org-5',
+        disabled: true,
+        roleRef: { key: 'owner', isSystem: true },
+      },
+    ],
   },
 };
 
@@ -173,12 +203,21 @@ const memberOAuth = {
 
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
-const makeApp = (mediaEnabled = true) => {
+const makeApp = (
+  mediaEnabled = true,
+  options: {
+    subscription?: any;
+    extraApiKeys?: Array<[string, any]>;
+  } = {},
+) => {
   const handlers = new Map<string, any>();
   const apiKeys = new Map([
     [tokenHash(OWNER_TOKEN), ownerApiKey],
     [tokenHash(MEMBER_TOKEN), memberApiKey],
   ]);
+  for (const [token, record] of options.extraApiKeys ?? []) {
+    apiKeys.set(tokenHash(token), record);
+  }
   const app = {
     get: (token: any) => {
       if (token === FeatureFlagsService) return { isDisabled: () => false };
@@ -206,7 +245,7 @@ const makeApp = (mediaEnabled = true) => {
         };
       }
       if (token === SubscriptionService) {
-        return { getSubscriptionByOrganizationId: async () => null };
+        return { getSubscriptionByOrganizationId: async () => options.subscription ?? null };
       }
       return {};
     },
@@ -393,5 +432,74 @@ describe('startMcp /media-mcp audit events', () => {
       auditLogger.logRateLimitExceeded.mock.calls,
     ]);
     expect(auditArgs).not.toContain(OWNER_TOKEN);
+  });
+
+  it('fails closed for API keys without an enabled membership', async () => {
+    const { app, handlers } = makeApp(true, {
+      extraApiKeys: [
+        [NO_MEMBERSHIP_TOKEN, noMembershipApiKey],
+        [DISABLED_MEMBERSHIP_TOKEN, disabledMembershipApiKey],
+      ],
+    });
+    await startMcp(app);
+    const handler = handlers.get('/media-mcp');
+
+    for (const token of [NO_MEMBERSHIP_TOKEN, DISABLED_MEMBERSHIP_TOKEN]) {
+      const res = await invokeMedia(handler, token);
+      expect(res.statusCode).toBe(403);
+      expect(res.body).toMatchObject({ error: 'insufficient_scope' });
+    }
+    expect(mediaPackage.proxyCalls).toBe(0);
+    expect(auditLogger.logAuthentication).toHaveBeenCalledWith(
+      'unknown',
+      'unknown@postmill.local',
+      false,
+      '203.0.113.7',
+    );
+    const auditArgs = JSON.stringify([
+      auditLogger.log.mock.calls,
+      auditLogger.logAuthentication.mock.calls,
+      auditLogger.logAuthorizationFailure.mock.calls,
+      auditLogger.logRateLimitExceeded.mock.calls,
+    ]);
+    expect(auditArgs).not.toContain(NO_MEMBERSHIP_TOKEN);
+    expect(auditArgs).not.toContain(DISABLED_MEMBERSHIP_TOKEN);
+  });
+});
+
+describe('startMcp /media-mcp subscription liveness', () => {
+  const HOUR = 60 * 60 * 1000;
+  const at = (ms: number) => new Date(Date.now() + ms);
+
+  it('allows a live paid subscription to reach the media MCP server', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+    const { app, handlers } = makeApp(true, {
+      subscription: { subscriptionTier: 'PRO' },
+    });
+    await startMcp(app);
+
+    const res = await invokeMedia(handlers.get('/media-mcp'), OWNER_TOKEN);
+
+    expect(res.statusCode).toBe(200);
+    expect(mediaPackage.proxyCalls).toBe(1);
+  });
+
+  it.each([
+    ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+    ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+    ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+  ])('refuses a %s subscription before proxying to the media MCP server', async (_label, subscription) => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+    const { app, handlers } = makeApp(true, { subscription });
+    await startMcp(app);
+
+    const res = await invokeMedia(handlers.get('/media-mcp'), OWNER_TOKEN);
+
+    expect(res.statusCode).toBe(402);
+    expect(res.body).toMatchObject({
+      statusCode: 402,
+      error: 'PaymentRequired',
+    });
+    expect(mediaPackage.proxyCalls).toBe(0);
   });
 });
