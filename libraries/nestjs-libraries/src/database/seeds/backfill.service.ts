@@ -15,11 +15,26 @@ import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
 } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store.constants';
+import {
+  inngest,
+  isInngestEnabled,
+} from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import {
   ConvertedPng,
   convertTiffToPng,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+
+// Providers whose pre-KAN-1136 channel analytics stored a lifetime or
+// multi-day range total on a single day. Their stored rows are rebuilt by the
+// one-off 90-day backfill below rather than deleted.
+const CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS = [
+  'x',
+  'instagram',
+  'instagram-standalone',
+  'threads',
+  'tiktok',
+];
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
@@ -257,6 +272,17 @@ export class BackfillService {
       true,
       true,
     );
+    // KAN-1136 upgrades: rebuild the daily channel flow points written by the
+    // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
+    // existing 90-day per-integration backfill (idempotent upserts) once. X and
+    // TikTok emit explicit zeroes for empty window days, so the re-run
+    // overwrites the inflated rows; rows older than 90 days keep their values.
+    if (isInngestEnabled()) {
+      await this._runOneTimeSideEffect(
+        'channel analytics attribution backfill',
+        () => this.enqueueChannelAnalyticsAttributionBackfill(),
+      );
+    }
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
     await this._runOneTimeStepOutsideTransaction(
@@ -333,6 +359,64 @@ export class BackfillService {
           `${flagged} flagged for reconnect (${rows.length} non-v2: rows scanned)`,
       );
     }
+  }
+
+  // One-time side effect (event emission) that must not run inside the
+  // backfill transaction. The ledger marker is written only after the action
+  // completes, so an enqueue failure is retried on the next boot.
+  private async _runOneTimeSideEffect(
+    label: string,
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const key = `backfill:${label}`;
+    try {
+      if (await this._ledger.wasApplied(key)) return;
+    } catch {
+      // MigrationLedger table may not exist yet — treat as "not applied, proceed".
+    }
+    try {
+      await fn();
+      try {
+        await this._ledger.markApplied(key);
+      } catch {
+        // Ledger write failure must not fail the boot; the step simply re-runs next time.
+      }
+    } catch (e) {
+      this._logger.warn(
+        `Backfill step "${label}" skipped: ${
+          (e as Error).message.split('\n')[0]
+        }`
+      );
+    }
+  }
+
+  private async enqueueChannelAnalyticsAttributionBackfill(): Promise<void> {
+    const integrations = await this.prisma.integration.findMany({
+      where: {
+        type: 'social',
+        providerIdentifier: {
+          in: CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS,
+        },
+        deletedAt: null,
+      },
+      select: { id: true, organizationId: true },
+    });
+
+    for (const integration of integrations) {
+      await inngest.send({
+        // Stable id: a boot retried after a partial enqueue is deduplicated.
+        id: `analytics-attribution-backfill:${integration.id}`,
+        name: 'analytics/backfill',
+        data: {
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+        },
+      });
+    }
+
+    this._logger.log(
+      `Channel analytics attribution backfill enqueued for ${integrations.length} integration(s)`
+    );
   }
 
   // v1.0.0 cut-over guard: AuthService.fixedDecryption is GCM-only now — any
