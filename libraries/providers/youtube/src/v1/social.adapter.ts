@@ -35,6 +35,10 @@ import { metadata as providerMetadata } from './metadata';
 // the type from the publicly exported `GaxiosOptions`.
 type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
+
 // Credential isolation (KAN-1082): google-auth-library's OAuth2Client keeps the
 // active credentials on the client INSTANCE, and googleapis reads them from that
 // same instance when it authorizes a request. A module-level (or otherwise
@@ -456,13 +460,40 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const youtubeClient = youtubeFor(this.channelClient(accessToken));
 
     try {
-      // Get all channels the user has access to
-      const response = await youtubeClient.channels.list({
-        part: ['snippet', 'contentDetails', 'statistics'],
-        mine: true,
-      });
+      // channels.list defaults to five results per page and exposes a
+      // nextPageToken. Follow every page so channels after the first one are
+      // not hidden from the connect selector.
+      const channels: youtube_v3.Schema$Channel[] = [];
+      const seenPageTokens = new Set<string>();
+      const seenChannelIds = new Set<string>();
+      let pageToken: string | undefined;
+      let pages = 0;
 
-      const channels = response.data.items || [];
+      do {
+        const response = await youtubeClient.channels.list({
+          part: ['snippet', 'contentDetails', 'statistics'],
+          mine: true,
+          maxResults: 50,
+          ...(pageToken ? { pageToken } : {}),
+        });
+
+        for (const channel of response.data.items || []) {
+          if (!channel.id || seenChannelIds.has(channel.id)) continue;
+          seenChannelIds.add(channel.id);
+          channels.push(channel);
+        }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
+        const nextPageToken = response.data.nextPageToken || undefined;
+        if (
+          !nextPageToken ||
+          nextPageToken === pageToken ||
+          seenPageTokens.has(nextPageToken)
+        ) {
+          break;
+        }
+        seenPageTokens.add(nextPageToken);
+        pageToken = nextPageToken;
+      } while (pageToken);
 
       return channels.map((channel) => ({
         id: channel.id!,
