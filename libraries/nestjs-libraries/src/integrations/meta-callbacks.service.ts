@@ -137,8 +137,12 @@ export class MetaCallbacksService {
     return null;
   }
 
-  findIntegrations(family: MetaFamily, userId: string) {
-    return this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId);
+  findIntegrations(family: MetaFamily, userId: string, includeDeleted = false) {
+    return includeDeleted
+      ? this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId, {
+          includeDeleted: true,
+        })
+      : this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId);
   }
 
   /**
@@ -187,7 +191,9 @@ export class MetaCallbacksService {
     const requestedAt = new Date().toISOString();
     const notes: string[] = [];
 
-    const integrations = await this.findIntegrations(family, userId);
+    // Include soft-deleted channels: imported snapshots are preserved when a
+    // channel is deleted, and a legal deletion request must remove them too.
+    const integrations = await this.findIntegrations(family, userId, true);
     if (!integrations.length) {
       this._logger.warn(`meta data-deletion (${family}): no channel matches user_id ${userId}`);
     }
