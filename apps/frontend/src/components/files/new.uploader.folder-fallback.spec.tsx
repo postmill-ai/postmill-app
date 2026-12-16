@@ -298,6 +298,34 @@ describe('useUppyUploader folder fallback notice', () => {
     expect(h.toast).not.toHaveBeenCalled();
   });
 
+  it('delivers rows to the host when an add-time folder save falls back to the root', async () => {
+    const callbacks = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+    const queued = {
+      id: 'file-photo.png',
+      name: 'photo.png',
+      type: 'image/png',
+      size: 10,
+      meta: {},
+    };
+    uppy.files[queued.id] = queued;
+    await act(async () => {
+      await uppy.emit('file-added', queued);
+    });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete(['photo.png'], 'folder-1'));
+    });
+
+    // The server filed the row at the root, but the batch was added to the
+    // still-open folder, so the host must receive it alongside the warning.
+    expect(callbacks.onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(callbacks.onUploadSuccess.mock.calls[0][0]).toHaveLength(1);
+    expect(h.toast).toHaveBeenCalledTimes(1);
+    expect(h.toast.mock.calls[0][1]).toBe('warning');
+  });
+
   it('warns when the local uploader reports a root row for a folder upload', async () => {
     h.transloadit = [];
     h.fetch = vi.fn(async (url: string) => {

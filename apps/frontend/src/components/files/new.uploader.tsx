@@ -1525,23 +1525,21 @@ export function useUppyUploader(props: {
       // is no longer on screen, so its refresh cannot show them. Record the
       // destination in a notice that survives either navigation instead.
       const currentFolderId = folderIdRef.current ?? null;
-      const batchDestinationIds = new Set(
-        completedFiles.map(
-          (file) => fileDestinationsRef.current.get(file.id)?.id ?? null
-        )
-      );
-      const savedInCurrentFolder = saved.every((file) => {
-        // The save response normally carries the row's authoritative folderId.
-        // If a caller's payload omits it, fall back to the add-time destination
-        // snapshotted for the batch so a missing field cannot mask a move.
-        const destinationFolderId =
-          file.folderId !== undefined
-            ? file.folderId ?? null
-            : batchDestinationIds.size === 1
-              ? [...batchDestinationIds][0]
-              : currentFolderId;
-        return destinationFolderId === currentFolderId;
-      });
+      // Judge the move against the add-time destinations actually recorded for
+      // this batch, not each saved row's server folderId: a server-side folder
+      // fallback (for example a cross-provider copy failure filing at the root)
+      // is reported with a warning while the rows must still reach a host that
+      // is watching the same folder. When no add-time snapshot was recorded,
+      // keep the mounted host as the delivery target.
+      const batchDestinationIds = completedFiles
+        .map((file) => fileDestinationsRef.current.get(file.id)?.id)
+        .filter((id): id is string | null => id !== undefined);
+      const savedInCurrentFolder =
+        batchDestinationIds.length === 0 ||
+        batchDestinationIds.every(
+          (destinationFolderId) =>
+            (destinationFolderId ?? null) === currentFolderId
+        );
       if (!hostVisible() || !savedInCurrentFolder) {
         notifySavedMediaWithoutHost(saved, completedFiles, failedFiles);
         return saved.length;
