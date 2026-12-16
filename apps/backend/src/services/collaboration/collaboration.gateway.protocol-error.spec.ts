@@ -182,16 +182,20 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     vi.restoreAllMocks();
   });
 
-  const expectSocketErrorLogged = (
-    warn: ReturnType<typeof vi.spyOn>
+  const socketErrorLogged = (warn: ReturnType<typeof vi.spyOn>) =>
+    warn.mock.calls.some(
+      (call) =>
+        String(call[0]).includes('Socket error') ||
+        String(call[1]).includes('Socket error')
+    );
+
+  const assertHandledProtocolError = async (
+    warn: ReturnType<typeof vi.spyOn>,
+    uncaughtErrors: Error[]
   ) => {
-    expect(
-      warn.mock.calls.some(
-        (call) =>
-          String(call[0]).includes('Socket error') ||
-          String(call[1]).includes('Socket error')
-      )
-    ).toBe(true);
+    await waitFor(() => socketErrorLogged(warn) || uncaughtErrors.length > 0);
+    expect(uncaughtErrors).toEqual([]);
+    expect(socketErrorLogged(warn)).toBe(true);
   };
 
   it('handles an unmasked frame after the 4003 invalid-origin rejection without an uncaught error', async () => {
@@ -208,10 +212,7 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
-    await wait(300);
-
-    expect(uncaught.errors).toEqual([]);
-    expectSocketErrorLogged(warn);
+    await assertHandledProtocolError(warn, uncaught.errors);
   });
 
   it('handles an unmasked frame after the 4001 unauthenticated rejection without an uncaught error', async () => {
@@ -224,10 +225,7 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     const raw = await rawUpgrade(harness.port, '/collaboration?room=design_design-1');
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
-    await wait(300);
-
-    expect(uncaught.errors).toEqual([]);
-    expectSocketErrorLogged(warn);
+    await assertHandledProtocolError(warn, uncaught.errors);
 
     // The backend must still be serving: a valid handshake joins and gets room state.
     const client = await openClient(harness.port, 'good');
@@ -249,10 +247,7 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
-    await wait(300);
-
-    expect(uncaught.errors).toEqual([]);
-    expectSocketErrorLogged(warn);
+    await assertHandledProtocolError(warn, uncaught.errors);
   });
 
   it('handles an unmasked frame when token authentication rejects without an uncaught error', async () => {
@@ -268,10 +263,7 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
-    await wait(300);
-
-    expect(uncaught.errors).toEqual([]);
-    expectSocketErrorLogged(warn);
+    await assertHandledProtocolError(warn, uncaught.errors);
   });
 
   it('handles an unmasked frame after the 4003 design-access rejection without an uncaught error', async () => {
@@ -287,9 +279,6 @@ describe('CollaborationGateway protocol errors on rejection paths', () => {
     );
     sockets.push(raw.socket);
     raw.socket.write(UNMASKED_TEXT_FRAME);
-    await wait(300);
-
-    expect(uncaught.errors).toEqual([]);
-    expectSocketErrorLogged(warn);
+    await assertHandledProtocolError(warn, uncaught.errors);
   });
 });
