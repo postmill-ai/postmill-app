@@ -6,14 +6,16 @@ import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
 const ShowToast = ({
   text,
   type,
+  label = 'Show toast',
 }: {
   text: string;
   type?: 'success' | 'warning';
+  label?: string;
 }) => {
   const toaster = useToaster();
   return (
     <button type="button" onClick={() => toaster.show(text, type)}>
-      Show toast
+      {label}
     </button>
   );
 };
@@ -44,23 +46,26 @@ describe('Toaster live region', () => {
     expect(region.textContent).toContain('Saved to "Brand assets"');
   });
 
-  it('reuses the same region for consecutive messages', () => {
+  it('reuses the same region for consecutive messages and swaps its text', () => {
     render(
       <>
         <Toaster />
-        <ShowToast text="First notice" />
+        <ShowToast text="First notice" label="Show first" />
+        <ShowToast text="Second notice" type="warning" label="Show second" />
       </>
     );
 
     const region = screen.getByRole('status');
     act(() => {
-      screen.getByRole('button', { name: 'Show toast' }).click();
+      screen.getByRole('button', { name: 'Show first' }).click();
     });
     expect(region.textContent).toContain('First notice');
 
     act(() => {
-      screen.getByRole('button', { name: 'Show toast' }).click();
+      screen.getByRole('button', { name: 'Show second' }).click();
     });
     expect(screen.getByRole('status')).toBe(region);
+    expect(region.textContent).toContain('Second notice');
+    expect(region.textContent).not.toContain('First notice');
   });
 });

@@ -117,8 +117,6 @@ vi.mock('@postmill-ai/frontend/components/signature', () => ({
 const file = { name: 'photo.png', size: 12, type: 'image/png' } as File;
 const warning =
   "Media can't be added to this field. Add it to your post instead.";
-const savedNotice =
-  "Media was saved to Files but can't be attached to this field. Reuse it from Files instead of uploading again.";
 
 const renderEditor = (props: React.ComponentProps<typeof Editor>) =>
   render(
@@ -198,7 +196,7 @@ describe('Editor media uploads', () => {
     expect(mocks.show).toHaveBeenCalledWith(warning, 'warning');
   });
 
-  it('never throws when an upload completes without an append handler', () => {
+  it('surfaces a completed upload with a durable Files notice when no append handler exists', async () => {
     // No explicit disableMedia: a missing appendImages must be treated as
     // disabled on its own, so a future caller cannot repeat the original throw.
     renderEditor({});
@@ -206,45 +204,75 @@ describe('Editor media uploads', () => {
     expect(() =>
       mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }])
     ).not.toThrow();
-    expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+    // The uploader prunes only the completed batch; clearing the queue here
+    // would drop a second batch that is still queued or uploading.
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
+    ).toBe('/files');
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['saved'] }),
+      })
+    );
   });
 
-  it('says a completed upload was saved to Files when it cannot be attached', () => {
+  it('surfaces a completed upload with a durable Files notice when media is disabled', async () => {
     const appendImages = vi.fn();
     renderEditor({ disableMedia: true, appendImages });
 
     mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved' }]);
 
     expect(appendImages).not.toHaveBeenCalled();
-    expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
-  });
-
-  it('shows a persistent Files notice and records a media-disabled completion', async () => {
-    renderEditor({ disableMedia: true });
-
-    expect(() =>
-      mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved-1' }])
-    ).not.toThrow();
-
-    expect(mocks.clear).toHaveBeenCalled();
-    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(
+      'Media was saved to Files because this field cannot attach it.',
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    expect(
+      await screen.findByText(
+        /1 upload\(s\) were saved to Files because this field cannot attach media/
+      )
+    ).toBeTruthy();
     await waitFor(() =>
       expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
         method: 'POST',
-        body: JSON.stringify({ fileIds: ['saved-1'] }),
+        body: JSON.stringify({ fileIds: ['saved'] }),
       })
     );
-    expect(await screen.findByRole('status')).toBeTruthy();
-    expect(
-      screen.getByText(
-        '1 upload(s) were saved to Files because this field cannot attach media.'
-      )
-    ).toBeTruthy();
-    expect(
-      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
-    ).toBe('/files');
+  });
+
+  it('surfaces a media-disabled completion without dropping a queued second batch', async () => {
+    renderEditor({ disableMedia: true });
+
+    mocks.uploaderOptions.current.onUploadSuccess([{ id: 'first' }]);
+    mocks.uploaderOptions.current.onUploadSuccess([{ id: 'second' }]);
+
+    await waitFor(() => {
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['first'] }),
+      });
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['second'] }),
+      });
+    });
+    expect(mocks.clear).not.toHaveBeenCalled();
   });
 
   it('uploads and appends media when the field supports it', () => {
