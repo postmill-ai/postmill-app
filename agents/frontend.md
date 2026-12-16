@@ -734,11 +734,13 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   playhead, and at least 100 ms on both sides. Invalid cuts are no-ops; valid splits select the right
   half. Split is a labeled transport action. Freeze Frame inserts a 2 s hold at the cut: it clones
   the original clip's crop/fit/focal/filter/mask/blend state, bakes any keyframed or motion-path
-  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The
-  resumed half keeps the whole remaining source window, continuing from the cut source through the
-  original end (honouring speed, ramps and reverse), and keeps the original outer fade-out and
-  outgoing transition. The first and resumed segments split keyframes and motion paths at the cut
-  with interpolated boundary values; only the original outer fades/transitions survive on them.
+  transform at the cut, and carries no keyframes, motion path, ramp, fades or transitions. The hold
+  freezes the source frame the clip shows at the cut through its speed, reverse and speed-curve
+  mapping. The resumed half keeps the whole remaining source window, continuing from that same cut
+  source through the original end with its speed curve split at the cut, and keeps the original
+  outer fade-out and outgoing transition. The first and resumed segments split keyframes and motion
+  paths at the cut with interpolated boundary values; only the original outer fades/transitions
+  survive on them.
   Boundary frames carry only the props their own keyframe group animates (manual, entrance,
   emphasis, exit), so they never override another group. The split goes through the shared
   `splitKeyframes` (`designer-doc/keyframes`). An entrance that straddles the cut continues on the
