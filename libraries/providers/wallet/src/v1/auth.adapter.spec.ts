@@ -85,7 +85,7 @@ describe('walletAuthModule', () => {
 
     expect(challenge).toMatch(/^[0-9a-f]{64}$/);
     expect(redis.setCalls).toEqual([
-      [`wallet:${publicKey}`, challenge, 'EX', 60],
+      [`wallet:${publicKey}:${challenge}`, challenge, 'EX', 60],
     ]);
   });
 
@@ -243,6 +243,36 @@ describe('walletAuthModule', () => {
     await expect(adapter.consumeToken(code)).rejects.toThrow(
       'already used or expired',
     );
+  });
+
+  it('consumeToken succeeds for exactly one of two concurrent replays', async () => {
+    const redis = new FakeRedis();
+    const adapter = walletAuthModule.create(makeCtx(redis));
+    const code = signedPayload(await adapter.generateLink({ publicKey }));
+
+    const results = await Promise.allSettled([
+      adapter.consumeToken(code),
+      adapter.consumeToken(code),
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    expect(await adapter.getToken(code)).toBe('');
+  });
+
+  // A replay of an older signed payload must not delete the challenge a newer
+  // sign-in attempt just stored for the same wallet.
+  it('consuming a stale challenge leaves a newer challenge usable', async () => {
+    const redis = new FakeRedis();
+    const adapter = walletAuthModule.create(makeCtx(redis));
+    const stale = signedPayload(await adapter.generateLink({ publicKey }));
+    const fresh = signedPayload(await adapter.generateLink({ publicKey }));
+
+    await adapter.consumeToken(stale);
+
+    expect(await adapter.getToken(fresh)).toBe(fresh);
+    await adapter.consumeToken(fresh);
+    expect(await adapter.getToken(fresh)).toBe('');
   });
 
   it('consumeToken fails closed when no challenge is stored', async () => {

@@ -1458,6 +1458,8 @@ describe('AuthService (backend)', () => {
           'ua'
         )
       ).rejects.toThrow('Invalid provider token');
+      // A credential that does not authenticate is never consumed.
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -1609,7 +1611,7 @@ describe('AuthService (backend)', () => {
     });
 
     it('does not require consumeToken for reuse-based providers', async () => {
-      delete (providerInstance as any).consumeToken;
+      delete (providerInstance as { consumeToken?: unknown }).consumeToken;
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
       usersService.getUserByProvider.mockResolvedValue({
         id: 'user-1',
@@ -3449,6 +3451,7 @@ describe('AuthService (backend)', () => {
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
