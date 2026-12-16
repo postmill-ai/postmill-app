@@ -285,6 +285,47 @@ describe('useUppyUploader settled save-media failures (KAN-1861)', () => {
     expect(onEnd).toHaveBeenCalled();
   });
 
+  it('still emits the save warning after the host callback throws', async () => {
+    useSaveMedia(async ({ name }) => {
+      if (name === 'a.png') return networkError();
+      return response(savedMedia(name));
+    });
+
+    const { uppy, onUploadSuccess, onEnd } = renderUploader();
+    onUploadSuccess.mockImplementation(() => {
+      throw new Error('host callback failed');
+    });
+    await act(async () => {});
+
+    addFiles(uppy, ['a.png', 'b.png']);
+    let completionError: unknown;
+    await act(async () => {
+      try {
+        await uppy.emit('complete', completeBatch(['a.png', 'b.png']));
+      } catch (error) {
+        completionError = error;
+      }
+    });
+
+    expect(completionError).toBeInstanceOf(Error);
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-b.png', path: '/uploads/b.png' }),
+    ]);
+    // Host delivery is attempted before the warning, and a throwing callback
+    // must not prevent the warning from being emitted last.
+    expect(h.toast).toHaveBeenLastCalledWith(
+      'Saved 1 of 2 files. Could not save: a.png',
+      'warning'
+    );
+    const toastOrder = h.toast.mock.invocationCallOrder;
+    expect(onUploadSuccess.mock.invocationCallOrder[0]).toBeLessThan(
+      toastOrder[toastOrder.length - 1]
+    );
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+  });
+
   it('releases the lock and warns when every save rejects', async () => {
     useSaveMedia(async () => networkError());
 
