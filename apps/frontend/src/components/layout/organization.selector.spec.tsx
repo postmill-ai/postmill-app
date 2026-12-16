@@ -73,6 +73,40 @@ describe('OrganizationSelector', () => {
     expect(items[0].classList.contains('cursor-pointer')).toBe(true);
   });
 
+  it('references the menu only while it is mounted', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    const controls = trigger.getAttribute('aria-controls');
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls!)).not.toBeNull();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+  });
+
+  it('drops aria-controls when an outside click or selection closes the menu', () => {
+    mockFetch.mockReturnValue(new Promise(() => {}));
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-controls')).toBeTruthy();
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-controls')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Alpha Studio' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+  });
+
   it('opens with the keyboard and supports roving navigation, Escape and focus restoration', () => {
     render(<OrganizationSelector />);
 
@@ -117,12 +151,15 @@ describe('OrganizationSelector', () => {
   it('still opens on pointer hover and closes when the pointer leaves', () => {
     const { container } = render(<OrganizationSelector />);
     const wrapper = container.firstElementChild as HTMLElement;
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
 
     fireEvent.mouseEnter(wrapper);
-    expect(screen.getByRole('menu')).toBeDefined();
+    const menu = screen.getByRole('menu');
+    expect(trigger.getAttribute('aria-controls')).toBe(menu.id);
 
     fireEvent.mouseLeave(wrapper);
     expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
   });
 
   it('renders the always-visible mobile/billing list as keyboard-focusable buttons', () => {
