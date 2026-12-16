@@ -127,6 +127,73 @@ describe('FileDetailsPanel — Download vs Open file', () => {
   });
 });
 
+describe('FileDetailsPanel — rename', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockToast.mockReset();
+  });
+
+  afterEach(cleanup);
+
+  const startRename = (value: string) => {
+    fireEvent.click(screen.getByRole('button', { name: 'Edit name' }));
+    const input = screen.getByDisplayValue('Brand logo.png');
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  };
+
+  it('keeps the draft and surfaces the refusal when a rename is refused', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: async () => ({ message: 'A file with that name already exists' }),
+    });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    startRename('New logo.png');
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith('A file with that name already exists', 'warning')
+    );
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect((screen.getByDisplayValue('New logo.png') as HTMLInputElement).value).toBe(
+      'New logo.png'
+    );
+  });
+
+  it('does not replace the shared rate-limit notice when a rename is throttled', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    startRename('New logo.png');
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect((screen.getByDisplayValue('New logo.png') as HTMLInputElement).value).toBe(
+      'New logo.png'
+    );
+  });
+
+  it('refreshes and leaves edit mode when a rename succeeds', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    const onRefresh = vi.fn();
+    render(<FileDetailsPanel file={file} onClose={vi.fn()} onRefresh={onRefresh} />);
+
+    startRename('New logo.png');
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    expect(screen.queryByDisplayValue('New logo.png')).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+  });
+});
+
 describe('FileDetailsPanel — design previews and Designer actions', () => {
   beforeEach(() => {
     mockFetch.mockReset();

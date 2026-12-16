@@ -307,7 +307,11 @@ export const TeamsComponent = () => {
     try {
       const res = await fetch(`/settings/team/${toRemove.user.id}`, { method: 'DELETE' });
       if (!res.ok) {
-        toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        // The shared response handler already shows the localized rate-limit
+        // notice; a second toast would replace it with the raw throttler text.
+        if (res.status !== 429) {
+          toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        }
       }
     } catch {
       toast.show(fallback, 'warning');
@@ -325,7 +329,10 @@ export const TeamsComponent = () => {
         body: JSON.stringify({ roleId }),
       });
       if (!res.ok) {
-        toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        // 429 already has the shared localized notice; don't overwrite it.
+        if (res.status !== 429) {
+          toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+        }
       }
     } catch {
       toast.show(fallback, 'warning');
@@ -345,7 +352,9 @@ export const TeamsComponent = () => {
 
     const fallback = t('remove_selected_failed', 'Failed to remove the selected members');
     const failed = new Set<string>();
+    const gone = new Set<string>();
     let firstError: string | null = null;
+    let toastableFailure = false;
 
     // Sequential, not parallel: the server's last-owner guard counts owners and
     // then deletes without a lock, so concurrent removals could delete every
@@ -355,18 +364,42 @@ export const TeamsComponent = () => {
         const res = await fetch(`/settings/team/${id}`, { method: 'DELETE' });
         if (!res.ok) {
           failed.add(id);
-          firstError ||= await getResponseErrorMessage(res, fallback);
+          // 404 means the member is already gone; a retained id has no row left
+          // to uncheck. 429 is already covered by the shared localized notice.
+          if (res.status === 404) {
+            gone.add(id);
+          }
+          if (res.status !== 429) {
+            toastableFailure = true;
+            firstError ||= await getResponseErrorMessage(res, fallback);
+          }
         }
       } catch {
         failed.add(id);
+        toastableFailure = true;
       }
     }
 
-    // Keep failed members selected so the user can identify and retry them.
-    setSelected(failed);
-    await mutate();
+    // Refresh and keep only retryable failures selected so the user can see
+    // exactly which members are still present and retry them.
+    let fresh: Array<{ user: { id: string } }> | undefined;
+    try {
+      fresh = await mutate();
+    } catch {
+      // The refusal is already captured; keep the failures selected on a failed refresh.
+    }
+    const presentIds = Array.isArray(fresh)
+      ? new Set(fresh.map((member) => member.user.id))
+      : null;
+    setSelected(
+      new Set(
+        [...failed].filter(
+          (id) => !gone.has(id) && (!presentIds || presentIds.has(id))
+        )
+      )
+    );
 
-    if (failed.size) {
+    if (failed.size && toastableFailure) {
       const message = failed.size === ids.length
         ? firstError || fallback
         : t(

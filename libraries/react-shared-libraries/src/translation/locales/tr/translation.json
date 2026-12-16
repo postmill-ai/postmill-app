@@ -9029,5 +9029,8 @@
   "failed_to_save_autopost": "Otomatik gönderi kuralı kaydedilemedi",
   "failed_to_connect_channel": "Kanal bağlanamadı",
   "files_moved_partial": "{{total}} dosyadan {{moved}} tanesi taşındı; {{count}} tanesi yerinde kaldı",
-  "files_move_result_unknown": "Taşıma sonucu doğrulanamadı. Yeniden denemeden önce klasörü kontrol edin."
+  "files_move_result_unknown": "Taşıma sonucu doğrulanamadı. Yeniden denemeden önce klasörü kontrol edin.",
+  "failed_to_remove_member": "Ekip üyesi kaldırılamadı",
+  "failed_to_remove_selected_members": "Seçilen ekip üyeleri kaldırılamadı",
+  "failed_to_update_member_role": "Üyenin rolü güncellenemedi"
 }

@@ -9029,5 +9029,8 @@
   "failed_to_save_autopost": "Autopost-regel opslaan mislukt",
   "failed_to_connect_channel": "Kanaal verbinden mislukt",
   "files_moved_partial": "{{moved}} van {{total}} bestanden verplaatst; {{count}} zijn op hun plaats gebleven",
-  "files_move_result_unknown": "Het resultaat van het verplaatsen kon niet worden bevestigd. Controleer de map voordat je het opnieuw probeert."
+  "files_move_result_unknown": "Het resultaat van het verplaatsen kon niet worden bevestigd. Controleer de map voordat je het opnieuw probeert.",
+  "failed_to_remove_member": "Kan teamlid niet verwijderen",
+  "failed_to_remove_selected_members": "Kan de geselecteerde teamleden niet verwijderen",
+  "failed_to_update_member_role": "Kan de rol van het lid niet bijwerken"
 }

@@ -9207,5 +9207,8 @@
   "failed_to_save_autopost": "Nie udało się zapisać reguły automatycznego publikowania",
   "failed_to_connect_channel": "Nie udało się połączyć kanału",
   "files_moved_partial": "Przeniesiono {{moved}} z {{total}} plików; {{count}} pozostało na miejscu",
-  "files_move_result_unknown": "Nie można potwierdzić wyniku przenoszenia. Sprawdź folder przed ponowną próbą."
+  "files_move_result_unknown": "Nie można potwierdzić wyniku przenoszenia. Sprawdź folder przed ponowną próbą.",
+  "failed_to_remove_member": "Nie udało się usunąć członka zespołu",
+  "failed_to_remove_selected_members": "Nie udało się usunąć wybranych członków zespołu",
+  "failed_to_update_member_role": "Nie udało się zaktualizować roli członka"
 }

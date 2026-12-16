@@ -9037,5 +9037,8 @@
   "failed_to_save_autopost": "Impossibile salvare la regola di autopubblicazione",
   "failed_to_connect_channel": "Impossibile connettere il canale",
   "files_moved_partial": "{{moved}} file su {{total}} spostati; {{count}} sono rimasti al loro posto",
-  "files_move_result_unknown": "Impossibile confermare l'esito dello spostamento. Controlla la cartella prima di riprovare."
+  "files_move_result_unknown": "Impossibile confermare l'esito dello spostamento. Controlla la cartella prima di riprovare.",
+  "failed_to_remove_member": "Impossibile rimuovere il membro del team",
+  "failed_to_remove_selected_members": "Impossibile rimuovere i membri del team selezionati",
+  "failed_to_update_member_role": "Impossibile aggiornare il ruolo del membro"
 }

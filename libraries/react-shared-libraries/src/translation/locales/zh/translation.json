@@ -9029,5 +9029,8 @@
   "failed_to_save_autopost": "无法保存自动发布规则",
   "failed_to_connect_channel": "无法连接频道",
   "files_moved_partial": "已移动 {{moved}} 个文件（共 {{total}} 个）；{{count}} 个仍留在原处",
-  "files_move_result_unknown": "无法确认移动结果。请先检查文件夹，然后再重试。"
+  "files_move_result_unknown": "无法确认移动结果。请先检查文件夹，然后再重试。",
+  "failed_to_remove_member": "无法移除团队成员",
+  "failed_to_remove_selected_members": "无法移除所选团队成员",
+  "failed_to_update_member_role": "无法更新成员角色"
 }

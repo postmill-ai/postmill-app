@@ -9369,5 +9369,8 @@
   "failed_to_save_autopost": "تعذّر حفظ قاعدة النشر التلقائي",
   "failed_to_connect_channel": "تعذّر ربط القناة",
   "files_moved_partial": "تم نقل {{moved}} من {{total}} ملفات؛ وبقي {{count}} في مكانه",
-  "files_move_result_unknown": "تعذّر تأكيد نتيجة النقل. تحقق من المجلد قبل إعادة المحاولة."
+  "files_move_result_unknown": "تعذّر تأكيد نتيجة النقل. تحقق من المجلد قبل إعادة المحاولة.",
+  "failed_to_remove_member": "تعذرت إزالة عضو الفريق",
+  "failed_to_remove_selected_members": "تعذرت إزالة أعضاء الفريق المحددين",
+  "failed_to_update_member_role": "تعذر تحديث دور العضو"
 }

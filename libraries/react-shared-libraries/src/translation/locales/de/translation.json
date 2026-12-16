@@ -9029,5 +9029,8 @@
   "failed_to_save_autopost": "Auto-Post-Regel konnte nicht gespeichert werden",
   "failed_to_connect_channel": "Kanal konnte nicht verbunden werden",
   "files_moved_partial": "{{moved}} von {{total}} Dateien verschoben; {{count}} verblieben am bisherigen Ort",
-  "files_move_result_unknown": "Das Ergebnis des Verschiebens konnte nicht bestätigt werden. Prüfen Sie den Ordner, bevor Sie es erneut versuchen."
+  "files_move_result_unknown": "Das Ergebnis des Verschiebens konnte nicht bestätigt werden. Prüfen Sie den Ordner, bevor Sie es erneut versuchen.",
+  "failed_to_remove_member": "Team-Mitglied konnte nicht entfernt werden",
+  "failed_to_remove_selected_members": "Die ausgewählten Teammitglieder konnten nicht entfernt werden",
+  "failed_to_update_member_role": "Rolle des Mitglieds konnte nicht geändert werden"
 }

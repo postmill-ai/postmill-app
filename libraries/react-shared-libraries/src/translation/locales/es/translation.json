@@ -9037,5 +9037,8 @@
   "failed_to_save_autopost": "No se pudo guardar la regla de autopublicación",
   "failed_to_connect_channel": "No se pudo conectar el canal",
   "files_moved_partial": "Se movieron {{moved}} de {{total}} archivos; {{count}} permanecieron en su lugar",
-  "files_move_result_unknown": "No se pudo confirmar el resultado del movimiento. Revisa la carpeta antes de volver a intentarlo."
+  "files_move_result_unknown": "No se pudo confirmar el resultado del movimiento. Revisa la carpeta antes de volver a intentarlo.",
+  "failed_to_remove_member": "No se pudo eliminar al miembro del equipo",
+  "failed_to_remove_selected_members": "No se pudieron eliminar los miembros del equipo seleccionados",
+  "failed_to_update_member_role": "No se pudo actualizar el rol del miembro"
 }

@@ -9037,5 +9037,8 @@
   "failed_to_save_autopost": "Não foi possível salvar a regra de autopost",
   "failed_to_connect_channel": "Não foi possível conectar o canal",
   "files_moved_partial": "{{moved}} de {{total}} arquivos movidos; {{count}} permaneceram no lugar",
-  "files_move_result_unknown": "Não foi possível confirmar o resultado da movimentação. Verifique a pasta antes de tentar novamente."
+  "files_move_result_unknown": "Não foi possível confirmar o resultado da movimentação. Verifique a pasta antes de tentar novamente.",
+  "failed_to_remove_member": "Não foi possível remover o membro da equipe",
+  "failed_to_remove_selected_members": "Não foi possível remover os membros da equipe selecionados",
+  "failed_to_update_member_role": "Não foi possível atualizar a função do membro"
 }

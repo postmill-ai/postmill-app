@@ -9037,5 +9037,8 @@
   "failed_to_save_autopost": "Impossible d'enregistrer la règle de publication automatique",
   "failed_to_connect_channel": "Impossible de connecter le canal",
   "files_moved_partial": "{{moved}} fichiers sur {{total}} déplacés ; {{count}} sont restés en place",
-  "files_move_result_unknown": "Impossible de confirmer le résultat du déplacement. Vérifiez le dossier avant de réessayer."
+  "files_move_result_unknown": "Impossible de confirmer le résultat du déplacement. Vérifiez le dossier avant de réessayer.",
+  "failed_to_remove_member": "Impossible de supprimer le membre de l'équipe",
+  "failed_to_remove_selected_members": "Impossible de supprimer les membres de l'équipe sélectionnés",
+  "failed_to_update_member_role": "Impossible de mettre à jour le rôle du membre"
 }
