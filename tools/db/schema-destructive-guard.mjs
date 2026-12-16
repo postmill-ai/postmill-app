@@ -348,12 +348,69 @@ function isAlterTableStatement(masked) {
   return /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/i.test(masked);
 }
 
+// PostgreSQL scans identifiers byte by byte too (`scan.l`: `ident_start`
+// `[A-Za-z\200-\377_]`, `ident_cont` `[A-Za-z\200-\377_0-9$]`), so an unquoted
+// name may start with ANY non-ASCII code point - a symbol (`©col`), an emoji or
+// a non-ASCII digit (`٣col`) - not only a Unicode letter. A `\p{L}` start class
+// would treat those names as non-identifiers and miss them. An ASCII digit may
+// not start a name, and `$` may only continue one.
+const IDENTIFIER_WORD = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u;
+const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/u;
+// The same classes for text that may also hold whitespace, dots, a quoted
+// identifier or an inheritance `*` (the relation head of an ALTER TABLE).
+const RELATION_HEAD_REST = /^[A-Za-z0-9_$.\s"*\u0080-\u{10FFFF}]*$/u;
+// Any code unit that can appear in or continue an unquoted identifier. A
+// keyword is standalone only when neither neighbour is one: `\b` has ASCII word
+// boundaries, so it would read the `drop` in `©drop` or `x$drop` as a DROP.
+const IDENTIFIER_CHAR = /[A-Za-z0-9_$\u0080-\u{10FFFF}]/u;
+
+function isStandaloneKeyword(text, index, length) {
+  return (
+    !IDENTIFIER_CHAR.test(text[index - 1] ?? '') &&
+    !IDENTIFIER_CHAR.test(text[index + length] ?? '')
+  );
+}
+
+// Dollar-quote delimiters are not identifier characters, but their `$` matches
+// IDENTIFIER_CHAR. Blank opening and closing delimiters in a copy of the masked
+// SQL used for the standalone-keyword check, so a DROP that begins a
+// dollar-quoted body (`AS $$DROP TABLE …$$`, `EXECUTE $q$DROP TABLE …$q$`) is
+// still a standalone keyword, while a `$` inside an unquoted identifier
+// (`foo$drop`) remains part of that name. Offsets are preserved.
+function blankDollarQuoteDelimiters(text) {
+  const chars = text.split('');
+  const scan = (start, end) => {
+    let i = start;
+    while (i < end) {
+      const tag = dollarTagAt(text, i);
+      if (!tag || i + tag[0].length > end) {
+        i++;
+        continue;
+      }
+      const tagText = tag[0];
+      const bodyStart = i + tagText.length;
+      const close = text.indexOf(tagText, bodyStart);
+      const bodyEnd = close === -1 || close > end ? end : close;
+      for (let j = i; j < bodyStart; j++) chars[j] = ' ';
+      if (close !== -1 && close < end) {
+        for (let j = close; j < close + tagText.length; j++) chars[j] = ' ';
+      }
+      // The body stays visible to the keyword checks, so keep scanning it for
+      // nested dollar-quoted bodies (`EXECUTE $q$DROP TABLE …$q$`).
+      scan(bodyStart, bodyEnd);
+      i = close !== -1 && close < end ? close + tagText.length : end;
+    }
+  };
+  scan(0, text.length);
+  return chars.join('');
+}
+
 // The next token at or after `index` in the original SQL, skipping whitespace
 // and comments: `"` for a quoted identifier (consumed whole), an upper-cased
 // word, or the next character. Reads the original text because masking blanks
 // quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
-// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII letters, so the
-// word pattern is Unicode-aware (`RENAME café TO …`).
+// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII characters, so
+// the word pattern is Unicode-aware (`RENAME café TO …`, `DROP ©col`).
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -392,7 +449,7 @@ function tokenAt(sql, index) {
     }
     return { token: '"', start, end: j };
   }
-  const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
+  const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
   return word
     ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
     : { token: sql[i] ?? '', start, end: i + 1 };
@@ -401,7 +458,7 @@ function tokenAt(sql, index) {
 // True when `token` is an identifier: a quoted identifier or a word (PostgreSQL
 // keywords are identifiers in the action operand position too).
 function isIdentifierToken(token) {
-  return token === '"' || /^[\p{L}_][\p{L}\p{N}_$]*$/u.test(token);
+  return token === '"' || IDENTIFIER.test(token);
 }
 
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
@@ -431,7 +488,7 @@ function startsAlterTableAction(masked, index) {
   if (!isAlterTableStatement(head)) return false;
   const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(head);
   const rest = head.slice(alterTable.index + alterTable[0].length);
-  return /,\s*$/.test(rest) || /^[\p{L}\p{N}_$.\s"*]*$/u.test(rest);
+  return /,\s*$/.test(rest) || RELATION_HEAD_REST.test(rest);
 }
 
 // Skip whitespace and comments from `index`, returning the next significant
@@ -1147,7 +1204,7 @@ function findDestructive(sql) {
   // finding, while real DROP statements (including Prisma's generated
   // formatting) still match.
   const masked = maskCommentsAndQuotes(sql);
-  const maskedUpper = masked.toUpperCase();
+  const maskedUpper = blankDollarQuoteDelimiters(masked).toUpperCase();
 
   // Scan the whole masked text rather than each line: a valid statement may put
   // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
@@ -1175,6 +1232,10 @@ function findDestructive(sql) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(maskedUpper))) {
+      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
+      // reports a DROP boundary. Require the keyword to stand alone, otherwise
+      // a symbol-led name would look like an action (`ADD ©drop int`).
+      if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
       if (accept && !accept(match.index)) continue;
       const line = lineNumberAt(maskedUpper, match.index);
       const key = `${line}:${kind}`;
