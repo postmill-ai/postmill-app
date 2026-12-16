@@ -4,6 +4,7 @@ import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 
 type DeletionMembership = {
   organizationId: string;
@@ -53,7 +54,8 @@ export class DeletionService {
 
   constructor(
     private readonly _prisma: PrismaService,
-    private readonly _audit: AuditService
+    private readonly _audit: AuditService,
+    private readonly _storageCleanup: StorageCleanupService
   ) {}
 
   /**
@@ -86,7 +88,10 @@ export class DeletionService {
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
     const spoolPaths: Array<string | null> = [];
-    await this._prisma.$transaction(async (tx) => {
+    // Record cleanup targets inside the teardown transaction (while the File /
+    // TemplateStoreSubmission / config rows still exist). A rollback discards
+    // them with the organization; a commit leaves a durable record.
+    const queued = await this._prisma.$transaction(async (tx) => {
       // Read the private spool paths before the job rows are removed. The
       // organization delete below cascades those rows; their ZIPs live on disk
       // and would otherwise become unreachable and never expire.
@@ -95,7 +100,7 @@ export class DeletionService {
         select: { spoolPath: true },
       });
       spoolPaths.push(...jobs.map((job) => job.spoolPath));
-      await this._teardownOrg(tx, orgId);
+      const result = await this._teardownOrg(tx, orgId);
       await tx.organization.delete({ where: { id: orgId } });
 
       // Write the erasure tombstone inside the same transaction, after the org
@@ -115,10 +120,34 @@ export class DeletionService {
           deletedOrganizationId: orgId,
         }),
       });
+      return result;
     }, DeletionService.TX_OPTIONS);
     this._removeSpoolArchives(spoolPaths);
 
-    this._logger.log(`Deleted organization ${orgId} and all owned children`);
+    // Remove the bytes only after commit. A removal failure leaves the durable
+    // task behind for the retention sweep; it can no longer roll the erasure back.
+    let storage: { removed: number; pending: number } = {
+      removed: 0,
+      pending: queued.queued,
+    };
+    try {
+      storage = await this._storageCleanup.processOrganizationTasks(orgId);
+    } catch (err) {
+      this._logger.warn(
+        `Organization ${orgId} was deleted but its queued storage cleanup could not run yet: ${(err as Error)?.message}`
+      );
+    }
+
+    this._logger.log(
+      `Deleted organization ${orgId} and all owned children ` +
+        `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
+        `still pending: ${storage.pending})`
+    );
+    if (queued.unreachable.length) {
+      this._logger.warn(
+        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
+      );
+    }
     return { id: orgId };
   }
 
@@ -340,7 +369,7 @@ export class DeletionService {
   private async _teardownOrg(
     tx: Prisma.TransactionClient,
     orgId: string
-  ): Promise<void> {
+  ): Promise<{ queued: number; unreachable: string[] }> {
     const org = { organizationId: orgId };
 
     // --- Post graph: post-children → posts → integration-children → integrations
@@ -425,6 +454,15 @@ export class DeletionService {
     await tx.oAuthApp.deleteMany({ where: org });
 
     // --- Files (after every file/folder reference above is gone)
+    // Record the storage objects while File / TemplateStoreSubmission / config
+    // rows still exist. This runs inside the teardown transaction so a rollback
+    // discards the tasks; the caller removes the bytes after commit. Every
+    // erasure path that reaches this method is covered, including the
+    // sole-member account path.
+    const storageQueue = await this._storageCleanup.queueOrganizationObjects(
+      tx,
+      orgId
+    );
     await tx.file.deleteMany({ where: org });
     await tx.fileFolder.deleteMany({ where: org });
     await tx.storageProviderConfig.deleteMany({ where: org });
@@ -445,5 +483,7 @@ export class DeletionService {
 
     // --- Subscription
     await tx.subscription.deleteMany({ where: org });
+
+    return storageQueue;
   }
 }

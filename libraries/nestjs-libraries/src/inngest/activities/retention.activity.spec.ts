@@ -36,6 +36,11 @@ function makeFileService() {
   } as unknown as FileService;
 }
 
+const makeStorageCleanup = () =>
+  ({
+    processPending: vi.fn().mockResolvedValue({ removed: 2, remaining: 0 }),
+  }) as any;
+
 describe('RetentionActivity', () => {
   beforeEach(() => {
     for (const key of RETENTION_ENV_KEYS) delete process.env[key];
@@ -49,7 +54,8 @@ describe('RetentionActivity', () => {
   it('runs every prune and reports counts', async () => {
     const repository = makeRepository();
     const fileService = makeFileService();
-    const activity = new RetentionActivity(repository, fileService);
+    const storageCleanup = makeStorageCleanup();
+    const activity = new RetentionActivity(repository, fileService, storageCleanup);
 
     const counts = await activity.runRetention();
 
@@ -63,6 +69,8 @@ describe('RetentionActivity', () => {
     expect(counts.fileUsageEvents).toBe(2);
     expect(repository.nullUserIpAgentOlderThan).toHaveBeenCalledTimes(1);
     expect(repository.nullSessionIpAgentOlderThan).toHaveBeenCalledTimes(1);
+    expect(storageCleanup.processPending).toHaveBeenCalledTimes(1);
+    expect(counts.storageCleanup).toBe(2);
     expect(counts.errors).toBe(2);
     expect(counts.userIpAgent).toBe(2);
     expect(counts.aiDesignerSessions).toBe(2);
@@ -78,7 +86,7 @@ describe('RetentionActivity', () => {
     const repository = makeRepository();
     const fileService = makeFileService();
     vi.mocked(repository.deleteErrorsOlderThan).mockRejectedValue(new Error('boom'));
-    const activity = new RetentionActivity(repository, fileService);
+    const activity = new RetentionActivity(repository, fileService, makeStorageCleanup());
 
     const counts = await activity.runRetention();
 
@@ -90,7 +98,7 @@ describe('RetentionActivity', () => {
   it('only nulls multipart stragglers (state != completed)', async () => {
     const repository = makeRepository();
     const fileService = makeFileService();
-    const activity = new RetentionActivity(repository, fileService);
+    const activity = new RetentionActivity(repository, fileService, makeStorageCleanup());
     await activity.runRetention();
 
     const [cutoff] = vi.mocked(repository.deleteIncompleteMultipartUploadsOlderThan).mock.calls[0];
@@ -102,7 +110,7 @@ describe('RetentionActivity', () => {
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.5');
     const repository = makeRepository();
     const fileService = makeFileService();
-    const activity = new RetentionActivity(repository, fileService);
+    const activity = new RetentionActivity(repository, fileService, makeStorageCleanup());
 
     await activity.runRetention();
 
@@ -123,7 +131,7 @@ describe('RetentionActivity', () => {
     vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '1.5');
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository, makeFileService());
+    const activity = new RetentionActivity(repository, makeFileService(), makeStorageCleanup());
 
     await activity.runRetention();
 
@@ -136,7 +144,7 @@ describe('RetentionActivity', () => {
     // ~8.6e-5 ms: a positive day count, but Date would round the cutoff to "now".
     vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.000000001');
     const repository = makeRepository();
-    const activity = new RetentionActivity(repository, makeFileService());
+    const activity = new RetentionActivity(repository, makeFileService(), makeStorageCleanup());
 
     await activity.runRetention();
 
@@ -150,7 +158,7 @@ describe('RetentionActivity', () => {
       vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
       vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', raw);
       const repository = makeRepository();
-      const activity = new RetentionActivity(repository, makeFileService());
+      const activity = new RetentionActivity(repository, makeFileService(), makeStorageCleanup());
 
       await activity.runRetention();
 
