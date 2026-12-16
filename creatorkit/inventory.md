@@ -1,0 +1,1285 @@
+# CreatorKit access inventory
+
+Run `node creatorkit/inventory.mjs` from the repository root. Redirect stdout to a temporary file for comparisons. The index covers tracked working-tree JS and TS files. Line numbers include imports, definitions and comments. The billing sections also include tests. Other sections show candidate paths and local guard signals, including unrelated endpoints for coverage. Signals in the same file may belong to different handlers. Dynamic dispatch and inherited checks need manual tracing.
+
+## Guard map
+
+| Entry or trigger | Current control and remaining exposure |
+| --- | --- |
+| Browser hooks, layouts and settings | Browser payment flags affect visibility. Treat every API call as independently accessible. The public API uses its own auth path. |
+| Nest routes | In app.module.ts, PoliciesGuard checks decorated plan policies and OrgRbacGuard checks member permissions. Check each handler for both decorators. Neither alone establishes paid AI coverage. |
+| Subscription lookup and MCP | payments.env.ts enables billing with any configured payment provider. permissions.service.ts and users.controller.ts fall back to AGENCY via SELF_HOST_PLAN when billing is off, STARTER otherwise. start.mcp.ts bypasses tier checking when disabled. Preserve explicit legacy subscriptions when changing these defaults. |
+| Non-AI plan limits | Review integration.schedule.post.ts, integration.service.ts, organization.repository.ts, posts.service.ts, storage.service.ts and post.activity.ts. Billing flags also affect scheduling, organization, channel and storage limits. |
+| AI utility, brand, moderation and generator calls | ai-user.controller.ts includes brand and AI configuration permissions. Follow calls into openai.service.ts and ai-model.provider.ts for organization key selection, budget checks and guardrails. A configured key is insufficient evidence of payment. |
+| Copilot, agent graph, chat tools | Middleware covers POST `/copilot/chat` and `/copilot/agent` via AiGuardMiddleware. Check MCP policy separately. agent.graph.service.ts checks agent budget. Trace checkAuth, parseOrg and requireRead/Write per tool. run.generator.tool.ts can search brand memory before generation. Check coverage before either action. |
+| AI Designer | Trace socket authentication separately from HTTP. ai-designer-budget.guard.ts checks agent budget. Verify membership and coverage again for queued work and revisions. |
+| Settings and provider tests | Organization testConnection uses settings update permission. Inspect ai-settings and media-provider controllers separately for admin and member scope. Adapter validateCredentials, model listing and connection tests can contact providers before generation. Enforce coverage before dispatch. |
+| Retrieval, ingestion and cache | rag.controller.ts uses brand permissions. posts.service.ts enqueues indexing. rag.service.ts resolves utility embeddings and checks backfill budget. Include reindex, semantic-cache lookups, chat searches and background execution in paid checks. |
+| Media | media-studio.controller.ts pairs MEDIA policy and media permissions. Separate stock lookup, uploads, rendering and polling from generation, enhancement and retries. Verify paid coverage on job submission and new provider calls. |
+| Analytics and schedules | analytics-collection.ts collects metrics. Reading stored statistics is ordinary usage. analytics-insights.service.ts and dashboard-brief.service.ts generate text. Trace scheduled and event consumers to inference before applying paid restrictions. Workers need scoped organization identity independently of route decorators. |
+
+The index labels policy and member checks, budget controls, route decorators, jobs, model calls, vectors, media and validation. Trace caller means the scanner found no local signal. This is a review aid, never an authorization guarantee.
+
+Scanned working files at 979231b59de777b923dfde67591c345307d8edb8. Audit links checked 61. Missing paths none.
+
+## AI and media services
+
+- `apps/backend/src/dtos/ai/brand-memory-search.dto.ts` vectors 3
+- `apps/backend/src/dtos/media/generate-video.dto.ts` model 3
+- `apps/backend/src/services/ai/ai-guard.middleware.ts` budget 7 · model 10
+- `libraries/nestjs-libraries/src/ai/ai-model.provider.ts` budget 493,534,561,648,679,710,735,888,911,1200,1276,1387,1510,1648,1672 · model 148,149,504,545,623,716,741,749,892,915,940,1123,1181,1206,1215,1220,1224,1265,1282,1301,1306,1310,1339,1342,1357,1381,1395,1422,1480,1504,1518,1522,1531,1656,1662,1680,1686 · vectors 646,653,657,658,660,662,667,683 · validation 1752
+- `libraries/nestjs-libraries/src/ai/ai-provider.interface.ts` vectors 8
+- `libraries/nestjs-libraries/src/ai/ai-settings.manager.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/ai.module.ts` model 2,29,54 · vectors 5,35,60
+- `libraries/nestjs-libraries/src/ai/defaults/ai-defaults.service.ts` model 8,39,122,307,318,329,350,371,376,414,419,424 · validation 197,250,260,264,270
+- `libraries/nestjs-libraries/src/ai/defaults/default-categories.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/defaults/defaults-cache.ts` validation 48
+- `libraries/nestjs-libraries/src/ai/defaults/defaults-resolution.service.ts` validation 232,267,270,285,290,302,309,319,329,330,334,338,362,363
+- `libraries/nestjs-libraries/src/ai/defaults/defaults-seed.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/defaults/defaults-settings.validator.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/defaults/defaults.errors.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/defaults/media-defaults.service.ts` validation 105,264,278,282,289
+- `libraries/nestjs-libraries/src/ai/defaults/studio-descriptor-fields.generated.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/budget.service.ts` budget 354 · validation 174
+- `libraries/nestjs-libraries/src/ai/governance/circuit-breaker.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/errors.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/guardrail.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/idempotency.factory.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/media-operation.types.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/media.service.ts` budget 423 · model 7,236,509,591,595,668,1143,1154,1165,1206,1215,1231,1235,1273,1358 · validation 434
+- `libraries/nestjs-libraries/src/ai/governance/model-router.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/provider-health.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/rag.service.ts` budget 705 · model 6,71,331,379,704 · vectors 23,48,63,64,105,127,129,133,288,290,299,305,309,324,331,333,338,342,344,345,347,353,357,359,361,366,377,384,391,406,439,557,558,561,613,614,618,690,849,928,940,961,988,990,998 · validation 726
+- `libraries/nestjs-libraries/src/ai/governance/rethrow-provider-error.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/semantic-cache.service.ts` budget 182 · model 5,50,52,60,63 · vectors 15,16,26,30,39,41,51,60,108,125,163,165,170,172,189,195,196,197,199,205,210,222,223,231,232,243,251,252,257
+- `libraries/nestjs-libraries/src/ai/governance/telemetry.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/governance/tool-firewall.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/index.ts` model 2 · vectors 13
+- `libraries/nestjs-libraries/src/ai/prompt-constants.const.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/rag/pgvector.adapter.ts` vectors 48
+- `libraries/nestjs-libraries/src/ai/rag/pinecone.adapter.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/rag/qdrant.adapter.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/rag/remote-pgvector.adapter.ts` vectors 15,16,76,85,113,117,142,150
+- `libraries/nestjs-libraries/src/ai/rag/vector-store.adapter.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/reasoning-models.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai/vision-image-url.ts` model 62
+- `libraries/nestjs-libraries/src/database/prisma/media/multipart-upload.repository.ts` Trace caller
+- `libraries/nestjs-libraries/src/database/prisma/media/multipart-upload.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/detect-focal-point.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/generate-avatar.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/generate-music.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/generate-slide.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/image-source.validator.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/image-to-image.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/inpaint.image.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/magic-grab-cleanup.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/magic-grab.image.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/outpaint-cleanup.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/outpaint-page.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/outpaint.image.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/remove-video-background.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/remove.background.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/upscale-video.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/upscale.image.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/video-segment-transform.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/video-to-video.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai/voiceover-script.dto.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/audio-outro-fade.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/caption/caption.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/deepgram/deepgram.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/deepgram/deepgram.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-export/design-export.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-export/design-export.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/chromium-frame-capture.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-bulk-create.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-bulk-zip.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-bulk.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-preview.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-render.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-render.types.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/design-video-conversion.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/ffmpeg-video-encoder.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/filter-tokens.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/font-loader.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/frame-page.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/frame-renderer-script.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/pdfkit.d.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/podman-render.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/promise-lru.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-asset-files.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-assets.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-config.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-job-spec.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-progress-throttle.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/render-progress.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/text-outlines.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/video-render.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/video-render.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/design-render/volume-envelope.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-assistant/designer-assistant.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-assistant/designer-assistant.service.ts` model 3,60,82
+- `libraries/nestjs-libraries/src/media/designer-doc/adjustment-descriptors.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/align-distribute.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/animation-clipboard.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/apply-linked.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/background-texture.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/beat-detect.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/bulk-variables.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/canvas-color.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/caption-styles.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/clip-arrangement.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/composition-cap.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/curved-text.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc-blank.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc-ops.schema.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.errors.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.limits.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.migrate.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.pages.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.schema.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/designer-doc.version.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/doc-file-refs.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/fill-stroke.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/filter-descriptors.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/filter-ops.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/filter-pixels.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/filter-primitives.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/fit-text.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/focal-point.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/font-catalog.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/font-metadata.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/google-fonts.catalog.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/icon-resolver.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/keyframes.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/layer-style-descriptors.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/layer-style-render.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/layer-styles.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/layer-tree.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/media-geometry.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/motion-blur.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/motion-path.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/output-duplication.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/output-freeze.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/path-boolean.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/path-geometry.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/path-offset.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/pattern-tiles.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/pixel-ops.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/postmill-file.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/reflow.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/safe-zones.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/seed-copy.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/shape-geometry.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/smart-filter-stack.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/speed-curve.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/stroke-style.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/svg-export.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/svg-import.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/svg-path-parse.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/svg-src.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/symbols.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/template-category.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/text-extrusion.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/text-reveal.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/transitions.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/video-poster.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/video-reflow.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/video-text-layout.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/designer-doc/warp.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/heygen/heygen.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/heygen/heygen.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/image-source.limits.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/image-source.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/magic-grab-composite.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/media-job-token.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/media-provider-adapter.interface.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/media.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/reelfarm-slideshow-completion.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-catalog.allowlist.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-catalog.service.ts` validation 130
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-cost.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-enhance.service.ts` model 2,26,34,54
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-runner.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-schema-to-model-fields.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/replicate-studio.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/replicate-studio/video-merge.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/segment/video-segment-transform.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/slide/image-sequence-encoder.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/slide/slide-aspect.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/slide/slide.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stock/content-packs/content-pack.interface.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stock/content-packs/content-pack.registry.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stock/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stock/stock-media.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stock/stock.types.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/stream/media-stream.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/studio/media-studio.service.ts` model 223,240 · validation 65,92,94,96,101
+- `libraries/nestjs-libraries/src/media/studio/studio.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/video-artifact.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/video-frame.ts` Trace caller
+- `libraries/nestjs-libraries/src/media/video-thumbnail.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/openai/extract.content.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/openai/openai.service.ts` model 4,38,39,42,43,49,50,57,71,96,100,117,130,149,172,187,192,198,202,205,206,213,228
+- `libraries/providers/openai/src/index.ts` Trace caller
+- `libraries/providers/openai/src/v1/index.ts` Trace caller
+- `libraries/providers/openai/src/v1/manifest.ts` vectors 7
+- `libraries/providers/openai/src/v1/media.int-spec.ts` validation 6,8,12,19,23,27
+- `libraries/providers/openai/src/v1/media.manifest.ts` Trace caller
+- `libraries/providers/openai/src/v1/metadata.ts` Trace caller
+- `libraries/providers/openai/vitest.config.ts` Trace caller
+
+## billingEnabled
+
+- `apps/backend/src/__tests__/no-direct-stripe-env.spec.ts` 6
+- `apps/backend/src/api/routes/dashboard.controller.spec.ts` 75, 151, 170
+- `apps/backend/src/api/routes/dashboard.controller.ts` 25, 122, 123
+- `apps/backend/src/api/routes/no.auth.integrations.controller.ts` 34, 279
+- `apps/backend/src/api/routes/users.controller.ts` 50, 104, 114, 124, 131
+- `apps/backend/src/services/auth/permissions/permissions.service.ts` 21, 74, 129, 154
+- `apps/backend/src/services/auth/providers/auth-provider.manager.ts` 11, 114
+- `apps/backend/src/services/auth/public.auth.middleware.ts` 8, 45, 101
+- `apps/frontend/src/app/(app)/(site)/settings/layout.tsx` 26, 39, 40
+- `apps/frontend/src/app/(app)/auth/register-email-required.spec.tsx` 38
+- `apps/frontend/src/app/(app)/auth/register-sso-callback.spec.tsx` 46
+- `apps/frontend/src/app/(app)/auth/social-providers.spec.tsx` 39
+- `apps/frontend/src/app/(app)/layout.tsx` 59, 83, 93
+- `apps/frontend/src/app/(extension)/layout.tsx` 31
+- `apps/frontend/src/app/(provider)/layout.tsx` 34
+- `apps/frontend/src/app/payments.vars.ts` 2, 15, 19
+- `apps/frontend/src/app/share/layout.tsx` 38, 48
+- `apps/frontend/src/components/analytics/views/usage.tab.spec.tsx` 38, 114
+- `apps/frontend/src/components/dashboard/dashboard.component.spec.tsx` 73
+- `apps/frontend/src/components/dashboard/hooks/useUsage.spec.ts` 42, 61, 71, 98
+- `apps/frontend/src/components/dashboard/widgets/usage.sections.tsx` 54
+- `apps/frontend/src/components/dashboard/widgets/usage.widget.spec.tsx` 91, 138, 177, 222, 261, 300, 325
+- `apps/frontend/src/components/layout/chrome.extension.component.tsx` 5, 6
+- `apps/frontend/src/components/layout/top.menu.spec.tsx` 9
+- `apps/frontend/src/components/layout/top.menu.tsx` 275, 288, 321
+- `apps/frontend/src/components/new-layout/billing.after.tsx` 14
+- `apps/frontend/src/components/new-layout/bottom-tab-bar.spec.tsx` 11
+- `apps/frontend/src/components/new-layout/bottom-tab-bar.tsx` 33, 57
+- `apps/frontend/src/components/new-layout/layout.component.spec.tsx` 90
+- `apps/frontend/src/components/new-layout/layout.component.tsx` 76, 198
+- `apps/frontend/src/components/settings/settings-index.spec.tsx` 23
+- `apps/frontend/src/components/settings/settings-index.tsx` 72, 81, 84
+- `apps/frontend/src/components/settings/settings-nav.config.spec.tsx` 28
+- `apps/frontend/src/components/settings/settings-nav.config.tsx` 16, 72
+- `apps/frontend/src/components/settings/subscription/subscription.panel.tsx` 464, 488, 492
+- `apps/frontend/src/components/settings/subscription/use-subscription.ts` 34
+- `e2e/tests/auth.setup.ts` 15
+- `libraries/helpers/src/billing/payments.env.spec.ts` 3, 18, 19, 20
+- `libraries/helpers/src/billing/payments.env.ts` 6, 84
+- `libraries/helpers/src/utils/use.fire.events.ts` 8, 15, 26
+- `libraries/nestjs-libraries/src/chat/start.mcp.ts` 19, 64
+- `libraries/nestjs-libraries/src/chat/tools/integration.schedule.post.ts` 25, 62
+- `libraries/nestjs-libraries/src/dashboard/dashboard.service.spec.ts` 448
+- `libraries/nestjs-libraries/src/dashboard/dashboard.service.ts` 383
+- `libraries/nestjs-libraries/src/database/prisma/integrations/integration.service.ts` 34, 430
+- `libraries/nestjs-libraries/src/database/prisma/organizations/organization.repository.ts` 7, 262, 355
+- `libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts` 73, 1862
+- `libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts` 13, 495
+- `libraries/nestjs-libraries/src/inngest/activities/post.activity.ts` 31, 217, 237, 469
+- `libraries/nestjs-libraries/src/payments/payments-config.service.ts` 6, 56, 57
+- `libraries/nestjs-libraries/src/payments/payments.service.spec.ts` 97, 551
+- `libraries/nestjs-libraries/src/payments/payments.service.ts` 246
+- `libraries/react-shared-libraries/src/helpers/variable.context.tsx` 23, 52
+
+## Frontend
+
+- `apps/frontend/src/app/(app)/(site)/agents/[id]/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/agents/layout.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/agents/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/ai-designer/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/azure/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/bedrock/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/black-forest-labs/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/deepgram/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/deepinfra/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/designer/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/designer/view/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/did/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/elevenlabs/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/error.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/fal/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/fireworks/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/gateway/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/genviral/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/google-ai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/groq/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/hedra/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/heygen/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/higgsfield/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/ideogram/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/kling-ai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/kling/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/layout.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/leonardo/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/ltx/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/luma/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/minimax/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/not-found.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/openai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/openrouter/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/pika/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/queue/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/qwen/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/recraft/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/reelfarm/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/replicate/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/runway/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/siliconflow/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stability-ai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-audio/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-icons/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-photos/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-stickers/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-vectors/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/stock-videos/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/suno/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/tavus/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/togetherai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/vertex/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/wan/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/media/xai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/brands/[id]/layout.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/brands/[id]/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/brands/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/layout.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/llm-providers/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/model-defaults/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/prompt-library/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/ai/prompt-templates/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/content/ai-media/page.tsx` Trace caller
+- `apps/frontend/src/app/(app)/(site)/settings/content/media-defaults/page.tsx` Trace caller
+- `apps/frontend/src/components/agent/agent-context-bridge.tsx` Trace caller
+- `apps/frontend/src/components/agents/agent.chat.tsx` model 672,673 · vectors 664,666
+- `apps/frontend/src/components/agents/agent.input.tsx` Trace caller
+- `apps/frontend/src/components/agents/agent.textarea.tsx` Trace caller
+- `apps/frontend/src/components/agents/agent.tsx` Trace caller
+- `apps/frontend/src/components/ai/ai-error-display.tsx` Trace caller
+- `apps/frontend/src/components/ai/provider-error.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useAlertRules.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useAnalyticsShare.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useAnomalies.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useBestTime.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useChannelDetail.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useChannelMetric.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useChannelRefresh.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useContentInsights.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useCountUp.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useDayDrill.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useExport.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useHealth.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useMetricDrill.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useNarrate.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useOverview.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/usePostDetail.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/usePostShortlinkStats.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/usePosts.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/usePublicAnalyticsReport.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useRecommendations.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useShortLinks.ts` Trace caller
+- `apps/frontend/src/components/analytics/hooks/useWatchlistSeries.ts` Trace caller
+- `apps/frontend/src/components/analytics/views/content-insights.section.tsx` Trace caller
+- `apps/frontend/src/components/analytics/views/insights.tab.tsx` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useAiUsage.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useAttention.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useDailyBrief.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useDashboardCampaigns.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useDashboardPrefs.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useDashboardSummary.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useInboxPreview.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useMediaJobs.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useSchedule.ts` Trace caller
+- `apps/frontend/src/components/dashboard/hooks/useUsage.ts` Trace caller
+- `apps/frontend/src/components/dashboard/widgets/daily.brief.tsx` Trace caller
+- `apps/frontend/src/components/dashboard/widgets/media.queue.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.best-time.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.brand-memory.tsx` vectors 8,15,19
+- `apps/frontend/src/components/launches/ai.compliance.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.content.tools.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.hashtags.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.image.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.prompt-library.insert.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.search.tsx` Trace caller
+- `apps/frontend/src/components/launches/ai.video.tsx` Trace caller
+- `apps/frontend/src/components/launches/copilot-bridges.tsx` Trace caller
+- `apps/frontend/src/components/launches/generator/generator.tsx` Trace caller
+- `apps/frontend/src/components/launches/helpers/media.settings.component.tsx` Trace caller
+- `apps/frontend/src/components/layout/agent.media.modal.tsx` Trace caller
+- `apps/frontend/src/components/layout/copilot.provider.tsx` Trace caller
+- `apps/frontend/src/components/layout/use-ai-active.ts` Trace caller
+- `apps/frontend/src/components/layout/use-media-tools-status.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/ai-designer-attachments.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/ai-designer-chat.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/ai-designer-start.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/ai-designer.hooks.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/interactive-form.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/markdown-lite.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/message-renderer.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/sessions-drawer.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ai-designer/use-ai-designer-socket.ts` Trace caller
+- `apps/frontend/src/components/media-tools/audio-player.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/azure/azure-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/azure/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/bedrock/bedrock-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/bedrock/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/black-forest-labs/black-forest-labs-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/black-forest-labs/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/deepgram/deepgram-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/deepgram/deepgram-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/deepgram/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/deepinfra/deepinfra-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/deepinfra/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/add-media-to-timeline.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/add-text.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/ai-image-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/animation-clipboard-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/background-removal-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/background-removal-mask.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/background-removal.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/beat-sync.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/brand-compliance.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/brand-kit-context.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/bulk-create-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/bulk-create-template.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/canvas-pinch.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/canvas-snap.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/canvas.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/captions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/character-reference-tray.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/character-references.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-arrangement-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-geometry.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-look-presets.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-media.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-source-duration.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-timing.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/clip-transform.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/collaboration-cursors.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/collaboration-doc.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/collaboration.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/command-palette.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/context-menu-position.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/context-menu.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/contrast.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/controls/gradient-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/controls/index.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/crop-geometry.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/crop-overlay.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/curves-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/cutout-refinement.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/design-preflight.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/design-preview-view.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/design-sharing.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/designer-autosave.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/designer-doc-blank.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/designer.store.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/designer.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/edit-as-video-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/elements.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/export-background.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/export-channels.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/export-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/export-format.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/export-preflight.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/fill-stroke-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/filter-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/filter-presets.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/filter-runner.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/filter.worker.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/floating-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/fonts.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/format-thumbnail.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/gesture-lifecycle.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/graph-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/histogram.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/image-drop.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/image-edit-pixels.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/image-replacement.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/insert-image.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/keyframe-lane.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/keyframe-props.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/layer-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/layer-render.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/load-design.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/magic-grab-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/magic-grab-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/magic-grab.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/manual-save.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/mask-paint.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/measure-text.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/media-voice-select.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/menu-bar.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/mobile-designer-tools.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/new-design-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/outpaint-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/outpaint.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/output-tabs.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/output-thumbnail.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/paint-engine.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/adjustment-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/ai-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/ai-tool-card.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/brand-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/brand-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/canvas-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/clip-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/clip-timing-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/common-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/corner-radius-control.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/cutout-refine-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/design-preview-image.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/designer-assistant-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/designer-assistant-cache.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/designer-assistant-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/drag-auto-scroll.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/effects-list.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/elements-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/fill-layer-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/fill-section.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/fit-within.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/focal-point-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/focal-point-preview.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/font-catalog-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/font-family-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/gallery-card.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/gallery-preferences.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/gallery-toolbar.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/generation-provider-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/history-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/icon-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/icons-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/image-ai-tools.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/image-filter-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/image-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/inspector-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/inspector-tabs.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/layer-thumbnail.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/layers-footer.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/layers-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/motion-path-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/move-template-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/my-designs-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/pages-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/panel-states.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/qr-code-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/save-template-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/shadow-section.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/shape-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/smart-filter-list.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/symbol-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/template-categories.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/template-fill-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/template-folder-tree.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/template-folders.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/template-mode.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/templates-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/text-effect-presets.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/text-format-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/text-inspector.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/text-style-control.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/use-brand-colors.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/use-brand-fonts.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/version-compare-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/versions-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/video-clip-duration.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/panels/voiceover-clip-section.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/pathfinder.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/patterns.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/pdesign-file.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/pen-tools.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/perspective-crop.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/pointer-capture.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/poster-selection.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/preflight-navigation.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/preview-image-cache.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/product-scene-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/product-scene.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/qr-code-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/qr-code-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/qr-code.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/raster-layers.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/read-error-message.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/reflow.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/rulers.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/safe-zones.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/segment-regenerate-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/segment-regenerate.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/selection-mask.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/selection-toolbar.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/sell-design/sell-design-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/sell-design/sell-design-form.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/sell-design/sell-design.utils.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/sell-design/use-sell-design.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/share-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/shortcuts.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/smart-filters.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/stage-ref.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/stage-thumbnail.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/start-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/stock-media-drag.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/symbol-edit.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/text-animation-presets.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/text-editing.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/text-shortcuts.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/text-styles.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/text-to-speech.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/textures.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-geometry.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-marquee.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-split.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-transitions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-transport-controls.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/timeline-workspace.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/tool-draw.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/tool-options-bar.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/tool-rail.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/tools.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/transform-resize.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-bounded-menu-placement.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-designer-media-insertion.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-floating-panel-state.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-geometry-nonce.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-media-voices.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-paint-tools.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-pixel-ops.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-preset-preview.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/use-timeline-workspace-preferences.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-canvas-overlay.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-element-registry.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-output-actions.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-preview.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-selection.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-src.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/video-timeline.tsx` model 3702,3776,3781,4008
+- `apps/frontend/src/components/media-tools/designer/voiceover-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/voiceover-record-dialog.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/designer/waveform-fetch.ts` Trace caller
+- `apps/frontend/src/components/media-tools/designer/workspace-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/did/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/did/did-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/downscale-image.ts` Trace caller
+- `apps/frontend/src/components/media-tools/elevenlabs/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/elevenlabs/elevenlabs-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/fal/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/fal/fal-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/fal/tabs.ts` Trace caller
+- `apps/frontend/src/components/media-tools/fireworks/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/fireworks/fireworks-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/fullscreen-button.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/gateway/descriptor.ts` model 4
+- `apps/frontend/src/components/media-tools/gateway/gateway-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/genviral/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/genviral/genviral-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/google-ai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/google-ai/google-ai-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/groq/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/groq/groq-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/hedra/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/hedra/hedra-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/avatar-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/compact-heygen.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/heygen-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/landing.ts` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/render-queue.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/storyboard.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/talking-photo.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/translate.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/use-heygen.ts` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/voice-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/heygen/voiceover.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/higgsfield/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/higgsfield/higgsfield-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ideogram/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ideogram/ideogram-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/job-error.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/kling-ai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/kling-ai/kling-ai-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/leonardo/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/leonardo/leonardo-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/ltx/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/ltx/ltx-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/luma/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/luma/luma-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/media-import.ts` Trace caller
+- `apps/frontend/src/components/media-tools/media-index.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/media-queue.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/media-selector-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/media-svg.ts` Trace caller
+- `apps/frontend/src/components/media-tools/media-tools.nav.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/minimax/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/minimax/minimax-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/open-in-designer.ts` Trace caller
+- `apps/frontend/src/components/media-tools/openai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/openai/openai-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/openrouter/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/openrouter/openrouter-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/pika/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/pika/pika-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/qwen/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/qwen/qwen-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/recraft/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/recraft/recraft-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/reelfarm/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/reelfarm/reelfarm-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/aspect-ratio.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/command-palette.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/compact-replicate.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/cost-bar.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/dynamic-form.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/editor-shell.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/elapsed-timer.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/field-classification.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/fields/file.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/inpaint-mask-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/landing.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/mask-painter.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/meme-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/merge-editor.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/model-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/model-policy.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/players/video-player.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/replicate-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/replicate.store.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/result-panel.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/sanitize-input.ts` Trace caller
+- `apps/frontend/src/components/media-tools/replicate/use-generate.ts` Trace caller
+- `apps/frontend/src/components/media-tools/runway/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/runway/runway-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/save-to-files-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/siliconflow/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/siliconflow/siliconflow-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stability-ai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/stability-ai/stability-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-audio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-icons.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-photos.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-preview-modal.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-stickers.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-vectors.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock-videos.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/stock.types.ts` Trace caller
+- `apps/frontend/src/components/media-tools/studio-error-boundary.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/compact-registry.ts` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/compact-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/hooks.ts` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/i18n-keys.ts` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/model-select.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/render-queue.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/studio-form-utils.ts` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/studio-form.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/studio-landing.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/studio-shell.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/studio-kit/types.ts` Trace caller
+- `apps/frontend/src/components/media-tools/suno/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/suno/suno-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/tavus/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/tavus/tavus-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/togetherai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/togetherai/togetherai-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/use-enabled-media-providers.ts` Trace caller
+- `apps/frontend/src/components/media-tools/use-fullscreen.ts` Trace caller
+- `apps/frontend/src/components/media-tools/use-media-picker.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/use-stock-search.ts` Trace caller
+- `apps/frontend/src/components/media-tools/vertex/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/vertex/vertex-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/wan/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/wan/wan-studio.tsx` Trace caller
+- `apps/frontend/src/components/media-tools/xai/descriptor.ts` Trace caller
+- `apps/frontend/src/components/media-tools/xai/xai-studio.tsx` Trace caller
+- `apps/frontend/src/components/new-layout/layout.media.component.tsx` Trace caller
+- `apps/frontend/src/components/settings/ai/model-defaults.tab.tsx` vectors 42
+- `apps/frontend/src/components/settings/ai/org-budget.card.tsx` Trace caller
+- `apps/frontend/src/components/settings/brand-ai.settings.tsx` Trace caller
+- `apps/frontend/src/components/settings/content-packs/hooks/useContentPacksConfig.ts` Trace caller
+- `apps/frontend/src/components/settings/content/media-defaults.tab.tsx` Trace caller
+- `apps/frontend/src/components/settings/media-providers/media-providers.tab.tsx` Trace caller
+- `apps/frontend/src/components/settings/media-providers/provider-card.tsx` vectors 23,34
+- `apps/frontend/src/components/settings/roles/hooks/use-roles.ts` Trace caller
+- `apps/frontend/src/components/settings/shared/kit/descriptors/ai.descriptor.ts` vectors 25,36,78,153,154
+- `apps/frontend/src/components/settings/shared/kit/descriptors/media.descriptor.ts` Trace caller
+- `apps/frontend/src/components/settings/shortlinks/hooks/useShortlinksConfig.ts` Trace caller
+- `apps/frontend/src/components/settings/vpn/hooks/useVpnConfig.ts` Trace caller
+- `apps/frontend/src/components/setup/steps/step-ai-media.tsx` Trace caller
+
+## HTTP and sockets
+
+- `apps/backend/src/api/controllers/inngest.controller.ts` route 11
+- `apps/backend/src/api/gateways/ai-designer.gateway.ts` route 234,246,444,538,603,652,733 · budget 22,175
+- `apps/backend/src/api/routes/admin-defaults.controller.ts` route 20,25 · member 21 · validation 40
+- `apps/backend/src/api/routes/admin-notifications.controller.ts` route 22,27 · member 23,28
+- `apps/backend/src/api/routes/admin.orgs.controller.ts` route 17,38 · member 23
+- `apps/backend/src/api/routes/ai-designer.controller.ts` route 18,22,46,64 · member 23,47,65
+- `apps/backend/src/api/routes/ai-moderate.controller.ts` route 24,28
+- `apps/backend/src/api/routes/ai-settings.controller.ts` route 55,86,112,140,147,156,164,187,221,260,282,303,359 · member 50,56,87,113,141,148,157,165,188,222,261,283,304,360 · vectors 26,63,234
+- `apps/backend/src/api/routes/ai-user.controller.ts` route 254,270,276,282,292,300,306,320,331,337,351,362,470,490,541,639,714,786,828,876,902,926,995 · member 283,293,307,321,338,352,877 · model 36,263,375,382,384,521,567,602,626,692,765,807,855,955,983,984,1012 · vectors 35,42,262,477,879,884,904,906,909
+- `apps/backend/src/api/routes/announcements.controller.ts` route 19,24,29,40 · member 20
+- `apps/backend/src/api/routes/api-keys.controller.ts` route 33,37,46,55,65
+- `apps/backend/src/api/routes/approved-apps.controller.ts` route 9,16,21,29,37
+- `apps/backend/src/api/routes/auth.controller.ts` route 42,51,56,63,153,229,244,253,266,274,307,326,388
+- `apps/backend/src/api/routes/autopost.controller.ts` route 22,26,31,41,52,61,71 · policy 32,42 · member 33,43,53,62
+- `apps/backend/src/api/routes/billing.controller.ts` route 28,38,43,56,65,70,80,87,105,123,128,133,150,158,167,175,184,192,206,216,229,242 · member 29,134,159,168,176,185,193,207,217,230,243
+- `apps/backend/src/api/routes/brands.controller.ts` route 146,151,158,168,183,197 · policy 153,160,170,185,199 · member 147,152,159,169,184,198
+- `apps/backend/src/api/routes/campaigns.controller.ts` route 54,72,82,101,110,134,157,166,178,213,222,233,245,254,272,288,304,317,327,338,350,359,371,385,395,414,434,452,464,477 · policy 73,83,102,112,136,158,167,179,214,223,235,246,256,274,290,306,319,329,340,351,361,373,386,397,416,436,454,466,479 · member 111,135,234,255,273,289,305,318,328,339,360,372,396,415,435,453,465,478
+- `apps/backend/src/api/routes/channel-config.per-tenant.controller.ts` route 25,35,42,62,126,159,189,201 · member 36,43,63,127,160,190,202 · validation 207
+- `apps/backend/src/api/routes/comms-oauth.controller.ts` route 21,26
+- `apps/backend/src/api/routes/comms-settings.controller.ts` route 26,34,70,84,93,102,113,122,133,146,161,170 · member 35,71,85,94,103,114,123,134,147,162,171
+- `apps/backend/src/api/routes/comms-webhooks.controller.ts` route 33,46,66
+- `apps/backend/src/api/routes/content-pack.controller.ts` route 27,34,40,51,71,85,93,119 · member 28,35,41,52,72,86,94,120 · validation 95,106
+- `apps/backend/src/api/routes/copilot.controller.ts` route 42,123,152,208,254 · policy 124,153,209,255 · member 156 · model 29,46,97,101
+- `apps/backend/src/api/routes/dashboard.controller.ts` route 38,47,59,77,93,115,137,173,185 · member 60,78,94,116,174,186
+- `apps/backend/src/api/routes/deepgram.controller.ts` route 14,18,25,37 · policy 19,26,38 · member 20,27,39
+- `apps/backend/src/api/routes/design-share.controller.ts` route 26,30,38,50,57,65 · policy 32,40,51,59,66 · member 33,41,52,60,67
+- `apps/backend/src/api/routes/design.controller.ts` route 112,127,154,165,177,188,199,226,246,262,278,307,318,330,342,352,364,380,395,407,418,433,474,512,531,544,576,593,606,619,673,686,693,703,714,729,740,782,796,807,843,855,868,872,956,967,998,1042 · policy 128,155,166,178,189,200,227,247,263,279,308,319,331,343,353,365,381,396,408,419,434,475,513,532,545,577,594,607,621,687,694,704,715,730,741,783,797,808,844,856,873 · member 129,156,167,179,190,201,228,248,264,280,309,320,332,344,354,366,382,397,409,420,435,476,514,533,546,578,595,611,622,688,695,705,716,731,742,784,798,809,845,857,874
+- `apps/backend/src/api/routes/email-webhooks.controller.ts` route 14,21
+- `apps/backend/src/api/routes/enterprise.controller.ts` route 15,25,51,113
+- `apps/backend/src/api/routes/federation.controller.ts` route 43,47,57,61,67,84,108,114,149,183,187
+- `apps/backend/src/api/routes/files.controller.ts` route 59,81,90,110,176,238,262,270,282,289,302,312,323,340,351,362,373,384,394,409,419,430,443,462,470,478,488 · policy 82,91,111,177,239,263,271,283,290,303,313,324,341,352,363,374,385,395,410,420,431,444,463,471,479,489 · member 83,92,115,181,243,264,272,284,291,304,314,325,342,353,364,375,386,396,411,421,432,448,464,472,480,493
+- `apps/backend/src/api/routes/health.controller.ts` route 7,13,21,27
+- `apps/backend/src/api/routes/heygen.controller.ts` route 19,23,30,37,44,51,61,68,85,104,120 · policy 24,31,38,45,52,62,69,86,105,121 · member 25,32,39,46,53,63,70,87,106,122
+- `apps/backend/src/api/routes/integrations.controller.ts` route 58,70,78,104,109,114,128,177,263,273,286,300,311,335,356,361,369,379,389,431,447 · policy 80,178 · member 79,115,129,264,274,287,301,312,336,370,380
+- `apps/backend/src/api/routes/media-defaults.controller.ts` route 19,24,29,38,46 · member 20
+- `apps/backend/src/api/routes/media-jobs-webhook.controller.ts` route 13,17
+- `apps/backend/src/api/routes/media-provider.controller.ts` route 29,35,41,48,58,68,87,118 · member 36,42,49,59,69,88,119 · validation 89,95,108
+- `apps/backend/src/api/routes/media-studio.controller.ts` route 18,22,33,48,61 · policy 23,34,49,62 · member 24,35,50,63 · validation 58
+- `apps/backend/src/api/routes/media.controller.ts` route 66,83,107,135,145,158,176,186,206,214,234,257,302,318,328,345,360,371,388,405,416,426,443,461,479,504,522,540,558,592,603,610,625,636,646,668,689,708,726 · policy 84,108,136,146,159,177,187,207,215,235,258,303,319,329,346,361,372,389,406,417,427,444,462,480,505,523,541,559,593,604,611,626,637,647,669,690,709,727 · member 85,143,160,178,188,216,259,304,320,330,347,362,373,390,407,418,428,445,463,481,506,524,542,560,594,605,612,627,638,648,670,691,710,728 · model 46,86,88,236,260,305,310
+- `apps/backend/src/api/routes/meta-callbacks.controller.ts` route 26,32,47,63
+- `apps/backend/src/api/routes/monitor.controller.ts` route 5,7
+- `apps/backend/src/api/routes/no.auth.integrations.controller.ts` route 38,49,430,447 · policy 50
+- `apps/backend/src/api/routes/notifications.controller.ts` route 30,39,54,76,86,95,104,113,128 · member 31
+- `apps/backend/src/api/routes/oauth-app.controller.ts` route 11,15,21,30,39,45 · member 16,22,31,40,46
+- `apps/backend/src/api/routes/oauth.controller.ts` route 20,24,43,67,71
+- `apps/backend/src/api/routes/org-ai-settings.controller.ts` route 28,35,41,47,72,88,102,112,120,132,138,148,157 · member 36,42,48,73,89,103,113,121,133,139,149,158 · validation 90,95
+- `apps/backend/src/api/routes/org-import.controller.ts` route 16,20,29,39,50,61 · member 15
+- `apps/backend/src/api/routes/org-portability.controller.ts` route 24,28,38,46,55,67,71 · member 23
+- `apps/backend/src/api/routes/org-shortlink-settings.controller.ts` route 30,38,44,58,68,84,100,125,135,147 · member 31,39,45,59,69,85,101,126,136,148 · validation 102,108
+- `apps/backend/src/api/routes/org-vpn-settings.controller.ts` route 21,25,31,39,51,67 · member 26,32,40,52,68 · validation 53,58
+- `apps/backend/src/api/routes/organizations.controller.ts` route 15,29 · member 22,30
+- `apps/backend/src/api/routes/payments.webhooks.controller.ts` route 14,18
+- `apps/backend/src/api/routes/posts.controller.ts` route 51,60,68,76,86,96,108,116,132,145,150,159,169,178,187,192,200,209,218,227,243,251,259,270,280,335,344,354,370,379,389 · policy 88,261,272,282,356,371,381 · member 52,77,87,117,133,151,160,170,219,260,271,281,336,345,355,380 · model 28,56,293
+- `apps/backend/src/api/routes/providers.controller.ts` route 48,54,63,83,91,97,103,109 · member 55,65,67
+- `apps/backend/src/api/routes/public-catalog.controller.ts` route 29,33
+- `apps/backend/src/api/routes/public.controller.ts` route 24,31,88,95
+- `apps/backend/src/api/routes/rag.controller.ts` route 32,55,67,107,132,159,181,199,234,250,323 · member 56,68,108,133,160,182,200,201,235,251,252,324,325 · vectors 21,37,64,91,124,144,167,190,208,226,244,269,300,318,341,355,367 · validation 327,355
+- `apps/backend/src/api/routes/replicate-studio.controller.ts` route 24,33,45,52,62,73,83,108,137,150,162,176 · policy 34,46,53,63,74,84,109,138,151,163,177 · member 35,47,54,64,75,85,110,139,152,164,178 · validation 59
+- `apps/backend/src/api/routes/roles.controller.ts` route 64,69,76,86,102,116,126,141,155 · policy 71,78,83,104,118,128,143,157 · member 65,70,77,83,103,117,127,142,156
+- `apps/backend/src/api/routes/root.controller.ts` route 2,4
+- `apps/backend/src/api/routes/sets.controller.ts` route 24,29,35,44,53 · member 25,30,36,45,54
+- `apps/backend/src/api/routes/settings.controller.ts` route 15,21,28,39,58,76,86,92 · policy 23,30,41,60,78 · member 22,29,40,59,77,87,93
+- `apps/backend/src/api/routes/setup.controller.ts` route 10,20 · policy 17 · member 21
+- `apps/backend/src/api/routes/signature.controller.ts` route 9,13,18,23,28,37,45,53
+- `apps/backend/src/api/routes/social-comments.controller.ts` route 18,22,38,52,59,67,77,97,119,131,141,153,165 · member 39,60,78,98,120,132,142,154
+- `apps/backend/src/api/routes/stock-media.controller.ts` route 11,22,35,45,58,68,79,98,109 · policy 23,36,46,59,69,80,99,110 · member 24,37,47,60,70,81,100,111
+- `apps/backend/src/api/routes/storage.controller.ts` route 40,70,76,106,145,156,165,175,184,193,213,219,225,239,245,270 · policy 167 · member 41,71,77,107,146,157,166,176,185,194,214,220,226,240,246,271 · validation 158,162
+- `apps/backend/src/api/routes/stripe.controller.ts` route 12,16
+- `apps/backend/src/api/routes/template-store.controller.ts` route 21,53,60,71,82,89,95,101,108,125,135,141,148,155 · policy 103,110 · member 54,61,72,83,90,96,102,109,126,136,142,149,156
+- `apps/backend/src/api/routes/users.controller.ts` route 53,68,88,148,153,165,209,217,226,235,245,252,277,288,312,376,408,413,422,436,478,501
+- `apps/backend/src/api/routes/webhooks.controller.ts` route 25,29,34,44,53,87,96 · policy 35,54 · member 36,45,55,88,97
+- `apps/backend/src/public-api/routes/public.analytics.controller.ts` route 8,12
+- `apps/backend/src/public-api/routes/public.campaign.controller.ts` route 8,12
+- `apps/backend/src/public-api/routes/public.design-share.controller.ts` route 21,25,32,46,52
+- `apps/backend/src/public-api/routes/v1/public.analytics.v1.controller.ts` route 113,126,146,177,195,216,225,245,268,288,303,311,321,331,340,353,389,401,412,417,426,436,450,456,469,477,486,511,526,539,549,561 · policy 513 · member 322,341,402,418,427,437,451,457,470,512,527,540
+- `apps/backend/src/public-api/routes/v1/public.integrations.controller.ts` route 93,107,136,175,184,214,269,289,298,304,319,409,421,499,522,558,577,624,633,647,661 · policy 222,320,634 · model 55,422,425,500,503
+- `apps/backend/src/services/collaboration/collaboration.gateway.ts` Trace caller
+
+## Other call sites
+
+- `apps/backend/src/api/api.module.ts` budget 81,231,249,252 · model 32,210
+- `apps/backend/src/inngest/test/step.mock.ts` jobs 12
+- `apps/backend/src/public-api/public.api.module.ts` model 13,43
+- `apps/backend/src/services/session-cleanup.service.ts` jobs 12,16
+- `apps/commands/src/command.module.ts` vectors 26
+- `apps/commands/src/tasks/agent.run.ts` model 3,7,11,26
+- `apps/frontend/src/app/(provider)/provider/[p]/bridge.tsx` validation 25,53,67
+- `apps/frontend/src/app/(provider)/provider/[p]/page.tsx` validation 35,45
+- `apps/frontend/src/components/settings/brand/knowledge-base.tsx` vectors 19,120,156,187,212,230,240,439,442,611,617,618
+- `apps/sdk/src/index.ts` model 136,204,208
+- `libraries/nestjs-libraries/src/analytics/analytics-insights.service.ts` model 9,30,39,360,412
+- `libraries/nestjs-libraries/src/comms/comms-agent.activity.ts` budget 90,183 · model 8,71,96
+- `libraries/nestjs-libraries/src/comms/comms-config.service.ts` validation 442,555
+- `libraries/nestjs-libraries/src/comms/comms-inbound.service.ts` model 226,227 · vectors 236
+- `libraries/nestjs-libraries/src/dashboard/dashboard-brief.service.ts` budget 93 · model 12,42,101,179
+- `libraries/nestjs-libraries/src/database/prisma/ai-rag/ai-rag.repository.ts` vectors 5,20,21,48,62,65,70,74,75,97,99,100,109,120,158,160,165,207,208,214,344
+- `libraries/nestjs-libraries/src/database/prisma/ai-settings/ai-settings.repository.ts` vectors 490,493
+- `libraries/nestjs-libraries/src/database/prisma/ai-settings/org-ai-settings.service.ts` validation 203,302,314,327
+- `libraries/nestjs-libraries/src/database/prisma/autopost/autopost.service.ts` model 18,64,65,233,250,263,275,281,391
+- `libraries/nestjs-libraries/src/database/prisma/content-packs/org-content-pack-settings.service.ts` validation 197
+- `libraries/nestjs-libraries/src/database/prisma/database.module.ts` model 39,191
+- `libraries/nestjs-libraries/src/database/prisma/media-providers/media-job-lifecycle.service.ts` model 368
+- `libraries/nestjs-libraries/src/database/prisma/media-providers/org-media-provider-settings.service.ts` model 564,569 · validation 97,430,467,529,565,566
+- `libraries/nestjs-libraries/src/database/prisma/posts/posts.service.ts` model 53,91,1414 · vectors 58,93,1222
+- `libraries/nestjs-libraries/src/database/prisma/provider-configs/org-provider-config.service.ts` validation 327
+- `libraries/nestjs-libraries/src/database/prisma/short-links/org-shortlink-settings.service.ts` validation 466,474,488
+- `libraries/nestjs-libraries/src/database/prisma/social-comments/social.comments.service.ts` model 33,76,651,746
+- `libraries/nestjs-libraries/src/database/prisma/storage/storage.service.ts` validation 241,398,408
+- `libraries/nestjs-libraries/src/feature-flags/feature-flags.service.ts` jobs 34
+- `libraries/nestjs-libraries/src/upload/upload.interface.ts` validation 20
+- `libraries/nestjs-libraries/src/vpn/org-vpn-config.service.ts` validation 375
+- `libraries/providers/azure/src/v1/media.int-spec.ts` model 7,36,41,44 · validation 59,63,71,76,81,83,85
+- `libraries/providers/bedrock/src/v1/media.int-spec.ts` model 7,36,43,46 · validation 61,66,71,73
+- `libraries/providers/bitly/src/v1/shortlink.adapter.ts` validation 69
+- `libraries/providers/black-forest-labs/src/v1/media.int-spec.ts` model 19,47,48 · validation 60,64,71,75,79
+- `libraries/providers/blink/src/v1/shortlink.adapter.ts` validation 33
+- `libraries/providers/cleanuri/src/v1/shortlink.adapter.ts` validation 24
+- `libraries/providers/cloudflare-r2/src/v1/storage.adapter.ts` validation 128,188,539,540
+- `libraries/providers/cohere/src/v1/metadata.ts` vectors 6
+- `libraries/providers/cuttly/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/deepgram/src/v1/media.int-spec.ts` model 78
+- `libraries/providers/deepinfra/src/v1/media.int-spec.ts` model 11,17,42,61,65,88,89 · validation 76,79
+- `libraries/providers/did/src/v1/media.int-spec.ts` model 14,49,51
+- `libraries/providers/discord/src/v1/comms.adapter.ts` validation 165
+- `libraries/providers/dub/src/v1/shortlink.adapter.ts` validation 38
+- `libraries/providers/elevenlabs/src/v1/media.int-spec.ts` model 100,142,170,179,180,186,195,232,273,331,340,354,369,378,524 · validation 378,381,399,408
+- `libraries/providers/fal/src/v1/media.int-spec.ts` model 23,44,84,89,130,131,145,149,164,191,224 · validation 295,299,306,310,314
+- `libraries/providers/fireworks/src/v1/media.int-spec.ts` model 14,41,42
+- `libraries/providers/gateway/src/v1/media.int-spec.ts` model 5,15,31,33,77,80,81,94,105,109,112 · validation 37,49,61,66,70,73,122,126,133,137,141
+- `libraries/providers/genviral/src/v1/media.int-spec.ts` model 46,101,104,105,133,137 · validation 81,86,92,96,99,109,113,121,129
+- `libraries/providers/google-ai/src/v1/media.int-spec.ts` model 59,87,94,113,143,174,186,219,237 · validation 229,232
+- `libraries/providers/groq/src/v1/media.int-spec.ts` model 55 · validation 45,48
+- `libraries/providers/hedra/src/v1/media.int-spec.ts` model 14,52,53
+- `libraries/providers/heygen/src/v1/media.int-spec.ts` model 48,130 · validation 150,164,174,183,197,206,207
+- `libraries/providers/higgsfield/src/v1/media.int-spec.ts` model 46,87,134 · validation 112,115,119,125,129,132
+- `libraries/providers/ideogram/src/v1/media.int-spec.ts` model 18,42,50,58,59 · validation 77,81,89,93,97,101
+- `libraries/providers/isgd/src/v1/shortlink.adapter.ts` validation 24
+- `libraries/providers/kernel/src/domains/ai-helpers.ts` model 389,397 · vectors 6,135,148,150,153,157,276,416,417 · validation 58,331,345
+- `libraries/providers/kernel/src/domains/ai.ts` model 87,92 · vectors 4,11,26,34,101,104 · validation 82,83
+- `libraries/providers/kernel/src/domains/comms.ts` validation 91
+- `libraries/providers/kernel/src/domains/media-helpers.ts` model 76,99,161,173,177,189,216,269,314,393,394 · validation 135,142,149,201,206,207,330,342
+- `libraries/providers/kernel/src/domains/media.ts` model 185,186 · validation 191,192
+- `libraries/providers/kernel/src/domains/metadata.ts` validation 80,85,99
+- `libraries/providers/kernel/src/domains/shortlink.ts` validation 48,57,85
+- `libraries/providers/kernel/src/domains/storage-helpers.ts` validation 276,678,745,746
+- `libraries/providers/kernel/src/domains/storage.ts` validation 19
+- `libraries/providers/kernel/src/module.ts` validation 31
+- `libraries/providers/kling/src/v1/media.int-spec.ts` model 16,42,50,62,85,92,158,172,187,194,205,211,232,233 · validation 214,217,223
+- `libraries/providers/leonardo/src/v1/media.int-spec.ts` model 4,55,84,90,93 · validation 97,101,108,112,116
+- `libraries/providers/line/src/v1/comms.adapter.ts` validation 95
+- `libraries/providers/linkly/src/v1/shortlink.adapter.ts` validation 37
+- `libraries/providers/lnkify/src/v1/shortlink.adapter.ts` validation 56
+- `libraries/providers/local/src/v1/storage.adapter.ts` validation 78,383,384
+- `libraries/providers/ltx/src/v1/media.int-spec.ts` model 46,84,86,132,135 · validation 120,123,127,130
+- `libraries/providers/luma/src/v1/media.int-spec.ts` model 14,51,52
+- `libraries/providers/matrix/src/v1/comms.adapter.ts` validation 142
+- `libraries/providers/medialocker/src/v1/storage.adapter.ts` validation 225,488,489
+- `libraries/providers/minimax/src/v1/media.int-spec.ts` model 19,47,66,82,96,105,111,149,216,217,238 · validation 189,193,202,205,209
+- `libraries/providers/openrouter/src/v1/media.int-spec.ts` model 16,41,48,62,101,102,103,136,171,188,202 · validation 71,82,86,90,93
+- `libraries/providers/owly/src/v1/shortlink.adapter.ts` validation 27
+- `libraries/providers/pixelme/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/qwen/src/v1/media.int-spec.ts` model 14,51,57,91
+- `libraries/providers/rebrandly/src/v1/shortlink.adapter.ts` validation 40
+- `libraries/providers/recraft/src/v1/media.int-spec.ts` model 15,37,38 · validation 43,47,54,58,62
+- `libraries/providers/reelfarm/src/v1/media.int-spec.ts` model 46,224,227,228 · validation 219,222,231,235,241,245
+- `libraries/providers/replicate/src/v1/media.int-spec.ts` model 15,59,60,67,92,114,142,160,169,189,203,234,243,260,288,362,367,386,393,400 · validation 438,442,449,453,457
+- `libraries/providers/replug/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/runway/src/v1/media.int-spec.ts` model 15,53,59,69 · validation 97,101,109,113,117
+- `libraries/providers/shortio/src/v1/shortlink.adapter.ts` validation 29
+- `libraries/providers/siliconflow/src/v1/media.int-spec.ts` model 14,50,53,61,62 · validation 67,71,78,82,86
+- `libraries/providers/slack/src/v1/comms.adapter.ts` validation 118
+- `libraries/providers/sniply/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/stability/src/v1/media.int-spec.ts` model 11,15,34,39,67,68 · validation 75,79,86,90,94
+- `libraries/providers/suno/src/v1/media.int-spec.ts` model 120,121 · validation 111,114
+- `libraries/providers/switchy/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/t2m/src/v1/shortlink.adapter.ts` validation 35
+- `libraries/providers/tavus/src/v1/media.int-spec.ts` model 14,49,50,53
+- `libraries/providers/telegram/src/v1/comms.adapter.ts` validation 107
+- `libraries/providers/tinycc/src/v1/shortlink.adapter.ts` validation 29
+- `libraries/providers/tinyurl/src/v1/shortlink.adapter.ts` validation 26
+- `libraries/providers/tly/src/v1/shortlink.adapter.ts` validation 28
+- `libraries/providers/togetherai/src/v1/media.int-spec.ts` model 14,50,53,64,65 · validation 72,76,83,87,91
+- `libraries/providers/vertex/src/v1/media.int-spec.ts` model 16,22,40,46,154,159
+- `libraries/providers/vgd/src/v1/shortlink.adapter.ts` validation 24
+- `libraries/providers/wan/src/v1/media.int-spec.ts` model 49,86,92,116,127,168 · validation 133,136
+- `libraries/providers/xai/src/v1/media.int-spec.ts` model 14,37,38
+- `tools/codegen/generate-studio-descriptor-registry.mjs` validation 66,361,365
+
+## Provider adapters
+
+- `libraries/providers/anthropic/src/v1/ai.adapter.ts` model 105,109 · vectors 24,25,26,38,117 · validation 52,79,86,145,147
+- `libraries/providers/apertus/src/v1/ai.adapter.ts` vectors 12 · validation 57,59
+- `libraries/providers/azure/src/v1/ai.adapter.ts` model 72,82,86 · vectors 3,18,34,35,36,37,38,94,95 · validation 62,66,113
+- `libraries/providers/azure/src/v1/media.adapter.ts` validation 38
+- `libraries/providers/bedrock/src/v1/ai.adapter.ts` model 87,91 · vectors 3,18,34,35,36,39,40,41,42,101,102 · validation 67,71,125
+- `libraries/providers/bedrock/src/v1/media.adapter.ts` validation 40
+- `libraries/providers/bitdeer/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/black-forest-labs/src/v1/media.adapter.ts` model 57,103 · validation 118
+- `libraries/providers/cohere/src/v1/ai.adapter.ts` model 122,126 · vectors 4,22,32,33,34,35,36,69,90,137,138 · validation 71,99,106,159,161
+- `libraries/providers/deepgram/src/v1/media.adapter.ts` model 42,46
+- `libraries/providers/deepinfra/src/v1/ai.adapter.ts` vectors 4 · validation 23,25
+- `libraries/providers/deepinfra/src/v1/media.adapter.ts` model 56,77 · validation 106,110
+- `libraries/providers/deepseek/src/v1/ai.adapter.ts` model 86,90 · vectors 22 · validation 61,70,121,123
+- `libraries/providers/demonroute/src/v1/ai.adapter.ts` vectors 17 · validation 48,50
+- `libraries/providers/did/src/v1/media.adapter.ts` model 55,59,96
+- `libraries/providers/elevenlabs/src/v1/media.adapter.ts` model 53,239,262 · validation 351
+- `libraries/providers/fal/src/v1/media.adapter.ts` model 183,234 · validation 300
+- `libraries/providers/fireworks/src/v1/ai.adapter.ts` model 96,100 · vectors 4,22,32,33,34,35,36,37,38,39,40,41,117,118 · validation 70,79,139,141
+- `libraries/providers/fireworks/src/v1/media.adapter.ts` model 44,65 · validation 79,83
+- `libraries/providers/gateway/src/v1/ai.adapter.ts` model 93,98,117 · vectors 15,24,25,26,27,52,129,132,133 · validation 62,76,154,156
+- `libraries/providers/gateway/src/v1/media.adapter.ts` model 1,24,80,90,92,98 · validation 126,145
+- `libraries/providers/genviral/src/v1/media.adapter.ts` model 80,87 · validation 158,181
+- `libraries/providers/gmihub/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/google-ai/src/v1/media.adapter.ts` model 85,128,182,232 · validation 271
+- `libraries/providers/google/src/v1/ai.adapter.ts` model 111,121,125 · vectors 3,21,31,32,33,34,35,36,133,134 · validation 69,99,106,158,160
+- `libraries/providers/groq/src/v1/ai.adapter.ts` model 96,100 · vectors 4,22,32,33,34,35,36,37,38,39,40,41,112,113 · validation 70,79,137,139
+- `libraries/providers/groq/src/v1/media.adapter.ts` validation 41
+- `libraries/providers/hedra/src/v1/media.adapter.ts` model 54,58,93
+- `libraries/providers/heygen/src/v1/media.adapter.ts` model 71,121 · validation 77,96,135
+- `libraries/providers/higgsfield/src/v1/media.adapter.ts` model 105,144 · validation 224
+- `libraries/providers/ideogram/src/v1/media.adapter.ts` model 50,77 · validation 94
+- `libraries/providers/kimi/src/v1/ai.adapter.ts` vectors 16,22,28,35,41,47,53 · validation 83,85
+- `libraries/providers/kling/src/v1/media.adapter.ts` model 39,156,192,193,245 · validation 43,338
+- `libraries/providers/leonardo/src/v1/media.adapter.ts` model 52,101 · validation 115
+- `libraries/providers/lightning/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/ltx/src/v1/media.adapter.ts` model 68,75 · validation 146
+- `libraries/providers/luma/src/v1/media.adapter.ts` model 55,59
+- `libraries/providers/meta-llama/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/minimax/src/v1/ai.adapter.ts` validation 36,38
+- `libraries/providers/minimax/src/v1/media.adapter.ts` model 75,106,205 · validation 206
+- `libraries/providers/mistral/src/v1/ai.adapter.ts` model 89,93 · vectors 4,22,32,33,34,35,36,104,105 · validation 64,73,128,130
+- `libraries/providers/nvidia/src/v1/ai.adapter.ts` vectors 9 · validation 84,86
+- `libraries/providers/openai-compatible/src/v1/ai.adapter.ts` validation 39,41
+- `libraries/providers/openai/src/v1/ai.adapter.ts` model 162,191 · vectors 5,29,59,63,64,65,66,67,68,69,70,71,72,79,221,224,226 · validation 134,143,255,257
+- `libraries/providers/openai/src/v1/media.adapter.ts` model 72,121 · validation 216
+- `libraries/providers/openrouter/src/v1/ai.adapter.ts` model 88,98,107 · vectors 15,23,24,25,26,27,28,29,30,31,32,33,66,122,123 · validation 74,83,147,149
+- `libraries/providers/openrouter/src/v1/media.adapter.ts` model 65,69,116,166 · validation 178,192
+- `libraries/providers/perplexity/src/v1/ai.adapter.ts` model 89,93 · vectors 22 · validation 64,73,122,124
+- `libraries/providers/qwen/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/qwen/src/v1/media.adapter.ts` model 97,129,176 · validation 177
+- `libraries/providers/recraft/src/v1/media.adapter.ts` model 41,60 · validation 74
+- `libraries/providers/reelfarm/src/v1/media.adapter.ts` model 96,100 · validation 207
+- `libraries/providers/replicate/src/v1/media.adapter.ts` model 289,415,486,540,605,609 · validation 742 · media 182,349,379,499,511,565,599,652,711,730,735
+- `libraries/providers/runway/src/v1/media.adapter.ts` model 65,101 · validation 170
+- `libraries/providers/siliconflow/src/v1/ai.adapter.ts` vectors 4 · validation 23,25
+- `libraries/providers/siliconflow/src/v1/media.adapter.ts` model 61 · validation 134,136,142
+- `libraries/providers/stability/src/v1/media.adapter.ts` model 70,110 · validation 187
+- `libraries/providers/suno/src/v1/media.adapter.ts` model 80,87 · validation 196
+- `libraries/providers/tavus/src/v1/media.adapter.ts` model 53,57,88
+- `libraries/providers/togetherai/src/v1/ai.adapter.ts` model 139,143 · vectors 4,22,32,33,34,35,36,37,38,39,40,41,42,43,44,78,99,100,103,106,160,161 · validation 80,115,122,182,184
+- `libraries/providers/togetherai/src/v1/media.adapter.ts` model 59 · validation 121,123,129
+- `libraries/providers/vertex/src/v1/ai.adapter.ts` model 107,111 · vectors 3,19,33,34,35,36,37,38,121,122 · validation 77,81,140
+- `libraries/providers/vertex/src/v1/media.adapter.ts` model 162,192 · validation 233
+- `libraries/providers/vultr/src/v1/ai.adapter.ts` validation 23,25
+- `libraries/providers/wan/src/v1/media.adapter.ts` model 100,132,191 · validation 192
+- `libraries/providers/xai/src/v1/ai.adapter.ts` model 91,95 · vectors 22 · validation 66,75,126,128
+- `libraries/providers/xai/src/v1/media.adapter.ts` model 56,82 · validation 94,109
+- `libraries/providers/zai/src/v1/ai.adapter.ts` vectors 16,23,30,36,42,48 · validation 78,80
+
+## SELF_HOST_PLAN
+
+- `apps/backend/src/api/routes/users.controller.ts` 30, 124
+- `apps/backend/src/services/auth/permissions/permissions.service.ts` 5, 74
+- `libraries/nestjs-libraries/src/chat/start.mcp.ts` 71
+- `libraries/nestjs-libraries/src/database/prisma/subscriptions/pricing.ts` 25
+
+## Tools and agents
+
+- `libraries/nestjs-libraries/src/agent/agent.categories.ts` Trace caller
+- `libraries/nestjs-libraries/src/agent/agent.graph.service.ts` budget 422 · model 16,23,122,123,127,135,163,168,180,202,228,256,294,346,415,428
+- `libraries/nestjs-libraries/src/agent/agent.module.ts` model 2,6
+- `libraries/nestjs-libraries/src/agent/agent.topics.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agent-mesh/agent-mesh-env.shim.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agent-mesh/agent-mesh-env.stash.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agent-mesh/agent-registry.data.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agent-mesh/ai-designer-agent-mesh.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/art-director/ai-designer-art-director.service.ts` model 15,102,724
+- `libraries/nestjs-libraries/src/ai-designer/agents/art-director/copy-grounding.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/asset/ai-designer-asset.service.ts` model 314,367
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/ai-designer-composer.service.ts` model 10,502,3496,3508
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/badge-plate.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/extra-slots.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/layout-bridge.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/lockups.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/measure-text.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/resolve-font-family.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/rich-text.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/composer/subject-knockout.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/conversationalist/ai-designer-conversationalist.service.ts` model 8,114,266
+- `libraries/nestjs-libraries/src/ai-designer/agents/conversationalist/contact-intake.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/agents/copywriter/ai-designer-copywriter.service.ts` model 8,44,120
+- `libraries/nestjs-libraries/src/ai-designer/agents/vision-critic/ai-designer-vision-critic.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer-idempotency.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer-input-policy.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer-saver.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer.module.ts` budget 6,28,45
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer.schemas.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer.service.ts` model 223
+- `libraries/nestjs-libraries/src/ai-designer/ai-designer.types.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/attachments/ai-designer-attachments.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/conductor/ai-designer-conductor.service.ts` budget 29,332 · model 3009,4919,5480 · vectors 19,345
+- `libraries/nestjs-libraries/src/ai-designer/conductor/brief-values.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/conductor/failure-recovery.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/conductor/palette-fidelity.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/conductor/reference-assets.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/conductor/revision-preservation.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/apply.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/decor-recipes.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/effect-recipes.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/emit-decor.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/image-treatments.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/mask-recipes.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/recipe-catalog.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/design-language/warp-recipes.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/guards/ai-designer-budget.guard.ts` budget 5,9
+- `libraries/nestjs-libraries/src/ai-designer/guards/ai-designer-defaults.gate.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/box-model.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/composition.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/compositions.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/grid.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/layout/optical.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/ai-designer-skill-router.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/copy-rules.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/define-skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/design-skill.interface.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/design-skill.registry.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/signal-match.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/advertisement.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/announcement.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/announcement.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/authority.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/commerce.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/greeting-card.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/meme.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/product-promo.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/reference-clone.skill.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/seasonal.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/social-native.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/social-proof.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/skills/skills/vertical.skills.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/styles/index.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/styles/style-preset.interface.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/styles/style-presets.registry.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/accept-phrases.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/apply-reference-geometry.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/aspect.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/doc-validator.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/format-alias.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/image-doc-to-video.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/layer-groups.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/parse-agent-input.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/parse-or-repair.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/race-with-timeout.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/slot-keys.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/template-slots.ts` Trace caller
+- `libraries/nestjs-libraries/src/ai-designer/util/throw-if-aborted.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/__evals__/routing.eval.ts` model 111,136,139,140,141,142,214,220 · vectors 288,300
+- `libraries/nestjs-libraries/src/chat/agent.tool.interface.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/agents/analytics.agent.ts` model 4,18,39
+- `libraries/nestjs-libraries/src/chat/agents/comms-surface.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/agents/content.agent.ts` model 7,23,45 · vectors 16,18,35,37
+- `libraries/nestjs-libraries/src/chat/agents/media.agent.ts` model 7,16,17,26,36,52
+- `libraries/nestjs-libraries/src/chat/agents/ops.agent.ts` model 7,30,54
+- `libraries/nestjs-libraries/src/chat/agents/resolve-org-context.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/agents/specialist-tool-subset.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/async.storage.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/auth.context.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/chat.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/content-pipeline/agents/brand-critic.service.ts` model 8,28,70
+- `libraries/nestjs-libraries/src/chat/content-pipeline/agents/copywriter.service.ts` model 8,35,71
+- `libraries/nestjs-libraries/src/chat/content-pipeline/agents/finalizer.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/content-pipeline/agents/strategist.service.ts` model 8,31,78 · vectors 10,33,65
+- `libraries/nestjs-libraries/src/chat/content-pipeline/content-pipeline-conductor.service.ts` budget 308
+- `libraries/nestjs-libraries/src/chat/content-pipeline/content-pipeline-mesh.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/content-pipeline/content-pipeline.module.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/content-pipeline/pipeline-registry.data.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/load.tools.service.ts` model 9,50,319,345
+- `libraries/nestjs-libraries/src/chat/mastra.service.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/mastra.store.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/oauth-middleware.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/oauth-types.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/rules.description.decorator.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/start.mcp.ts` policy 60,531,642,746,855,988
+- `libraries/nestjs-libraries/src/chat/tools/analytics.best-time.tool.ts` member 45,46
+- `libraries/nestjs-libraries/src/chat/tools/analytics.overview.tool.ts` member 84,85
+- `libraries/nestjs-libraries/src/chat/tools/analytics.post.tool.ts` member 65,66
+- `libraries/nestjs-libraries/src/chat/tools/analytics.recommendations.tool.ts` member 43,44
+- `libraries/nestjs-libraries/src/chat/tools/analytics.watchlist.tool.ts` member 49,50
+- `libraries/nestjs-libraries/src/chat/tools/brand.memory.reindex.tool.ts` member 33,34 · vectors 6,10,11,12,16,36,37
+- `libraries/nestjs-libraries/src/chat/tools/brand.memory.search.tool.ts` member 46,47 · vectors 6,10,11,12,16,49
+- `libraries/nestjs-libraries/src/chat/tools/brand.profile.tool.ts` member 46,47
+- `libraries/nestjs-libraries/src/chat/tools/campaign.create.tool.ts` member 62,64
+- `libraries/nestjs-libraries/src/chat/tools/campaign.dashboard.tool.ts` member 89,91
+- `libraries/nestjs-libraries/src/chat/tools/campaign.tag.tool.ts` member 55,57
+- `libraries/nestjs-libraries/src/chat/tools/campaign.update.tool.ts` member 64,66
+- `libraries/nestjs-libraries/src/chat/tools/comments.inbox.tool.ts` member 103,105
+- `libraries/nestjs-libraries/src/chat/tools/comments.reply.tool.ts` member 73,75
+- `libraries/nestjs-libraries/src/chat/tools/comms-action-summary.ts` model 62,63 · vectors 81
+- `libraries/nestjs-libraries/src/chat/tools/comms-confirmation.gate.ts` Trace caller
+- `libraries/nestjs-libraries/src/chat/tools/designer.design.tool.ts` member 59,60 · model 33
+- `libraries/nestjs-libraries/src/chat/tools/files.search.tool.ts` member 66,67
+- `libraries/nestjs-libraries/src/chat/tools/generate.content.tool.ts` member 64,66 · vectors 7,17,23
+- `libraries/nestjs-libraries/src/chat/tools/generate.image.tool.ts` member 47,48 · model 15,21,25
+- `libraries/nestjs-libraries/src/chat/tools/generate.video.tool.ts` member 43,44 · model 11,16,20
+- `libraries/nestjs-libraries/src/chat/tools/integration.list.tool.ts` member 48,49
+- `libraries/nestjs-libraries/src/chat/tools/integration.schedule.post.ts` policy 51 · member 187,189
+- `libraries/nestjs-libraries/src/chat/tools/integration.trigger.tool.ts` member 65,67
+- `libraries/nestjs-libraries/src/chat/tools/integration.validation.tool.ts` member 83,84
+- `libraries/nestjs-libraries/src/chat/tools/media.job.status.tool.ts` member 55,56
+- `libraries/nestjs-libraries/src/chat/tools/media.models.tool.ts` member 43,44 · validation 46
+- `libraries/nestjs-libraries/src/chat/tools/media.providers.tool.ts` member 47,48
+- `libraries/nestjs-libraries/src/chat/tools/media.studio.generate.tool.ts` member 81,82
+- `libraries/nestjs-libraries/src/chat/tools/posts.approve.tool.ts` member 41,43
+- `libraries/nestjs-libraries/src/chat/tools/posts.delete.tool.ts` member 38,40
+- `libraries/nestjs-libraries/src/chat/tools/posts.get.tool.ts` member 67,69
+- `libraries/nestjs-libraries/src/chat/tools/posts.list.tool.ts` member 111,113
+- `libraries/nestjs-libraries/src/chat/tools/posts.reschedule.tool.ts` member 40,42
+- `libraries/nestjs-libraries/src/chat/tools/rag.search.tool.ts` member 46,47 · vectors 6,11,49
+- `libraries/nestjs-libraries/src/chat/tools/run.content.pipeline.tool.ts` member 61,63
+- `libraries/nestjs-libraries/src/chat/tools/run.generator.tool.ts` member 77,78,81 · model 5,18,94,96 · vectors 8,19,25
+- `libraries/nestjs-libraries/src/chat/tools/stock.search.tool.ts` member 52,53
+- `libraries/nestjs-libraries/src/chat/tools/tool.helpers.ts` member 61,83
+- `libraries/nestjs-libraries/src/chat/tools/tool.list.ts` model 4,5,47,48 · vectors 37,39,82,84
+- `libraries/nestjs-libraries/src/chat/tools/upload.from.url.tool.ts` member 65,67
+- `libraries/nestjs-libraries/src/chat/validation.schemas.helper.ts` Trace caller
+- `libraries/nestjs-libraries/src/database/prisma/ai-designer/ai-designer-message.repository.ts` Trace caller
+- `libraries/nestjs-libraries/src/database/prisma/ai-designer/ai-designer-session.repository.ts` Trace caller
+- `libraries/nestjs-libraries/src/dtos/ai-designer/start-ai-designer-session.dto.ts` Trace caller
+
+## Workers
+
+- `apps/backend/src/inngest/functions/agent-digest.ts` jobs 12,16,42
+- `apps/backend/src/inngest/functions/analytics-backfill.ts` jobs 6
+- `apps/backend/src/inngest/functions/analytics-collection.ts` jobs 27,31,62,152
+- `apps/backend/src/inngest/functions/autopost-process.ts` jobs 6
+- `apps/backend/src/inngest/functions/campaign-tag-purge.ts` jobs 17,18
+- `apps/backend/src/inngest/functions/comments-collection.ts` jobs 17,22,56
+- `apps/backend/src/inngest/functions/comms-inbound.ts` jobs 11
+- `apps/backend/src/inngest/functions/comms-matrix-sync.ts` jobs 11,15,43
+- `apps/backend/src/inngest/functions/design-export.ts` jobs 11
+- `apps/backend/src/inngest/functions/digest-email-daily.ts` jobs 10,13,44
+- `apps/backend/src/inngest/functions/digest-email-weekly.ts` jobs 7,10
+- `apps/backend/src/inngest/functions/index.ts` Trace caller
+- `apps/backend/src/inngest/functions/media-jobs-poll-job.ts` jobs 8
+- `apps/backend/src/inngest/functions/media-jobs-poll.ts` jobs 10,14
+- `apps/backend/src/inngest/functions/media-render.ts` jobs 11
+- `apps/backend/src/inngest/functions/missing-post-finder.ts` jobs 10,14
+- `apps/backend/src/inngest/functions/org-portability-export.ts` jobs 5,17,20
+- `apps/backend/src/inngest/functions/org-portability-import.ts` jobs 6
+- `apps/backend/src/inngest/functions/payments-expiry.ts` jobs 16,17
+- `apps/backend/src/inngest/functions/post-publish.ts` jobs 531
+- `apps/backend/src/inngest/functions/refresh-token.ts` jobs 15
+- `apps/backend/src/inngest/functions/retention-purge.ts` jobs 16,17
+- `apps/backend/src/inngest/functions/send-email.ts` jobs 6
+- `apps/backend/src/inngest/functions/streak-tracker.ts` jobs 10
+- `apps/backend/src/inngest/functions/template-store-submission.ts` jobs 6
+- `apps/backend/src/inngest/functions/track-run.ts` Trace caller
+- `apps/backend/src/inngest/functions/video-thumbnail.ts` model 16 · jobs 8
+- `libraries/nestjs-libraries/src/inngest/activities/agent-digest.activity.ts` budget 74 · model 8,33,58,91
+- `libraries/nestjs-libraries/src/inngest/activities/analytics.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/autopost.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/campaign.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/comments.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/design-export.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/digest.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/email.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/integrations.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/media-jobs.activity.ts` model 100
+- `libraries/nestjs-libraries/src/inngest/activities/post.activity.ts` Trace caller
+- `libraries/nestjs-libraries/src/inngest/activities/retention.activity.ts` Trace caller
