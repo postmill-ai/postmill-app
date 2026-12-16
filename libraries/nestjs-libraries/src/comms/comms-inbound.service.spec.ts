@@ -88,6 +88,7 @@ describe('CommsInboundService', () => {
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           channels: { comms: false },
         }),
       );
