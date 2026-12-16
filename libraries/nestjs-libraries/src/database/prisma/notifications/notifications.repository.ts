@@ -12,6 +12,8 @@ export interface CreateNotificationInput {
   metadata?: Record<string, any>;
   /** When set, only this member sees the row (list, unread count, read state). */
   targetUserId?: string;
+  /** Members the in-app notification was delivered to after target + preference gating. */
+  recipientUserIds?: string[];
 }
 
 @Injectable()
@@ -34,6 +36,8 @@ export class NotificationsRepository {
   }
 
   async createNotification(input: CreateNotificationInput) {
+    const recipientUserIds = input.recipientUserIds ?? [];
+
     return this._notifications.model.notifications.create({
       data: {
         organizationId: input.organizationId,
@@ -43,6 +47,15 @@ export class NotificationsRepository {
         content: input.content,
         link: input.link ?? null,
         metadata: input.metadata ?? null,
+        ...(recipientUserIds.length > 0
+          ? {
+              reads: {
+                create: recipientUserIds.map((userId) => ({
+                  userId,
+                })),
+              },
+            }
+          : {}),
       },
     });
   }
@@ -72,29 +85,6 @@ export class NotificationsRepository {
     return count > 0;
   }
 
-  async createReadRecords(notificationId: string, userIds: string[]) {
-    if (userIds.length === 0) return;
-
-    const existing = await this._notificationRead.model.notificationRead.findMany({
-      where: { notificationId, userId: { in: userIds } },
-      select: { userId: true },
-    });
-
-    const existingSet = new Set(existing.map((r) => r.userId));
-    const missing = userIds.filter((id) => !existingSet.has(id));
-
-    if (missing.length === 0) return;
-
-    await this._notificationRead.model.notificationRead.createMany({
-      data: missing.map((userId) => ({
-        notificationId,
-        userId,
-        readAt: new Date(),
-      })),
-      skipDuplicates: true,
-    });
-  }
-
   async getUnreadCount(organizationId: string, userId: string) {
     return this._notifications.model.notifications.count({
       where: {
@@ -102,8 +92,10 @@ export class NotificationsRepository {
         deletedAt: null,
         ...this._audience(userId),
         reads: {
-          none: {
+          some: {
             userId,
+            deletedAt: null,
+            readAt: null,
           },
         },
       },
@@ -122,6 +114,12 @@ export class NotificationsRepository {
       organizationId,
       deletedAt: null,
       ...this._audience(userId),
+      reads: {
+        some: {
+          userId,
+          deletedAt: null,
+        },
+      },
     };
 
     const [notifications, total] = await Promise.all([
@@ -139,7 +137,7 @@ export class NotificationsRepository {
           metadata: true,
           createdAt: true,
           reads: {
-            where: { userId },
+            where: { userId, deletedAt: null },
             select: { readAt: true },
             take: 1,
           },
@@ -161,12 +159,65 @@ export class NotificationsRepository {
     };
   }
 
+  /**
+   * Public-API listing is intentionally organization-wide: the API key is the
+   * authorization boundary, so it does not apply one member's recipient/delete
+   * state. User-facing in-app lists use `getNotificationsPaginated` instead.
+   * Targeted rows (`targetUserId` set) stay private to their addressee.
+   */
+  async getNotificationsPaginatedForOrg(organizationId: string, page: number) {
+    const limit = 100;
+    const skip = page * limit;
+
+    const where = {
+      organizationId,
+      deletedAt: null as Date | null,
+      ...this._audience(''),
+    };
+
+    const [notifications, total] = await Promise.all([
+      this._notifications.model.notifications.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          type: true,
+          title: true,
+          content: true,
+          link: true,
+          metadata: true,
+          createdAt: true,
+        },
+      }),
+      this._notifications.model.notifications.count({ where }),
+    ]);
+
+    return {
+      notifications: notifications.map((n) => ({
+        ...n,
+        readAt: null,
+      })),
+      total,
+      page,
+      limit,
+      hasMore: skip + notifications.length < total,
+    };
+  }
+
   async getNotifications(organizationId: string, userId: string) {
     const notifications = await this._notifications.model.notifications.findMany({
       where: {
         organizationId,
         deletedAt: null,
         ...this._audience(userId),
+        reads: {
+          some: {
+            userId,
+            deletedAt: null,
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
       take: 10,
@@ -179,7 +230,7 @@ export class NotificationsRepository {
         metadata: true,
         createdAt: true,
         reads: {
-          where: { userId },
+          where: { userId, deletedAt: null },
           select: { readAt: true },
           take: 1,
         },
@@ -200,47 +251,40 @@ export class NotificationsRepository {
     userId: string,
     organizationId: string
   ) {
-    // Only mark read a notification that belongs to the caller's org and is
-    // either org-wide or addressed to this caller.
-    const owned = await this._notifications.model.notifications.findFirst({
+    // Only mark read a notification delivered to this user in their current org.
+    const delivered = await this._notifications.model.notifications.findFirst({
       where: {
         id: notificationId,
         organizationId,
         deletedAt: null,
         ...this._audience(userId),
+        reads: {
+          some: {
+            userId,
+            deletedAt: null,
+          },
+        },
       },
       select: { id: true },
     });
-    if (!owned) return;
+    if (!delivered) return;
 
-    await this._notificationRead.model.notificationRead.upsert({
-      where: {
-        notificationId_userId: {
-          notificationId,
-          userId,
-        },
-      },
-      create: {
-        notificationId,
-        userId,
-        readAt: new Date(),
-      },
-      update: {
-        readAt: new Date(),
-      },
+    await this._notificationRead.model.notificationRead.updateMany({
+      where: { notificationId, userId, deletedAt: null },
+      data: { readAt: new Date() },
     });
   }
 
   async markAllAsRead(organizationId: string, userId: string) {
-    const unread = await this._notifications.model.notifications.findMany({
+    const unread = await this._notificationRead.model.notificationRead.findMany({
       where: {
-        organizationId,
+        userId,
         deletedAt: null,
-        ...this._audience(userId),
-        reads: {
-          none: {
-            userId,
-          },
+        readAt: null,
+        notification: {
+          organizationId,
+          deletedAt: null,
+          ...this._audience(userId),
         },
       },
       select: { id: true },
@@ -248,25 +292,37 @@ export class NotificationsRepository {
 
     if (unread.length === 0) return;
 
-    await this._notificationRead.model.notificationRead.createMany({
-      data: unread.map((n) => ({
-        notificationId: n.id,
+    await this._notificationRead.model.notificationRead.updateMany({
+      where: {
+        id: { in: unread.map((n) => n.id) },
         userId,
-        readAt: new Date(),
-      })),
-      skipDuplicates: true,
+        deletedAt: null,
+        readAt: null,
+      },
+      data: { readAt: new Date() },
     });
   }
 
   async deleteNotification(id: string, organizationId: string, userId: string) {
-    // Org-scoped soft delete — updateMany so a cross-org id is a no-op, not an
-    // IDOR. A targeted row is only deletable by its addressee.
-    await this._notifications.model.notifications.updateMany({
+    // Per-recipient soft delete: another member's delivery row, and the shared
+    // Notification row itself, stay visible to everyone else.
+    const delivered = await this._notificationRead.model.notificationRead.findFirst({
       where: {
-        id,
-        organizationId,
-        ...this._audience(userId),
+        notificationId: id,
+        userId,
+        deletedAt: null,
+        notification: {
+          organizationId,
+          deletedAt: null,
+          ...this._audience(userId),
+        },
       },
+      select: { id: true },
+    });
+    if (!delivered) return;
+
+    await this._notificationRead.model.notificationRead.update({
+      where: { id: delivered.id },
       data: { deletedAt: new Date() },
     });
   }

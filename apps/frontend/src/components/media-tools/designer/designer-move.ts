@@ -1,6 +1,8 @@
+import i18next from '@postmill-ai/react/translation/i18next';
 import type { DesignAutosave } from './designer-autosave';
 import type { createDesignerStore } from './designer.store';
 import { runManualSave } from './manual-save';
+import { readErrorMessage } from './read-error-message';
 
 type DesignerStoreApi = ReturnType<typeof createDesignerStore>;
 
@@ -38,10 +40,14 @@ export const moveDesignToFolder = async ({
     method: 'PUT',
     body: JSON.stringify({ folderId: folder?.id || null }),
   });
-  const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(data?.message || moveFailedMessage);
+    throw new Error(
+      response.status === 429
+        ? i18next.t('rate_limited', 'Too many requests. Please slow down and try again in a moment.')
+        : await readErrorMessage(response, moveFailedMessage)
+    );
   }
+  const data = await response.json().catch(() => null);
   if (typeof data?.updatedAt === 'string') {
     store.getState().setDesignUpdatedAt(data.updatedAt);
   }

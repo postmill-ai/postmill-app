@@ -34,9 +34,10 @@ const GENERIC_REASONS = new Set([
   'Gateway Timeout',
 ]);
 
-// Nest's ThrottlerGuard body. The shared response handler already shows the
-// user-facing rate-limit notice; echoing this framework string replaces that
-// notice with untranslated internals.
+// Nest's ThrottlerGuard body, with or without the exception class prefix. It is
+// framework internals, never a user-facing reason: the shared response handler
+// already shows the localized rate-limit notice, so echoing this text replaces
+// that notice with untranslated internals.
 const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
 
 export async function readErrorMessage(
@@ -58,18 +59,20 @@ export async function readErrorMessage(
     })();
     const error =
       typeof body?.error === 'string' && body.error ? body.error : null;
-    const reason = message && error
-      ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
-        ? error
-        : message
-      : message || error || fallback;
-    if (res.status === 429 && THROTTLER_REASON.test(reason)) {
+    const reason =
+      message && error
+        ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
+          ? error
+          : message
+        : message || error;
+    const throttled = res.status === 429 || body?.statusCode === 429;
+    if (throttled && reason && THROTTLER_REASON.test(reason.trim())) {
       return i18next.t(
         'rate_limited',
         'Too many requests. Please slow down and try again in a moment.'
       );
     }
-    return reason;
+    return reason || fallback;
   } catch {
     return fallback;
   }

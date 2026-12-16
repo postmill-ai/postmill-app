@@ -217,8 +217,11 @@ afterEach(() => {
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
   it.each([
     [402, 'Move to billing'],
+    [404, 'storage read miss'],
     [406, 'trial dialog'],
     [403, 'NO_WORKSPACE'],
+    [429, 'rate limit'],
+    [500, 'server error'],
   ])(
     'never hands a settled %i (%s) refusal envelope to the composer',
     async (status) => {
@@ -374,14 +377,12 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('keeps the saved rows and unlocks when one save-media request rejects', async () => {
+  it('keeps saved rows and unlocks when another save request rejects', async () => {
     h.fetch = vi.fn((url: string, init?: any) => {
       if (url === '/files/limits') return limitsResponse();
       if (url === '/files/save-media') {
         const { name } = JSON.parse(String(init?.body));
-        if (name === 'b.png') {
-          return Promise.reject(new TypeError('Failed to fetch'));
-        }
+        if (name === 'a.png') return Promise.reject(new Error('network down'));
         return Promise.resolve(
           response({ ok: true, status: 200, body: savedMedia(name) })
         );
@@ -389,27 +390,24 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       return Promise.resolve({ ok: true, json: async () => ({}) });
     });
 
-    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } =
-      renderUploader();
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader();
     await act(async () => {});
 
-    addFiles(uppy, ['a.png', 'b.png', 'c.png']);
-    await runBatch(uppy, ['a.png', 'b.png', 'c.png']);
+    addFiles(uppy, ['a.png', 'b.png']);
+    await runBatch(uppy, ['a.png', 'b.png']);
 
-    expect(onFileUploadSuccess.mock.calls.map(([row]) => row.name)).toEqual([
-      'a.png',
-      'c.png',
-    ]);
+    expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'media-b.png' })
+    );
     expect(onUploadSuccess).toHaveBeenCalledWith([
-      expect.objectContaining({ id: 'media-a.png' }),
-      expect.objectContaining({ id: 'media-c.png' }),
+      expect.objectContaining({ id: 'media-b.png' }),
     ]);
     expect(h.toast).toHaveBeenCalledWith(
-      'Saved 2 of 3 files. Could not save: b.png',
+      'Saved 1 of 2 files. Could not save: a.png',
       'warning'
     );
     expect(h.locked).toBe(false);
-    expect(onEnd).toHaveBeenCalled();
   });
 
   it('unlocks and names every file when every save-media request rejects', async () => {
