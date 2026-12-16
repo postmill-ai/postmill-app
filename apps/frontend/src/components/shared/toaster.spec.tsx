@@ -9,10 +9,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toaster, useToaster } from '@postmill-ai/react/toaster/toaster';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback || key,
-}));
-
 const Trigger = ({
   sticky,
   text,

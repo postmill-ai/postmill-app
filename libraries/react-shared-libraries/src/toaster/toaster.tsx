@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
-import { useT } from '../translation/get.transation.service.client';
+import i18next from '../translation/i18next';
 
 type ToasterEvent = {
   text: string;
@@ -44,7 +44,6 @@ export const Toaster = () => {
   const [toasterHref, setToasterHref] = useState<string | undefined>(undefined);
   const [toasterHrefLabel, setToasterHrefLabel] = useState<string | undefined>(undefined);
   const [toasterSticky, setToasterSticky] = useState(false);
-  const t = useT();
   useEffect(() => {
     const onShow = (event: Event) => {
       const params = (event as CustomEvent<ToasterEvent>).detail;
@@ -136,7 +135,7 @@ export const Toaster = () => {
         <button
           type="button"
           onClick={dismiss}
-          aria-label={t('dismiss', 'Dismiss')}
+          aria-label={i18next.t('dismiss', 'Dismiss')}
           className="shrink-0 rounded p-1 -m-1 text-textColor/70 hover:text-textColor focus:outline-none focus-visible:ring-2 focus-visible:ring-textColor/40"
         >
           <svg
