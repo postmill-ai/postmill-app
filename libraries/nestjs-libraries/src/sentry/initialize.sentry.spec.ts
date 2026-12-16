@@ -159,9 +159,7 @@ describe('initializeSentry callbacks', () => {
       {}
     );
 
-    expect(scrubbed!.request!.headers!.referer).toBe(
-      'https://app.example.test/auth/activate/[REDACTED]'
-    );
+    expect(scrubbed!.request!.headers!.referer).toBe('https://app.example.test');
     expect(JSON.stringify(scrubbed)).not.toContain('activation-jwt');
     expect(JSON.stringify(scrubbed)).not.toContain('activation-token');
   });
