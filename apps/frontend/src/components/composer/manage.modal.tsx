@@ -972,6 +972,12 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           setSubmissionPending(false);
           return;
         }
+        // Preflight is another network round-trip: an upload might have started
+        // while it was in flight. Stop before the validation request too.
+        if (blockIfPendingOperation()) {
+          setSubmissionPending(false);
+          return;
+        }
       }
 
       const integrationById = (id: string) =>

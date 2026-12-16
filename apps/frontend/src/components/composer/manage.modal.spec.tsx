@@ -1225,7 +1225,7 @@ describe('ManageModal', () => {
     );
   });
 
-  it('re-checks pending media after preflight and before building the payload', async () => {
+  it('re-checks pending media that starts during preflight before server validation', async () => {
     let pending = false;
     h.state.hasPendingOperations = () => pending;
     h.runPreflightImpl = vi.fn(async () => {
@@ -1240,6 +1240,11 @@ describe('ManageModal', () => {
     });
 
     expect(postCalls()).toBe(0);
+    expect(
+      (h.fetchImpl as any).mock.calls.filter(
+        (c: any[]) => c[0] === '/posts/valid'
+      )
+    ).toHaveLength(0);
     expect(h.toasterShow.mock.calls.flat()).toContain(
       'Upload current in progress, please wait and then try again.'
     );
