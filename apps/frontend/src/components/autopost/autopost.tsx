@@ -16,6 +16,7 @@ import clsx from 'clsx';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { Slider } from '@postmill-ai/react/form/slider';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import dayjs from 'dayjs';
 
 const PAGE_SIZE = 25;
@@ -91,7 +92,10 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
     if (!res.ok) {
       const body = await res.json().catch(() => ({} as any));
       const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      throw new Error(message || t('failed_loading_integrations', 'Failed to load integrations'));
+      throw Object.assign(
+        new Error(message || t('failed_loading_integrations', 'Failed to load integrations')),
+        { status: res.status }
+      );
     }
     const data = await res.json().catch(() => null);
     return { integrations: Array.isArray(data?.integrations) ? data.integrations : [] };
@@ -99,6 +103,7 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
   const { data: dataList, isLoading, error: integrationsError } = useSWR('integrations', integration, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
     revalidateOnMount: true, refreshWhenHidden: false, refreshWhenOffline: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 
   const changeIntegration = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {

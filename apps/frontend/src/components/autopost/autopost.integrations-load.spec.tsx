@@ -59,7 +59,25 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
-const openEditForm = async (integrationsResponse: () => Promise<Response>) => {
+// Mirrors the app-wide SWRConfig from layout.context.tsx (errorRetryCount: 3),
+// with a retry interval short enough for a test.
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig
+    value={{
+      provider: () => new Map(),
+      dedupingInterval: 0,
+      errorRetryCount: 3,
+      errorRetryInterval: 1,
+    }}
+  >
+    {children}
+  </SWRConfig>
+);
+
+const openEditForm = async (
+  integrationsResponse: () => Promise<Response>,
+  configWrapper = wrapper
+) => {
   mocks.fetchFn.mockImplementation((url: string, options?: RequestInit) => {
     if (url === '/autopost' && !options?.method) {
       return Promise.resolve(response(200, [rule]));
@@ -70,12 +88,17 @@ const openEditForm = async (integrationsResponse: () => Promise<Response>) => {
     return Promise.resolve(response(200, {}));
   });
 
-  render(<Autopost />, { wrapper });
+  render(<Autopost />, { wrapper: configWrapper });
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
   await waitFor(() => expect(mocks.openModal).toHaveBeenCalled());
   const { children } = mocks.openModal.mock.calls[0][0];
-  return render(<>{children}</>, { wrapper });
+  return render(<>{children}</>, { wrapper: configWrapper });
 };
+
+const integrationsListCalls = () =>
+  mocks.fetchFn.mock.calls.filter(([url]) => url === '/integrations/list').length;
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -129,5 +152,32 @@ describe('Autopost edit — a failed /integrations/list does not crash the form'
       ).toBeTruthy()
     );
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('Autopost integrations load retry policy', () => {
+  it('does not re-request a final 403 refusal', async () => {
+    await openEditForm(
+      () =>
+        Promise.resolve(
+          response(403, { statusCode: 403, error: 'Forbidden', message: 'Forbidden resource' })
+        ),
+      retryWrapper
+    );
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Forbidden resource');
+    await settle();
+    expect(integrationsListCalls()).toBe(1);
+  });
+
+  it.each([
+    ['a 5xx response', () => Promise.resolve(response(500, { statusCode: 500, message: 'boom' }))],
+    ['a 429 throttle', () => Promise.resolve(response(429, { statusCode: 429, message: 'Too Many Requests' }))],
+    ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('keeps retrying %s', async (_label, integrationsResponse) => {
+    await openEditForm(integrationsResponse, retryWrapper);
+
+    // Initial request + the three retries from errorRetryCount: 3.
+    await waitFor(() => expect(integrationsListCalls()).toBe(4));
   });
 });
