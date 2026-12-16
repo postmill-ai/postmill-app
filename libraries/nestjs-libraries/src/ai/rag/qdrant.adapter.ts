@@ -120,6 +120,27 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     );
   }
 
+  async hasSourceVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const client = await this._getClient();
+    const result = await (client as any).client.scroll(this._cfg.collectionName, {
+      filter: {
+        must: [
+          { key: 'organizationId', match: { value: organizationId } },
+          { key: 'sourceType', match: { value: sourceType } },
+          { key: 'sourceId', match: { value: sourceId } },
+        ],
+      },
+      limit: 1,
+      with_payload: false,
+      with_vector: false,
+    });
+    return (result?.points?.length ?? 0) > 0;
+  }
+
   async removeSource(
     organizationId: string,
     sourceType: string,

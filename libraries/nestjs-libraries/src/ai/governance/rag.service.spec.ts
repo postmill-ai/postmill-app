@@ -183,12 +183,13 @@ const mockAiSettings = {
 const mockQdrantSearch = vi.fn().mockResolvedValue([]);
 const mockQdrantUpsert = vi.fn().mockResolvedValue(undefined);
 const mockQdrantDelete = vi.fn().mockResolvedValue(undefined);
+const mockQdrantScroll = vi.fn().mockResolvedValue({ points: [{ id: 'chunk-1' }] });
 const mockQdrantInit = vi.fn().mockResolvedValue(undefined);
 const mockQdrantHealth = vi.fn().mockResolvedValue(true);
 vi.mock('@reaatech/hybrid-rag-qdrant', () => ({
   QdrantClientWrapper: class MockQdrant {
     constructor(_cfg?: any) {}
-    client = { delete: mockQdrantDelete };
+    client = { delete: mockQdrantDelete, scroll: mockQdrantScroll };
     initialize = mockQdrantInit;
     healthCheck = mockQdrantHealth;
     upsertBatch = mockQdrantUpsert;
@@ -323,6 +324,7 @@ describe('RagService', () => {
     mockQdrantSearch.mockResolvedValue([]);
     mockQdrantUpsert.mockResolvedValue(undefined);
     mockQdrantDelete.mockResolvedValue(undefined);
+    mockQdrantScroll.mockResolvedValue({ points: [{ id: 'chunk-1' }] });
     mockQdrantInit.mockResolvedValue(undefined);
     mockQdrantHealth.mockResolvedValue(true);
     mockBm25Search.mockReturnValue([]);
@@ -547,6 +549,32 @@ describe('RagService', () => {
 
       expect(ioRedis.lpush).toHaveBeenCalledTimes(1);
       expect(JSON.parse(redisList[0]).contentHash).toBe(contentHash);
+    });
+
+    it('keeps the hash skip when the unchanged source already has vectors', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Already vectorized content.',
+      });
+      const queued = JSON.parse(redisList[0]);
+      vi.mocked(ioRedis.lpush).mockClear();
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: queued.contentHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(true);
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content: 'Already vectorized content.',
+      });
+
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'text', 'text_1');
+      expect(ioRedis.lpush).not.toHaveBeenCalled();
     });
 
     it('returns immediately when content has no chunks', async () => {
@@ -1282,6 +1310,53 @@ describe('RagService', () => {
       await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
       expect(mockRepo.sourceHasVectors).not.toHaveBeenCalled();
       expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+    });
+
+    it('re-indexes a legacy source whose external store has no points', async () => {
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockQdrantScroll.mockResolvedValue({ points: [] });
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 1 });
+      expect(mockQdrantScroll).toHaveBeenCalledWith(
+        'postmill_rag',
+        expect.objectContaining({
+          filter: {
+            must: [
+              { key: 'organizationId', match: { value: 'org-1' } },
+              { key: 'sourceType', match: { value: 'post' } },
+              { key: 'sourceId', match: { value: 'p1' } },
+            ],
+          },
+          limit: 1,
+        }),
+      );
+      expect(mockQdrantUpsert).toHaveBeenCalled();
+    });
+
+    it('keeps the hash skip when the external store already holds the source', async () => {
+      enableRag({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantCollection: 'postmill_rag',
+      });
+      const post = { id: 'p1', content: 'Externally indexed content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const storedHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash: storedHash });
+      mockQdrantScroll.mockResolvedValue({ points: [{ id: 'chunk-1' }] });
+      const service = createService();
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
       expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
     });
 
