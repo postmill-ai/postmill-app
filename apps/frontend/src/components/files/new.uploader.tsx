@@ -158,6 +158,8 @@ const uploadValidationError = (
         fileType,
         fileName,
         allowedTypes: allowedFileTypes,
+        // uppy.info/uppy.log render this as plain text, so i18next escaping
+        // would surface entities (application&#x2F;pdf) instead of the MIME.
         interpolation: { escapeValue: false },
       }
     );
