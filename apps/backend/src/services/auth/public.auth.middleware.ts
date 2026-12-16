@@ -158,6 +158,11 @@ export class PublicAuthMiddleware implements NestMiddleware {
             },
           ],
         };
+        // The pos_ token was granted by a specific user. Stamp it like the
+        // API-key path so public routes (e.g. async media jobs) can attribute
+        // the request to its initiator.
+        // @ts-ignore
+        req.user = authorization.user;
       } else {
         const hash = crypto.createHash('sha256').update(credential).digest('hex');
         const apiKey = await this._apiKeysService.findActiveByHash(hash);

@@ -140,9 +140,11 @@ original generation/save error.
 Media-job ready/failure notices (`MediaJobLifecycleService._notify`) target only the initiating
 member via `targetUserIds: [job.userId]` — never the whole organization, since failure text names
 the operation, provider and provider error. Every authenticated entry point that can start an async
-media job must record the request user on the job (`createPendingJob({ userId })`). Jobs with no
-initiating user (template previews, template-store submissions, public-API/system renders) skip the
-notice rather than falling back to an org-wide fan-out.
+media job must record the request user on the job (`createPendingJob({ userId })`), including the
+public API (`POST /public/v1/generate-video`): the middleware stamps the API-key/OAuth caller on
+the request and the route threads it through. Jobs with no initiating user (template previews,
+template-store submissions, system renders) skip the notice rather than falling back to an
+org-wide fan-out.
 
 ## The 10 categories — three lockstep places
 
