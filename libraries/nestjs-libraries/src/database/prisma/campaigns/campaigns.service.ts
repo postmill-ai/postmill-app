@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
@@ -22,10 +23,14 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-goal-progress';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campaigns/campaign-goals.dto';
 import { createHash, randomBytes } from 'crypto';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
 import { z } from 'zod';
+
+dayjs.extend(utc);
 
 // A client retrying POST /campaigns/:id/copy after an ambiguous failure repeats
 // its X-Idempotency-Key. Keep the accepted value bounded and store only a hash.
@@ -56,6 +61,8 @@ export class CampaignsService {
     private _fileService: FileService,
     private _analyticsService: AnalyticsService,
     private _brandsService: BrandsService,
+    @Optional()
+    private _rolesService?: RolesService,
   ) {}
 
   // Full file records for a campaign's tagged files (newest-tagged first,
@@ -244,9 +251,12 @@ export class CampaignsService {
       data.startDate === undefined ? campaign?.startDate : data.startDate,
       data.endDate === undefined ? campaign?.endDate : data.endDate,
     );
-    return this._publicCampaign(
-      await this._campaignsRepository.update(id, organizationId, { ...data, goals })
-    );
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      ...data,
+      goals,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(updated);
   }
 
   async remove(id: string, organizationId: string) {
@@ -286,8 +296,8 @@ export class CampaignsService {
     try {
       return await this._analyticsService.getOverview(
         { id: organizationId } as any,
-        dayjs(window.from).format('YYYY-MM-DD'),
-        dayjs(window.to).format('YYYY-MM-DD'),
+        dayjs.utc(window.from).format('YYYY-MM-DD'),
+        dayjs.utc(window.to).format('YYYY-MM-DD'),
         [],
         false,
         { campaignIds: [campaign.id] },
@@ -398,14 +408,29 @@ export class CampaignsService {
       const taggedItems = hasFollowerGoal
         ? await this._campaignItems.listByCampaign(campaign.id, organizationId)
         : [];
+      const taggedIntegrationIds = taggedItems
+        .filter((item) => item.entityType === 'INTEGRATION')
+        .map((item) => item.entityId);
+      // Resolve tagged channels through the shared resolver so a soft-deleted
+      // channel drops out here exactly as it does on the dashboard and report.
+      const resolvedTaggedIntegrationIds = taggedIntegrationIds.length
+        ? await this._campaignItemResolver.resolveBatch(
+            organizationId,
+            'INTEGRATION',
+            taggedIntegrationIds,
+          )
+        : new Map<string, unknown>();
+      // A disconnected channel keeps its historical posts and analytics
+      // snapshots. The summary goal must only follow channels that are still
+      // connected, matching the dashboard/report channel set.
+      const livePostChannelIds = campaignPosts
+        .filter((post) => post.integration?.deletedAt == null)
+        .map((post) => post.integrationId)
+        .filter((id): id is string => typeof id === 'string');
       const integrationIds = [
         ...new Set([
-          ...campaignPosts
-            .map((post) => post.integrationId)
-            .filter((id): id is string => typeof id === 'string'),
-          ...taggedItems
-            .filter((item) => item.entityType === 'INTEGRATION')
-            .map((item) => item.entityId),
+          ...livePostChannelIds,
+          ...resolvedTaggedIntegrationIds.keys(),
         ]),
       ];
       const goalWindow = resolveCampaignGoalWindow(
@@ -442,9 +467,16 @@ export class CampaignsService {
     }));
   }
 
-  async getDashboard(id: string, organizationId: string) {
+  async getDashboard(
+    id: string,
+    organizationId: string,
+    user?: { id: string; isSuperAdmin?: boolean }
+  ) {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
+    const canReadTeam = user
+      ? (await this._rolesService?.canReadTeam(organizationId, user.id, user.isSuperAdmin)) ?? false
+      : false;
 
     const [
       engagement,
@@ -500,7 +532,7 @@ export class CampaignsService {
     const names = userIds.length ? await this._usersService.getNamesByIds(userIds as string[]) : new Map<string, string>();
     const changelog = recentChangelog.map((l: any) => ({
       ...l,
-      user: l.userId ? { name: names.get(l.userId) || l.userId } : null,
+      user: l.userId ? { name: names.get(l.userId) ?? null } : null,
     }));
 
     // Channels the campaign actually uses = union of (a) channels its posts publish
@@ -580,11 +612,19 @@ export class CampaignsService {
 
     // Resolve the creator into a display object the header can link to.
     let createdBy:
-      | { id: string; name: string; email: string; avatarUrl: string | null }
+      | { id: string; name: string | null; email?: string; avatarUrl: string | null }
       | null = null;
     if (campaign.createdById) {
-      const profiles = await this._usersService.getPublicProfilesByIds([campaign.createdById]);
-      createdBy = profiles.get(campaign.createdById) || null;
+      const profiles = await this._usersService.getPublicProfilesByIds(
+        [campaign.createdById],
+        canReadTeam
+      );
+      const profile = profiles.get(campaign.createdById);
+      createdBy = profile
+        ? canReadTeam
+          ? profile
+          : { id: profile.id, name: profile.name, avatarUrl: profile.avatarUrl }
+        : null;
     }
 
     // NOTE: shareToken/shareEnabled are intentionally KEPT here — this is the authenticated,
@@ -743,19 +783,25 @@ export class CampaignsService {
     const campaign = await this._campaignsRepository.findById(id, organizationId);
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const token = randomBytes(32).toString('hex');
-    return this._publicCampaign(
-      await this._campaignsRepository.update(id, organizationId, {
-        shareToken: token,
-        shareEnabled: true,
-      })
+    // Enabling is idempotent: only mint when the campaign has no live link.
+    // The conditional write lets concurrent requests converge on one token, so
+    // every successful response carries the token that is actually persisted.
+    await this._campaignsRepository.enableShare(
+      id,
+      organizationId,
+      randomBytes(32).toString('hex'),
     );
+    const shared = await this._campaignsRepository.findById(id, organizationId);
+    if (!shared) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(shared);
   }
 
   async disableShare(id: string, organizationId: string) {
-    return this._publicCampaign(
-      await this._campaignsRepository.update(id, organizationId, { shareEnabled: false })
-    );
+    const updated = await this._campaignsRepository.update(id, organizationId, {
+      shareEnabled: false,
+    });
+    if (!updated) throw new NotFoundException('Campaign not found');
+    return this._publicCampaign(updated);
   }
 
   async findByShareToken(token: string) {
