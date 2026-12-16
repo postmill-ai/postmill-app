@@ -1410,7 +1410,13 @@ export function useUppyUploader(props: {
         callbacksRef.current.onFileUploadError?.(file, message);
         // Uppy's single-file retryUpload does not emit `complete`, so a failed
         // retry must settle itself. The file stays visible for another try.
-        if (retryingFileIds.delete(file.id)) {
+        // A preserved Transloadit batch can also end here without a `complete`
+        // event, so a preserved failed file must not keep holding the lock.
+        if (preserveFilesOnErrorRef.current) {
+          retryingFileIds.delete(file.id);
+          settleFiles([file.id]);
+          releaseLockIfIdle();
+        } else if (retryingFileIds.delete(file.id)) {
           settleFiles([file.id]);
           releaseLockIfIdle();
         }
@@ -1671,7 +1677,11 @@ export function useUppyUploader(props: {
       if (!file || transloaditRef.current.length === 0) return;
       if (!retryingFileIds.has(file.id)) return;
 
-      const plugin = uppy.getPlugin('Transloadit') as
+      const plugin = (
+        typeof uppy.getPlugin === 'function'
+          ? uppy.getPlugin('Transloadit')
+          : undefined
+      ) as
         | {
             getAssembly?: () =>
               | { ok?: string; results?: Record<string, any[]> }

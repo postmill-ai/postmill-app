@@ -363,6 +363,9 @@ describe('useUppyUploader', () => {
     expect(JSON.stringify(uppy.getState().info)).not.toContain('{"message"');
     expect(uppy.getState().files[failedId]).toBeDefined();
 
+    // A per-file retry does not emit `complete`; the lock must be released by
+    // the retry itself once no transfer remains.
+    mockReleaseLock.mockClear();
     let retryPromise: Promise<unknown> | undefined;
     act(() => {
       retryPromise = uppy.retryUpload(failedId);
@@ -377,6 +380,9 @@ describe('useUppyUploader', () => {
       expect.objectContaining({ id: failedId })
     );
     await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
+    await waitFor(() =>
+      expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String))
+    );
   });
 
   it('delivers a failed file retried by the next batch instead of saving it silently', async () => {
