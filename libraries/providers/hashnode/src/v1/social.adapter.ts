@@ -14,6 +14,7 @@ import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 import { metadata as providerMetadata } from './metadata';
 export class HashnodeProvider extends SocialAbstract implements SocialProvider {
@@ -135,7 +136,11 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           username: node.author?.username,
           picture: node.author?.profilePicture,
         },
-        content: node.content?.html || node.content?.markdown || '',
+        // Hashnode exposes both rendered HTML and markdown; the plain-text inbox
+        // and post thread must not show raw tags, so prefer HTML converted to text.
+        content: node.content?.html
+          ? htmlToText(node.content.html, { preserveAnchorText: true })
+          : node.content?.markdown || '',
         createdAt: node.dateAdded,
         likeCount: node.totalReactions,
         replyCount: node.replies?.totalDocuments ?? 0,
@@ -151,11 +156,10 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  async replyToComment(
+  async createComment(
     id: string,
     accessToken: string,
     postId: string,
-    parentCommentId: string,
     message: string,
     integration: Integration
   ): Promise<SocialCommentDTO> {
@@ -169,7 +173,7 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
                 html
                 markdown
               }
-              createdAt
+              dateAdded
             }
           }
         }
@@ -187,7 +191,6 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
             input: {
               postId,
               contentMarkdown: message,
-              parentId: parentCommentId,
             },
           },
         }),
@@ -197,6 +200,70 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
 
       return {
         platformCommentId: comment?.id || '',
+        author: {
+          id: integration.internalId,
+          name: integration.name,
+          username: integration.profile,
+          picture: integration.picture,
+        },
+        content: message,
+        createdAt: comment?.dateAdded || new Date().toISOString(),
+      };
+    } catch (err) {
+      return {
+        platformCommentId: '',
+        author: { id: integration?.internalId || '', name: integration?.name || '' },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async replyToComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    parentCommentId: string,
+    message: string,
+    integration: Integration
+  ): Promise<SocialCommentDTO> {
+    try {
+      const mutation = `
+        mutation AddReply($input: AddReplyInput!) {
+          addReply(input: $input) {
+            reply {
+              id
+              content {
+                html
+                markdown
+              }
+              dateAdded
+            }
+          }
+        }
+      `;
+
+      const response = await this.fetch('https://gql.hashnode.com', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: accessToken,
+        },
+        body: JSON.stringify({
+          query: mutation,
+          variables: {
+            input: {
+              commentId: parentCommentId,
+              contentMarkdown: message,
+            },
+          },
+        }),
+      });
+      const json = await response.json() as any;
+      const reply = json?.data?.addReply?.reply;
+
+      return {
+        platformCommentId: reply?.id || '',
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -205,7 +272,7 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           picture: integration.picture,
         },
         content: message,
-        createdAt: comment?.createdAt || new Date().toISOString(),
+        createdAt: reply?.dateAdded || new Date().toISOString(),
       };
     } catch (err) {
       return {

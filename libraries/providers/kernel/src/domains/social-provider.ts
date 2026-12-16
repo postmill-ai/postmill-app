@@ -1,5 +1,10 @@
 import { Integration } from '@prisma/client';
-import { SocialCommentDTO, SocialPublishedPost } from './social';
+import {
+  SocialCommentDTO,
+  SocialCommentReplyContext,
+  SocialCommentUpdatesResult,
+  SocialPublishedPost,
+} from './social';
 
 /**
  * Legacy-named social provider types, relocated into the kernel (step 7.5.2) so
@@ -66,7 +71,8 @@ export interface IAuthenticator {
     id: string,
     accessToken: string,
     name: string,
-    integration?: Integration
+    integration?: Integration,
+    clientInformation?: ClientInformation
   ): Promise<{ name: string }>;
   changeProfilePicture?(
     id: string,
@@ -166,11 +172,24 @@ export interface ISocialMediaIntegration {
   ): Promise<PostResponse[]>; // Schedules a new post
 }
 
+export type PostRelease = {
+  postId: string; // The ID of one platform object created by this publish
+  releaseURL?: string | null; // The URL of that platform object, when known
+};
+
 export type PostResponse = {
   id: string; // The db internal id of the post
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
   status: string; // Status of the operation or initial post status
+  error?: string; // Provider rejection reason when status is a failure
+  settings?: Record<string, any>; // Provider-resolved settings to persist with the post
+  /**
+   * Every other platform object created by this publish, when one local post
+   * fans out to multiple remote objects (e.g. a multi-media Facebook or
+   * Instagram story). `postId`/`releaseURL` describe the final/primary object.
+   */
+  additionalReleases?: PostRelease[];
 };
 
 export type PostDetails<T = any> = {
@@ -180,6 +199,14 @@ export type PostDetails<T = any> = {
   media?: MediaContent[];
   poll?: PollDetails;
   firstComment?: string;
+  /**
+   * Stable publish time for this occurrence (ISO date string). Providers that
+   * derive or sign an id from the payload (Nostr) must use this instead of the
+   * wall clock, so an Inngest retry re-sends the same event instead of a new
+   * one. Repeat occurrences carry their own time, distinct from the Post row's
+   * original publishDate.
+   */
+  publishedAt?: string;
 };
 
 export type PollDetails = {
@@ -190,6 +217,12 @@ export type PollDetails = {
 export type MediaContent = {
   type: 'image' | 'video'; // Type of the media content
   path: string;
+  /**
+   * Publicly reachable URL for platforms that fetch the media themselves
+   * (e.g. Lemmy's post thumbnail). Set by `PostsService.updateMedia()`; absent
+   * when it falls back to the raw media list.
+   */
+  url?: string;
   alt?: string;
   thumbnail?: string;
   thumbnailTimestamp?: number;
@@ -200,6 +233,22 @@ export interface ISocialMediaComments {
     read: boolean;
     reply: boolean;
     like: boolean;
+    /**
+     * How many days of comment history the read API can return, counted back
+     * from now (X's Recent Search, for example, only covers the last seven
+     * days). When set, a conversation older than the window can never be
+     * fully enumerated, so a successful response — including an empty or
+     * short one — is not a complete snapshot and must not drive deletion
+     * reconciliation. Omit for APIs that expose the full conversation.
+     */
+    readWindowDays?: number;
+    /**
+     * Whether a successful fetch is an authoritative full list of the post's
+     * comments, so missing ids mean the comments were deleted on-platform.
+     * Defaults to true. Queue-backed sources (Telegram `getUpdates`) set this
+     * to false: an empty queue is "no new items", not "every comment is gone".
+     */
+    reconcileDeletions?: boolean;
   };
 
   // An empty list is authoritative only after a successful response. Fetch,
@@ -213,8 +262,37 @@ export interface ISocialMediaComments {
     postId: string,
     cursor: string | undefined,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }>;
+
+  /**
+   * Queue-backed comment source (Telegram Bot API `getUpdates`). Reads pending
+   * updates for the bot once and returns every comment with the post it replies
+   * to. The caller persists the comments first and stores `nextCursor` after, so
+   * the platform cursor only advances once nothing can be lost.
+   */
+  fetchCommentUpdates?(
+    id: string,
+    accessToken: string,
+    integration: Integration,
+    cursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentUpdatesResult>;
+
+  /**
+   * Creates a top-level comment on the post itself. Providers whose API uses a
+   * different endpoint or payload for root comments than for replies implement
+   * this instead of passing the post id as a reply parent.
+   */
+  createComment?(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentDTO>;
 
   replyToComment?(
     id: string,
@@ -223,7 +301,9 @@ export interface ISocialMediaComments {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO>;
 
   likeComment?(
@@ -302,6 +382,12 @@ export interface SocialProvider
   ): Promise<string | true>;
   isWeb3?: boolean;
   isChromeExtension?: boolean;
+  // The web3/agent connect flow hands the parent a secret callback code (e.g.
+  // Moltbook's agent API key or Warpcast's Neynar signer payload). When true the
+  // frontend stages that code through POST /integrations/social/<id>/credentials
+  // instead of putting it in the callback URL. Providers whose connect code is
+  // not a secret (e.g. Telegram's chat id) leave this unset.
+  usesStagedConnectCode?: boolean;
   extensionCookies?: { name: string; domain: string }[];
   editor: 'none' | 'normal' | 'markdown' | 'html';
   customFields?: () => Promise<
@@ -326,7 +412,8 @@ export interface SocialProvider
     token: string,
     data: { query: string },
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) => Promise<
     | { id: string; label: string; image: string; doNotCache?: boolean }[]
     | { none: true }

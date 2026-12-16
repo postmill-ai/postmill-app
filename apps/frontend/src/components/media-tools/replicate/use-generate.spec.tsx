@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, renderHook, act } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -15,6 +15,19 @@ import { useGenerate } from './use-generate';
 import { useReplicateStore } from './replicate.store';
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+
+const MODEL = {
+  id: 'black-forest-labs/flux-dev',
+  name: 'Flux Dev',
+  coverImageUrl: null,
+  warm: true,
+  versionId: 'v1',
+  inputSchema: {
+    required: ['prompt'],
+    properties: { prompt: { type: 'string', title: 'Prompt' } },
+  },
+};
+
 
 const Harness = () => {
   const generate = useGenerate();
@@ -64,5 +77,53 @@ describe('useGenerate routing', () => {
     expect(url).toBe('/media/replicate/run/async');
     expect(JSON.parse((init as RequestInit).body as string).operation).toBe('video');
     expect(useReplicateStore.getState().error).toBeNull();
+  });
+});
+
+describe('useGenerate budget refusal', () => {
+  it('maps a 429 BudgetExceeded body to translated budget copy, not the raw code', async () => {
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.runState).toBe('error');
+    expect(state.budgetExceeded).toBe(true);
+    expect(state.error).toBe(
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+    expect(state.error).not.toContain('org_budget_exceeded');
+  });
+
+  it('keeps a genuine 429 rate-limit failure as the server message', async () => {
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      json: async () => ({
+        statusCode: 429,
+        error: 'Too Many Requests',
+        message: 'Slow down',
+      }),
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.budgetExceeded).toBe(false);
+    expect(state.error).toBe('Too Many Requests');
   });
 });

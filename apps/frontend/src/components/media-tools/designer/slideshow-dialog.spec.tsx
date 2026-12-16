@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach, beforeAll } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -30,8 +30,16 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useHasOpenModals: () => false,
 }));
 
+const pickerMocks = vi.hoisted(() => ({ options: [] as Array<Record<string, any>> }));
+const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
 vi.mock('@postmill-ai/frontend/components/media-tools/use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: (options: Record<string, any>) => {
+    pickerMocks.options.push(options);
+    return { open: vi.fn(), element: null };
+  },
+}));
+vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
+  useImportStockMedia: () => mediaImportMocks.importStock,
 }));
 
 const fetchMock = vi.fn();
@@ -77,6 +85,8 @@ const wrap = (ui: React.ReactElement) =>
 beforeEach(() => {
   fetchMock.mockReset();
   toaster.show.mockReset();
+  pickerMocks.options.length = 0;
+  mediaImportMocks.importStock.mockReset();
 });
 
 afterEach(cleanup);
@@ -141,5 +151,76 @@ describe('SlideshowDialog error surfacing', () => {
 
     await waitFor(() => expect(onResult).toHaveBeenCalledWith('video', 'slide-job-1'));
     expect(toaster.show).not.toHaveBeenCalled();
+  });
+});
+
+describe('SlideshowDialog image imports', () => {
+  const imagesPicker = () => pickerMocks.options.find((options) => options.title === 'Add images')!;
+
+  it('mints content-pack images before handing them to the slideshow provider', async () => {
+    mediaImportMocks.importStock.mockResolvedValue({
+      source: 'file', url: '/uploads/licensed-slide.png', fileId: 'licensed-slide',
+      width: 1200, height: 800, type: 'image',
+    });
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'slide-job-1', status: 'pending' }),
+    } as Response);
+    wrap(<SlideshowDialog fetch={fetchMock as never} toaster={toaster as never} onResult={vi.fn()} />);
+    const onConfirm = imagesPicker().onConfirm as (items: Array<Record<string, unknown>>) => Promise<unknown>;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onConfirm([{
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-slide-1', stockType: 'photo',
+      }]);
+    });
+
+    expect(outcome).toEqual(['licensed-slide']);
+    expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'vecteezy-slide-1', stockSource: 'vecteezy', stockType: 'photo',
+    }));
+    expect(screen.getByText('licensed-slide.png')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/media/generate-slide', expect.anything()));
+    const [, init] = fetchMock.mock.calls.find(([url]) => url === '/media/generate-slide')!;
+    expect(JSON.parse((init as RequestInit).body as string)).toMatchObject({
+      imageUrls: ['/uploads/licensed-slide.png'],
+    });
+  });
+
+  it('adds free stock images without an unnecessary import', async () => {
+    wrap(<SlideshowDialog fetch={fetchMock as never} toaster={toaster as never} onResult={vi.fn()} />);
+    const onConfirm = imagesPicker().onConfirm as (items: Array<Record<string, unknown>>) => Promise<unknown>;
+
+    await act(async () => {
+      await onConfirm([{
+        source: 'stock', url: 'https://cdn.example.test/free.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'unsplash',
+      }]);
+    });
+
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect(screen.getByText('free.png')).toBeTruthy();
+  });
+
+  it('toasts and adds nothing when a licensed import fails', async () => {
+    mediaImportMocks.importStock.mockRejectedValue(new Error('Licensed download unavailable'));
+    wrap(<SlideshowDialog fetch={fetchMock as never} toaster={toaster as never} onResult={vi.fn()} />);
+    const onConfirm = imagesPicker().onConfirm as (items: Array<Record<string, unknown>>) => Promise<unknown>;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onConfirm([{
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-slide-1', stockType: 'photo',
+      }]);
+    });
+
+    expect(outcome).toBe(false);
+    expect(toaster.show).toHaveBeenCalledWith('Licensed download unavailable', 'warning');
+    expect(screen.queryByText('preview.png')).toBeNull();
   });
 });
