@@ -844,7 +844,13 @@ export class DesignService {
       ? this._designerDocService.validate(data.doc)
       : undefined;
     if (validatedDoc) {
-      payload = { ...payload, doc: validatedDoc };
+      payload = {
+        ...payload,
+        doc: validatedDoc,
+        // A saved document is a new revision: any animated preview still
+        // rendering for an older save is stale (see linkTemplatePreview).
+        previewRevision: { increment: 1 },
+      };
     }
     const needsServerPreview = !!validatedDoc &&
       (validatedDoc.mode === 'video' || !data.thumbnailFileId);
@@ -875,6 +881,31 @@ export class DesignService {
       if (regenId) await this._cleanupReplacedFile(orgId, regenId, null);
       throw err;
     }
+  }
+
+  /**
+   * Point a template's thumbnail at a rendered animated preview — but only when
+   * the render belongs to the template's latest saved revision. `previewRevision`
+   * is captured at enqueue time; a late render from an older save is ignored and
+   * the current thumbnail File is left untouched. The caller is expected to
+   * discard the stale artifact.
+   */
+  async linkTemplatePreview(
+    orgId: string,
+    templateId: string,
+    previewRevision: number,
+    thumbnailFileId: string
+  ) {
+    const result = await this._designRepository.linkTemplatePreview(
+      templateId,
+      orgId,
+      previewRevision,
+      thumbnailFileId
+    );
+    if (result.linked) {
+      await this._cleanupReplacedFile(orgId, result.previousThumbnailFileId, thumbnailFileId);
+    }
+    return result;
   }
 
   async deleteTemplate(orgId: string, id: string) {
@@ -1026,7 +1057,7 @@ export class DesignService {
 
     let docRaw: unknown;
     let importedName: string | undefined;
-    let refMap = new Map<string, FileRefRemap>();
+    let bundled: ParsedPostmillFile | undefined;
     if (hasZipMagic(head)) {
       let parsed: ParsedPostmillFile;
       try {
@@ -1041,12 +1072,7 @@ export class DesignService {
       }
       docRaw = parsed.doc;
       importedName = parsed.manifest.name;
-      if (parsed.manifest.assets && Object.keys(parsed.manifest.assets).length) {
-        refMap = await this._reuploadBundledAssets(orgId, parsed.manifest, parsed.assets);
-      }
-      if (parsed.manifest.fonts?.length) {
-        await this._restoreBundledFonts(orgId, parsed.manifest, parsed.assets);
-      }
+      bundled = parsed;
     } else {
       try {
         docRaw = parseDesignJson(
@@ -1066,17 +1092,78 @@ export class DesignService {
       );
     }
 
+    // Validate BEFORE any bundled asset is written. The re-upload creates
+    // media rows and stored objects; if the doc is schema-invalid the import
+    // ends here, so nothing is left behind in the media library.
     const validated = this._designerDocService.validate(docRaw);
-    const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
-    const stripped = this._designerDocService.stripIds(remapped);
-    const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
-    const resolved = await this._resolveImportedFileSources(orgId, normalized);
 
-    const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
-    const name = importedName
-      || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
+    let refMap = new Map<string, FileRefRemap>();
+    try {
+      if (bundled?.manifest.assets && Object.keys(bundled.manifest.assets).length) {
+        refMap = await this._reuploadBundledAssets(orgId, bundled.manifest, bundled.assets);
+      }
+      if (bundled?.manifest.fonts?.length) {
+        await this._restoreBundledFonts(orgId, bundled.manifest, bundled.assets);
+      }
 
-    return this.createDesign(orgId, userId, { name, doc: resolved });
+      const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
+      const stripped = this._designerDocService.stripIds(remapped);
+      const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
+      const resolved = await this._resolveImportedFileSources(orgId, normalized);
+
+      const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
+      const name = importedName
+        || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
+
+      return await this.createDesign(orgId, userId, { name, doc: resolved });
+    } catch (err) {
+      // Anything that fails after the re-upload (a createDesign 400/500, a
+      // doc rewrite) must not strand the new media rows/objects. Font rows are
+      // not rolled back: addCustomFont dedupes and never fails the import.
+      await this._rollbackReuploadedAssets(orgId, refMap);
+      throw err;
+    }
+  }
+
+  /**
+   * Best-effort rollback for a failed v2 import: hard-delete the media rows
+   * written by _reuploadBundledAssets, then remove the stored objects with the
+   * local adapter that wrote them. (FileService.deleteFile resolves the row's
+   * folder adapter, which may be a BYO bucket.) Cleanup failures are logged;
+   * the original import error must still surface.
+   */
+  private async _rollbackReuploadedAssets(
+    orgId: string,
+    refMap: Map<string, FileRefRemap>
+  ): Promise<void> {
+    if (!refMap.size) {
+      return;
+    }
+    let adapter: Awaited<ReturnType<StorageService['getLocalAdapterForOrg']>>;
+    try {
+      adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to resolve local storage while rolling back import assets: ${(err as Error)?.message}`
+      );
+      return;
+    }
+    for (const { id, path } of refMap.values()) {
+      try {
+        await this._fileService.hardDeleteFileRecord(orgId, id);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to roll back file record ${id} after import failure: ${(err as Error)?.message}`
+        );
+      }
+      try {
+        await adapter.removeFile(path);
+      } catch (err) {
+        this._logger.warn(
+          `Failed to roll back stored asset ${path} after import failure: ${(err as Error)?.message}`
+        );
+      }
+    }
   }
 
   /**
