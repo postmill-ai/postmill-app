@@ -429,6 +429,22 @@ export function useUppyUploader(props: {
   const hostMountedRef = useRef(true);
   const hostVisible = () =>
     !disposedRef.current && hostMountedRef.current && activeRef.current;
+  // A mounted host only owns rows that were added in the folder it is still
+  // showing. Judge by add-time destination snapshots (not each saved row's
+  // server folderId, which can change on a folder fallback), and keep the host
+  // targetable when no snapshot was recorded.
+  const batchSavedOutsideCurrentFolder = (completedFiles: UploadFile[]) => {
+    const currentFolderId = folderIdRef.current ?? null;
+    const destinationIds = completedFiles
+      .map((file) => fileDestinationsRef.current.get(file.id)?.id)
+      .filter((id): id is string | null => id !== undefined);
+    return (
+      destinationIds.length > 0 &&
+      destinationIds.some(
+        (destinationId) => (destinationId ?? null) !== currentFolderId
+      )
+    );
+  };
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
@@ -2075,7 +2091,10 @@ export function useUppyUploader(props: {
           ];
           if (savedRows.length > 0) {
             if (canCombineNotice) {
-              if (hostVisible()) {
+              if (
+                hostVisible() &&
+                !batchSavedOutsideCurrentFolder(successfulFiles)
+              ) {
                 for (const savedFile of savedRows) {
                   deliverFileToHost(savedFile);
                 }
