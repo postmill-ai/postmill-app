@@ -272,8 +272,15 @@ export class BudgetService {
       return cached.caps;
     }
 
+    // No isActive filter: the provider that actually serves a paid call is not
+    // necessarily the org's primary. Category defaults resolve any enabled,
+    // configured provider, and the fallback provider is used as-is, so filtering
+    // on isActive silently dropped their caps (null caps ⇒ checkBudget allows).
+    // Prefer the active row, then an enabled row, then the newest one, keeping
+    // the lookup deterministic when several versions exist for one identifier.
     const row = await this._aiOrgProviderConfig.model.aIOrgProviderConfig.findFirst({
-      where: { organizationId, identifier: provider, isActive: true },
+      where: { organizationId, identifier: provider },
+      orderBy: [{ isActive: 'desc' }, { enabled: 'desc' }, { createdAt: 'desc' }],
       select: {
         budgetMonthlyCap: true,
         budgetDailyCap: true,
