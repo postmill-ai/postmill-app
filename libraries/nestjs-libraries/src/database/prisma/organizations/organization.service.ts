@@ -9,7 +9,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
+import {
+  InviteJoinFailureReason,
+  OrganizationRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
@@ -19,6 +22,8 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+
+export type { InviteJoinFailureReason };
 
 // The org attached to the request carries the caller's membership row
 // (see org.from.request decorator) — surface just the roleId we read here.
@@ -38,13 +43,15 @@ export class OrganizationService {
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     return this._organizationRepository.createOrgAndUser(
       { ...body, name: body.name, lastName: body.lastName },
       this._notificationsService.hasEmailProvider(),
       ip,
-      userAgent
+      userAgent,
+      options
     );
   }
 
@@ -61,6 +68,15 @@ export class OrganizationService {
       userAgent,
       invite,
     );
+  }
+
+  assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    return this._organizationRepository.assertInviteUsable(invite);
   }
 
   async getCount() {
@@ -83,6 +99,13 @@ export class OrganizationService {
     roleId?: string,
   ) {
     return this._organizationRepository.addUserToOrg(userId, id, orgId, role, roleId);
+  }
+
+  getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    return this._organizationRepository.getInviteJoinFailureReason(id, orgId);
   }
 
   getOrgById(id: string) {
@@ -273,6 +296,16 @@ export class OrganizationService {
       if (owners <= 1) {
         throw new HttpException(
           'Cannot remove the last owner',
+          HttpStatus.FORBIDDEN
+        );
+      }
+
+      // Only an actual owner (or a superadmin) may change another owner's
+      // role. The pure legacy path already enforces this through its level
+      // guard; an explicit roleId must apply the same actor-versus-target rule.
+      if (roleId && !actor.isSuperAdmin && !isOwner(myRole)) {
+        throw new HttpException(
+          "Only an owner can change another owner's role",
           HttpStatus.FORBIDDEN
         );
       }

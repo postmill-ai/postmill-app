@@ -511,9 +511,10 @@ describe('SesAdapter', () => {
       ]);
     });
 
-    it('maps Bounce to bounced', () => {
+    it('maps a permanent Bounce to bounced', () => {
       const message = JSON.stringify({
         notificationType: 'Bounce',
+        bounce: { bounceType: 'Permanent' },
         mail: {
           messageId: 'msg-002',
           destination: ['bad@example.com'],
@@ -530,6 +531,42 @@ describe('SesAdapter', () => {
           status: 'bounced',
         }),
       ]);
+    });
+
+    it.each(['Transient', 'Undetermined'])(
+      'ignores a %s Bounce',
+      (bounceType) => {
+        const message = JSON.stringify({
+          notificationType: 'Bounce',
+          bounce: { bounceType },
+          mail: {
+            messageId: 'msg-002',
+            destination: ['temporary@example.com'],
+            timestamp: '2024-01-01T00:00:00Z',
+          },
+        });
+
+        const rawBody = Buffer.from(JSON.stringify({ Message: message }));
+        const result = adapter.parseWebhook(rawBody, {});
+
+        expect(result).toEqual([]);
+      },
+    );
+
+    it('ignores a Bounce without a bounceType', () => {
+      const message = JSON.stringify({
+        notificationType: 'Bounce',
+        mail: {
+          messageId: 'msg-002',
+          destination: ['unknown@example.com'],
+          timestamp: '2024-01-01T00:00:00Z',
+        },
+      });
+
+      const rawBody = Buffer.from(JSON.stringify({ Message: message }));
+      const result = adapter.parseWebhook(rawBody, {});
+
+      expect(result).toEqual([]);
     });
 
     it('maps Complaint to complained', () => {

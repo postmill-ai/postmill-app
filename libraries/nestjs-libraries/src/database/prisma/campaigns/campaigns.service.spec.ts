@@ -15,6 +15,7 @@ function makeService(overrides: any = {}) {
       shareEnabled: true,
     }),
     findByOrg: vi.fn().mockResolvedValue([]),
+    enableShare: vi.fn().mockResolvedValue({ count: 1 }),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
     getUpcomingQueuePosts: vi.fn().mockResolvedValue([]),
@@ -68,6 +69,11 @@ function makeService(overrides: any = {}) {
       .mockResolvedValue(
         new Map([['u1', { id: 'u1', name: 'Maya Chen', email: 'm@a.test', avatarUrl: null }]])
       ),
+    ...overrides.usersService,
+  };
+  const rolesService = {
+    canReadTeam: vi.fn().mockResolvedValue(false),
+    ...overrides.rolesService,
   };
   const socialCommentsService = { countCampaignComments: vi.fn().mockResolvedValue(0) };
   const fileService = { getByIds: vi.fn().mockResolvedValue([]) };
@@ -96,9 +102,10 @@ function makeService(overrides: any = {}) {
     socialCommentsService as any,
     fileService as any,
     analyticsService as any,
-    brandsService as any
+    brandsService as any,
+    rolesService as any
   );
-  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, audit, analyticsService, brandsService };
+  return { service, campaignsRepository, campaignItems, campaignTagService, postsService, usersService, rolesService, audit, analyticsService, brandsService };
 }
 
 describe('CampaignsService', () => {
@@ -224,6 +231,41 @@ describe('CampaignsService', () => {
         endDate: null,
         goals: null,
       })
+    );
+  });
+
+  it('returns not found when an update matches a soft-deleted or foreign campaign', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: { update: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(
+      service.update('c1', 'org1', { archived: true })
+    ).rejects.toThrow('Campaign not found');
+  });
+
+  it('returns not found when disabling the share of a soft-deleted or foreign campaign', async () => {
+    const { service } = makeService({
+      campaignsRepository: { update: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(service.disableShare('c1', 'org1')).rejects.toThrow(
+      'Campaign not found'
+    );
+  });
+
+  it('returns not found when the campaign is deleted before the share token is saved', async () => {
+    const { service } = makeService({
+      campaignsRepository: {
+        enableShare: vi.fn().mockResolvedValue(null),
+        findById: vi.fn()
+          .mockResolvedValueOnce({ id: 'c1' })
+          .mockResolvedValueOnce(null),
+      },
+    });
+
+    await expect(service.mintShareToken('c1', 'org1')).rejects.toThrow(
+      'Campaign not found'
     );
   });
 
@@ -397,6 +439,51 @@ describe('CampaignsService', () => {
     expect(dash.campaign).toHaveProperty('createdBy');
   });
 
+  it('mints a CSPRNG share token once and returns the persisted campaign', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn()
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: false, shareToken: null })
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: true, shareToken: 'persisted-token' }),
+      },
+    });
+
+    const result = await service.mintShareToken('c1', 'org1');
+
+    expect(result).toMatchObject({ id: 'c1', shareEnabled: true, shareToken: 'persisted-token' });
+    expect(campaignsRepository.enableShare).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.stringMatching(/^[0-9a-f]{64}$/),
+    );
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('returns the winner token when a concurrent enable persists first', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findById: vi.fn()
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: false, shareToken: null })
+          .mockResolvedValueOnce({ id: 'c1', shareEnabled: true, shareToken: 'winner-token' }),
+        enableShare: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    });
+
+    const result = await service.mintShareToken('c1', 'org1');
+
+    expect(result.shareToken).toBe('winner-token');
+    expect(campaignsRepository.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects enabling an unknown campaign without writing a token', async () => {
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: { findById: vi.fn().mockResolvedValue(null) },
+    });
+
+    await expect(service.mintShareToken('missing', 'org1')).rejects.toThrow('Campaign not found');
+    expect(campaignsRepository.enableShare).not.toHaveBeenCalled();
+  });
+
   it('builds the channel union (post-derived + tagged), deduped with postCount', async () => {
     const { service } = makeService({
       campaignItems: {
@@ -414,16 +501,41 @@ describe('CampaignsService', () => {
     ]);
   });
 
-  it('resolves createdBy into a linkable profile object', async () => {
+  it('omits creator email for callers without team-read permission', async () => {
     const { service, usersService } = makeService();
-    const dash = await service.getDashboard('c1', 'org1');
-    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1']);
+    const dash = await service.getDashboard('c1', 'org1', { id: 'member-1' });
+    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1'], false);
     expect(dash.campaign.createdBy).toEqual({
       id: 'u1',
       name: 'Maya Chen',
-      email: 'm@a.test',
       avatarUrl: null,
     });
+    expect(dash.campaign.createdBy).not.toHaveProperty('email');
+  });
+
+  it('retains creator email for callers with team-read permission', async () => {
+    const { service, usersService } = makeService({
+      rolesService: { canReadTeam: vi.fn().mockResolvedValue(true) },
+    });
+    const dash = await service.getDashboard('c1', 'org1', { id: 'admin-1' });
+    expect(usersService.getPublicProfilesByIds).toHaveBeenCalledWith(['u1'], true);
+    expect(dash.campaign.createdBy).toHaveProperty('email', 'm@a.test');
+  });
+
+  it('never uses an email as a changelog user name', async () => {
+    const { service } = makeService({
+      usersService: {
+        getNamesByIds: vi.fn().mockResolvedValue(new Map([['u1', null]])),
+      },
+    });
+    (service as any)._audit.findByEntity.mockResolvedValue([
+      { id: 'log-1', userId: 'u1', action: 'campaign.copy', user: { email: 'private@example.com' } },
+    ]);
+
+    const dash = await service.getDashboard('c1', 'org1', { id: 'member-1' });
+
+    expect(dash.recentChangelog[0].user).toEqual({ name: null });
+    expect(JSON.stringify(dash.recentChangelog)).not.toContain('private@example.com');
   });
 
   it('returns batched active campaign summaries with post counts and goals', async () => {
@@ -593,6 +705,7 @@ describe('CampaignsService', () => {
       campaignItems: {
         listByCampaign: vi.fn().mockResolvedValue([
           { entityType: 'INTEGRATION', entityId: 'i2' },
+          { entityType: 'INTEGRATION', entityId: 'i3' },
         ]),
       },
       analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
@@ -602,7 +715,7 @@ describe('CampaignsService', () => {
 
     expect(analyticsService.getFollowerGrowth).toHaveBeenCalledWith(
       'org1',
-      ['i1', 'i2'],
+      ['i1', 'i3'],
       expect.any(Date),
       expect.any(Date),
     );
@@ -611,7 +724,7 @@ describe('CampaignsService', () => {
     ]);
   });
 
-  it('ignores channelless posts when collecting summary follower channels', async () => {
+  it('excludes posts on disconnected channels from summary follower goals', async () => {
     const { service, analyticsService } = makeService({
       campaignsRepository: {
         findActiveCampaigns: vi.fn().mockResolvedValue([
@@ -627,8 +740,9 @@ describe('CampaignsService', () => {
           {
             id: 'p1',
             campaignId: 'c1',
-            integrationId: null,
-            state: 'DRAFT',
+            integrationId: 'i1',
+            integration: { deletedAt: null },
+            state: 'PUBLISHED',
             lastViews: 0,
             lastLikes: 0,
             lastComments: 0,
@@ -636,8 +750,19 @@ describe('CampaignsService', () => {
           {
             id: 'p2',
             campaignId: 'c1',
-            integrationId: 'i1',
+            integrationId: 'disconnected',
+            integration: { deletedAt: new Date('2026-01-15') },
             state: 'PUBLISHED',
+            lastViews: 0,
+            lastLikes: 0,
+            lastComments: 0,
+          },
+          {
+            id: 'p3',
+            campaignId: 'c1',
+            integrationId: null,
+            integration: null,
+            state: 'DRAFT',
             lastViews: 0,
             lastLikes: 0,
             lastComments: 0,
@@ -649,6 +774,12 @@ describe('CampaignsService', () => {
           { entityType: 'INTEGRATION', entityId: 'i2' },
         ]),
       },
+      campaignItemResolver: {
+        resolveBatch: vi.fn().mockResolvedValue(
+          new Map([['i2', { id: 'i2', name: 'LI', icon: 'linkedin', subtitle: 'linkedin' }]])
+        ),
+      },
+      analyticsService: { getFollowerGrowth: vi.fn().mockResolvedValue(5) },
     });
 
     await service.getSummaries('org1', 6);
@@ -696,7 +827,7 @@ describe('CampaignsService', () => {
   });
 
   it('uses dated clicks, published posts, and post analytics in dashboard goals', async () => {
-    const { service, campaignsRepository } = makeService({
+    const { service, campaignsRepository, analyticsService } = makeService({
       campaignsRepository: {
         findById: vi.fn().mockResolvedValue({
           id: 'c1',
@@ -737,6 +868,15 @@ describe('CampaignsService', () => {
       'org1',
       new Date('2026-01-01T00:00:00.000Z'),
       new Date('2026-01-31T23:59:59.999Z'),
+    );
+    // Stored campaign dates are UTC midnight; local-time formatting shifts them.
+    expect(analyticsService.getOverview).toHaveBeenCalledWith(
+      { id: 'org1' },
+      '2026-01-01',
+      '2026-01-31',
+      [],
+      false,
+      { campaignIds: ['c1'] },
     );
     expect(dash.goals).toEqual([
       { metric: 'reach', target: 10, current: 9, pct: 90 },
