@@ -286,14 +286,17 @@ describe('useLaunchStore', () => {
       store.getState().acquireLock('uploader-b');
       expect(store.getState().locked).toBe(true);
       expect(store.getState().lockedBy).toEqual(['uploader-a', 'uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
 
       store.getState().releaseLock('uploader-a');
       expect(store.getState().locked).toBe(true);
       expect(store.getState().lockedBy).toEqual(['uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
 
       store.getState().releaseLock('uploader-b');
       expect(store.getState().locked).toBe(false);
       expect(store.getState().lockedBy).toEqual([]);
+      expect(store.getState().hasPendingOperations()).toBe(false);
     });
 
     it('ignores a release from an owner whose lock was already reset', () => {

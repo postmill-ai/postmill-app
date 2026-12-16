@@ -65,6 +65,7 @@ interface StoreState {
   hide: boolean;
   acquireLock: (owner: string) => void;
   releaseLock: (owner: string) => void;
+  hasPendingOperations: () => boolean;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -776,6 +777,7 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
         locked: lockedBy.length > 0,
       };
     }),
+  hasPendingOperations: () => get().lockedBy.length > 0,
   setHide: (hide: boolean) =>
     set((state) => ({
       hide: hide,

@@ -394,6 +394,7 @@ describe('ManageModal', () => {
       ],
       setSelectedIntegrations: vi.fn(),
       locked: false,
+      hasPendingOperations: () => false,
       activateExitButton: false,
       setActivateExitButton: vi.fn(),
       setGlobalValueMedia: vi.fn(),
@@ -1127,6 +1128,41 @@ describe('ManageModal', () => {
     expect(postCalls()).toBe(1);
     expect(mutate).toHaveBeenCalled();
     expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('does not submit while a Composer upload or media generation is pending', async () => {
+    h.state.hasPendingOperations = () => true;
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect((h.runPreflightImpl as any)).not.toHaveBeenCalled();
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
+  });
+
+  it('re-checks pending media after preflight and before building the payload', async () => {
+    let pending = false;
+    h.state.hasPendingOperations = () => pending;
+    h.runPreflightImpl = vi.fn(async () => {
+      // Simulate a second editor starting an upload while preflight is in flight.
+      pending = true;
+      return PASSING_PREFLIGHT;
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
   });
 
   // 3.8 — double-submit window before setLoading(true).
