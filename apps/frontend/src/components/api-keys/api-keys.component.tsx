@@ -13,6 +13,7 @@ import {
 import copy from 'copy-to-clipboard';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
+import dayjs from 'dayjs';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import dayjs from 'dayjs';
 
@@ -277,7 +278,9 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: newKeyName.trim(),
-          expiresAt: newKeyExpiry || undefined,
+          // datetime-local has no timezone; send the user's selected local
+          // instant so the server doesn't interpret it in its own timezone.
+          expiresAt: newKeyExpiry ? dayjs(newKeyExpiry).toISOString() : undefined,
         }),
       });
       if (!response.ok) {
