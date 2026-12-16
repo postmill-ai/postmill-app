@@ -36,7 +36,7 @@ This applies to:
 - Public API v1 (`/public/v1/*`)
 - MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`)
 
-On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and only check that the org's plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); otherwise they return `402`.
+On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization. When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and apply the same liveness rule before checking that the plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); a subscription that is not live counts as `STARTER`, and they return `402`.
 
 ## Management endpoints
 

@@ -146,8 +146,9 @@ organization's grace state or tier. Recovery clears the marker in `PaymentsServi
 manual or lifetime grant (`provider: 'manual'`) clears it in
 `SubscriptionRepository.createOrUpdateSubscription`; vendor upserts never touch it.
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
-rule, so an unrevoked key/token cannot outlive the paid entitlement there. The MCP routes check only
-the plan tier (`checkMcpAccess` in `start.mcp.ts`) and do not apply liveness yet (KAN-1353). The
+rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
+MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
+`start.mcp.ts`): a subscription that is not live counts as `STARTER`, and they return `402`. The
 live-status guard reads `fetchSubscriptionState`: `null` means the vendor definitively has no
 such subscription (skip), while a lookup/verification outage must reject so `handleWebhook`
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
