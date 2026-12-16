@@ -94,6 +94,20 @@ Out-of-publish provider calls must resolve the same per-channel selection and ru
 
 Every provider call that runs **outside** the publish path resolves the same dispatcher through `ChannelEgressService` (`resolve(integration)` / `run(integration, …)`) and enters it with `runWithVpnDispatcher()`. Covered entry points: live account analytics (`IntegrationService.checkAnalytics`), live per-post analytics (`PostsService.checkPostAnalytics`), scheduled analytics snapshots and connect-time backfill (`AnalyticsActivity.collectChannelSnapshotForIntegration`, `collectPostSnapshotsPage`, `backfillIntegration`), inbox comment replies/likes and top-level replies (`SocialCommentsService`), comment sync, dynamic tool dispatch (`IntegrationManager.callTool`, which also serves mention autocomplete), and every token refresh (`RefreshIntegrationService.refresh`, the single chokepoint for scheduled, analytics, comment-sync and inbox refreshes). Resolution is non-fatal: no selection or a resolution failure never blocks the call. `runWithVpnDispatcher(undefined, …)` inherits an already-active dispatcher rather than clearing it, so a nested call (a refresh inside a channel-scoped remote deletion, a tool-call retry) keeps the channel's proxy; with no ambient dispatcher it means direct egress.
 
+
+### Every provider call, not just publish
+
+The dispatcher travels in an `AsyncLocalStorage` (`vpn.context.ts`) and is only applied when the provider call runs inside `runWithVpnDispatcher()`. **Publish is not the only entry point that calls a provider API.** Any out-of-publish call — thread/first comments, published-post imports, analytics snapshots and backfill, comment sync, inbox replies/likes, plugs/auto-reposts, mention lookups, dynamic channel tools and token refresh — must resolve the channel's dispatcher and wrap the provider invocation, including each page of a paginated fetch:
+
+```ts
+const dispatcher = await this._channelEgressService.resolve(integration);
+return runWithVpnDispatcher(dispatcher, () => provider.someApiCall(...));
+```
+
+`ChannelEgressService.resolve` is non-fatal: no selection or any resolution failure returns `undefined`, and `runWithVpnDispatcher(undefined, fn)` keeps direct egress, so a VPN misconfig never blocks the action. When adding a new provider call site outside `PostActivity.postSocial`, add the wrapper and a test asserting `getVpnDispatcher()` inside the provider call.
+
+Providers whose HTTP library bypasses `SocialAbstract.fetch` must still consume the dispatcher. The X adapter installs a `twitter-api-v2` pre-request plugin that forwards signed requests through `SocialAbstract.fetch` whenever `getVpnDispatcher()` returns a dispatcher, so wrapping the provider method is sufficient for X comments, analytics, comment sync, plugs and mention lookups.
+
 ## Backend runtime path (no new code needed)
 
 - Resolution: `ProviderResolutionService.resolveVpn` (`libraries/nestjs-libraries/src/providers/provider-resolution.service.ts`) — kernel is the sole path.
