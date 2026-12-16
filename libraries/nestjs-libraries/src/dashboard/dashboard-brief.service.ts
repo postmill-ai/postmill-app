@@ -132,7 +132,7 @@ export class DashboardBriefService {
     planUsage?: PlanUsageSnapshot,
     timezone?: string
   ): Promise<DashboardBriefResponse> {
-    const budget = await this._budgetService.checkBudget('utility', org.id);
+    const budget = await this._budgetService.checkBudget('utility', org.id, undefined, { checkOnly: true });
     if (!budget.allowed) {
       throw new HttpException(
         budget.reason || 'AI budget exceeded',

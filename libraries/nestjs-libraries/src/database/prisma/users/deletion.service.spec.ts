@@ -12,10 +12,25 @@ function makeTx() {
   return new Proxy(
     {},
     {
-      get: () => ({ deleteMany: fn(), delete: fn(), updateMany: fn() }),
+      get: () => ({
+        findMany: vi.fn().mockResolvedValue([]),
+        deleteMany: fn(),
+        delete: fn(),
+        updateMany: fn(),
+      }),
     }
   ) as any;
 }
+
+const makeStorageCleanup = () =>
+  ({
+    queueOrganizationObjects: vi
+      .fn()
+      .mockResolvedValue({ queued: 0, unreachable: [] }),
+    processOrganizationTasks: vi
+      .fn()
+      .mockResolvedValue({ removed: 0, pending: 0 }),
+  }) as any;
 
 describe('DeletionService', () => {
   it('deleteOrganization deletes the org row then writes the audit tombstone in the same transaction', async () => {
@@ -41,10 +56,18 @@ describe('DeletionService', () => {
     } as any;
     const audit = { createInTransaction: vi.fn().mockResolvedValue({}) } as any;
 
-    const service = new DeletionService(prisma, audit);
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
     const result = await service.deleteOrganization('org-1', { userId: 'u-1' });
 
     expect(result).toEqual({ id: 'org-1' });
+    expect(storageCleanup.queueOrganizationObjects).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1'
+    );
+    expect(storageCleanup.processOrganizationTasks).toHaveBeenCalledWith(
+      'org-1'
+    );
     expect(orgDelete).toHaveBeenCalledWith({ where: { id: 'org-1' } });
     expect(audit.createInTransaction).toHaveBeenCalledWith(
       expect.anything(),
@@ -84,7 +107,11 @@ describe('DeletionService', () => {
       createInTransaction: vi.fn().mockRejectedValue(new Error('audit down')),
     } as any;
 
-    const service = new DeletionService(prisma, audit);
+    const service = new DeletionService(
+      prisma,
+      audit,
+      makeStorageCleanup()
+    );
     await expect(service.deleteOrganization('org-1')).rejects.toThrow(
       'audit down'
     );
@@ -116,10 +143,14 @@ describe('DeletionService', () => {
 
     // #1519 moves the erasure audit into the transaction as
     // createInTransaction; keep both so this case holds either way.
-    const service = new DeletionService(prisma, {
-      create: vi.fn(),
-      createInTransaction: vi.fn(),
-    } as any);
+    const service = new DeletionService(
+      prisma,
+      {
+        create: vi.fn(),
+        createInTransaction: vi.fn(),
+      } as any,
+      makeStorageCleanup()
+    );
     await service.deleteOrganization('org-1');
 
     const orgWhere = { where: { organizationId: 'org-1' } };
@@ -134,6 +165,32 @@ describe('DeletionService', () => {
     const orgDeleteIdx = calls.findIndex((c) => c.op === 'organization.delete');
     expect(calls.findIndex((c) => c.op === 'analyticsShare.deleteMany')).toBeLessThan(orgDeleteIdx);
     expect(calls.findIndex((c) => c.op === 'analyticsAlertRule.deleteMany')).toBeLessThan(orgDeleteIdx);
+  });
+
+  it('does not remove storage objects when the teardown transaction rolls back', async () => {
+    const tx = makeTx();
+    const prisma = {
+      // Simulate a callback that runs and then fails to commit.
+      $transaction: vi.fn(async (cb: any) => {
+        await cb(tx);
+        throw new Error('commit failed');
+      }),
+    } as any;
+    const audit = { createInTransaction: vi.fn().mockResolvedValue({}) } as any;
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
+
+    await expect(
+      service.deleteOrganization('org-1', { userId: 'u-1' })
+    ).rejects.toThrow('commit failed');
+
+    // Targets were recorded inside the rolled-back transaction...
+    expect(storageCleanup.queueOrganizationObjects).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1'
+    );
+    // ...but no object was removed after the rollback.
+    expect(storageCleanup.processOrganizationTasks).not.toHaveBeenCalled();
   });
 
   it('erases only orgs the user is the SOLE MEMBER of, leaving shared orgs intact', async () => {
@@ -183,7 +240,8 @@ describe('DeletionService', () => {
     } as any;
     const audit = { create: vi.fn().mockResolvedValue({}) } as any;
 
-    const service = new DeletionService(prisma, audit);
+    const storageCleanup = makeStorageCleanup();
+    const service = new DeletionService(prisma, audit, storageCleanup);
     // Stub deleteOrganization to isolate the user path.
     const delOrg = vi
       .spyOn(service, 'deleteOrganization')
@@ -225,7 +283,11 @@ describe('DeletionService', () => {
         throw new Error('deleteUser must not mutate anything when blocked');
       }),
     } as any;
-    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn() } as any,
+      makeStorageCleanup()
+    );
     const delOrg = vi.spyOn(service, 'deleteOrganization');
 
     const error = await service.deleteUser('u-1').catch((err) => err);
@@ -277,7 +339,11 @@ describe('DeletionService', () => {
       },
       $transaction: vi.fn(async (cb: any) => cb(tx)),
     } as any;
-    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn() } as any,
+      makeStorageCleanup()
+    );
 
     await expect(service.deleteUser('u-1')).resolves.toEqual({ id: 'u-1' });
     expect(userDelete).toHaveBeenCalledWith({ where: { id: 'u-1' } });
@@ -443,7 +509,11 @@ describe('DeletionService', () => {
       },
       $transaction: vi.fn(async (cb: any) => cb(tx)),
     } as any;
-    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn() } as any,
+      makeStorageCleanup()
+    );
     const delOrg = vi
       .spyOn(service, 'deleteOrganization')
       .mockResolvedValue({ id: 'org-solo' });
@@ -476,7 +546,11 @@ describe('DeletionService', () => {
         throw new Error('deleteUser must not mutate anything when blocked');
       }),
     } as any;
-    const service = new DeletionService(prisma, { create: vi.fn() } as any);
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn() } as any,
+      makeStorageCleanup()
+    );
 
     const error = await service.deleteUser('u-1').catch((err) => err);
 
@@ -517,7 +591,11 @@ describe('DeletionService', () => {
         },
         $transaction: vi.fn(async (cb: any) => cb(tx)),
       } as any;
-      const service = new DeletionService(prisma, { create: vi.fn() } as any);
+      const service = new DeletionService(
+        prisma,
+        { create: vi.fn() } as any,
+        makeStorageCleanup()
+      );
       return { calls, done: service.deleteUser('u-1') };
     }
 
@@ -577,9 +655,11 @@ describe('DeletionService', () => {
           }
         ) as any;
         const prisma = { $transaction: vi.fn(async (cb: any) => cb(tx)) } as any;
-        const service = new DeletionService(prisma, {
-          createInTransaction: vi.fn(),
-        } as any);
+        const service = new DeletionService(
+          prisma,
+          { createInTransaction: vi.fn() } as any,
+          makeStorageCleanup()
+        );
 
         await service.deleteOrganization('org-1', { userId: 'u-1' });
 
@@ -596,7 +676,11 @@ describe('DeletionService', () => {
         const prisma = {
           $transaction: vi.fn().mockRejectedValue(new Error('rollback')),
         } as any;
-        const service = new DeletionService(prisma, { create: vi.fn() } as any);
+        const service = new DeletionService(
+          prisma,
+          { create: vi.fn() } as any,
+          makeStorageCleanup()
+        );
 
         await expect(service.deleteOrganization('org-1')).rejects.toThrow('rollback');
         expect(existsSync(file)).toBe(true);
@@ -631,7 +715,11 @@ describe('DeletionService', () => {
           },
           $transaction: vi.fn(async (cb: any) => cb(tx)),
         } as any;
-        const service = new DeletionService(prisma, { create: vi.fn() } as any);
+        const service = new DeletionService(
+          prisma,
+          { create: vi.fn() } as any,
+          makeStorageCleanup()
+        );
 
         await service.deleteUser('u-1');
 
@@ -669,10 +757,14 @@ describe('DeletionService', () => {
     const prisma = {
       $transaction: vi.fn(async (cb: any) => cb(tx)),
     } as any;
-    const service = new DeletionService(prisma, {
-      create: vi.fn(),
-      createInTransaction: vi.fn(),
-    } as any);
+    const service = new DeletionService(
+      prisma,
+      {
+        create: vi.fn(),
+        createInTransaction: vi.fn(),
+      } as any,
+      makeStorageCleanup()
+    );
 
     await service.deleteOrganization('org-1');
 

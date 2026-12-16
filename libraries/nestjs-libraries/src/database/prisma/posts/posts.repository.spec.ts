@@ -200,6 +200,21 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getPostById', () => {
+    it('only returns live, org-scoped posts', async () => {
+      const findUnique = vi.fn().mockResolvedValue(null);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findUnique } } };
+
+      await expect(repository.getPostById('post-1', 'org-1')).resolves.toBeNull();
+
+      expect(findUnique).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1', deletedAt: null },
+        include: { integration: true },
+      });
+    });
+  });
+
   describe('recoverStalePublishing (KAN-948)', () => {
     it('re-queues only rows that were claimed but never attempted', async () => {
       const attemptedAt = dayjs.utc().subtract(4, 'hour').toDate();
