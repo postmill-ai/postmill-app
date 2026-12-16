@@ -3346,3 +3346,40 @@ describe('MediaJobLifecycleService — storage provenance (KAN-1171)', () => {
     );
   });
 });
+
+describe('MediaJobLifecycleService.notifyMediaJob', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('posts a persistent in-app media notice that names the artifact and where it landed', async () => {
+    const { service, notificationService } = makeService();
+
+    await service.notifyMediaJob(
+      makeJob({ operation: 'design-export' }),
+      'Design export ready',
+      'Your design export "Hero" is ready in the media library.',
+      '/files',
+    );
+
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Design export ready',
+      message: 'Your design export "Hero" is ready in the media library.',
+      link: '/files',
+      metadata: { mediaJobId: 'job-1', operation: 'design-export' },
+      targetUserIds: ['user-1'],
+      channels: { email: false, push: false, inApp: true },
+    });
+  });
+
+  it('swallows notification failures so a landed artifact is never reported as failed', async () => {
+    const { service, notificationService } = makeService();
+    notificationService.notify.mockRejectedValueOnce(new Error('notification transport down'));
+
+    await expect(
+      service.notifyMediaJob(makeJob(), 'Bulk Create ready', 'Your batch is ready.')
+    ).resolves.toBeUndefined();
+  });
+});

@@ -838,9 +838,8 @@ export class MediaJobLifecycleService {
     fileId?: string,
   ): Promise<BufferCompletionResult> {
     if (options?.notify !== false) {
-      await this._notify(
+      await this.notifyMediaJob(
         job,
-        'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
         fileId
@@ -1062,9 +1061,8 @@ export class MediaJobLifecycleService {
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
     if (options?.notify !== false) {
-      await this._notify(
+      await this.notifyMediaJob(
         job,
-        'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
         { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
@@ -1103,9 +1101,8 @@ export class MediaJobLifecycleService {
     if (options?.reverseSpend !== false) await this._reverseSpend(job);
     if (kind === 'quota') await this._notifyQuotaOwners(job);
     if (options?.notify === false) return;
-    await this._notify(
+    await this.notifyMediaJob(
       job,
-      'fail',
       `AI ${job.operation} failed`,
       `Your ${job.operation} generation with ${job.provider} failed: ${canonicalMessage.slice(0, 200)}`,
     );
@@ -1379,9 +1376,8 @@ export class MediaJobLifecycleService {
         error,
       );
       if (failed !== 1) return false;
-      await this._notify(
+      await this.notifyMediaJob(
         job,
-        'fail',
         `AI ${job.operation} failed`,
         `Your ${job.operation} generation with ${job.provider} failed: ${error}`,
       );
@@ -1525,9 +1521,8 @@ export class MediaJobLifecycleService {
     }
 
     if (!internal) {
-      await this._notify(
+      await this.notifyMediaJob(
         job,
-        'success',
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
       );
@@ -1754,6 +1749,32 @@ export class MediaJobLifecycleService {
       }
     }
 
+  }
+
+  /**
+   * Best-effort, in-app only media-category notice for a job outcome. Provider
+   * jobs use it for their completed/failed transitions. Never throws: a failed
+   * notification must not change the job outcome.
+   */
+  async notifyMediaJob(
+    job: Pick<AIMediaJob, 'id' | 'organizationId' | 'operation'> & {
+      userId?: string | null;
+    },
+    title: string,
+    message: string,
+    linkOrExtra?:
+      | string
+      | { link?: string; metadata?: Record<string, unknown> },
+  ): Promise<void> {
+    const extra =
+      typeof linkOrExtra === 'string' ? { link: linkOrExtra } : linkOrExtra;
+    await this._notify(
+      job as AIMediaJob,
+      'success',
+      title,
+      message,
+      extra,
+    );
   }
 
   private async _notify(
