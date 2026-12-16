@@ -24,6 +24,11 @@ import {
   ConvertedPng,
   convertTiffToPng,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import {
+  pickPostCounters,
+  POST_COUNTER_METRICS,
+  MASTODON_FAMILY_PROVIDERS,
+} from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 
 // Providers whose pre-KAN-1136 channel analytics stored a lifetime or
 // multi-day range total on a single day. Their stored rows are rebuilt by the
@@ -283,6 +288,13 @@ export class BackfillService {
         () => this.enqueueChannelAnalyticsAttributionBackfill(),
       );
     }
+    await this._runStep(
+      'Mastodon favourites into post lastLikes',
+      (tx) => this.backfillMastodonFavouriteLikes(tx),
+      true,
+      false,
+      15 * 60_000,
+    );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
     await this._runOneTimeStepOutsideTransaction(
@@ -539,6 +551,7 @@ export class BackfillService {
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
     ledgerInTransaction = false,
+    timeout?: number,
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime && (await this._wasApplied(key))) return;
@@ -552,7 +565,7 @@ export class BackfillService {
           await tx.migrationLedger.create({ data: { key } });
         }
         await fn(tx);
-      });
+      }, timeout ? { timeout } : undefined);
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
       if (oneTime && !ledgerInTransaction) await this._markApplied(key);
@@ -1615,6 +1628,82 @@ export class BackfillService {
     }
 
     return { updated, failed };
+  }
+
+  /**
+   * Mastodon-family providers have always stored favourites snapshots as the
+   * canonical `favorites` metric, but `Post.lastLikes` only read
+   * likes/reactions. The analytics sweep now resolves favourites, but it only
+   * revisits the last 30 days, so older posts would keep an empty counter for
+   * every consumer that reads the denormalized column. This one-off pass
+   * recomputes the counter from already-stored snapshots — no provider calls —
+   * and only fills posts whose `lastLikes` is still unset.
+   */
+  private async backfillMastodonFavouriteLikes(tx: Prisma.TransactionClient) {
+    const batchSize = 500;
+    let cursor: string | undefined;
+    let repaired = 0;
+
+    for (;;) {
+      const posts = await tx.post.findMany({
+        where: {
+          lastLikes: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+          integration: {
+            providerIdentifier: { in: MASTODON_FAMILY_PROVIDERS },
+          },
+        },
+        select: { id: true, lastLikes: true },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+
+      if (posts.length === 0) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+
+      const snapshots = await tx.postAnalyticsSnapshot.findMany({
+        where: {
+          postId: { in: posts.map((post) => post.id) },
+          metric: { in: POST_COUNTER_METRICS },
+        },
+        orderBy: { date: 'desc' },
+        select: { postId: true, metric: true, value: true },
+      });
+
+      const latestByPost: Record<string, Record<string, number>> = {};
+      for (const snapshot of snapshots) {
+        const latest = (latestByPost[snapshot.postId] ??= {});
+        if (!(snapshot.metric in latest)) {
+          latest[snapshot.metric] = snapshot.value;
+        }
+      }
+
+      for (const post of posts) {
+        // A stored 0 is a valid counter; only fill posts that were never set.
+        if (post.lastLikes !== null && post.lastLikes !== undefined) continue;
+        const metrics = latestByPost[post.id];
+        if (!metrics) continue;
+        const { likes } = pickPostCounters(metrics);
+        if (likes === undefined) continue;
+        const { count } = await tx.post.updateMany({
+          where: { id: post.id, lastLikes: null },
+          data: { lastLikes: likes },
+        });
+        repaired += count;
+      }
+
+      if (posts.length < batchSize) {
+        this._logger.log(
+          `Mastodon favourites into post lastLikes: ${repaired} post(s) repaired`,
+        );
+        return;
+      }
+      cursor = posts[posts.length - 1].id;
+    }
   }
 
   /**
