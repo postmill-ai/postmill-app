@@ -103,6 +103,7 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
         {},
         undefined,
         { channel: 'C_STORED' },
+        undefined,
       );
     });
 
