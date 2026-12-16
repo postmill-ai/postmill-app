@@ -3874,6 +3874,7 @@
   "voiceover": "Voz en off",
   "voiceover_added_to_timeline": "Voz en off añadida a la línea de tiempo",
   "voiceover_generation_failed": "La generación de la voz en off falló",
+  "voiceover_saved_to_files_design_switched": "Voz en off guardada en Archivos: no se añadió porque cambiaste de diseño",
   "zoom_in": "Acercar",
   "zoom_out": "Alejar",
   "designer_couldnt_load_files": "No se pudieron cargar los archivos",

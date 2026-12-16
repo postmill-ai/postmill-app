@@ -3871,6 +3871,7 @@
   "voiceover": "配音",
   "voiceover_added_to_timeline": "配音已添加到时间轴",
   "voiceover_generation_failed": "配音生成失败",
+  "voiceover_saved_to_files_design_switched": "配音已保存到文件 — 由于切换了设计，未添加到时间轴",
   "zoom_in": "放大",
   "zoom_out": "缩小",
   "designer_couldnt_load_files": "无法加载文件",

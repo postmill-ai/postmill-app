@@ -3874,6 +3874,7 @@
   "voiceover": "Locução",
   "voiceover_added_to_timeline": "Locução adicionada à linha do tempo",
   "voiceover_generation_failed": "Falha ao gerar locução",
+  "voiceover_saved_to_files_design_switched": "Locução salva em Arquivos — não foi adicionada porque você mudou de design",
   "zoom_in": "Aumentar zoom",
   "zoom_out": "Diminuir zoom",
   "designer_couldnt_load_files": "Não foi possível carregar os arquivos",

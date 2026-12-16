@@ -3891,6 +3891,7 @@
   "voiceover": "التعليق الصوتي",
   "voiceover_added_to_timeline": "تمت إضافة التعليق الصوتي إلى الخط الزمني",
   "voiceover_generation_failed": "فشل توليد التعليق الصوتي",
+  "voiceover_saved_to_files_design_switched": "تم حفظ التعليق الصوتي في الملفات — لم تتم إضافته لأنك غيّرت التصميم",
   "zoom_in": "تكبير",
   "zoom_out": "تصغير",
   "designer_couldnt_load_files": "تعذر تحميل الملفات",

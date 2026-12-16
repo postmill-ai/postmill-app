@@ -3911,6 +3911,7 @@
   "voiceover": "Voiceover",
   "voiceover_added_to_timeline": "Voiceover added to timeline",
   "voiceover_generation_failed": "Voiceover generation failed",
+  "voiceover_saved_to_files_design_switched": "Voiceover saved to Files — it was not added because you switched designs",
   "zoom_in": "Zoom in",
   "zoom_out": "Zoom out",
   "designer_couldnt_load_files": "Couldn't load files",

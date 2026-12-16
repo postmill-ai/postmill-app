@@ -3871,6 +3871,7 @@
   "voiceover": "보이스오버",
   "voiceover_added_to_timeline": "보이스오버가 타임라인에 추가됨",
   "voiceover_generation_failed": "보이스오버 생성 실패",
+  "voiceover_saved_to_files_design_switched": "보이스오버가 파일에 저장되었습니다 — 디자인을 전환했기 때문에 추가되지 않았습니다",
   "zoom_in": "확대",
   "zoom_out": "축소",
   "designer_couldnt_load_files": "파일을 불러올 수 없습니다",

@@ -483,13 +483,23 @@ export interface AddVoiceoverOptions {
    * pin the original generation used). Absent for mic recordings.
    */
   voiceover?: { script: string; voice: string; instructions?: string; provider?: string };
+  /**
+   * Re-checked after the async duration probe, immediately before the clip is
+   * inserted. A long TTS request can outlive a design switch; landing into the
+   * design that is now open would autosave one design's audio into another.
+   * Callers with a design session pass a predicate captured when the request
+   * started; `false` aborts the landing with 'design-switched'.
+   */
+  designGuard?: () => boolean;
 }
 
 /**
  * Where the clip landed — callers toast differently when the playhead had no
  * room and the clip was placed elsewhere (the user is watching the playhead).
+ * 'design-switched' means the originating design is no longer open, so nothing
+ * was inserted and the asset stays in Files.
  */
-export type VoiceoverLanding = 'playhead' | 'relocated' | false;
+export type VoiceoverLanding = 'playhead' | 'relocated' | 'design-switched' | false;
 
 /**
  * Land a voiceover artifact (TTS output or a mic recording) on the timeline:
@@ -505,8 +515,10 @@ export type VoiceoverLanding = 'playhead' | 'relocated' | false;
  * landing track is the first audio track whose window is free at the chosen
  * point, created on demand when all of them are occupied (clips never stack
  * on top of each other). Returns 'playhead'/'relocated' so the caller can say
- * where it went; false only for a truly impossible doc (not video mode, no
- * track, or a sub-100ms output). addTrack/addClip push their own history.
+ * where it went; 'design-switched' when `designGuard` rejects the landing
+ * (nothing is inserted); false only for a truly impossible doc (not video
+ * mode, no track, or a sub-100ms output). addTrack/addClip push their own
+ * history.
  */
 export async function addVoiceoverToTimeline(
   store: StoreApi,
@@ -520,6 +532,9 @@ export async function addVoiceoverToTimeline(
     options.durationMs ?? (await probeAudioDuration(options.url));
 
   const current = store.getState();
+  // The probe is async, so the user may have switched designs while it ran.
+  // Never insert into the newly opened design.
+  if (options.designGuard && !options.designGuard()) return 'design-switched';
   const vo = current.doc.outputs[out] as VideoOutput;
   // addClip enforces a 100ms minimum clip length, so an output shorter than
   // that is the only truly unplaceable state.

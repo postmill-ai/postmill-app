@@ -3881,6 +3881,7 @@
   "voiceover": "Закадровый голос",
   "voiceover_added_to_timeline": "Закадровый голос добавлен на таймлайн",
   "voiceover_generation_failed": "Ошибка генерации закадрового голоса",
+  "voiceover_saved_to_files_design_switched": "Закадровый голос сохранён в файлах — не добавлен, так как вы переключили дизайн",
   "zoom_in": "Увеличить",
   "zoom_out": "Уменьшить",
   "designer_couldnt_load_files": "Не удалось загрузить файлы",

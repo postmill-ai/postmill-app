@@ -3871,6 +3871,7 @@
   "voiceover": "Voiceover",
   "voiceover_added_to_timeline": "Voiceover zur Zeitleiste hinzugefügt",
   "voiceover_generation_failed": "Voiceover-Generierung fehlgeschlagen",
+  "voiceover_saved_to_files_design_switched": "Voiceover in Dateien gespeichert – nicht hinzugefügt, da du das Design gewechselt hast",
   "zoom_in": "Vergrößern",
   "zoom_out": "Verkleinern",
   "designer_couldnt_load_files": "Dateien konnten nicht geladen werden",

@@ -131,7 +131,11 @@ describe('Designer title and status translation catalogs', () => {
   });
 });
 
-const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
+const missingKeys = [
+  'caption_optional',
+  'designer_bg_result_outdated',
+  'voiceover_saved_to_files_design_switched',
+];
 
 const uploadKeys = [
   'add_more',

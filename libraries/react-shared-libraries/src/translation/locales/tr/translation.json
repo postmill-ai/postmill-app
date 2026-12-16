@@ -3871,6 +3871,7 @@
   "voiceover": "Seslendirme",
   "voiceover_added_to_timeline": "Seslendirme zaman çizelgesine eklendi",
   "voiceover_generation_failed": "Seslendirme oluşturma başarısız oldu",
+  "voiceover_saved_to_files_design_switched": "Seslendirme Dosyalara kaydedildi — tasarımı değiştirdiğiniz için eklenmedi",
   "zoom_in": "Yakınlaştır",
   "zoom_out": "Uzaklaştır",
   "designer_couldnt_load_files": "Dosyalar yüklenemedi",

@@ -3912,6 +3912,7 @@
   "voiceover": "Lektor",
   "voiceover_added_to_timeline": "Dodano lektora do osi czasu",
   "voiceover_generation_failed": "Generowanie lektora nie powiodło się",
+  "voiceover_saved_to_files_design_switched": "Lektor zapisany w Plikach — nie dodano go, ponieważ przełączono projekt",
   "zoom_in": "Powiększ",
   "zoom_out": "Pomniejsz",
   "designer_couldnt_load_files": "Nie udało się wczytać plików",

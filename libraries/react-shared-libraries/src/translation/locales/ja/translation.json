@@ -3871,6 +3871,7 @@
   "voiceover": "ナレーション",
   "voiceover_added_to_timeline": "ナレーションをタイムラインに追加しました",
   "voiceover_generation_failed": "ナレーションの生成に失敗しました",
+  "voiceover_saved_to_files_design_switched": "ナレーションをファイルに保存しました — デザインを切り替えたため追加されていません",
   "zoom_in": "拡大",
   "zoom_out": "縮小",
   "designer_couldnt_load_files": "ファイルを読み込めませんでした",

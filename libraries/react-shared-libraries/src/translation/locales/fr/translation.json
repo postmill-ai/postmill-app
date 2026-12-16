@@ -3874,6 +3874,7 @@
   "voiceover": "Voix off",
   "voiceover_added_to_timeline": "Voix off ajoutée à la timeline",
   "voiceover_generation_failed": "Échec de la génération de la voix off",
+  "voiceover_saved_to_files_design_switched": "Voix off enregistrée dans Fichiers — non ajoutée car vous avez changé de design",
   "zoom_in": "Zoom avant",
   "zoom_out": "Zoom arrière",
   "designer_couldnt_load_files": "Impossible de charger les fichiers",
