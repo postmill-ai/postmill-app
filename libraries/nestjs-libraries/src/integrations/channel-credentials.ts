@@ -10,6 +10,7 @@ export interface ChannelCredentialProvider {
   customFields?: (() => Promise<ChannelCredentialField[]>) | false;
   isChromeExtension?: boolean;
   extensionCookies?: Array<{ name: string }>;
+  usesStagedConnectCode?: boolean;
 }
 
 const MAX_CREDENTIAL_FIELDS = 50;
@@ -142,10 +143,40 @@ export function serializeExtensionCookieCredentials(
   return Buffer.from(JSON.stringify(sanitized), 'utf8').toString('base64');
 }
 
+/**
+ * Web3/agent providers hand the connect modal a single opaque code — Moltbook's
+ * agent API key or Warpcast's Neynar payload (which contains `signer_uuid`).
+ * The frontend submits it as `{ code }` in a POST body; stage the string
+ * verbatim so the provider's `authenticate()` receives exactly what the modal
+ * produced, without base64/JSON round-tripping or URL encoding.
+ */
+export function serializeStagedConnectCode(credentials: unknown): string {
+  const input = plainObject(credentials);
+  const keys = Object.keys(input);
+
+  if (keys.length !== 1 || keys[0] !== 'code') {
+    throw new BadRequestException('Invalid credentials');
+  }
+
+  const code = assertValue(input.code, 'Code');
+
+  if (!code.length) {
+    throw new BadRequestException('Code is invalid');
+  }
+
+  return code;
+}
+
 export async function serializeChannelCredentials(
   provider: ChannelCredentialProvider,
   credentials: unknown
 ): Promise<string> {
+  // Explicit staged-code providers win: their web3 modal returns a secret and
+  // must never fall back to the descriptor/extension paths.
+  if (provider.usesStagedConnectCode) {
+    return serializeStagedConnectCode(credentials);
+  }
+
   if (typeof provider.customFields === 'function') {
     return serializeDirectChannelCredentials(
       await provider.customFields(),
