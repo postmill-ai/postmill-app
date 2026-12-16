@@ -1075,6 +1075,31 @@ describe('NotificationService', () => {
       }));
       expect(notifySpy.mock.calls[0][0].message).toContain('generated-123.png');
     });
+
+    it('addresses the in-app row only to the requester, with no email', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [
+          { user: { id: 'user-1', email: 'a@b.com' } },
+          { user: { id: 'user-2', email: 'b@b.com' } },
+        ],
+      });
+
+      await service.notifyGeneratedImageSaved('org-1', 'user-1', {
+        id: 'file-1',
+        name: 'generated-123.png',
+        path: 'http://localhost/uploads/generated-123.png',
+      });
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          targetUserId: 'user-1',
+          type: 'media',
+          link: '/files?fileId=file-1',
+        })
+      );
+      expect(emailService.sendEmail).not.toHaveBeenCalled();
+    });
   });
 
   describe('notifyMagicGrabBackgroundNotSaved', () => {
