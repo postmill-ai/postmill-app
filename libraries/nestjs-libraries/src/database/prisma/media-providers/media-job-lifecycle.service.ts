@@ -669,7 +669,6 @@ export class MediaJobLifecycleService {
       // (the plan stays outstanding) until the bounded attempt count is reached; only then report
       // it as dropped, so a paid extra is never cleared away on a transient infrastructure error.
       const exhausted =
-        !plan.finalizing &&
         (plan.attempts ?? 0) >= MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS;
       try {
         const outcome = await this._landExtraArtifactBatch(
@@ -679,7 +678,7 @@ export class MediaJobLifecycleService {
           !exhausted,
           true,
         );
-        if (outcome.retryable > 0 && !exhausted && !plan.finalizing) {
+        if (outcome.retryable > 0 && !exhausted) {
           await this._recordExtraArtifactAttempt(primary, plan);
         }
         resumed++;
@@ -723,9 +722,14 @@ export class MediaJobLifecycleService {
   ): Promise<{ saved: number; retryable: number }> {
     if (plan.finalizing) {
       // A previous finalizer claimed the notice and died before clearing the plan: send it from
-      // the persisted sibling rows instead of leaving the batch silently unnotified.
-      const outcome = await this._tallyExtraArtifactBatch(primary, plan);
-      if (outcome.pending > 0) return { saved: outcome.saved, retryable: 0 };
+      // the persisted sibling rows instead of leaving the batch silently unnotified. A thrown
+      // sibling read is retried with the same bounded attempt budget as the landing path, so a
+      // batch stuck on an unreadable row is eventually reported and released instead of
+      // occupying the sweep forever.
+      const outcome = await this._tallyExtraArtifactBatch(primary, plan, retryUnknownErrors);
+      if (outcome.pending > 0) {
+        return { saved: outcome.saved, retryable: outcome.retryable };
+      }
       return {
         saved: await this._notifyExtraArtifactBatch(primary, plan, outcome, true),
         retryable: 0,
@@ -939,20 +943,29 @@ export class MediaJobLifecycleService {
 
   // Best-effort tally from the persisted sibling rows, used only to replay a finalized batch
   // whose notifier died before sending. A row that no longer exists is reported as dropped.
+  // A thrown read is an unknown state: retryable while the attempt budget remains, then reported
+  // as dropped (and retryable stays 0 on the terminal pass).
   private async _tallyExtraArtifactBatch(
     primary: AIMediaJob,
     plan: ExtraArtifactBatchPlan,
-  ): Promise<{ saved: number; reasons: string[]; pending: number }> {
+    retryUnknownErrors: boolean,
+  ): Promise<{ saved: number; reasons: string[]; pending: number; retryable: number }> {
     let saved = 0;
     const reasons: string[] = [];
     let pending = 0;
+    let retryable = 0;
     for (let index = 0; index < plan.urls.length; index++) {
       const siblingId = extraArtifactSiblingId(primary.id, index);
       let sibling: AIMediaJob | null = null;
       try {
         sibling = await this.getJob(siblingId, primary.organizationId);
-      } catch {
-        pending++;
+      } catch (err) {
+        if (retryUnknownErrors) {
+          pending++;
+          retryable++;
+        } else {
+          reasons.push(userFacingFailureReason((err as Error).message));
+        }
         continue;
       }
       if (!sibling) {
@@ -965,7 +978,7 @@ export class MediaJobLifecycleService {
         pending++;
       }
     }
-    return { saved, reasons, pending };
+    return { saved, reasons, pending, retryable };
   }
 
   // Elect one notifier with a CAS on the plan, then send the aggregate notices. The plan moves
@@ -1023,7 +1036,7 @@ export class MediaJobLifecycleService {
       const expected = current?.extraArtifactsJson;
       if (!expected) return null;
       const persisted = parseExtraArtifactBatch(expected);
-      if (!persisted || persisted.finalizing) return null;
+      if (!persisted) return null;
       const attempts =
         Math.max(persisted.attempts ?? 0, plan.attempts ?? 0) + 1;
       const next: ExtraArtifactBatchPlan = { ...persisted, attempts };
