@@ -277,6 +277,60 @@ describe('AuthController — F1 behavioural tests', () => {
       });
     });
 
+    it('requires activation when the complete mail path is available', async () => {
+      const { controller, authService } = makeController({
+        authService: {
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+        emailService: { hasProvider: vi.fn().mockReturnValue(true) },
+      });
+      const res = mockResponse();
+
+      await controller.register(
+        { cookies: {} } as any,
+        { provider: 'LOCAL', email: 'a@b.com' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(authService.routeAuth).toHaveBeenCalled();
+      expect(res.header).toHaveBeenCalledWith('activate', 'true');
+      expect(res.json).toHaveBeenCalledWith({ activate: true });
+      expect(res.cookie).not.toHaveBeenCalledWith('auth', expect.anything(), expect.anything());
+    });
+
+    it('logs the user in when the mail path is unavailable', async () => {
+      const { controller } = makeController({
+        authService: {
+          routeAuth: vi.fn().mockResolvedValue({
+            jwt: 'jwt-token',
+            refreshToken: 'refresh-token',
+            addedOrg: false,
+          }),
+        } as any,
+        emailService: { hasProvider: vi.fn().mockReturnValue(false) },
+      });
+      const res = mockResponse();
+
+      await controller.register(
+        { cookies: {} } as any,
+        { provider: 'LOCAL', email: 'a@b.com' } as any,
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(res.header).not.toHaveBeenCalledWith('activate', 'true');
+      expect(res.cookie).toHaveBeenCalledWith('auth', 'jwt-token', expect.any(Object));
+      expect(res.cookie).toHaveBeenCalledWith('refresh_token', 'refresh-token', expect.any(Object));
+      expect(res.json).toHaveBeenCalledWith({ register: true });
+    });
+
     it('returns an actionable invited-registration refusal as JSON, never HTML', async () => {
       const message = '<img src=x onerror=alert(1)> The organization has no available seats';
       const { controller } = makeController({
@@ -898,6 +952,7 @@ describe('AuthController — F1 behavioural tests', () => {
       for (const outcome of outcomes) {
         const { controller } = makeController({
           authService: { resendActivationEmail: outcome.impl } as any,
+          emailService: { hasProvider: vi.fn().mockReturnValue(true) },
         });
 
         responses.push(await controller.resendActivation({ email: 'a@b.com' }));
@@ -965,6 +1020,7 @@ describe('AuthController — F1 behavioural tests', () => {
         authService: {
           resendActivationEmail: vi.fn().mockRejectedValue(new Error('Account is already activated')),
         } as any,
+        emailService: { hasProvider: vi.fn().mockReturnValue(true) },
       });
 
       await expect(controller.resendActivation({ email: 'a@b.com' } as any)).resolves.toEqual({
@@ -977,11 +1033,39 @@ describe('AuthController — F1 behavioural tests', () => {
         authService: {
           resendActivationEmail: vi.fn().mockRejectedValue(new Error('User not found')),
         } as any,
+        emailService: { hasProvider: vi.fn().mockReturnValue(true) },
       });
 
       await expect(controller.resendActivation({ email: 'a@b.com' } as any)).resolves.toEqual({
         success: true,
       });
+    });
+  });
+
+  describe('resendActivation', () => {
+    it('fails without an account lookup when the mail path is unavailable', async () => {
+      const { controller, authService } = makeController({
+        emailService: { hasProvider: vi.fn().mockReturnValue(false) },
+      });
+
+      await expect(
+        controller.resendActivation({ email: 'a@b.com' } as any)
+      ).resolves.toEqual({
+        success: false,
+        message: 'Resend activation failed',
+      });
+      expect(authService.resendActivationEmail).not.toHaveBeenCalled();
+    });
+
+    it('delegates to the service when the mail path is available', async () => {
+      const { controller, authService } = makeController({
+        emailService: { hasProvider: vi.fn().mockReturnValue(true) },
+      });
+
+      await expect(
+        controller.resendActivation({ email: 'a@b.com' } as any)
+      ).resolves.toEqual({ success: true });
+      expect(authService.resendActivationEmail).toHaveBeenCalledWith('a@b.com');
     });
   });
 
