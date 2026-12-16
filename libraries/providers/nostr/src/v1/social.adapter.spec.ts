@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { Relay } from 'nostr-tools';
 import { NostrProvider } from './social.adapter';
 
 const encodeCallback = (payload: Record<string, unknown>) =>
@@ -25,10 +26,16 @@ vi.mock('nostr-tools', async () => {
         };
       }
     },
+    // Deterministic signed event so publish tests can assert the returned id.
+    finalizeEvent: (template: any) => ({ ...template, id: 'nostr-event-id' }),
+    Relay: {
+      connect: vi.fn(),
+    },
   };
 });
 
 beforeEach(() => {
+  vi.mocked(Relay.connect).mockReset();
   setSocialFetchPorts({
     safeFetch: vi.fn(async () => ({
       ok: true,
@@ -44,6 +51,16 @@ beforeEach(() => {
     sharp: vi.fn(),
     readOrFetch: vi.fn(),
   } as any);
+});
+
+const postDetails = [
+  { id: 'post-1', message: 'hello nostr', settings: {} },
+] as any;
+
+const relay = (overrides: Record<string, any> = {}) => ({
+  publish: vi.fn(async () => ''),
+  close: vi.fn(),
+  ...overrides,
 });
 
 describe('NostrProvider.authenticate (S-19)', () => {
@@ -87,5 +104,84 @@ describe('NostrProvider.authenticate (S-19)', () => {
       codeVerifier: 'x',
     });
     expect(result).toBe('Invalid credentials');
+  });
+});
+
+describe('NostrProvider publish failure handling (KAN-1219)', () => {
+  it('rejects post when every relay connection fails', async () => {
+    vi.mocked(Relay.connect).mockRejectedValue(
+      new Error('connection refused')
+    );
+    const provider = new NostrProvider();
+
+    await expect(
+      provider.post('integration-1', 'encrypted:aabbcc', postDetails)
+    ).rejects.toThrow(/no relay accepted/);
+    expect(Relay.connect).toHaveBeenCalledTimes(5);
+  });
+
+  it('rejects post when every relay rejects the event', async () => {
+    vi.mocked(Relay.connect).mockImplementation(async () =>
+      relay({
+        publish: vi.fn(async () => {
+          throw new Error('blocked: spam');
+        }),
+      }) as any
+    );
+    const provider = new NostrProvider();
+
+    await expect(
+      provider.post('integration-1', 'encrypted:aabbcc', postDetails)
+    ).rejects.toThrow(/no relay accepted/);
+  });
+
+  it('rejects a comment when every relay rejects the event', async () => {
+    vi.mocked(Relay.connect).mockImplementation(async () =>
+      relay({
+        publish: vi.fn(async () => {
+          throw new Error('blocked: spam');
+        }),
+      }) as any
+    );
+    const provider = new NostrProvider();
+
+    await expect(
+      provider.comment(
+        'integration-1',
+        'root-event',
+        undefined,
+        'encrypted:aabbcc',
+        postDetails,
+        {} as any
+      )
+    ).rejects.toThrow(/no relay accepted/);
+  });
+
+  it('succeeds with the signed event id when at least one relay accepts', async () => {
+    let call = 0;
+    vi.mocked(Relay.connect).mockImplementation(async () => {
+      call += 1;
+      if (call === 1) {
+        throw new Error('connection refused');
+      }
+      return relay() as any;
+    });
+    const provider = new NostrProvider();
+
+    const [result] = await provider.post(
+      'integration-1',
+      'encrypted:aabbcc',
+      postDetails
+    );
+
+    expect(result).toEqual({
+      id: 'post-1',
+      postId: 'nostr-event-id',
+      releaseURL: 'https://primal.net/e/nostr-event-id',
+      status: 'completed',
+    });
+    // Every relay is still attempted for reach, but a single acknowledgement
+    // is enough to treat the publish as successful.
+    expect(Relay.connect).toHaveBeenCalledTimes(5);
   });
 });

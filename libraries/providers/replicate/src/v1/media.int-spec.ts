@@ -458,3 +458,94 @@ describe('replicate media adapter testConnection', () => {
     expect(noKey.recs).toHaveLength(0);
   });
 });
+
+describe('replicate video orientation', () => {
+  it('maps the requested orientation to a declared aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'pred-1', status: 'starting' }));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'replicate-key', version: 'google/veo-3.1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'replicate-key', version: 'google/veo-3.1', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).input.aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).input.aspect_ratio).toBe('16:9');
+  });
+
+  it('reports orientation applicability per model from the declared input schema', () => {
+    const { ctx } = makeCtx(() => res({}));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ version: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'google/veo-3.1' })).toBe(true);
+    expect(adapter.videoOrientationApplies({ model: 'minimax/video-01' })).toBe(false);
+    expect(adapter.videoOrientationApplies({})).toBe(false);
+  });
+
+  it('keeps text-to-video applicability for the Kling/Seedance models', () => {
+    const { ctx } = makeCtx(() => res({}));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+
+    expect(
+      adapter.videoOrientationApplies({ model: 'kwaivgi/kling-v2.5-turbo-pro' }),
+    ).toBe(true);
+    expect(
+      adapter.videoOrientationApplies({ model: 'bytedance/seedance-1-pro' }),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['kwaivgi/kling-v2.5-turbo-pro', 'start_image'],
+    ['bytedance/seedance-1-pro', 'image'],
+  ])(
+    'does not claim or send aspect_ratio for %s image-to-video',
+    async (model, sourceField) => {
+      const { recs, ctx } = makeCtx(() => res({ id: 'pred-i2v', status: 'starting' }));
+      const adapter: any = replicateMediaModule.create(ctx as any);
+      const sourceUrl = 'https://cdn.example.com/frame.png';
+
+      expect(
+        adapter.videoOrientationApplies({
+          model,
+          sourceUrl,
+          aspectRatio: '9:16',
+        }),
+      ).toBe(false);
+
+      await adapter.generateVideo('animate this', {
+        apiKey: 'replicate-key',
+        model,
+        sourceUrl,
+        aspectRatio: '9:16',
+      });
+
+      const body = JSON.parse(recs[0].body);
+      expect(body.input).toMatchObject({ [sourceField]: sourceUrl });
+      expect(body.input).not.toHaveProperty('aspect_ratio');
+    },
+  );
+
+  it('still applies the orientation to an image-to-video model that declares aspect_ratio', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'pred-veo-i2v', status: 'starting' }));
+    const adapter: any = replicateMediaModule.create(ctx as any);
+    const sourceUrl = 'https://cdn.example.com/frame.png';
+
+    expect(
+      adapter.videoOrientationApplies({ model: 'google/veo-3.1', sourceUrl }),
+    ).toBe(true);
+
+    await adapter.generateVideo('animate this', {
+      apiKey: 'replicate-key',
+      model: 'google/veo-3.1',
+      sourceUrl,
+      aspectRatio: '9:16',
+    });
+
+    const body = JSON.parse(recs[0].body);
+    expect(body.input).toMatchObject({
+      image: sourceUrl,
+      aspect_ratio: '9:16',
+    });
+  });
+});

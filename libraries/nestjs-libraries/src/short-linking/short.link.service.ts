@@ -3,6 +3,14 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { OrgShortLinkSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.service';
 import { OrgShortLinkSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/short-links/org-shortlink-settings.repository';
 import { type ShortLinkContext } from '@postmill-ai/nestjs-libraries/short-linking/short-link.interface';
+import {
+  sanitizeFailureForLog,
+  sanitizeUrlForLog,
+} from '@postmill-ai/nestjs-libraries/short-linking/url-log-sanitizer';
+import {
+  extractLinks,
+  replaceLinks,
+} from '@postmill-ai/helpers/utils/strip.links';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
 import { isShortLinkUrl } from '@postmill-ai/nestjs-libraries/short-linking/short-link-url';
@@ -71,7 +79,8 @@ export class ShortLinkService {
   }> {
     const all = await this._settingsService.getProviders(orgId);
     const selectable = (all || []).filter(
-      (p: any) => p.enabled && p.isConfigured
+      (p: any) =>
+        p.enabled && p.isConfigured && p.capabilities?.create === true
     );
     return {
       providers: selectable.map((p: any) => ({
@@ -98,14 +107,14 @@ export class ShortLinkService {
   ): Promise<{ ask: boolean; providerName?: string; domain?: string }> {
     const resolved = await this._resolve(orgId);
     if (!resolved) return { ask: false };
+    if (resolved.adapter.capabilities?.create !== true) return { ask: false };
 
     const domain = resolved.adapter.resolveDomain(resolved.ctx);
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
-    const urls = mergeMessages.match(urlRegex);
-    const ask = urls ? urls.some((url) => !isShortLinkUrl(url, domain)) : false;
+    const urls = extractLinks(mergeMessages);
+    const ask = urls.some((url) => !isShortLinkUrl(url, domain));
 
     return {
       ask,
@@ -122,6 +131,12 @@ export class ShortLinkService {
     const resolved = await this._resolve(orgId);
     if (!resolved) return messagesList;
     const { adapter, ctx } = resolved;
+    if (adapter.capabilities?.create !== true) {
+      this._logger.warn(
+        `Short-link provider ${adapter.identifier} does not support link creation; leaving URLs unchanged`
+      );
+      return messagesList;
+    }
     const domain = adapter.resolveDomain(ctx);
 
     const messages = messagesList.map((text) => {
@@ -131,11 +146,10 @@ export class ShortLinkService {
         .replace(/&amp;/g, '&');
     });
 
-    const urlRegex = /(https?:\/\/(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*))/gm;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(text.match(urlRegex));
-        if (!urls) return text;
+        const urls = uniq(extractLinks(text));
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -153,10 +167,14 @@ export class ShortLinkService {
                   providerVersion: resolved.version,
                   postId: undefined,
                 }).catch((err) => {
-                  this._logger.warn(`Failed to record short link in ledger: ${(err as Error).message}`);
+                  this._logger.warn(
+                    `Failed to record short link in ledger: ${sanitizeFailureForLog(err)}`
+                  );
                 });
               } catch (err) {
-                this._logger.warn(`Failed to shorten URL ${url}: ${(err as Error).message}`);
+                this._logger.warn(
+                  `Failed to shorten URL ${sanitizeUrlForLog(url)}: ${sanitizeFailureForLog(err)}`
+                );
                 replacementMap[url] = url;
               }
             } else {
@@ -165,7 +183,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceLinks(text, (url) => replacementMap[url] ?? url);
       })
     );
   }
@@ -178,11 +196,10 @@ export class ShortLinkService {
 
     if (!adapter.expandShortLink) return messages;
 
-    const urlRegex = /https?:\/\/[^\s/$.?#].[^\s]*/g;
     return Promise.all(
       messages.map(async (text) => {
-        const urls = text.match(urlRegex);
-        if (!urls) return text;
+        const urls = extractLinks(text);
+        if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
         await Promise.all(
@@ -199,7 +216,7 @@ export class ShortLinkService {
           })
         );
 
-        return text.replace(urlRegex, (url) => replacementMap[url] ?? url);
+        return replaceLinks(text, (url) => replacementMap[url] ?? url);
       })
     );
   }
@@ -213,9 +230,10 @@ export class ShortLinkService {
     if (!adapter.linkStatistics) return [];
 
     const mergeMessages = messages.join(' ');
-    const regex = new RegExp(`https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^\\s]*`, 'g');
-    const urls = striptags(mergeMessages).match(regex);
-    if (!urls) return [];
+    const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
+    const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
+    const urls = extractLinks(striptags(textWithSpaces)).filter((url) => domainRegex.test(url));
+    if (!urls.length) return [];
 
     let statistics;
     try {
@@ -261,7 +279,7 @@ export class ShortLinkService {
       }
       return allLinks;
     } catch (err) {
-      this._logger.warn(`Failed to list links: ${(err as Error).message}`);
+      this._logger.warn(`Failed to list links: ${sanitizeFailureForLog(err)}`);
       return [];
     }
   }

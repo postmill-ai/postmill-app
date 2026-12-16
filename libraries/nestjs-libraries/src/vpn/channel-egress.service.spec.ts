@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChannelEgressService } from './channel-egress.service';
+import { getVpnDispatcher } from './vpn.context';
 
 describe('ChannelEgressService', () => {
   const integration = {
@@ -53,6 +54,13 @@ describe('ChannelEgressService', () => {
       { region: { id: 'region-1' } }
     );
     expect(result).toEqual({ id: 'dispatcher-1' });
+  });
+
+  it('runs the complete operation inside the resolved dispatcher context', async () => {
+    const dispatcher = await service.run(integration, async () => getVpnDispatcher());
+
+    expect(dispatcher).toEqual({ id: 'dispatcher-1' });
+    expect(getVpnDispatcher()).toBeUndefined();
   });
 
   it('returns direct egress when no selection or proxy is available', async () => {
