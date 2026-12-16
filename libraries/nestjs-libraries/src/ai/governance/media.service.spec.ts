@@ -2484,6 +2484,92 @@ describe('AiMediaService', () => {
       expect(fileService.deleteFile).not.toHaveBeenCalled();
     });
 
+    it('leaves a requester-targeted notice when the paid background cannot be saved', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new Error('storage down');
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'save-failed');
+    });
+
+    it('records a storage-quota reason when the background save is refused by the quota', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new HttpException('Hosted storage limit reached.', 402);
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+
+      expect(notify).toHaveBeenCalledWith('org-1', 'user-1', 'storage-quota');
+    });
+
+    it('still surfaces the save error when the loss notice itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockResolvedValue('https://x/background.png');
+      vi.spyOn(service as any, '_compositeMagicGrab')
+        .mockResolvedValue('data:image/png;base64,Y29tcG9zaXRlZA==');
+      const saveError = new Error('storage down');
+      vi.spyOn(service, 'saveUrlToFile').mockRejectedValue(saveError);
+      (service as any)._notificationService = {
+        notifyMagicGrabBackgroundNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toBe(saveError);
+    });
+
+    it('records no loss notice when the mask cannot be prepared before billing', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask')
+        .mockRejectedValue(new HttpException('Hosted storage limit reached.', 402));
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toThrow('Hosted storage limit reached.');
+
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('records no loss notice when the paid inpaint itself fails', async () => {
+      const service = bareService();
+      vi.spyOn(service as any, '_prepareMagicGrabMask').mockResolvedValue('/expanded-mask.png');
+      vi.spyOn(service, 'inpaintImage').mockRejectedValue(new Error('provider down'));
+      const notify = vi.fn().mockResolvedValue(undefined);
+      (service as any)._notificationService = { notifyMagicGrabBackgroundNotSaved: notify };
+
+      await expect(service.magicGrab('/original.png', '/cutout.png', '/mask.png', {
+        orgId: 'org-1',
+        userId: 'user-1',
+      })).rejects.toThrow('provider down');
+
+      expect(notify).not.toHaveBeenCalled();
+    });
+
     it('cleans up only internal Magic Grab background files owned by the org', async () => {
       const service = bareService();
       const fileService = {
