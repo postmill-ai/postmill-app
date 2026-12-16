@@ -361,6 +361,17 @@ export class IntegrationRepository {
             deletedAt: new Date(),
           },
         });
+
+        // Same invariant as deleteChannel: a soft-deleted channel takes its
+        // channel-scoped alert rules with it (the schema's Cascade only covers a
+        // hard delete). Otherwise a reconnect-duplicate leaves a rule that keeps
+        // firing against the retired channel's retained snapshots.
+        await tx.analyticsAlertRule.deleteMany({
+          where: {
+            organizationId,
+            integrationId: existing.id,
+          },
+        });
       }
 
       const updated = await tx.integration.update({
@@ -837,14 +848,28 @@ export class IntegrationRepository {
   }
 
   deleteChannel(org: string, id: string) {
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
+    // The channel is soft-deleted (posts/history retained), so the schema's
+    // `onDelete: Cascade` on AnalyticsAlertRule.integrationId never fires.
+    // Delete the channel-scoped rules in the same transaction: a dangling rule
+    // would keep evaluating against the retained snapshots and keep firing for
+    // a channel the user removed. Org-wide rules (integrationId null) and other
+    // channels' rules are untouched.
+    return this._transaction.model.$transaction(async (tx) => {
+      await tx.analyticsAlertRule.deleteMany({
+        where: {
+          organizationId: org,
+          integrationId: id,
+        },
+      });
+      return tx.integration.update({
+        where: {
+          id,
+          organizationId: org,
+        },
+        data: {
+          deletedAt: new Date(),
+        },
+      });
     });
   }
 
