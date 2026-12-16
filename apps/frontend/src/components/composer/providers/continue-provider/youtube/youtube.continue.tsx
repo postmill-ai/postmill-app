@@ -26,7 +26,6 @@ export const YoutubeContinue = withContinueProvider<
   YoutubeSelection
 >({
   endpoint: 'pages',
-  swrKey: 'load-youtube-channels',
   titleKey: 'select_channel',
   titleDefault: 'Select YouTube Channel:',
   emptyStateMessages: [

@@ -24,4 +24,7 @@ export const qwenAiModule: ProviderModule<any, any> = {
     adapter.setSafeFetch(ctx.fetch);
     return adapter.validateCredentials(ctx.credentials);
   },
+  invalidate: () => {
+    adapter.invalidate();
+  },
 };

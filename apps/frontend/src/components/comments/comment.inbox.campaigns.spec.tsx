@@ -1,99 +1,130 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, cleanup } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 
-// KAN-1708 — GET /campaigns answers a JSON 402 envelope for an org at its
-// monthly post cap. The inbox campaign filter is auxiliary: the envelope must
-// never be treated as the campaign array, or `.map` throws and the whole inbox
-// fails to render instead of showing the upgrade/empty state.
-// Key-aware and referentially stable: the inbox consumes more than one SWR
-// resource (the release branch also renders a brands filter), so every key
-// other than the two under test must resolve to an empty list — never the
-// inbox payload. Fresh objects per render would also spin the inbox's
-// data-keyed page-reset effect.
-vi.mock('swr', () => {
-  const paymentRequiredEnvelope = {
-    statusCode: 402,
-    error: 'Payment Required',
-    message: 'You have reached your monthly posts limit',
-  };
-  const inbox = {
-    data: { comments: [{ id: 'c1', content: 'first', authorName: 'Ann' }] },
-    isLoading: false,
-    error: undefined,
-    mutate: vi.fn(),
-  };
-  const campaigns = {
-    data: paymentRequiredEnvelope,
-    isLoading: false,
-    error: undefined,
-    mutate: vi.fn(),
-  };
-  const empty = { data: [], isLoading: false, error: undefined, mutate: vi.fn() };
-  return {
-    default: (key: string | null) => {
-      if (typeof key === 'string' && key.startsWith('/posts/inbox')) return inbox;
-      if (key === '/campaigns') return campaigns;
-      return empty;
-    },
-  };
-});
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (key: string, fallback: string) => fallback,
+}));
 
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
+const mockFetch = vi.fn();
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => mockFetch,
 }));
 
 vi.mock('./comment.card', () => ({
-  CommentCard: ({ comment }: { comment: { id: string } }) => (
-    <div data-testid={`card-${comment.id}`} />
-  ),
+  CommentCard: () => <div data-testid="comment-card" />,
 }));
 
 vi.mock('@postmill-ai/frontend/components/ui/page-header', () => ({
   PageHeader: () => <div data-testid="page-header" />,
 }));
 
+// The empty inbox renders the onboarding state, which needs the router.
+vi.mock('@postmill-ai/frontend/components/ui/onboarding-empty-state', () => ({
+  OnboardingEmptyState: () => null,
+}));
+
+// Surface the campaign options the inbox passes to the real filter bar so the
+// assertion is about the inbox's data handling, not filter-bar rendering.
 vi.mock('./filters/replies.filter.bar', () => ({
-  RepliesFilterBar: ({ campaigns }: { campaigns: unknown[] }) => (
-    <div data-testid="filter-bar" data-campaigns={campaigns.length} />
+  RepliesFilterBar: ({ campaigns }: { campaigns: { id: string; name: string }[] }) => (
+    <div data-testid="campaign-count">{campaigns.length}</div>
   ),
 }));
 
-vi.mock(
-  '@postmill-ai/frontend/components/launches/helpers/use.integration.list',
-  () => ({ useIntegrationList: () => ({ data: [] }) })
-);
+vi.mock('@postmill-ai/frontend/components/launches/helpers/use.integration.list', () => ({
+  useIntegrationList: () => ({ data: [] }),
+}));
 
-vi.mock(
-  '@postmill-ai/frontend/components/settings/roles/hooks/use-roles',
-  () => ({ useTeamMembers: () => ({ data: [] }) })
-);
-
-// release/v1.7.0's inbox also renders a brands filter from a second SWR
-// resource; keep it empty explicitly so this spec does not depend on that
-// hook resolving a user/org key under the mocked SWR module.
-vi.mock(
-  '@postmill-ai/frontend/components/settings/brand/use-brands',
-  () => ({ useBrands: () => ({ data: [], isLoading: false, error: undefined }) })
-);
+vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () => ({
+  useTeamMembers: () => ({ data: [] }),
+}));
 
 import { CommentInbox } from './comment.inbox';
 
-describe('CommentInbox campaign list 402 (KAN-1708)', () => {
-  it('renders with an empty campaign filter instead of crashing on the 402 envelope', () => {
-    render(<CommentInbox />);
+const renderInbox = () =>
+  render(
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <CommentInbox />
+    </SWRConfig>
+  );
 
-    expect(screen.getByTestId('card-c1')).toBeTruthy();
-    expect(screen.getByTestId('filter-bar').getAttribute('data-campaigns')).toBe(
-      '0'
-    );
+beforeEach(() => {
+  mockFetch.mockReset();
+  mockFetch.mockImplementation(async (url: string) => {
+    if (url.startsWith('/campaigns')) {
+      return { ok: true, status: 200, json: async () => [] };
+    }
+    if (url.startsWith('/posts/inbox')) {
+      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+});
+
+afterEach(cleanup);
+
+describe('CommentInbox campaign filter options', () => {
+  it.each([402, 500])(
+    'renders the inbox with no campaign options when GET /campaigns returns %i',
+    async (status) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.startsWith('/campaigns')) {
+          return {
+            ok: false,
+            status,
+            json: async () => ({ statusCode: status, message: 'Request failed' }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      });
+
+      renderInbox();
+
+      expect(await screen.findByTestId('page-header')).toBeTruthy();
+      expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+    }
+  );
+
+  it('treats a malformed non-array campaign payload as an empty list', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/campaigns')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ message: 'Unexpected payload' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+    });
+
+    renderInbox();
+
+    expect(await screen.findByTestId('page-header')).toBeTruthy();
+    expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+  });
+
+  it('still lists campaign options for a valid array response', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/campaigns')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ id: 'c1', name: 'Launch' }],
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+    });
+
+    renderInbox();
+
+    expect(await screen.findByTestId('page-header')).toBeTruthy();
+    expect(screen.getByTestId('campaign-count').textContent).toBe('1');
   });
 });

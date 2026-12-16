@@ -44,6 +44,23 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     expect(statuses).not.toContain('failed');
   });
 
+  it('retries the oldest cleanup-pending submissions first', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new TemplateStoreRepository(
+      {} as any,
+      {} as any,
+      { model: { templateStoreSubmission: { findMany } } } as any
+    );
+
+    await repository.cleanupPendingSubmissions();
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { errorCode: 'cleanup_pending' },
+      orderBy: { updatedAt: 'asc' },
+      take: 50,
+    });
+  });
+
   it('selects only queued submissions older than the handler-progress cutoff', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new TemplateStoreRepository(

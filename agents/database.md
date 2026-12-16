@@ -6,7 +6,7 @@ against the production DB at boot, so every schema change must be backward-compa
 
 | Fact | Value |
 |---|---|
-| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (93 models) |
+| Schema | `libraries/nestjs-libraries/src/database/prisma/schema.prisma` |
 | Migrations | `libraries/nestjs-libraries/src/database/prisma/migrations/` — committed; fixed `0_init` baseline (June 2026) + later timestamped migrations |
 | Client access | `PrismaService` / `PrismaRepository<T>` / `PrismaTransaction` in `libraries/nestjs-libraries/src/database/prisma/prisma.service.ts` |
 | Canonical apply path | `prisma migrate deploy` (CI, backend boot, production) |
@@ -110,9 +110,16 @@ Cross-table data moves that need application code (JSON slice → columns, re-en
 not in `tools/db`. `BackfillService` runs at every boot; register a one-time step with
 `_runStep(label, fn, true)` — it is ledger-gated (`backfill:<label>`) so it runs exactly once per
 deployment, must be idempotent anyway (write only rows still in the legacy state), and must never
-throw on missing targets (`updateMany`, not `update`). Precedents: `migrateRagSettingsMediaProviders`,
-`migrateOrgBudgetCaps`. Keep `legacy secret re-encryption` the last one-time step. `tools/db` is for
-operator-invoked one-shots that a runbook names.
+throw on missing targets (`updateMany`, not `update`). A step that performs slow per-row work
+(FS/network or crypto) must use `_runOneTimeStepOutsideTransaction(label, fn)` instead: Prisma's
+interactive transaction has a 5 s default timeout and would abort it (P2028) on every boot. Precedents:
+`migrateRagSettingsMediaProviders`, `migrateOrgBudgetCaps`. Reconciliation steps (the default) also
+repair rows an older binary still running during a rolling deploy can produce in an old shape: for
+example `skool legacy cookie rows` re-encrypts the pre-v1.7 signed-JWT Skool cookie rows (or flags
+them `refreshNeeded`, keeping the stored value, when they cannot be verified). Register that step
+**after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not a signed JWT and
+must be rewritten by the legacy step first. `tools/db` is for operator-invoked one-shots that a
+runbook names.
 
 ## Rollback
 
@@ -122,8 +129,8 @@ restoring the previous shape. For a migration that failed mid-apply, use
 
 ## Enum additions for new providers
 
-- **Storage providers**: extend `enum StorageProviderType` (schema.prisma:815; currently `LOCAL, S3, CLOUDFLARE_R2, BACKBLAZE_B2, IDRIVE_E2, WASABI, DIGITALOCEAN_SPACES, HETZNER, STORJ, SCALEWAY, VULTR, LINODE, S3_COMPATIBLE, MEDIALOCKER`). Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
-- **Login providers**: extend `enum Provider` (schema.prisma:1621; currently `LOCAL, GITHUB, GOOGLE, FARCASTER, WALLET, GENERIC`). No precedent migration exists yet — follow the medialocker pattern. See `agents/providers/auth.md`.
+- **Storage providers**: extend `enum StorageProviderType` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migration: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line: `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
+- **Login providers**: extend `enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values; do not copy a value list from docs. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` and `migrations/20260915120000_add_apple_auth_provider/migration.sql` — one `ALTER TYPE "Provider" ADD VALUE '<VALUE>';` line per new value. See `agents/providers/auth.md`.
 - Other provider domains (AI/media/shortlink/VPN/contentpack/email) key their config rows on string ids, not enums — no enum change needed. See `agents/providers/overview.md`.
 
 ## Access convention
@@ -136,7 +143,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 `agents/backend.md`. Connection-pool tuning via env `DATABASE_CONNECTION_LIMIT` /
 `DATABASE_POOL_TIMEOUT` (appended to `DATABASE_URL` by `PrismaService` when set).
 
-## Data model overview (96 models — read `schema.prisma` for ground truth)
+## Data model overview (read `schema.prisma` for ground truth)
 
 | Domain | Key models |
 |---|---|
@@ -166,6 +173,11 @@ unfinished pause and latest post-commit transition until every resume dispatch s
 cycles preserve that intent; an already-unpaused Resume retries it, and completion clears it only when
 both the pending timestamp and `resumeDispatchClaimedAt` claimant still match. A conditional claim
 serializes retries, with a five-minute stale-claim recovery window.
+
+`AuditLog.organizationId` is nullable so the `organization.delete` tombstone can be written after
+the organization row is gone; the deleted id stays in `entityId`/`details`. `DeletionService`
+still erases ordinary org-scoped audit rows and writes the tombstone inside the deletion
+transaction, so a successful erasure can never be missing its audit event.
 
 ## Checklist
 
