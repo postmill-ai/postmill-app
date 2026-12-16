@@ -1,14 +1,16 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor, within, act } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 
 const mockFetch = vi.fn();
 const mockReplace = vi.fn();
+const mockOpenModal = vi.fn();
 let mockPermissionAllowed = true;
 let mockPermissionOverrides: Record<string, boolean> | null = null;
 const mockPushState = vi.spyOn(window.history, 'pushState');
 const navigation = { pathname: '/files', search: '' };
+const uploaderProps = vi.hoisted(() => ({ current: null as any, empty: null as any }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
@@ -41,23 +43,18 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(navigation.search),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal, closeAll: vi.fn() }),
   useDecisionModal: () => ({ open: vi.fn().mockResolvedValue(false) }),
 }));
-// The uploader pulls in Uppy, which is heavy and irrelevant here. Capture the
-// completion callback so a test can finish a batch the way Uppy would.
-const uploader = vi.hoisted(() => ({
-  complete: undefined as undefined | ((files: { id?: string; folderId?: string | null }[]) => void),
-}));
+// The uploader pulls in Uppy, which is heavy and irrelevant here. Keep the
+// latest props so a test can emit a completed batch.
 vi.mock('@postmill-ai/frontend/components/files/file-uploader', () => ({
-  FileUploader: (props: {
-    label?: string;
-    onUploadComplete: (files: { id?: string; folderId?: string | null }[]) => void;
-  }) => {
-    uploader.complete = props.onUploadComplete;
-    return (
-      <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>
-    );
+  FileUploader: (props: { label?: string }) => {
+    uploaderProps.current = props;
+    // The empty-state uploader unmounts after a folder switch, so keep its
+    // props separately to emulate a batch that finishes after it is gone.
+    if (props.label) uploaderProps.empty = props;
+    return <div data-testid={props.label ? 'empty-uploader' : 'uploader'}>{props.label}</div>;
   },
 }));
 
@@ -130,6 +127,7 @@ beforeEach(() => {
   localStorage.clear();
   mockFetch.mockReset();
   mockReplace.mockReset();
+  mockOpenModal.mockReset();
   mockPermissionAllowed = true;
   mockPermissionOverrides = null;
   mockPushState.mockClear();
@@ -138,7 +136,8 @@ beforeEach(() => {
   mockPushState.mockImplementation((_state, _title, url) => {
     navigation.pathname = String(url);
   });
-  uploader.complete = undefined;
+  uploaderProps.current = null;
+  uploaderProps.empty = null;
   window.history.replaceState(null, '', '/files');
   navigation.pathname = '/files';
   navigation.search = '';
@@ -557,6 +556,186 @@ describe('FileManager ?highlight= deep link', () => {
   });
 });
 
+describe('FileManager file deep links', () => {
+  it('opens the linked file and drops the one-shot query param', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1');
+    expect(window.location.search).toBe('');
+  });
+
+  it('opens the linked preview when an ordinary re-render happens before the lookup resolves', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    let resolveLookup: (value: unknown) => void = () => {};
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return new Promise((resolve) => {
+          resolveLookup = resolve;
+        });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(screen.getByText('alpha.png')).toBeTruthy());
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1');
+
+    // Any ordinary render rebuilds `handleFileClick`; that must not cancel the
+    // lookup that is still waiting on the server.
+    fireEvent.click(screen.getByText('Hide folders'));
+    expect(mockOpenModal).not.toHaveBeenCalled();
+
+    resolveLookup({ ok: true, json: async () => ({ results: FILES }) });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(window.location.search).toBe('');
+  });
+
+  it('ignores a deep link when the grid is not url-synced', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    renderManager();
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f1');
+  });
+});
+
+describe('FileManager upload destination notice', () => {
+  const completeUpload = (files: { id?: string; folderId?: string | null }[]) => {
+    act(() => uploaderProps.current.onUploadComplete(files));
+  };
+
+  const openFolder = async (name: string) => {
+    fireEvent.click(await screen.findByLabelText(`Open folder ${name}`));
+  };
+
+  const backToAllFiles = async () => {
+    const trail = await screen.findByLabelText('Folder path');
+    fireEvent.click(within(trail).getByRole('button', { name: 'All Files' }));
+  };
+
+  const startInBrandAssetsThenLeave = async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    await backToAllFiles();
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  };
+
+  it('names the folder that received a batch after the user switched away', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }, { id: 'f2', folderId: 'd1' }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+    expect(screen.getByText('Upload complete')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('stays visible until dismissed', async () => {
+    await startInBrandAssetsThenLeave();
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    fireEvent.click(screen.getByLabelText('Dismiss upload notice'));
+
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('does not add a notice when the batch landed in the open folder', async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+
+    expect(screen.queryByText('Files uploaded to "Brand assets"')).toBeNull();
+  });
+
+  it('keeps the destination notice for a batch started from the empty state', async () => {
+    respondWith({ files: [], folders: FOLDERS });
+    renderManager();
+    await openFolder('Brand assets');
+    await openFolder('Logos');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1a'));
+    const emptyUploader = uploaderProps.empty;
+    expect(emptyUploader).not.toBeNull();
+
+    await backToAllFiles();
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+
+    // The empty-state uploader is gone from the tree by now, exactly as when a
+    // batch finishes after the user leaves the folder it was started in.
+    act(() => emptyUploader.onUploadComplete([{ id: 'f1', folderId: 'd1a' }]));
+
+    expect(await screen.findByText('Files uploaded to "Brand assets / Logos"')).toBeTruthy();
+  });
+
+  it('names All Files when a root batch finishes while a folder is open', async () => {
+    renderManager();
+    await openFolder('Brand assets');
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
+
+    completeUpload([{ id: 'f1', folderId: null }]);
+
+    expect(await screen.findByText('Files uploaded to "All Files"')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
+  });
+
+  it('only names destinations outside the open folder in a mixed batch', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }, { id: 'f2', folderId: null }]);
+
+    expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
+    expect(screen.queryByText('Files uploaded to "All Files"')).toBeNull();
+  });
+
+  it('keeps earlier destinations when another batch finishes', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'd1' }]);
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    completeUpload([{ id: 'f1', folderId: 'deleted-folder' }]);
+
+    expect(await screen.findByText('Files uploaded to another folder')).toBeTruthy();
+    expect(screen.getByText('Files uploaded to "Brand assets"')).toBeTruthy();
+  });
+
+  it('ignores rows that were refused before they were saved', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ folderId: 'd1' }, { folderId: null }]);
+
+    expect(screen.queryByText('Upload complete')).toBeNull();
+  });
+
+  it('falls back to a generic destination when the folder is unknown', async () => {
+    await startInBrandAssetsThenLeave();
+
+    completeUpload([{ id: 'f1', folderId: 'deleted-folder' }]);
+
+    expect(await screen.findByText('Files uploaded to another folder')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+  });
+});
+
 describe('FileManager Designer context action', () => {
   it('hides Designer for unsupported documents instead of rendering a dead action', async () => {
     respondWith({
@@ -629,151 +808,6 @@ describe('FileManager mutation permissions', () => {
     fireEvent.contextMenu(folder, { clientX: 20, clientY: 30 });
     expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
-  });
-});
-
-const completeUpload = (files: { id?: string; folderId?: string | null }[]) => {
-  expect(uploader.complete).toBeTypeOf('function');
-  act(() => uploader.complete!(files));
-};
-
-const filesQueries = () =>
-  mockFetch.mock.calls.filter(([url]: [string]) => !url.startsWith('/files/folders'));
-
-describe('FileManager upload destination receipt', () => {
-  it('names the folder an upload landed in and opens it on request', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-
-    completeUpload([{ id: 'u1', folderId: 'd1' }]);
-
-    expect(await screen.findByText('Files uploaded to “Brand assets”')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
-
-    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
-    await waitFor(() =>
-      expect(screen.queryByText('Files uploaded to “Brand assets”')).toBeNull()
-    );
-  });
-
-  it('resolves the full path of a nested destination', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-
-    completeUpload([{ id: 'u1', folderId: 'd1a' }]);
-
-    expect(
-      await screen.findByText('Files uploaded to “Brand assets / Logos”')
-    ).toBeTruthy();
-  });
-
-  it('names All Files when the batch landed outside an open folder', async () => {
-    renderManager();
-    await waitFor(() => expect(screen.getByLabelText('Open folder Brand assets')).toBeTruthy());
-    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
-    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
-
-    completeUpload([{ id: 'u1', folderId: null }]);
-
-    expect(await screen.findByText('Files uploaded to “All Files”')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
-    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=null'));
-  });
-
-  it('stays on screen while the user keeps browsing', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-    completeUpload([{ id: 'u1', folderId: 'd1' }]);
-    const receipt = await screen.findByText('Files uploaded to “Brand assets”');
-
-    fireEvent.change(screen.getByLabelText('Sort files'), { target: { value: 'name-asc' } });
-    await waitFor(() => expect(lastFilesQuery()).toContain('sort=name'));
-
-    // Not a toast: it is still the same node after the user moves on.
-    expect(screen.getByText('Files uploaded to “Brand assets”')).toBe(receipt);
-  });
-
-  it('does not announce a batch that is already visible in the open folder', async () => {
-    renderManager();
-    await waitFor(() => expect(screen.getByText('alpha.png')).toBeTruthy());
-    const before = filesQueries().length;
-
-    completeUpload([{ id: 'u1', folderId: null }]);
-
-    // The open folder is refreshed, but there is nothing to explain.
-    await waitFor(() => expect(filesQueries().length).toBeGreaterThan(before));
-    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
-  });
-
-  it('ignores refused saves, which return no saved row to announce', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-
-    completeUpload([
-      // A 402/429/4xx envelope, not a row.
-      { id: undefined, folderId: 'd1' },
-      { id: '', folderId: 'd1' },
-      { id: 'u1', folderId: null },
-    ]);
-
-    await waitFor(() => expect(filesQueries().length).toBeGreaterThan(1));
-    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
-  });
-
-  it('lists every destination and keeps the rest after one is opened', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-
-    completeUpload([{ id: 'u1', folderId: 'd1' }]);
-    completeUpload([{ id: 'u2', folderId: 'd1a' }]);
-
-    const brand = await screen.findByText('Files uploaded to “Brand assets”');
-    expect(screen.getByText('Files uploaded to “Brand assets / Logos”')).toBeTruthy();
-
-    fireEvent.click(within(brand.parentElement!).getByRole('button', { name: 'Open folder' }));
-
-    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
-    await waitFor(() =>
-      expect(screen.queryByText('Files uploaded to “Brand assets”')).toBeNull()
-    );
-    expect(screen.getByText('Files uploaded to “Brand assets / Logos”')).toBeTruthy();
-  });
-
-  it('drops the receipt once the folder is opened by hand', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-    completeUpload([{ id: 'u1', folderId: 'd1' }]);
-    await screen.findByText('Files uploaded to “Brand assets”');
-
-    fireEvent.click(screen.getByLabelText('Open folder Brand assets'));
-
-    await waitFor(() => expect(lastFilesQuery()).toContain('folderId=d1'));
-    await waitFor(() =>
-      expect(screen.queryByText('Files uploaded to “Brand assets”')).toBeNull()
-    );
-  });
-
-  it('offers no way into a folder that no longer exists', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-
-    completeUpload([{ id: 'u1', folderId: 'deleted' }]);
-
-    expect(
-      await screen.findByText('Files uploaded to a folder that is no longer available')
-    ).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
-  });
-
-  it('is dismissed on request', async () => {
-    renderManager();
-    await waitFor(() => expect(uploader.complete).toBeTypeOf('function'));
-    completeUpload([{ id: 'u1', folderId: 'd1' }]);
-    await screen.findByText('Files uploaded to “Brand assets”');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss upload notice' }));
-
-    await waitFor(() => expect(screen.queryByText(/^Files uploaded to/)).toBeNull());
   });
 });
 

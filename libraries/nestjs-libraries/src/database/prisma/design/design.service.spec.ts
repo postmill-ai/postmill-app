@@ -40,6 +40,7 @@ describe('DesignService', () => {
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
     deleteTemplate: ReturnType<typeof vi.fn>;
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -104,6 +105,7 @@ describe('DesignService', () => {
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
       deleteTemplate: vi.fn(),
+      linkTemplatePreview: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -772,6 +774,53 @@ describe('DesignService', () => {
 
       await expect(service.deleteTemplate('org-1', 't1')).rejects.toThrow(NotFoundException);
       expect(repository.deleteTemplate).not.toHaveBeenCalled();
+    });
+
+    it('bumps previewRevision on a document save so older previews go stale', async () => {
+      await service.updateTemplate('org-1', 't1', { doc: makeDoc() });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.objectContaining({ previewRevision: { increment: 1 } })
+      );
+    });
+
+    it('does not bump previewRevision for metadata-only updates', async () => {
+      await service.updateTemplate('org-1', 't1', { name: 'Renamed' });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.not.objectContaining({ previewRevision: expect.anything() })
+      );
+    });
+
+    it('links an animated preview only when its revision is still current', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'static-jpeg',
+        previousThumbnailFileId: 'static-jpeg',
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 4, 'anim-webp');
+
+      expect(repository.linkTemplatePreview).toHaveBeenCalledWith('t1', 'org-1', 4, 'anim-webp');
+      expect(result.linked).toBe(true);
+      expect(fileService.softDelete).toHaveBeenCalledWith('static-jpeg', 'org-1');
+    });
+
+    it('leaves the current thumbnail and File untouched for a stale revision', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: false,
+        currentThumbnailFileId: 'newer-webp',
+        previousThumbnailFileId: null,
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 3, 'older-webp');
+
+      expect(result.linked).toBe(false);
+      expect(fileService.softDelete).not.toHaveBeenCalled();
     });
   });
 
@@ -2477,6 +2526,44 @@ describe('DesignService', () => {
           );
         }
       );
+
+      it('validates the doc before re-uploading bundled assets', async () => {
+        const adapter = mockLocalAdapter();
+        const invalidDoc = { version: DESIGNER_DOC_VERSION, mode: 'image', outputs: [] };
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ doc: invalidDoc })),
+            originalname: 'invalid-doc.pdesign',
+          })
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // The doc fails validation first, so nothing is stored and no media
+        // row exists to clean up.
+        expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+        expect(adapter.writeBuffer).not.toHaveBeenCalled();
+        expect(fileService.saveFile).not.toHaveBeenCalled();
+        expect(fileService.hardDeleteFileRecord).not.toHaveBeenCalled();
+        expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it('rolls back re-uploaded assets when the design save fails after the re-upload', async () => {
+        const adapter = mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockRejectedValue(new BadRequestException('Design save failed'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'save-fails.pdesign',
+          })
+        ).rejects.toThrow('Design save failed');
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
+      });
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {
         mockLocalAdapter();

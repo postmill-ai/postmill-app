@@ -39,7 +39,7 @@ describe('UploadDestinationNotice', () => {
 
     const notice = screen.getByRole('status');
     expect(notice.getAttribute('aria-live')).toBe('polite');
-    expect(notice.textContent).toContain('Files uploaded to “Brand assets”');
+    expect(notice.textContent).toContain('Files uploaded to "Brand assets"');
   });
 
   it('opens the destination it names', () => {
@@ -66,7 +66,7 @@ describe('UploadDestinationNotice', () => {
       />
     );
 
-    expect(screen.getByText('Files uploaded to “Tom & Jerry\'s "best"”')).toBeTruthy();
+    expect(screen.getByText('Files uploaded to "Tom & Jerry\'s "best""')).toBeTruthy();
   });
 
   it('offers no destination link when the folder no longer resolves', () => {
@@ -79,7 +79,7 @@ describe('UploadDestinationNotice', () => {
     );
 
     expect(
-      screen.getByText('Files uploaded to a folder that is no longer available')
+      screen.getByText('Files uploaded to another folder')
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
   });

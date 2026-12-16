@@ -4,20 +4,19 @@ import React, { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
-import type { UploadedFile } from '@postmill-ai/frontend/components/files/new.uploader';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
-export type { UploadedFile };
+/** The slice of a saved file row the uploader hands back on completion. */
+export type UploadedFile = { id?: string; folderId?: string | null };
 
 export const FileUploader: FC<{
   folderId: string | null;
   /**
-   * Receives the saved rows, not a bare "done" signal: a batch is filed into
-   * the folder each file was added from, so it can finish after the library
-   * has moved to another folder — the host needs to know where it went.
+   * Called with the saved rows so the host can say where the batch landed —
+   * the upload can finish after the browser has moved to another folder.
    */
   onUploadComplete: (files: UploadedFile[]) => void;
   variant?: 'default' | 'header';
@@ -31,7 +30,7 @@ export const FileUploader: FC<{
     folderId,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async (files) => {
-      onUploadComplete(Array.isArray(files) ? files : []);
+      onUploadComplete((files ?? []) as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),

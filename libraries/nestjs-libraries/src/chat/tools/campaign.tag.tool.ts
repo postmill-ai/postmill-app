@@ -7,7 +7,7 @@ import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prism
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 const ENTITY_TYPE_SLUGS = [
@@ -54,7 +54,7 @@ export class CampaignTagTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'campaignTag', inputData);
         const org = parseOrg(ctx);
         const user = parseUser(ctx);
 

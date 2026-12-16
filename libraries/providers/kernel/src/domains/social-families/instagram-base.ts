@@ -29,6 +29,15 @@ export const INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS = 60;
 /** Maximum pagination depth for page / Business Manager discovery. */
 export const INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH = 100;
 
+/**
+ * Facebook-login Instagram stores its credential as `pageToken___userToken`
+ * (see `fetchPageInformation`). Comment APIs act on the Page's Instagram
+ * account, so they must send the page-token component alone. Standalone
+ * Instagram credentials have no delimiter and pass through unchanged.
+ */
+const instagramPageAccessToken = (token: string): string =>
+  token.split('___')[0];
+
 export const instagramOAuthErrorDetail = (body: string): string | undefined => {
   try {
     const payload = JSON.parse(body) as any;
@@ -713,49 +722,58 @@ export class InstagramProvider
     const isTrialReel = !!firstPost.settings.is_trial_reel;
     const medias = await Promise.all(
       firstPost?.media?.map(async (m) => {
-        const caption =
-          firstPost.media?.length === 1
-            ? `&caption=${encodeURIComponent(firstPost.message)}`
-            : ``;
-        const isCarousel =
-          (firstPost?.media?.length || 0) > 1 && !isStory
-            ? `&is_carousel_item=true`
-            : ``;
-        const mediaType = hasExtension(m.path, 'mp4')
-          ? firstPost?.media?.length === 1
-            ? isStory
-              ? `video_url=${m.path}&media_type=STORIES`
-              : `video_url=${m.path}&media_type=REELS&thumb_offset=${
-                  m?.thumbnailTimestamp || 0
-                }`
-            : isStory
-            ? `video_url=${m.path}&media_type=STORIES`
-            : `video_url=${m.path}&media_type=VIDEO&thumb_offset=${
-                m?.thumbnailTimestamp || 0
-              }`
-          : isStory
-          ? `image_url=${m.path}&media_type=STORIES`
-          : `image_url=${m.path}`;
+        const params = new URLSearchParams();
+        if (hasExtension(m.path, 'mp4')) {
+          params.set('video_url', m.path);
+          params.set(
+            'media_type',
+            isStory
+              ? 'STORIES'
+              : firstPost?.media?.length === 1
+              ? 'REELS'
+              : 'VIDEO'
+          );
+          if (!isStory) {
+            params.set('thumb_offset', String(m?.thumbnailTimestamp || 0));
+          }
+        } else {
+          params.set('image_url', m.path);
+          if (isStory) {
+            params.set('media_type', 'STORIES');
+          }
+        }
 
-        const trialParams = isTrialReel
-          ? `&trial_params=${encodeURIComponent(
-              JSON.stringify({
-                graduation_strategy:
-                  firstPost.settings.graduation_strategy || 'MANUAL',
-              })
-            )}`
-          : ``;
+        if ((firstPost?.media?.length || 0) > 1 && !isStory) {
+          params.set('is_carousel_item', 'true');
+        }
 
-        const collaborators =
-          firstPost?.settings?.collaborators?.length && !isStory
-            ? `&collaborators=${JSON.stringify(
-                firstPost?.settings?.collaborators.map((p) => p.label)
-              )}`
-            : ``;
+        if (firstPost?.settings?.collaborators?.length && !isStory) {
+          params.set(
+            'collaborators',
+            JSON.stringify(
+              firstPost.settings.collaborators.map((p) => p.label)
+            )
+          );
+        }
+
+        if (isTrialReel) {
+          params.set(
+            'trial_params',
+            JSON.stringify({
+              graduation_strategy:
+                firstPost.settings.graduation_strategy || 'MANUAL',
+            })
+          );
+        }
+
+        params.set('access_token', accessToken);
+        if (firstPost.media?.length === 1) {
+          params.set('caption', firstPost.message);
+        }
 
         const { id: photoId } = await (
           await this.fetch(
-            `https://${type}/v20.0/${id}/media?${mediaType}${isCarousel}${collaborators}${trialParams}&access_token=${accessToken}${caption}`,
+            `https://${type}/v20.0/${id}/media?${params.toString()}`,
             {
               method: 'POST',
             }
@@ -1159,10 +1177,14 @@ export class InstagramProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    _integration: Integration
+    _integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
-      let url = `https://graph.facebook.com/v20.0/${postId}/comments?access_token=${accessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
+      const pageAccessToken = instagramPageAccessToken(accessToken);
+      let url = `https://${host}/v20.0/${postId}/comments?access_token=${pageAccessToken}&fields=id,message,from{id,name,picture},created_time,like_count,reply_count,user_likes&limit=50`;
 
       if (cursor) {
         url += `&after=${cursor}`;
@@ -1228,11 +1250,15 @@ export class InstagramProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    _clientInformation?: ClientInformation,
+    graphHost: string | Record<string, any> = 'graph.facebook.com'
   ) {
+    const host = typeof graphHost === 'string' ? graphHost : 'graph.facebook.com';
     try {
+      const pageAccessToken = instagramPageAccessToken(accessToken);
       const response = await this.fetch(
-        `https://graph.facebook.com/v20.0/${parentCommentId}/replies?access_token=${accessToken}`,
+        `https://${host}/v20.0/${parentCommentId}/replies?access_token=${pageAccessToken}`,
         {
           method: 'POST',
           headers: {

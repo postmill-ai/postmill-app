@@ -11,12 +11,8 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader } from '@postmill-ai/frontend/components/files/file-uploader';
-import type { UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
-import {
-  UploadDestinationNotice,
-  type UploadDestination,
-} from '@postmill-ai/frontend/components/files/upload-destination-notice';
+import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
 import Spinner, { LoadingComponent } from '@postmill-ai/frontend/components/layout/loading';
 import { TrashComponent } from '@postmill-ai/frontend/components/files/trash.component';
 import clsx from 'clsx';
@@ -247,12 +243,12 @@ export const FileManager: FC<{
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
-  // Folders a finished batch landed in while another folder was on screen.
-  // Held here (not in a toast) so the receipt survives the folder switching
-  // that hid the rows in the first place. `null` is All Files.
-  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>(
-    []
-  );
+  // Where the last completed upload actually landed, when that was not the
+  // folder on screen. Kept after the batch finishes so the notice stays put
+  // while the user keeps browsing; only an explicit dismiss clears it.
+  const [uploadNotice, setUploadNotice] = useState<{
+    destinations: { folderId: string | null }[];
+  } | null>(null);
   // `undefined` until the stored preference is read. The component is
   // server-rendered, so reading localStorage in the useState initializer would
   // be a hydration mismatch; `useSyncExternalStore` gives the server/first-paint
@@ -325,6 +321,14 @@ export const FileManager: FC<{
       : null
     : manualFolderId;
 
+  // Upload callbacks can outlive the render that created them: the empty-state
+  // uploader unmounts when the folder changes, so its completion handler must
+  // compare against the folder that is open now, not the one it mounted under.
+  const selectedFolderIdRef = useRef(selectedFolderId);
+  useEffect(() => {
+    selectedFolderIdRef.current = selectedFolderId;
+  }, [selectedFolderId]);
+
   // Whichever way the folder changed — a click, a deep link, Back — the browse
   // state it belonged to is stale. Adjusting during render (rather than in an
   // effect) keeps the request that follows from ever using the old page.
@@ -334,11 +338,6 @@ export const FileManager: FC<{
     setSelectedFiles([]);
     setDetailsFile(null);
     setPage(0);
-    // Arriving at a destination makes its rows visible, so its receipt has
-    // done its job. Other receipts (another batch went elsewhere) stay.
-    setUploadDestinations((previous) =>
-      previous.filter((destination) => destination !== selectedFolderId)
-    );
   }
 
   useEffect(() => {
@@ -432,6 +431,52 @@ export const FileManager: FC<{
     [modals, mutate, mutateFolders]
   );
 
+  // Keep the latest preview handler without making it an effect dependency:
+  // `useModals()` returns a fresh object every render, so `handleFileClick`
+  // changes identity constantly and would tear down an in-flight lookup (and
+  // set its `cancelled` flag) on any ordinary re-render before the response
+  // could open the preview.
+  const handleFileClickRef = useRef(handleFileClick);
+  useEffect(() => {
+    handleFileClickRef.current = handleFileClick;
+  }, [handleFileClick]);
+
+  // `/files?fileId=<id>` is a deep link to one file (notifications about a
+  // generated image link here). The id may not be on the current page of the
+  // grid, so resolve it directly and open its preview. Strip the param once
+  // handled so closing the preview and refreshing does not reopen it.
+  const requestedFileId = urlSync ? searchParams?.get('fileId') : null;
+  const handledFileId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedFileId || handledFileId.current === requestedFileId) return;
+    handledFileId.current = requestedFileId;
+    let cancelled = false;
+    const clearRequestedFileId = () => {
+      if (typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('fileId');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+    };
+    fetch(`/files/by-ids?ids=${encodeURIComponent(requestedFileId)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => {
+        const file = body?.results?.[0];
+        if (!cancelled && file) handleFileClickRef.current(file);
+      })
+      .catch(() => {
+        // A deleted file (or a transient read failure) leaves the grid as-is.
+      })
+      .finally(() => {
+        // Consume the one-shot param only after the lookup settles. Removing
+        // it earlier makes the router drop `fileId` mid-flight, and the
+        // resulting re-render would cancel the pending preview open.
+        if (!cancelled) clearRequestedFileId();
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedFileId, fetch]);
+
   // With `urlSync` the navigation IS the state change: pushing the path makes
   // `selectedFolderId` above resolve to the new folder on the next render, and
   // Back gets to walk the same trail in reverse.
@@ -513,6 +558,7 @@ export const FileManager: FC<{
     scrolledHighlightRef.current = highlightedFileId;
     tile.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
   }, [highlightedFileId, data]);
+
   // A host can point the browse area at a folder it already knows about — the
   // media picker acknowledging its upload receipt. Apply a non-URL-synced
   // request during render (the same pattern as the folder-reset above), so the
@@ -564,66 +610,63 @@ export const FileManager: FC<{
   }, [urlSync, folderRequest, foldersData, onFolderRequestHandled]);
 
   /**
-   * An upload is filed into the folder that was open when each file was added,
-   * so a batch can finish after the library has moved elsewhere. Refreshing
-   * the open folder alone then leaves the saved rows out of sight with nothing
-   * saying where they went; name every destination the open folder cannot
-   * show, and keep naming it until the user opens or dismisses the receipt.
+   * Uploads are filed into the folder that was open when each file was added.
+   * A batch can finish after the browser has switched folders, so revalidating
+   * the open folder alone would leave the destination invisible. Keep a notice
+   * naming every destination that is outside the current view until dismissed.
    */
   const handleUploadComplete = useCallback(
-    (files: UploadedFile[] = []) => {
+    (files?: UploadedFile[]) => {
       refresh();
-      if (!files.length) return;
+      if (!files?.length) return;
 
       const destinations = new Set<string | null>();
       for (const file of files) {
-        // A refused save (402/429/4xx/5xx) is an error envelope without an id.
-        // Announcing it would claim a destination nothing reached.
+        // A refused save-media / upload response is not a saved row. Counting it
+        // would announce a destination for a file that never landed.
         if (!file?.id) continue;
         const folderId = file.folderId ?? null;
-        // Rows in the open folder are already covered by the refresh above.
-        if (folderId === selectedFolderId) continue;
+        // A batch that landed in the open folder is already visible in the grid.
+        if (folderId === selectedFolderIdRef.current) continue;
         destinations.add(folderId);
       }
-      if (!destinations.size) return;
+      if (destinations.size === 0) return;
 
-      setUploadDestinations((previous) => {
-        // Auto-proceed can finish batches back to back; de-duplicating keeps an
-        // earlier destination from being listed twice or erased unseen.
-        const merged = [...previous];
-        for (const folderId of destinations) {
-          if (!merged.includes(folderId)) merged.push(folderId);
-        }
-        return merged;
+      setUploadNotice((previous) => {
+        // Merge with any notice still on screen: auto-proceed can finish two
+        // batches back to back, and the second must not erase the first
+        // destination before the user has seen it.
+        const merged = new Set(
+          (previous?.destinations ?? []).map((destination) => destination.folderId)
+        );
+        for (const folderId of destinations) merged.add(folderId);
+        return {
+          destinations: [...merged].map((folderId) => ({ folderId })),
+        };
       });
     },
-    [refresh, selectedFolderId]
+    [refresh]
   );
 
   const openUploadDestination = useCallback(
     (folderId: string | null) => {
-      // Clear immediately for the click that asked for it; the folder-change
-      // guard above covers tree clicks, Back and deep links too.
-      setUploadDestinations((previous) =>
-        previous.filter((destination) => destination !== folderId)
-      );
       handleFolderSelect(folderId);
+      setUploadNotice(null);
     },
     [handleFolderSelect]
   );
 
-  // Resolve names on render, not at completion: the tree may still be
-  // revalidating, and a rename should show up in a receipt that is still open.
-  const uploadDestinationItems: UploadDestination[] = uploadDestinations.map(
-    (folderId) => {
-      if (folderId === null) {
-        return { folderId, name: t('all_files', 'All Files') };
-      }
-      const trail = ancestorsOf(foldersData || [], folderId);
-      return {
-        folderId,
-        name: trail.length ? trail.map((folder) => folder.name).join(' / ') : null,
-      };
+  // Names are resolved on render, not when the batch completes: the folder tree
+  // may still be revalidating, and a rename should show up in a live notice.
+  const uploadNoticeDestinations = (uploadNotice?.destinations ?? []).map(
+    (destination) => {
+      const trail = destination.folderId
+        ? ancestorsOf(foldersData || [], destination.folderId)
+        : [];
+      const name = destination.folderId
+        ? trail.map((folder) => folder.name).join(' / ') || null
+        : t('all_files', 'All Files');
+      return { ...destination, name };
     }
   );
 
@@ -934,11 +977,71 @@ export const FileManager: FC<{
           />
         )}
 
-        <UploadDestinationNotice
-          destinations={uploadDestinationItems}
-          onOpen={openUploadDestination}
-          onDismiss={() => setUploadDestinations([])}
-        />
+        {uploadNotice && uploadNoticeDestinations.length > 0 && (
+          // Persistent by design: a toast is gone before a user who switched
+          // folders notices it. This stays until dismissed or opened.
+          <div
+            role="status"
+            className="mb-[15px] flex items-start gap-[10px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[12px]"
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+            >
+              <CheckmarkIcon className="h-[10px] w-[10px]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-[500] text-textColor">
+                {t('upload_complete', 'Upload complete')}
+              </p>
+              <ul className="mt-[2px] flex flex-col gap-[2px]">
+                {uploadNoticeDestinations.map((destination) => (
+                  <li
+                    key={destination.folderId ?? 'root'}
+                    className="flex flex-wrap items-center gap-x-[6px] gap-y-[2px] text-[13px] text-newTableText"
+                  >
+                    <span>
+                      {destination.name
+                        ? t(
+                            'files_uploaded_to_folder',
+                            'Files uploaded to "{{folder}}"',
+                            {
+                              folder: destination.name,
+                              // The folder name is user content rendered as
+                              // text, not markup; escaping would show
+                              // apostrophes and ampersands as HTML entities.
+                              interpolation: { escapeValue: false },
+                            }
+                          )
+                        : t(
+                            'files_uploaded_to_other_folder',
+                            'Files uploaded to another folder'
+                          )}
+                    </span>
+                    {destination.name && (
+                      <button
+                        type="button"
+                        onClick={() => openUploadDestination(destination.folderId)}
+                        className="text-btnPrimaryAccent hover:underline"
+                      >
+                        {t('open_folder', 'Open folder')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              aria-label={t('dismiss_upload_notice', 'Dismiss upload notice')}
+              onClick={() => setUploadNotice(null)}
+              className="shrink-0 rounded-[6px] p-[4px] text-newTableText transition-colors hover:bg-boxHover hover:text-textColor"
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-[12px] mb-[15px]">
           <div className="flex flex-1 items-center gap-[8px] min-w-0 mobile:flex-none mobile:w-full">
             <div className="flex-1 relative min-w-0">

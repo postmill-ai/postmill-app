@@ -49,7 +49,7 @@ export const UploadDestinationNotice: FC<{
                   {destination.name
                     ? t(
                         'files_uploaded_to_folder',
-                        'Files uploaded to “{{folder}}”',
+                        'Files uploaded to "{{folder}}"',
                         {
                           folder: destination.name,
                           // Folder names are user content, not markup: escaping
@@ -58,8 +58,8 @@ export const UploadDestinationNotice: FC<{
                         }
                       )
                     : t(
-                        'files_uploaded_to_unknown_folder',
-                        'Files uploaded to a folder that is no longer available'
+                        'files_uploaded_to_other_folder',
+                        'Files uploaded to another folder'
                       )}
                 </span>
                 {destination.name && (

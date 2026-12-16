@@ -1,9 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
+
+const ssrfMocks = vi.hoisted(() => ({
+  isSafePublicHttpsUrl: vi.fn(),
+}));
+
+vi.mock(
+  '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator',
+  () => ({ isSafePublicHttpsUrl: ssrfMocks.isSafePublicHttpsUrl })
+);
 
 const adapterMock = {
   getUsageBytes: vi.fn(),
+  getFileUrl: vi.fn(),
   readFile: vi.fn(),
   writeBuffer: vi.fn(),
   removeFile: vi.fn(),
@@ -25,6 +35,8 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { StorageService } from './storage.service';
 import type { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import medialockerModules from '@postmill-ai/provider-medialocker';
+import type { ProviderRuntimeContext } from '@postmill-ai/provider-kernel';
 
 const encryption = {
   encrypt: (s: string) => `enc:${s}`,
@@ -123,6 +135,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   // Most specs assume a healthy adapter; failure cases override this.
   adapterMock.testConnection.mockResolvedValue({ ok: true });
+  ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(true);
 });
 
 describe('StorageService — credential sanitization (#54)', () => {
@@ -213,6 +226,65 @@ describe('StorageService — expected refusals answer 400 (KAN-1456)', () => {
   });
 });
 
+describe('StorageService — public prefixes for providers without a derivable base', () => {
+  it('does not call getFileUrl on a legacy MediaLocker config without a Public URL', async () => {
+    const fetchSpy = vi.fn(async () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const logger = {
+      log: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      debug: vi.fn(),
+    };
+    const ctx: ProviderRuntimeContext = {
+      credentials: { apiKey: 'secret-key', bucketId: 'bucket-uuid-1' },
+      encryption: { encrypt: (v) => v, decrypt: (v) => v },
+      fetch: fetchSpy as any,
+      logger,
+      telemetry: { recordCall: vi.fn() },
+      extras: { bucket: null, region: null, endpoint: null, publicUrl: null },
+    };
+    const storageModule = medialockerModules.find(
+      (module) => module.manifest.domain === 'storage'
+    );
+    expect(storageModule).toBeDefined();
+    const capability = storageModule!.create(ctx);
+    const medialockerConfig = {
+      ...localConfig,
+      id: 'medialocker-1',
+      type: StorageProviderType.MEDIALOCKER,
+      credentials: 'enc:{"apiKey":"secret-key","bucketId":"bucket-uuid-1"}',
+      publicUrl: null,
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([medialockerConfig]),
+    });
+    const service = makeStorageService(
+      repo,
+      undefined,
+      makeResolution({ resolveStorage: vi.fn(() => capability) })
+    );
+
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onRejection);
+    try {
+      await service.getOrgStoragePublicPrefixes('org-1');
+      // Let any un-awaited getFileUrl promise settle and surface.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+});
+
 describe('StorageService — quota enforcement (#57)', () => {
   const originalStripe = process.env.STRIPE_PUBLISHABLE_KEY;
 
@@ -253,6 +325,50 @@ describe('StorageService — quota enforcement (#57)', () => {
     const service = makeStorageService(repo, auditService);
 
     await expect(service.assertWithinQuota('org-1', 10)).resolves.toBeUndefined();
+  });
+
+  // A zero-byte probe (`used + 0 > cap`) passes at the exact cap, so callers
+  // that want to skip billable work need the same one-byte boundary a real
+  // artifact write uses. This helper must refuse at `used >= cap`.
+  it('reports no hosted-storage headroom at the exact cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(1024 * 1024 * 1024);
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(false);
+  });
+
+  it('reports hosted-storage headroom one byte below the cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([localConfig]),
+    });
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    mockFileRepository.getStorageBytes.mockResolvedValue(
+      1024 * 1024 * 1024 - 1
+    );
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+  });
+
+  it('reports headroom on self-host without reading the storage meter', async () => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+    const repo = makeRepo();
+    const service = makeStorageService(repo);
+
+    await expect(service.hasHostedStorageHeadroom('org-1')).resolves.toBe(true);
+    expect(mockFileRepository.getStorageBytes).not.toHaveBeenCalled();
   });
 
   // F2: a mounted non-LOCAL provider only waives the hosted meter when the
@@ -380,7 +496,79 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
 
     expect(res.migrated).toBe(0);
     expect(res.failed).toBe(1);
-    expect(adapterMock.removeFile).not.toHaveBeenCalled();
+    // The corrupt target copy is removed; the source is retained.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+  });
+
+  it('removes the untracked target when the DB repoint fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('database unavailable'));
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('database unavailable');
+    // The written target is cleaned up and the source is still tracked.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('counts a repointed item as migrated when source cleanup fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockRejectedValue(new Error('delete denied'));
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(res.errors).toEqual([]);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      null
+    );
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+  });
+
+  it('does not mask the original failure when target cleanup fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(5)); // target verify — corrupt
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockRejectedValue(new Error('delete denied'));
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Target verification failed');
     expect(repo.updateMediaLocation).not.toHaveBeenCalled();
   });
 
@@ -848,6 +1036,121 @@ describe('StorageService — version pin-on-write', () => {
     expect(repo.create).toHaveBeenCalledWith(
       expect.objectContaining({ version: 'v3' }),
     );
+  });
+});
+
+describe('StorageService — SSRF policy for tenant storage endpoints (KAN-1239)', () => {
+  const s3Row = {
+    id: 's3-1',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3_COMPATIBLE,
+    version: 'v1',
+    name: 'MinIO',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'b',
+    endpoint: 'https://minio.example.com',
+    publicUrl: 'https://cdn.example.com',
+    mounted: false,
+  };
+
+  it('rejects a loopback/private endpoint before persisting or testing it', async () => {
+    const repo = makeRepo({ create: vi.fn() });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.createConfig('org-1', {
+        type: StorageProviderType.S3_COMPATIBLE,
+        name: 'Internal',
+        credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+        bucket: 'b',
+        endpoint: 'http://127.0.0.1:9000',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'http://127.0.0.1:9000'
+    );
+    expect(repo.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-public publicUrl before persisting', async () => {
+    const repo = makeRepo({ create: vi.fn() });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockImplementation(
+      async (url: string) => url !== 'https://169.254.169.254/latest'
+    );
+
+    await expect(
+      service.createConfig('org-1', {
+        type: StorageProviderType.S3_COMPATIBLE,
+        name: 'Metadata',
+        credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+        bucket: 'b',
+        endpoint: 'https://minio.example.com',
+        publicUrl: 'https://169.254.169.254/latest',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.create).not.toHaveBeenCalled();
+  });
+
+  it('persists a config whose endpoint and publicUrl pass the SSRF policy', async () => {
+    const repo = makeRepo({
+      create: vi.fn().mockResolvedValue(s3Row),
+    });
+    const service = makeStorageService(repo);
+
+    await service.createConfig('org-1', {
+      type: StorageProviderType.S3_COMPATIBLE,
+      name: 'MinIO',
+      credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+      bucket: 'b',
+      endpoint: 'https://minio.example.com',
+      publicUrl: 'https://cdn.example.com',
+    });
+
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'https://minio.example.com'
+    );
+    expect(ssrfMocks.isSafePublicHttpsUrl).toHaveBeenCalledWith(
+      'https://cdn.example.com'
+    );
+    expect(repo.create).toHaveBeenCalled();
+  });
+
+  it('rejects an update that repoints the endpoint at a private service', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn(),
+    });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', {
+        endpoint: 'https://127.0.0.1:9000',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('revalidates the effective stored endpoint on an unrelated update', async () => {
+    const repo = makeRepo({
+      findById: vi
+        .fn()
+        .mockResolvedValue({ ...s3Row, endpoint: 'http://10.0.0.5:9000' }),
+      update: vi.fn(),
+    });
+    const service = makeStorageService(repo);
+    ssrfMocks.isSafePublicHttpsUrl.mockResolvedValue(false);
+
+    await expect(
+      service.updateConfig('s3-1', 'org-1', { name: 'Renamed' })
+    ).rejects.toMatchObject({ status: 400 });
+
+    expect(repo.update).not.toHaveBeenCalled();
   });
 });
 
@@ -1549,6 +1852,25 @@ describe('StorageService — auto-mount on create', () => {
     expect(result.mounted).toBe(false);
   });
 
+  it('refuses to mount the LOCAL config and creates no folder (KAN-1442)', async () => {
+    const repo = makeRepo({
+      findById: vi.fn().mockResolvedValue({ ...localConfig, mounted: false }),
+    });
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const error = await service
+      .mount('local-1', 'org-1')
+      .catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error).toMatchObject({ status: 400 });
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(repo.findMountFolder).not.toHaveBeenCalled();
+    expect(repo.createMountFolder).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+  });
+
   it('a failed connection test still rolls back without mounting', async () => {
     const repo = makeRepo({
       create: vi.fn().mockResolvedValue(s3Row),
@@ -1776,6 +2098,42 @@ describe('StorageService — operator-selected S3 base', () => {
       'https://app.postmill.ai/uploads/org-1/',
       'https://postmill.fsn1.your-objectstorage.com/org-1/',
     ]);
+  });
+
+  it('accepts the endpoint-derived prefix persisted for a config without a Public URL', async () => {
+    const spacesConfig = {
+      ...localConfig,
+      id: 'spaces-1',
+      type: StorageProviderType.S3_COMPATIBLE,
+      bucket: 'my-bucket',
+      region: 'nyc3',
+      endpoint: 'https://nyc3.digitaloceanspaces.com',
+      publicUrl: null,
+    };
+    const adapter = {
+      ...adapterMock,
+      getFileUrl: vi.fn(() => 'https://nyc3.digitaloceanspaces.com/my-bucket/'),
+    };
+    const resolution = makeResolution({
+      resolveStorage: vi.fn(() => adapter),
+    });
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([spacesConfig]),
+    });
+    const service = makeStorageService(repo, undefined, resolution);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://nyc3.digitaloceanspaces.com/my-bucket/');
+    expect(resolution.resolveStorage).toHaveBeenCalledWith(
+      's3_compatible',
+      expect.objectContaining({
+        extras: expect.objectContaining({
+          bucket: 'my-bucket',
+          endpoint: 'https://nyc3.digitaloceanspaces.com',
+        }),
+      }),
+    );
   });
 
   it('continues accepting direct bucket URLs after rollback to local', async () => {
