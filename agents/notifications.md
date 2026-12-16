@@ -72,8 +72,9 @@ never hides it for other recipients. The public API's organization-wide
 is the authorization boundary.
 
 Convenience senders already on the service — use them when they fit instead of raw
-`notify`: `notifyPostPublishFailure`, `notifyPostPublished` (digest),
-`notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
+`notify`: `notifyPostPublishFailure`, `notifyPostPublishOutcomeUnknown` (neutral review
+notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
+(digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
 `notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via

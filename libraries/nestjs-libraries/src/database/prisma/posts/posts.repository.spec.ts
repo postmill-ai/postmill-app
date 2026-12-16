@@ -29,8 +29,31 @@ describe('PostsRepository', () => {
           publishDate: { not: null },
           integrationId: { not: null },
         },
-        data: { state: 'PUBLISHING' },
+        data: {
+          state: 'PUBLISHING',
+          publishClaimedAt: expect.any(Date),
+          publishAttemptedAt: null,
+        },
       });
+    });
+
+    it('records the Inngest run id atomically with the claim (KAN-948)', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.claimForPublish('post-1', 'org-1', 'run-1');
+
+      expect(updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: {
+            state: 'PUBLISHING',
+            publishClaimedAt: expect.any(Date),
+            publishAttemptedAt: null,
+            publishRunId: 'run-1',
+          },
+        })
+      );
     });
 
     it('returns 0 when the row is no longer QUEUE (already claimed / published)', async () => {
@@ -59,7 +82,11 @@ describe('PostsRepository', () => {
           publishDate: { not: null },
           integrationId: { not: null },
         },
-        data: { state: 'PUBLISHING' },
+        data: {
+          state: 'PUBLISHING',
+          publishClaimedAt: expect.any(Date),
+          publishAttemptedAt: null,
+        },
       });
     });
   });
@@ -154,6 +181,172 @@ describe('PostsRepository', () => {
         },
         data: { state: 'QUEUE' },
       });
+    });
+  });
+
+  describe('markPublishAttempt (KAN-948)', () => {
+    it('stamps only this org’s PUBLISHING row', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      expect(
+        await repository.markPublishAttempt('post-1', 'org-1')
+      ).toBe(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1', state: 'PUBLISHING' },
+        data: { publishAttemptedAt: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('recoverStalePublishing (KAN-948)', () => {
+    it('re-queues only rows that were claimed but never attempted', async () => {
+      const attemptedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'never-attempted',
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: null,
+          // A release id is left over from an earlier cycle; not evidence.
+          releaseId: 'old-release',
+          integration: { name: 'X' },
+        },
+        {
+          id: 'attempted',
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: attemptedAt,
+          releaseId: null,
+          integration: { name: 'Bluesky' },
+        },
+        {
+          id: 'unstamped',
+          organizationId: 'org-2',
+          publishClaimedAt: null,
+          publishAttemptedAt: null,
+          releaseId: null,
+          integration: null,
+        },
+      ]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      const result = await repository.recoverStalePublishing();
+
+      expect(result).toEqual({
+        reset: 1,
+        flagged: [
+          { id: 'attempted', organizationId: 'org-1', integrationName: 'Bluesky' },
+          { id: 'unstamped', organizationId: 'org-2', integrationName: '' },
+        ],
+      });
+
+      const queued = updateMany.mock.calls.find(
+        ([call]) => call.data.state === 'QUEUE'
+      )![0];
+      expect(queued.where.id.in).toEqual(['never-attempted']);
+      expect(queued.where.publishAttemptedAt).toBeNull();
+
+      // No reconcile branch: a stale release id never becomes PUBLISHED.
+      expect(
+        updateMany.mock.calls.some(([call]) => call.data.state === 'PUBLISHED')
+      ).toBe(false);
+
+      const flagged = updateMany.mock.calls.filter(
+        ([call]) => call.data.state === 'ERROR'
+      );
+      expect(flagged.map(([call]) => call.where.id.in[0])).toEqual([
+        'attempted',
+        'unstamped',
+      ]);
+      expect(flagged[0][0].data.error).toContain('Publish outcome unknown');
+    });
+
+    it('reports only rows whose flag write actually won the race', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'already-published',
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: claimedAt,
+          integration: { name: 'X' },
+        },
+        {
+          id: 'still-publishing',
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: claimedAt,
+          integration: { name: 'X' },
+        },
+      ]);
+      // A live run completed the first row before the flag write.
+      const updateMany = vi
+        .fn()
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      const result = await repository.recoverStalePublishing();
+
+      expect(result.reset).toBe(0);
+      expect(result.flagged).toEqual([
+        {
+          id: 'still-publishing',
+          organizationId: 'org-1',
+          integrationName: 'X',
+        },
+      ]);
+    });
+
+    it('measures staleness from the claim, keeping only the 2-day publish-date floor', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      await repository.recoverStalePublishing();
+
+      const where = findMany.mock.calls[0][0].where;
+      expect(where.state).toBe('PUBLISHING');
+      expect(where.deletedAt).toBeNull();
+      expect(where.integrationId).toEqual({ not: null });
+      const now = dayjs.utc();
+      const lower = dayjs.utc(where.publishDate.gte);
+      expect(where.publishDate.lt).toBeUndefined();
+      expect(Math.abs(lower.diff(now, 'hour') + 48)).toBeLessThanOrEqual(1);
+
+      expect(where.OR).toHaveLength(2);
+      expect(where.OR[0].publishClaimedAt).toBeNull();
+      const unclaimedBefore = dayjs.utc(where.OR[0].publishDate.lt);
+      expect(
+        Math.abs(unclaimedBefore.diff(now, 'hour') + 3)
+      ).toBeLessThanOrEqual(1);
+      const claimedBefore = dayjs.utc(where.OR[1].publishClaimedAt.lt);
+      expect(Math.abs(claimedBefore.diff(now, 'hour') + 3)).toBeLessThanOrEqual(1);
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
+    it('gives marker-less rows the three-hour publish-date grace, not an immediate flag', async () => {
+      const findMany = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany: vi.fn() } } };
+
+      await repository.recoverStalePublishing();
+
+      const where = findMany.mock.calls[0][0].where;
+      const now = dayjs.utc();
+      const grace = dayjs.utc(where.OR[0].publishDate.lt);
+      expect(where.OR[0].publishClaimedAt).toBeNull();
+      expect(Math.abs(grace.diff(now, 'hour') + 3)).toBeLessThanOrEqual(1);
+      // A recent marker-less row (publishDate two minutes ago) is inside the
+      // grace window, so it is not stale and cannot be failed or cancelled.
+      expect(dayjs.utc().subtract(2, 'minute').isBefore(grace)).toBe(false);
     });
   });
 
