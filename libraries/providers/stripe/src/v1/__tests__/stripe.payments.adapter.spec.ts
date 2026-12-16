@@ -1362,6 +1362,7 @@ describe('discounts, add-ons, charges', () => {
     const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
     await adapter.upsertAddon('cus_1', addon, 4.7);
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', { cancel_at_period_end: false, items: [{ id: 'si_a1', quantity: 4 }], metadata: { service: 'postmill', addon: 'storage' } });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
 
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
     mockStripe.products.list.mockResolvedValue({ data: [] });
@@ -1369,7 +1370,24 @@ describe('discounts, add-ons, charges', () => {
     mockStripe.prices.list.mockResolvedValue({ data: [] });
     mockStripe.prices.create.mockResolvedValue({ id: 'price_addon' });
     await adapter.upsertAddon('cus_1', addon, 1);
-    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith({ customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } });
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      { customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } },
+      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+    );
+  });
+
+  it('cancelAddon schedules every matching subscription for cancellation', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'a1', status: 'active', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'a2', status: 'active', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'b', status: 'active', metadata: { service: 'postmill' }, items: { data: [{ quantity: 1 }] } },
+      ],
+    });
+    await adapter.cancelAddon('cus_1', 'storage');
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', { cancel_at_period_end: true, metadata: { service: 'postmill', addon: 'storage' } });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a2', { cancel_at_period_end: true, metadata: { service: 'postmill', addon: 'storage' } });
   });
 
   it('does not reuse a same-amount add-on price in another currency', async () => {
@@ -1403,6 +1421,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_usd', quantity: 1 }] }),
+      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
     );
   });
 
@@ -1443,6 +1462,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_new', quantity: 1 }] }),
+      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
     );
   });
 

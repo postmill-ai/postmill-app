@@ -19,6 +19,7 @@ const h = vi.hoisted(() => {
   return {
     uploaderOptions: null as null | {
       onUploadSuccess: (result: any[]) => void;
+      onLateSavedMedia?: (result: any[]) => void;
     },
     toaster: { show: vi.fn() },
     fetch: vi.fn(),
@@ -282,6 +283,33 @@ describe('composer upload completion after leaving the composer', () => {
       'Open Files'
     );
 
+    await waitFor(() =>
+      expect(h.fetch).toHaveBeenCalledWith(
+        '/files/saved-notice',
+        expect.objectContaining({ method: 'POST' })
+      )
+    );
+    const call = h.fetch.mock.calls.find(
+      ([url]: any[]) => url === '/files/saved-notice'
+    );
+    expect(JSON.parse(call![1].body)).toEqual({
+      fileIds: ['media-a', 'media-b'],
+    });
+  });
+
+  it('records a persistent in-app notification when the uploader forwards late-saved rows after unmount', async () => {
+    renderEditor();
+
+    act(() => {
+      h.uploaderOptions!.onLateSavedMedia!([
+        { id: 'media-a', name: 'a.png' },
+        { id: 'media-b', name: 'b.png' },
+      ]);
+    });
+
+    // The uploader already showed the sticky Files toast with the destination;
+    // the editor callback owns the durable notification row only.
+    expect(h.toaster.show).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(h.fetch).toHaveBeenCalledWith(
         '/files/saved-notice',

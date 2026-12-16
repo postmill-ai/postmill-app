@@ -63,6 +63,7 @@ type TiffBackfillRow = {
   metadata: Prisma.JsonValue | null;
   organizationId: string;
   folderId: string | null;
+  storageProviderId: string | null;
   fileSize: number;
 };
 
@@ -1308,6 +1309,7 @@ export class BackfillService {
           metadata: true,
           organizationId: true,
           folderId: true,
+          storageProviderId: true,
           fileSize: true,
         },
         orderBy: { id: 'asc' },
@@ -1351,10 +1353,9 @@ export class BackfillService {
   ): Promise<'converted' | 'referenced' | 'failed'> {
     let adapter: IStorageAdapter;
     try {
-      adapter = await storage.resolveAdapterForFolder(
-        row.folderId,
-        row.organizationId,
-      );
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
     } catch (e) {
       this._logger.warn(
         `TIFF media row ${row.id} left as a document: could not resolve its ` +
@@ -1583,6 +1584,7 @@ export class BackfillService {
           metadata: true,
           organizationId: true,
           folderId: true,
+          storageProviderId: true,
           fileSize: true,
         },
         orderBy: { id: 'asc' },
@@ -1628,10 +1630,9 @@ export class BackfillService {
   ): Promise<'converted' | 'failed'> {
     let adapter: IStorageAdapter;
     try {
-      adapter = await storage.resolveAdapterForFolder(
-        row.folderId,
-        row.organizationId,
-      );
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
     } catch (e) {
       this._logger.warn(
         `Inline TIFF design asset ${row.id} left unchanged: could not resolve ` +

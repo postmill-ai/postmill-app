@@ -507,14 +507,20 @@ export const FileManager: FC<{
   const requestedFileId = urlSync ? searchParams?.get('fileId') : null;
   const handledFileId = useRef<string | null>(null);
   useEffect(() => {
-    if (!requestedFileId || handledFileId.current === requestedFileId) return;
+    if (!requestedFileId) {
+      // Reset once the param has been consumed so clicking the same link again
+      // (the page stays mounted on /files) opens the preview again.
+      handledFileId.current = null;
+      return;
+    }
+    if (handledFileId.current === requestedFileId) return;
     handledFileId.current = requestedFileId;
     let cancelled = false;
     const clearRequestedFileId = () => {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
       url.searchParams.delete('fileId');
-      window.history.replaceState(null, '', `${url.pathname}${url.search}`);
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     };
     fetch(`/files/by-ids?ids=${encodeURIComponent(requestedFileId)}`)
       .then((res) => (res.ok ? res.json() : null))

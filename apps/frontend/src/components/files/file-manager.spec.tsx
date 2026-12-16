@@ -830,6 +830,50 @@ describe('FileManager file deep links', () => {
     expect(mockOpenModal).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalledWith('/files/by-ids?ids=f1');
   });
+
+  it('preserves the URL hash when consuming the deep link', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1#details');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: true, json: async () => ({ results: FILES }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: [], pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(window.location.search).toBe('');
+    expect(window.location.hash).toBe('#details');
+  });
+
+  it('opens the same file again after the one-shot param was consumed', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    const view = renderManager({ urlSync: true });
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+
+    navigation.search = '';
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(2));
+  });
 });
 
 describe('FileManager upload destination notice', () => {
