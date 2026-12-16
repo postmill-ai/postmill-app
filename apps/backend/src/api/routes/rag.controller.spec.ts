@@ -101,6 +101,40 @@ describe('RagController Brand Kit contract', () => {
     expect(result).not.toHaveProperty('autoIndexSources');
   });
 
+  it('returns the configured RAG embedding model', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, embeddingModel: 'text-embedding-3-large' },
+    });
+    ragService.getStatus.mockResolvedValueOnce({ enabled: true, organizationEnabled: true });
+
+    const result = await controller.getSettings(org, superAdmin);
+
+    expect(result).toMatchObject({ embeddingModel: 'text-embedding-3-large' });
+  });
+
+  it('exposes an empty embedding model when the override is unset', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true },
+    });
+    ragService.getStatus.mockResolvedValueOnce({ enabled: true, organizationEnabled: true });
+
+    const result = await controller.getSettings(org, superAdmin);
+
+    expect(result).toMatchObject({ embeddingModel: '' });
+  });
+
+  it('persists a trimmed embedding model override and clears it on empty', async () => {
+    await controller.saveSettings(superAdmin, { embeddingModel: '  text-embedding-3-small  ' });
+    expect(settingsService.upsertSystemSettings.mock.calls.at(-1)[0].ragSettings).toMatchObject({
+      embeddingModel: 'text-embedding-3-small',
+    });
+
+    await controller.saveSettings(superAdmin, { embeddingModel: '   ' });
+    expect(settingsService.upsertSystemSettings.mock.calls.at(-1)[0].ragSettings).not.toHaveProperty(
+      'embeddingModel',
+    );
+  });
+
   it('does not persist auto-index fields when saving settings', async () => {
     await controller.saveSettings(superAdmin, {
       enabled: true,
@@ -108,7 +142,7 @@ describe('RagController Brand Kit contract', () => {
       autoIndexSources: ['https://example.test/blog/*'],
     });
 
-    const saved = settingsService.upsertSystemSettings.mock.calls[0][0];
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
     expect(saved.ragSettings).not.toHaveProperty('autoIndex');
     expect(saved.ragSettings).not.toHaveProperty('autoIndexSources');
   });

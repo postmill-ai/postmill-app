@@ -2,10 +2,8 @@ import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit 
 import { createHash, randomUUID } from 'crypto';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiRagRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-rag/ai-rag.repository';
-import { OrgDefaultModelRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-default-model.repository';
 import { AIModelProvider } from '../ai-model.provider';
 import { AiSettingsManager } from '../ai-settings.manager';
-import { SCOPE_TO_CATEGORY } from '../defaults/default-categories';
 import { BudgetService } from './budget.service';
 import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -135,7 +133,6 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     private _aiSettingsManager: AiSettingsManager,
     private _pgVectorAdapter: PgVectorStoreAdapter,
     private _budget: BudgetService,
-    private _orgDefaultModels: OrgDefaultModelRepository,
     private _brands: BrandsService,
   ) {}
 
@@ -316,12 +313,18 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       sourceId,
     );
 
-    if (existing && existing.contentHash === contentHash) {
+    if (
+      existing &&
+      (await this._isContentUnchanged(params.organizationId, contentHash, existing.contentHash))
+    ) {
       // A dead-lettered source must retry even though its hash matches (the
-      // hash was committed before the failed store write). A legacy source
-      // whose chunks have no vectors must also re-index: before embedding
+      // hash was committed before the failed store write). A legacy plain-hash
+      // source whose chunks have no vectors must also re-index: before embedding
       // resolution was fixed every source was hashed without vectors, and an
-      // unchanged re-submission would otherwise skip it forever.
+      // unchanged re-submission would otherwise skip it forever. A text-only
+      // hash under the same embedding configuration is intentionally vectorless
+      // and keeps the skip.
+      const isPlainHash = existing.contentHash === contentHash;
       const deadLettered = await this._hasDeadLetter({
         organizationId: params.organizationId,
         sourceType: params.sourceType,
@@ -329,7 +332,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         brandProfileId: params.brandProfileId,
       });
       if (!deadLettered) {
-        if (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId)) {
+        if (
+          !isPlainHash ||
+          (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId))
+        ) {
           this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
           return;
         }
@@ -407,10 +413,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     );
 
     let embeddings: number[][] = [];
-    // A provider with no embedding capability indexes text-only (BM25 still
-    // finds it) instead of dead-lettering every source. The committed hash gets
-    // a suffix that can never match a later computed hash, so a backfill after
-    // an embedding model is configured re-indexes the source with vectors.
+    // A provider with no embedding capability (or a model whose vectors do not
+    // fit the vector store) indexes text-only (BM25 still finds it) instead of
+    // dead-lettering every source. The committed hash gets a suffix that records
+    // the embedding configuration that produced it, so a backfill skips the
+    // source while that configuration is unchanged and re-indexes it with
+    // vectors once a model/dimension change makes embedding possible.
     let textOnly = false;
     if (pgvectorAvailable || useExternal) {
       // A previous attempt may have paid for embeddings and then failed while
@@ -447,9 +455,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       organizationId,
       sourceType,
       sourceId,
-      // Text-only rows carry a hash no later run can reproduce, so configuring
-      // an embedding model re-indexes them instead of skipping them forever.
-      contentHash: textOnly ? `${contentHash}:text-only` : contentHash,
+      // Text-only rows carry the embedding configuration they were written
+      // under, so an unchanged source is skipped while that configuration still
+      // cannot embed and re-indexed when it changes.
+      contentHash: textOnly
+        ? this._textOnlyContentHash(contentHash, await this._embeddingConfigSignature(organizationId))
+        : contentHash,
       indexVersion,
       chunks,
       embeddings,
@@ -644,8 +655,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   ): Promise<number[][]> {
     try {
       const rag = await this._getRagSettings();
+      const dimension = await this._getEmbeddingDimension();
+      // The provider resolves the embedding model (an explicit RAG override,
+      // else its catalog's embedding entry) and throws `CapabilityNotAvailable`
+      // when it cannot embed at all; the catch below maps that to text-only.
       const model = await this._aiModelProvider.embeddingModel('utility', organizationId, {
         modelId: rag.embeddingModel,
+        dimension,
       });
       if (!model) {
         throw new EmbeddingUnavailableError('No embedding model available for RAG indexing');
@@ -671,7 +687,29 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       // scope='backfill' (exempt from the interactive hard cap by BudgetService) and
       // attributed to the initiating admin (userId). Best-effort: a failed ledger write
       // must never fail indexing.
-      await this._recordEmbeddingSpend(chunks, organizationId, scope, userId, allEmbeddings.length);
+      await this._recordEmbeddingSpend(
+        chunks,
+        organizationId,
+        scope,
+        userId,
+        allEmbeddings.length,
+        (model as any)?.modelId,
+      );
+
+      // The vector column has one fixed width. A provider whose catalog entry
+      // does not declare a dimension (hubs, custom endpoints) can still return
+      // vectors the store would reject. That is a permanent configuration
+      // mismatch for this store, so index the chunks text-only (lexical search
+      // still works) under the non-reproducible `:text-only` hash, so a
+      // backfill after the dimension is fixed re-indexes with vectors. Spend is
+      // recorded above because the provider did the work before the width was
+      // known.
+      if (allEmbeddings.length > 0 && allEmbeddings[0].length !== dimension) {
+        throw new EmbeddingUnavailableError(
+          `Embedding dimension ${allEmbeddings[0].length} does not match the RAG vector store ` +
+            `dimension ${dimension} for organization ${organizationId}`,
+        );
+      }
 
       return allEmbeddings;
     } catch (err) {
@@ -713,6 +751,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     scope: string,
     userId: string | undefined,
     embeddedCount: number,
+    embeddingModelId?: string,
   ): Promise<void> {
     if (embeddedCount === 0) return;
     try {
@@ -725,7 +764,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         organizationId,
         userId,
         provider: cfg?.providerId,
-        model: cfg?.modelId ?? (rag.embeddingDimension ? `embedding-${rag.embeddingDimension}` : 'embedding'),
+        model:
+          embeddingModelId ??
+          cfg?.modelId ??
+          (rag.embeddingDimension ? `embedding-${rag.embeddingDimension}` : 'embedding'),
         scope,
         inputTokens: tokens,
         outputTokens: 0,
@@ -1067,9 +1109,11 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     return { indexed };
   }
 
-  // Indexes one source for backfill: skips empties, skips unchanged content (contentHash)
-  // unless the source is dead-lettered or has no stored vectors, and tags embedding spend with
-  // scope='backfill' + the initiating admin (userId).
+  // Indexes one source for backfill: skips empties, skips unchanged content
+  // (including an unchanged text-only row under the same embedding
+  // configuration), unless the source is dead-lettered or a plain-hash row has
+  // no stored vectors, and tags embedding spend with scope='backfill' + the
+  // initiating admin (userId).
   private async _backfillOne(
     organizationId: string,
     sourceType: string,
@@ -1100,7 +1144,11 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     );
 
     let retryingDeadLetter = false;
-    if (existing && existing.contentHash === contentHash) {
+    if (
+      existing &&
+      (await this._isContentUnchanged(organizationId, contentHash, existing.contentHash))
+    ) {
+      const isPlainHash = existing.contentHash === contentHash;
       // A dead-lettered source already committed its stored hash before the
       // failed store write. Re-running the backfill must retry it instead of
       // treating the same text as unchanged.
@@ -1112,10 +1160,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       });
       if (!retryingDeadLetter) {
         // Legacy rows were hashed while embedding resolution was broken, so a
-        // matching hash can still have no vectors. Re-embed those once; a source
-        // that already has vectors (or whose store cannot be checked) keeps the
-        // hash skip.
-        if (await this._hasStoredVectors(organizationId, sourceType, storedSourceId)) return 0;
+        // matching plain hash can still have no vectors. Re-embed those once; a
+        // source that already has vectors (or whose store cannot be checked), and
+        // an unchanged text-only row under the same configuration, keep the skip.
+        if (
+          !isPlainHash ||
+          (await this._hasStoredVectors(organizationId, sourceType, storedSourceId))
+        ) {
+          return 0;
+        }
         this._logger.log(
           `Backfill: re-indexing ${sourceType}:${storedSourceId} because its chunks have no vectors`,
         );
@@ -1787,6 +1840,64 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     return createHash('sha256').update(str).digest('hex');
   }
 
+  // A text-only source has no vectors by design, so its committed content hash
+  // also records the embedding configuration that produced it. The suffix can
+  // never be produced from content alone, so no caller mistakes a text-only row
+  // for a vectorized one.
+  private _textOnlyContentHash(contentHash: string, signature: string): string {
+    return `${contentHash}:text-only:${signature}`;
+  }
+
+  // The stored signature for `contentHash`, or null when the stored hash is a
+  // plain (vectorized) hash or belongs to different content.
+  private _storedTextOnlySignature(storedHash: string, contentHash: string): string | null {
+    const prefix = `${contentHash}:text-only`;
+    if (!storedHash.startsWith(prefix)) return null;
+    // Legacy bare `:text-only` rows yield '' and therefore re-index once.
+    return storedHash.slice(prefix.length).replace(/^:/, '');
+  }
+
+  // Cheap (no provider request) identity of the embedding configuration. A
+  // change — a model being configured, the vector-store dimension changing, the
+  // provider switching — is the only reason a text-only source can now gain
+  // vectors.
+  private async _embeddingConfigSignature(organizationId: string): Promise<string> {
+    try {
+      const rag = await this._getRagSettings();
+      const dimension = rag.embeddingDimension || DEFAULT_EMBEDDING_DIMENSION;
+      const resolved = await this._aiModelProvider.resolveEmbeddingModel('utility', organizationId, {
+        modelId: rag.embeddingModel,
+        dimension,
+      });
+      return resolved
+        ? `${resolved.providerId}/${resolved.modelId}@${dimension}`
+        : `none@${dimension}`;
+    } catch {
+      // A failed probe must never make a source look indexed forever: `unknown`
+      // signatures never compare equal, so the next run retries it.
+      return 'unknown';
+    }
+  }
+
+  /**
+   * True when the stored hash still covers this exact content for the current
+   * embedding configuration. A text-only row is unchanged only while the
+   * configuration that produced it is unchanged; otherwise a backfill/save
+   * re-indexes it so it can gain vectors.
+   */
+  private async _isContentUnchanged(
+    organizationId: string,
+    contentHash: string,
+    storedHash: string | null | undefined,
+  ): Promise<boolean> {
+    if (!storedHash) return false;
+    if (storedHash === contentHash) return true;
+
+    const storedSignature = this._storedTextOnlySignature(storedHash, contentHash);
+    if (!storedSignature || storedSignature === 'unknown') return false;
+    return storedSignature === (await this._embeddingConfigSignature(organizationId));
+  }
+
   private async _isRagEnabled(organizationId?: string): Promise<boolean> {
     const ragSettings = await this._getRagSettings();
     if (!ragSettings.enabled) return false;
@@ -1833,12 +1944,22 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         post.id,
       );
 
-      if (existing && existing.contentHash === contentHash) {
+      if (
+        existing &&
+        (await this._isContentUnchanged(organizationId, contentHash, existing.contentHash))
+      ) {
+        const isPlainHash = existing.contentHash === contentHash;
         // Legacy brand-memory rows were hashed while embeddings always failed,
-        // so a matching hash can still have no vectors. Re-embed those on an
-        // explicit reindex; a source that already has vectors (or whose store
-        // cannot be checked) keeps the hash skip.
-        if (await this._hasStoredVectors(organizationId, 'brand_memory', post.id)) continue;
+        // so a matching plain hash can still have no vectors. Re-embed those on
+        // an explicit reindex; a source with vectors (or whose store cannot be
+        // checked), and an unchanged text-only row under the same configuration,
+        // keep the skip.
+        if (
+          !isPlainHash ||
+          (await this._hasStoredVectors(organizationId, 'brand_memory', post.id))
+        ) {
+          continue;
+        }
         this._logger.log(
           `Brand memory: re-indexing brand_memory:${post.id} because its chunks have no vectors`,
         );
@@ -1955,16 +2076,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       ).updatedAt.toISOString()
       : null;
 
-    const utilityDefault = await this._orgDefaultModels.get(
+    const embedding = await this._aiModelProvider.resolveEmbeddingModel(
+      'utility',
       organizationId,
-      'ai',
-      SCOPE_TO_CATEGORY.utility,
+      {
+        modelId: rag.embeddingModel,
+        dimension: rag.embeddingDimension || DEFAULT_EMBEDDING_DIMENSION,
+      },
     );
-    const activeProvider = utilityDefault?.providerId || 'openai';
-    const activeModel =
-      rag.embeddingModel ||
-      utilityDefault?.model ||
-      'text-embedding-3-small';
 
     return {
       enabled,
@@ -1972,7 +2091,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       organizationEnabled: org?.ragEnabled ?? null,
       indexedItems: new Set(entries.map((entry) => `${entry.sourceType}:${entry.sourceId}`)).size,
       lastIndexed,
-      embeddingModel: `${activeProvider}/${activeModel}`,
+      // The model the provider would actually use for embeddings (never the
+      // utility chat model). Empty when the provider cannot embed at the
+      // configured vector-store dimension — indexing stays text-only.
+      embeddingModel: embedding ? `${embedding.providerId}/${embedding.modelId}` : '',
       vectorStore: rag?.vectorStore || 'pgvector',
       failedJobs: deadLetters.length,
       failedSources: deadLetters.slice(0, 20).map((entry) => ({

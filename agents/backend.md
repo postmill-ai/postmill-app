@@ -292,10 +292,20 @@ Invariants:
   an hour, so a retry after the
   vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
   The embedding model id comes from the RAG `embeddingModel` setting or the provider catalog's first
-  `kind: 'embedding'` entry — never the utility scope's chat model id.
+  `kind: 'embedding'` entry — never the utility scope's chat model id. An explicit override wins. A
+  provider that cannot embed, whose catalog has no embedding entry, or whose embedding model's width
+  does not match the configured vector-store dimension indexes text-only instead of failing the job
+  (the dimension is checked from the catalog entry before the call and from the returned vectors
+  after it, for hubs that do not declare one). Those rows carry a `:text-only` content-hash suffix
+  that also records the embedding configuration that produced them (provider/model id and store
+  dimension, or `none`). An unchanged source under the same configuration is skipped, so a repeated
+  backfill is a no-op that neither rewrites chunks nor calls (pays) the provider; a changed
+  configuration re-indexes it once so it can gain vectors.
   An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
   before any rows or content hash are committed; the job is retried and a later backfill indexes the
-  source once the provider is fixed. A provider with no embedding capability (or an org with AI off)
+  source once the provider is fixed. The Knowledge status reports the embedding model the org's AI
+  provider resolves, or none.
+  A provider with no embedding capability (or an org with AI off)
   indexes text-only instead: chunks are committed with a hash suffix no later run reproduces, so the
   source stays lexically searchable and a backfill re-indexes it with vectors once a model exists.
   A source whose stored hash matches but whose store reports no vectors (legacy rows written while
