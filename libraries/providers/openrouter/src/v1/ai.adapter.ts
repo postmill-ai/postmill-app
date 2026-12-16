@@ -43,6 +43,26 @@ export class OpenRouterAdapter implements AIProviderAdapter {
     this._safeFetch = fetch;
   }
 
+  private _sdkFetch(baseURL?: string): typeof globalThis.fetch | undefined {
+    if (!baseURL || baseURL.replace(/\/+$/, '') === OPENROUTER_BASE_URL) return undefined;
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('OpenRouter custom base URL requires safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        });
+      }
+      return safeFetch(input, { ...init, timeoutMs: 300_000 });
+    };
+  }
+
   private _getProvider(creds: Record<string, string>) {
     const key = `${creds.apiKey}||${creds.baseURL || ''}`;
     let provider = this._providerCache.get(key);
@@ -50,6 +70,7 @@ export class OpenRouterAdapter implements AIProviderAdapter {
       provider = createOpenRouter({
         apiKey: creds.apiKey,
         baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
       });
       this._providerCache.set(key, provider);
     }
@@ -107,7 +128,10 @@ export class OpenRouterAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatOpenAI({
       apiKey: creds.apiKey,
-      configuration: { baseURL: creds.baseURL || OPENROUTER_BASE_URL },
+      configuration: {
+        baseURL: creds.baseURL || OPENROUTER_BASE_URL,
+        fetch: this._sdkFetch(creds.baseURL),
+      },
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,

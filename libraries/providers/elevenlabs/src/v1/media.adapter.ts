@@ -9,6 +9,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   readCappedArrayBuffer,
   isTransientStatus,
   SafeFetchPort,
@@ -261,7 +262,14 @@ export class ElevenLabsAdapter implements MediaProviderAdapter {
 
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const model = options?.model || DEFAULT_VIDEO_MODEL;
-    const id = await this._submitFlow('video', model, prompt, options);
+    // The defaults path carries the request image as `sourceUrl`; Veo reads the native
+    // `start_frame` field (inlined to base64 before submission). Without it a source-
+    // driven request silently becomes text-to-video.
+    const source = resolveSourceUrl(options, ['start_frame']);
+    const videoOptions = source
+      ? { ...options, input: { ...options?.input, start_frame: source } }
+      : options;
+    const id = await this._submitFlow('video', model, prompt, videoOptions);
     // The modality rides in the job id so pollJob knows which GET endpoint to hit.
     return { jobId: `video::${id}` };
   }

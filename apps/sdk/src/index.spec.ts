@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import Postmill from './index';
+import type { CreatePostDto } from './types';
 
 describe('Postmill SDK', () => {
   it('exports a configurable Postmill client', () => {
@@ -61,6 +62,57 @@ describe('Postmill SDK HTTP calls', () => {
     expect(JSON.parse(init?.body as string)).toMatchObject({ type: 'schedule' });
   });
 
+  it('posts an undated draft', async () => {
+    mockJsonResponse({ success: true });
+
+    const client = new Postmill('pm_live_123');
+    await client.post({
+      type: 'draft',
+      shortLink: false,
+      tags: [],
+      posts: [{ value: [{ content: 'Draft without a date', image: [] }] }],
+    });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.postmill.ai/public/v1/posts');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      type: 'draft',
+      shortLink: false,
+      tags: [],
+      posts: [{ value: [{ content: 'Draft without a date', image: [] }] }],
+    });
+  });
+
+  it('requires a date for every non-draft request type', () => {
+    // @ts-expect-error schedule requests require a date
+    const schedule: CreatePostDto = {
+      type: 'schedule',
+      shortLink: false,
+      tags: [],
+      posts: [],
+    };
+    // @ts-expect-error immediate posts require a date
+    const now: CreatePostDto = {
+      type: 'now',
+      shortLink: false,
+      tags: [],
+      posts: [],
+    };
+    // @ts-expect-error updates require a date
+    const update: CreatePostDto = {
+      type: 'update',
+      shortLink: false,
+      tags: [],
+      posts: [],
+    };
+
+    expect([schedule.type, now.type, update.type]).toEqual([
+      'schedule',
+      'now',
+      'update',
+    ]);
+  });
+
   it('lists posts with query string, always paged as { posts, cursor }', async () => {
     mockJsonResponse({ posts: [], cursor: null });
 
@@ -100,6 +152,17 @@ describe('Postmill SDK HTTP calls', () => {
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe('https://api.postmill.ai/public/v1/integrations');
+  });
+
+  it('reports the server connection state from isConnected', async () => {
+    mockJsonResponse({ connected: false });
+
+    const client = new Postmill('pm_live_123');
+    const result = await client.isConnected();
+
+    const [url] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.postmill.ai/public/v1/is-connected');
+    expect(result).toEqual({ connected: false });
   });
 
   it('connects a channel with refresh and version query params', async () => {

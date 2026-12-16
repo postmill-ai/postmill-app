@@ -13,6 +13,10 @@ import useSWR, { useSWRConfig } from 'swr';
 import clsx from 'clsx';
 import Link from 'next/link';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import {
+  releaseUrlDestinationLabel,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Button } from '@postmill-ai/react/form/button';
@@ -46,16 +50,18 @@ import { getPostPlatformName } from '@postmill-ai/frontend/components/launches/h
 import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { PostMetadataEditor } from './post.metadata';
 import { PostNotes } from './post.notes';
-import type {
-  BestTimeResponse,
-  BestTimeSlot,
-} from '@postmill-ai/frontend/components/analytics/hooks/useBestTime';
+import { nextBestTimeDate } from '@postmill-ai/frontend/components/analytics/best-time.utils';
+import type { BestTimeResponse } from '@postmill-ai/frontend/components/analytics/hooks/useBestTime';
 
 interface PostDetailModalProps {
   postId: string;
+  // Calendar openers pass the active calendar zone because the modal renders
+  // through ModalManager, outside CalendarContext, so the context default is
+  // the user's zone.
+  timezone?: string;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
-  onEdit?: () => void;
+  onEdit?: (post: Post) => void;
   onEditTags?: () => void;
   onDuplicate?: () => void;
   onDelete?: () => void;
@@ -116,18 +122,19 @@ const usePostAnalytics = (postId: string, date: number, enabled: boolean) => {
 };
 
 const useDraftBestTime = (
-  integrationId?: string,
-  requested?: string | null,
+  integrationId: string | undefined,
+  requested: string | null,
+  timezone: string
 ) => {
   const fetch = useFetch();
   const params = useMemo(() => {
     const value = new URLSearchParams();
-    value.set('tz', getTimezone());
+    value.set('tz', timezone);
     if (integrationId) {
       value.set('integration', integrationId);
     }
     return value.toString();
-  }, [integrationId]);
+  }, [integrationId, timezone]);
   const enabled = !!integrationId && requested === integrationId;
   const load = useCallback(async () => {
     const res = await fetch(`/public/v1/analytics/best-time?${params}`);
@@ -214,24 +221,12 @@ const platformLabel = (identifier?: string) => {
   );
 };
 
-export const nextBestTimeDate = (slot: BestTimeSlot, now = newDayjs()) => {
-  const daysAhead = (slot.day - now.day() + 7) % 7;
-  let candidate = now
-    .startOf('day')
-    .add(daysAhead, 'day')
-    .hour(slot.hour)
-    .minute(0)
-    .second(0)
-    .millisecond(0);
-  if (!candidate.isAfter(now)) {
-    candidate = candidate.add(7, 'day');
-  }
-  return candidate;
-};
-
-const formatDateTime = (value?: string | Date | null) =>
+const formatDateTime = (
+  value?: string | Date | null,
+  timezone: string = getTimezone()
+) =>
   value
-    ? newDayjs(value)
+    ? newDayjs(value, timezone)
         .local()
         .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
     : null;
@@ -573,16 +568,19 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   onDelete,
   onDeleteFromPlatforms,
   onChangeColor,
+  timezone: calendarTimezone,
 }) => {
   const t = useT();
-  const { timezone, userTimezone } = useCalendar();
+  const calendar = useCalendar();
+  const timezone = calendarTimezone ?? calendar.timezone;
+  const { userTimezone } = calendar;
   const { mutate } = useSWRConfig();
   const modal = useModals();
   const toaster = useToaster();
   const permissions = usePermissions();
 
   const fetch = useFetch();
-  const hasMarkedRef = useRef(false);
+  const markedPostIdsRef = useRef(new Set<string>());
   const [dateRange, setDateRange] = useState(30);
   const [channelIndex, setChannelIndex] = useState(0);
   const [bestTimeRequested, setBestTimeRequested] = useState<string | null>(
@@ -597,6 +595,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   >(null);
   const canUpdate =
     !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canMarkCommentsRead = permissions.hasPermission('comments', 'update');
 
   const {
     data: postData,
@@ -706,6 +705,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   } = useDraftBestTime(
     detailsPost?.integration?.id,
     isDraft && canUpdate ? bestTimeRequested : null,
+    timezone
   );
 
   const approverName = useMemo(() => {
@@ -737,23 +737,22 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   }, [detailsPost, teamData]);
 
   useEffect(() => {
-    if (hasMarkedRef.current) {
-      return;
-    }
     // Only PUBLISHED posts with a real release id can have synced social
     // comments to mark read — firing the POST + global calendar mutate on every
     // modal open (drafts/queued included) was wasteful and needlessly churned
     // the calendar SWR cache.
-    const main = postData?.posts?.[0];
+    const main = detailsPost;
     if (
+      !canMarkCommentsRead ||
       !main ||
       main.state !== 'PUBLISHED' ||
       !main.releaseId ||
-      main.releaseId === 'missing'
+      main.releaseId === 'missing' ||
+      markedPostIdsRef.current.has(activePostId)
     ) {
       return;
     }
-    hasMarkedRef.current = true;
+    markedPostIdsRef.current.add(activePostId);
     // The mark-read POST always upserts a read timestamp regardless of whether
     // anything was actually unread (its response carries no unread signal), and
     // postData has no unread count — so probe the unread count first and only
@@ -763,7 +762,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       let hadUnread = true;
       try {
         const countRes = await fetch(
-          `/posts/${postId}/social-comments/unread-count`,
+          `/posts/${activePostId}/social-comments/unread-count`,
         );
         if (countRes.ok) {
           const { unreadCount } = await countRes.json();
@@ -773,7 +772,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         // fall through — treat as possibly-unread so we don't drop a real update
       }
 
-      const res = await fetch(`/posts/${postId}/social-comments/read`, {
+      const res = await fetch(`/posts/${activePostId}/social-comments/read`, {
         method: 'POST',
       });
       if (!res.ok || !hadUnread) {
@@ -783,7 +782,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         (key: any) => typeof key === 'string' && key.startsWith('/posts-'),
       );
     })().catch(() => {});
-  }, [postId, postData, mutate, fetch]);
+  }, [activePostId, canMarkCommentsRead, detailsPost, mutate, fetch]);
 
   // Producer for the `/agents` view context (2.3): while this post's detail is
   // open, expose its id (merged on top of the launches keys) so the agent
@@ -930,10 +929,29 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     ? activeChannel.thread
     : posts;
 
-  const hasValidReleaseUrl =
-    activePost?.releaseURL &&
-    activePost.releaseURL !== 'missing' &&
-    /^https?:\/\//i.test(activePost.releaseURL);
+  const releaseUrls = splitReleaseUrls(activePost?.releaseURL);
+  const hasValidReleaseUrl = releaseUrls.length > 0;
+  const releaseIds = (activePost?.releaseId || '')
+    .split(',')
+    .map((releaseId: string) => releaseId.trim())
+    .filter(Boolean);
+  const releaseLinkLabel = (url: string, index: number) => {
+    const label = t('view_on_platform', 'View on {{platform}}', { platform });
+    if (releaseUrls.length === 1) return label;
+    const destination = releaseUrlDestinationLabel(url);
+    return destination ? `${label} (${destination})` : `${label} (${index + 1})`;
+  };
+  const releaseRowLabel = (url: string, index: number) => {
+    const destination = releaseUrlDestinationLabel(url);
+    if (destination) return destination;
+    if (releaseUrls.length === 1) {
+      return activePost?.releaseId || t('open_on_platform', 'Open on platform');
+    }
+    return (
+      releaseIds[index] ||
+      `${t('open_on_platform', 'Open on platform')} (${index + 1})`
+    );
+  };
 
   // Details-section derivations (rows below render only when data exists).
   const createdAtFormatted = formatDateTime(activePost?.createdAt);
@@ -962,14 +980,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     },
     rejected: { cls: 'text-red-500', label: t('rejected', 'Rejected') },
   };
-  const approval = approvalStyles[activePost?.approvalStatus || ''] || null;
+  // Campaign drafts created before the approval flow (or tagged into a campaign
+  // later) can have no stored status. Planning treats those as pending, so the
+  // detail rail must too — otherwise Schedule is blocked with no way to approve.
+  const approvalStatus =
+    activePost?.approvalStatus ||
+    (isDraft && activePost?.campaignId ? 'pending' : '');
+  const approval = approvalStyles[approvalStatus] || null;
   const selectedDraftDateValue =
     draftDateSelection && draftDateSelection.postId === activePost?.id
       ? draftDateSelection.date
       : activePost?.publishDate;
   const selectedDraftDate = selectedDraftDateValue
-    ? newDayjs(selectedDraftDateValue)
-    : newDayjs();
+    ? newDayjs(selectedDraftDateValue, timezone)
+    : newDayjs(undefined, timezone);
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
@@ -1077,7 +1101,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     }
     setPendingAction('schedule');
     try {
-      const res = await fetch(`/public/v1/posts/${activePost.id}/status`, {
+      const res = await fetch(`/posts/${activePost.id}/status`, {
         method: 'PUT',
         body: JSON.stringify({ status: 'schedule' }),
       });
@@ -1125,6 +1149,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     fn?.();
   };
 
+  const editActivePost = runAndClose(() => onEdit?.(activePost));
+
   const actionItems: KebabMenuItem[] = [
     ...(onEdit && !isPublished
       ? [
@@ -1132,7 +1158,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             label: isDraft
               ? t('edit_draft', 'Edit draft')
               : t('edit_post', 'Edit Post'),
-            onClick: runAndClose(onEdit),
+            onClick: editActivePost,
           },
         ]
       : []),
@@ -1150,17 +1176,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       ? [{ label: t('edit_tags', 'Edit tags'), onClick: onEditTags }]
       : []),
     ...(hasValidReleaseUrl
-      ? [
-          {
-            label: t('view_on_platform', 'View on {{platform}}', { platform }),
-            onClick: () =>
-              window.open(
-                activePost.releaseURL,
-                '_blank',
-                'noopener,noreferrer',
-              ),
-          },
-        ]
+      ? releaseUrls.map((url, index) => ({
+          label: releaseLinkLabel(url, index),
+          onClick: () => window.open(url, '_blank', 'noopener,noreferrer'),
+        }))
       : []),
     // Opens its own stacked modal (its Apply closes all) — do not close first.
     ...(onChangeColor
@@ -1323,13 +1342,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 )}
             </div>
             <div className="flex flex-wrap gap-[8px] mt-[8px]">
-              <Button
-                secondary
-                loading={retryingPostId === activePost?.id}
-                onClick={() => retryPost(activePost.id)}
-              >
-                {t('retry', 'Retry')}
-              </Button>
+              {canUpdate && (
+                <Button
+                  secondary
+                  loading={retryingPostId === activePost?.id}
+                  onClick={() => retryPost(activePost.id)}
+                >
+                  {t('retry', 'Retry')}
+                </Button>
+              )}
               {integration?.refreshNeeded && (
                 <Button
                   secondary
@@ -1459,19 +1480,20 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 </div>
                 <div className="text-[12px] text-newTableText">
                   {selectedDraftDateValue
-                    ? formatDateTime(selectedDraftDateValue)
+                    ? formatDateTime(selectedDraftDateValue, timezone)
                     : t('no_date_yet', 'No date yet · pick a date and time')}
                 </div>
                 {canUpdate && (
                   <DatePicker
                     date={selectedDraftDate}
                     onChange={updateDraftDate}
+                    timezone={timezone}
                     secondaryClose
                     popoverBelow
                   />
                 )}
                 <div className="text-[11px] text-newTableText -mt-[6px]">
-                  {getTimezoneAbbr(selectedDraftDate)}
+                  {getTimezoneAbbr(selectedDraftDate, timezone)}
                 </div>
                 {canUpdate && integration?.id && (
                   <Button
@@ -1516,7 +1538,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                         {t('suggested_times', 'Suggested times')}
                       </div>
                       {bestTimeSlots.map((slot) => {
-                        const date = nextBestTimeDate(slot);
+                        const date = nextBestTimeDate(
+                          slot,
+                          newDayjs(undefined, timezone)
+                        );
                         return (
                           <Button
                             secondary
@@ -1525,7 +1550,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                             disabled={!!pendingAction}
                             onClick={() => updateDraftDate(date)}
                           >
-                            {formatDateTime(date.toISOString())}
+                            {formatDateTime(date.toISOString(), timezone)}
                           </Button>
                         );
                       })}
@@ -1682,16 +1707,18 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           </div>
           {isPublished && (
             <>
-              <PostMetadataEditor
-                key={activePost.id}
-                postId={activePost.id}
-                campaignId={activePost.campaignId}
-                initialTags={(activePost.tags || []).map((wrapper: any) => ({
-                  value: wrapper.tag?.name,
-                  label: wrapper.tag?.name,
-                }))}
-                onSaved={refreshActivePost}
-              />
+              {canUpdate && (
+                <PostMetadataEditor
+                  key={activePost.id}
+                  postId={activePost.id}
+                  campaignId={activePost.campaignId}
+                  initialTags={(activePost.tags || []).map((wrapper: any) => ({
+                    value: wrapper.tag?.name,
+                    label: wrapper.tag?.name,
+                  }))}
+                  onSaved={refreshActivePost}
+                />
+              )}
               <PostNotes key={`notes-${activePost.id}`} postId={activePost.id} />
             </>
           )}
@@ -1849,31 +1876,35 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             )}
             {hasValidReleaseUrl && (
               <DetailRow label={t('release', 'Release')}>
-                <a
-                  href={activePost.releaseURL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-[4px] text-btnPrimaryAccent hover:underline break-all"
-                >
-                  {activePost.releaseId ||
-                    t('open_on_platform', 'Open on platform')}
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="shrink-0"
-                    aria-hidden="true"
-                  >
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <path d="M15 3h6v6" />
-                    <path d="M10 14L21 3" />
-                  </svg>
-                </a>
+                <span className="flex flex-col gap-[2px]">
+                  {releaseUrls.map((url, index) => (
+                    <a
+                      key={`${url}-${index}`}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-[4px] text-btnPrimaryAccent hover:underline break-all"
+                    >
+                      {releaseRowLabel(url, index)}
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                        <path d="M15 3h6v6" />
+                        <path d="M10 14L21 3" />
+                      </svg>
+                    </a>
+                  ))}
+                </span>
               </DetailRow>
             )}
             {!isPublished && !!activePost?.tags?.length && (
@@ -1918,6 +1949,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 integrationId={activePost?.integration?.id || ''}
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
+                postContent={activePost?.content || ''}
               />
             )}
           </div>
@@ -1930,16 +1962,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             {t('published_original_stays_unchanged', 'Duplicating creates a new editable post. The published original stays unchanged.')}
           </div>
           <div className="flex flex-wrap gap-[8px]">
-            {hasValidReleaseUrl && (
+            {releaseUrls.map((url, index) => (
               <Button
+                key={`${url}-${index}`}
                 secondary
-                onClick={() =>
-                  window.open(activePost.releaseURL, '_blank', 'noopener,noreferrer')
-                }
+                onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
               >
-                {t('view_on_platform', 'View on {{platform}}', { platform })}
+                {releaseLinkLabel(url, index)}
               </Button>
-            )}
+            ))}
             {onDuplicate && (
               <Button onClick={runAndClose(onDuplicate)}>
                 {t('duplicate_as_new_post', 'Duplicate as new post')}
@@ -1955,7 +1986,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           data-testid="draft-footer"
         >
           {onEdit && canUpdate && (
-            <Button secondary onClick={runAndClose(onEdit)}>
+            <Button secondary onClick={editActivePost}>
               {t('edit_draft', 'Edit draft')}
             </Button>
           )}

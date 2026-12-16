@@ -109,18 +109,23 @@ Update the status of a comment as you triage it:
 
 When viewing a post detail modal (from the schedule), the comments section is **capability-aware**:
 
-- **Reply and Like actions** are only shown for providers that support them (`comments: true`).
+- **Reply** is shown for providers with `comments: true`, except Dev.to.
+- **Like** is shown only when the provider can like comments on the platform (not, for example, on
+  Dev.to, YouTube, Reddit, Threads, Hashnode, Slack, Telegram, TikTok or WordPress).
 - **Unread comments** are highlighted.
 - **Mark as Read** marks all comments on that post as read for you.
 - **Unread count** is available per post.
 
 Providers with `comments: true`: X, LinkedIn, LinkedIn Page, Reddit, Instagram, Instagram
 Standalone, Facebook Page, Threads, YouTube, TikTok, Discord, Slack, Mastodon, GoToSocial, Akkoma,
-Friendica, Misskey, Sharkey, Bluesky, Telegram, Discourse, Medium, Dev.to, Hashnode, WordPress.
+Friendica, Misskey, Sharkey, Bluesky, Telegram, Dev.to, Hashnode, WordPress.
+
+Dev.to comments are synced and shown read-only: **Reply** and **Like** are hidden because Forem's
+public API has no endpoint for creating comments or reacting to them.
 
 Providers **without** comments: Google My Business, Pinterest, Dribbble, Kick, Twitch, Lemmy,
 Farcaster, Nostr, VK, ListMonk, Moltbook, Whop, Skool, MeWe, Tumblr, Pixelfed, PeerTube, LINE,
-Matrix, Odysee.
+Matrix, Odysee, Medium, Discourse.
 
 ## First-Comment Auto-Post
 
@@ -131,7 +136,8 @@ post publishes successfully. This behavior is part of the publish workflow:
 2. If a first comment is configured and the channel supports it (`firstComment: true`), the
    comment is posted immediately after.
 3. **Idempotent**: The `firstCommentPostedAt` timestamp and `firstCommentId` are recorded in the
-   post settings. If the workflow retries or replays, the first comment is not posted again.
+   post settings. If the workflow retries or replays the same occurrence, the first comment is not
+   posted again. Each occurrence of a recurring post gets its own first comment.
 4. **Non-fatal**: If the first comment fails, the main post remains published. You receive an
    in-app notification explaining the failure (e.g., "First comment could not be posted on X").
 

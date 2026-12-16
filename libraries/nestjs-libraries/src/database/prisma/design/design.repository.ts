@@ -196,9 +196,31 @@ export class DesignRepository {
     return this._design.model.design.create({ data });
   }
 
-  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }) {
+  async update(id: string, orgId: string, data: { name?: string; doc?: any; width?: number; height?: number; previewDataUrl?: string; previewFileId?: string | null; folderId?: string | null; isUserNamed?: boolean }, expectedUpdatedAt?: Date) {
+    if (expectedUpdatedAt) {
+      if (data.doc === undefined) {
+        const result = await this._design.model.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
+          data,
+        });
+        return result.count === 1 ? this.findById(orgId, id) : null;
+      }
+      const updated = await this._transaction.model.$transaction(async (tx) => {
+        const result = await tx.design.updateMany({
+          where: { id, organizationId: orgId, updatedAt: expectedUpdatedAt, deletedAt: null },
+          data,
+        });
+        if (result.count !== 1) return false;
+        await tx.designShare.updateMany({
+          where: { designId: id, organizationId: orgId },
+          data: { approvedAt: null, approvedBy: null },
+        });
+        return true;
+      });
+      return updated ? this.findById(orgId, id) : null;
+    }
     const update = this._design.model.design.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data,
     });
     if (data.doc === undefined) return update;
@@ -213,8 +235,10 @@ export class DesignRepository {
   }
 
   softDelete(id: string, orgId: string) {
+    // `deletedAt: null` makes a repeat delete miss the row (Prisma P2025 → 404)
+    // instead of re-stamping deletedAt and pushing back version retention.
     return this._design.model.design.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }
@@ -495,15 +519,17 @@ export class DesignRepository {
   }
 
   updateTemplate(id: string, orgId: string, data: { name?: string; category?: string; doc?: any; thumbnailFileId?: string; brandProfileId?: string | null }) {
+    // `deletedAt: null` follows the same P2025 → 404 path as design updates.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data,
     });
   }
 
   deleteTemplate(id: string, orgId: string) {
+    // A repeat delete must not re-stamp deletedAt or return 200 again.
     return this._designTemplate.model.designTemplate.update({
-      where: { id, organizationId: orgId },
+      where: { id, organizationId: orgId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
   }

@@ -7,6 +7,8 @@ import { usePosts } from './hooks/usePosts';
 import type { OverviewResponse, PostsResponse } from './utils';
 
 const mockReplace = vi.fn();
+const mockFetch = vi.fn();
+const mockUseSWR = vi.fn();
 let mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
 
 vi.mock('next/navigation', () => ({
@@ -15,7 +17,10 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => vi.fn(),
+  useFetch: () => mockFetch,
+}));
+vi.mock('swr', () => ({
+  default: (...args: any[]) => mockUseSWR(...args),
 }));
 
 vi.mock('./hooks/useOverview');
@@ -57,6 +62,12 @@ vi.mock('./views/posts.tab', () => ({
     >
       {loading ? 'Loading posts...' : error ? 'Posts error' : 'Posts Content'}
     </div>
+  ),
+}));
+
+vi.mock('./views/shortlinks.tab', () => ({
+  ShortlinksTab: ({ filtered }: any) => (
+    <div data-testid="shortlinks-tab" data-filtered={String(filtered)} />
   ),
 }));
 
@@ -132,6 +143,8 @@ beforeEach(() => {
     removeItem: vi.fn(),
   });
   mockSearchParams = new URLSearchParams('from=2024-01-01&to=2024-01-07');
+  mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve([]) });
+  mockUseSWR.mockReturnValue({ data: undefined, error: undefined });
 
   mockUseOverview.mockReturnValue({
     data: overviewData,
@@ -276,6 +289,26 @@ describe('AnalyticsDashboard', () => {
     expect(screen.queryByTestId('channels-tab')).toBeNull();
   });
 
+  it('does not mark Shortlinks as filtered by unsupported channel and campaign scopes', () => {
+    mockSearchParams = new URLSearchParams(
+      'tab=shortlinks&integrations=i1&campaigns=c1'
+    );
+
+    render(<AnalyticsDashboard />);
+
+    expect(screen.getByTestId('shortlinks-tab').getAttribute('data-filtered')).toBe('false');
+  });
+
+  it('keeps the Shortlinks filtered empty state for a custom date range', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&tab=shortlinks'
+    );
+
+    render(<AnalyticsDashboard />);
+
+    expect(screen.getByTestId('shortlinks-tab').getAttribute('data-filtered')).toBe('true');
+  });
+
   it('passes loading state to the active tab', () => {
     mockUseOverview.mockReturnValue({
       data: undefined,
@@ -348,6 +381,21 @@ describe('AnalyticsDashboard', () => {
     expect(url).not.toContain('metric');
   });
 
+  it('clears every active filter with one atomic Clear all update', () => {
+    mockSearchParams = new URLSearchParams(
+      'from=2024-01-01&to=2024-01-07&compare=false&integrations=i1&campaigns=c1&page=3'
+    );
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    const url = new URL(mockReplace.mock.calls[0][0], 'http://localhost');
+    for (const key of ['from', 'to', 'compare', 'integrations', 'campaigns', 'page']) {
+      expect(url.searchParams.has(key)).toBe(false);
+    }
+  });
+
   it('shows only the dashboard-level filtered empty block and clears the scope (F9)', () => {
     mockUseOverview.mockReturnValue({
       data: emptyOverviewData,
@@ -415,6 +463,62 @@ describe('AnalyticsDashboard', () => {
     const url = mockReplace.mock.calls[mockReplace.mock.calls.length - 1][0] as string;
     expect(url).not.toContain('focusPost');
     expect(url).not.toContain('metric');
+  });
+
+  it('rejects a non-OK campaign response instead of resolving its error object', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      json: () => Promise.resolve({ message: 'Internal server error' }),
+    });
+    render(<AnalyticsDashboard />);
+
+    const load = mockUseSWR.mock.calls[0][1];
+    await expect(load('/campaigns')).rejects.toMatchObject({
+      messageKey: 'campaigns_fetch_failed',
+      message: 'Failed to load campaigns',
+    });
+  });
+
+  it('does not map a malformed non-array campaign payload', () => {
+    mockUseSWR.mockReturnValue({
+      data: { message: 'Internal server error' },
+      error: undefined,
+    });
+
+    render(<AnalyticsDashboard />);
+    expect(screen.getByTestId('overview-tab')).toBeTruthy();
+  });
+
+  it('resets Posts pagination when the date range changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&page=3&sort=publishedAt&dir=asc');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Day' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.get('sort')).toBe('publishedAt');
+    expect(target.searchParams.get('dir')).toBe('asc');
+  });
+
+  it('resets Posts pagination when a channel filter changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&integrations=i1&page=3');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.has('integrations')).toBe(false);
+  });
+
+  it('resets Posts pagination when a campaign filter changes', () => {
+    mockSearchParams = new URLSearchParams('tab=posts&campaigns=c1&page=3');
+    render(<AnalyticsDashboard />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter' }));
+    const target = new URL(mockReplace.mock.calls.at(-1)?.[0], 'http://localhost');
+    expect(target.searchParams.get('page')).toBe('1');
+    expect(target.searchParams.has('campaigns')).toBe(false);
   });
 
   it('passes error state to the active tab', () => {

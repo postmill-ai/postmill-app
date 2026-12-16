@@ -7,12 +7,17 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import de from '@postmill-ai/react/translation/locales/de/translation.json';
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openModal: vi.fn(),
   show: vi.fn(),
   writeText: vi.fn(),
+}));
+
+const translation = vi.hoisted(() => ({
+  catalog: undefined as Record<string, string> | undefined,
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
@@ -30,8 +35,8 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
-    (_key: string, fallback: string) =>
-      fallback,
+    (key: string, fallback: string) =>
+      translation.catalog?.[key] || fallback,
 }));
 
 import { AiContentTools } from './ai.content.tools';
@@ -40,7 +45,8 @@ const close = vi.fn();
 
 const renderDialog = (
   onInsert: ((content: string, mode: 'append' | 'replace') => boolean) | null =
-    vi.fn(() => true)
+    vi.fn(() => true),
+  triggerName = 'AI content tools'
 ) => {
   render(
     <AiContentTools
@@ -49,7 +55,7 @@ const renderDialog = (
     />
   );
   fireEvent.click(
-    screen.getByRole('button', { name: 'AI content tools' })
+    screen.getByRole('button', { name: triggerName })
   );
 
   expect(mocks.openModal).toHaveBeenCalledTimes(1);
@@ -84,13 +90,28 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  translation.catalog = undefined;
+  cleanup();
+});
 
 describe('AiContentTools', () => {
   it('prefills Content from the originating post', () => {
     renderDialog();
 
     expect(screen.getByDisplayValue('Original post')).toBeTruthy();
+  });
+
+  // KAN-1000: the three tab label keys were absent from every catalog, so the
+  // tabs stayed English in every locale. Resolve through the real German
+  // catalog.
+  it('renders the tab labels in the active locale', () => {
+    translation.catalog = de as Record<string, string>;
+    renderDialog(undefined, de.ai_content_tools);
+
+    expect(screen.getByRole('tab', { name: 'Neu verwenden' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Übersetzen' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'A/B-Varianten' })).toBeTruthy();
   });
 
   it.each([

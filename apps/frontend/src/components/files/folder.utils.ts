@@ -64,10 +64,30 @@ export function ancestorsOf(
 }
 
 /**
- * The reverse of {@link ancestorsOf}: resolve URL name segments against the
- * tree. Returns null for the root or a path that no longer exists (a folder was
- * renamed or deleted). Sibling names aren't enforced unique, so the first match
- * at each level wins.
+ * URL path segments for a folder: its ancestor names, except where a name is
+ * shared by siblings. Sibling names aren't enforced unique, and a name-only
+ * path always resolves to the first match (see {@link resolveFolderPath}), so
+ * an ambiguous level names the folder by id instead. The resolver accepts
+ * either, which keeps every click pointing at the folder the user chose.
+ */
+export function folderPathSegments(
+  folders: FolderItem[],
+  id: string | null
+): string[] {
+  const chain = ancestorsOf(folders, id);
+  return chain.map((folder, depth) => {
+    const siblings = depth === 0 ? folders : chain[depth - 1].children || [];
+    const sameName = siblings.filter((sibling) => sibling.name === folder.name);
+    return sameName.length > 1 ? folder.id : folder.name;
+  });
+}
+
+/**
+ * The reverse of {@link ancestorsOf}: resolve URL segments against the tree.
+ * A segment matches a sibling name first, then a folder id. Returns null for
+ * the root or a path that no longer exists (a folder was renamed or deleted).
+ * Names aren't enforced unique, so a legacy name-only path still picks the
+ * first match; {@link folderPathSegments} emits an id at those levels.
  */
 export function resolveFolderPath(
   folders: FolderItem[],
@@ -76,7 +96,9 @@ export function resolveFolderPath(
   let level = folders;
   let resolved: string | null = null;
   for (const segment of segments) {
-    const match = level.find((folder) => folder.name === segment);
+    const match =
+      level.find((folder) => folder.name === segment) ??
+      level.find((folder) => folder.id === segment);
     if (!match) return null;
     resolved = match.id;
     level = match.children || [];

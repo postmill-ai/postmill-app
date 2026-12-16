@@ -21,8 +21,21 @@ import { DataTable, StatusPill, AvatarCell } from '@postmill-ai/frontend/compone
 import { useRoles, RoleItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ManageRolesModal } from '@postmill-ai/frontend/components/settings/roles/manage-roles.modal';
+import {
+  getTeamMemberStatus,
+  type TeamMemberStatus,
+} from '@postmill-ai/frontend/components/settings/team-status';
 
 const PAGE_SIZE = 25;
+
+const STATUS_DISPLAY: Record<
+  TeamMemberStatus,
+  { pill: 'green' | 'amber' | 'red'; labelKey: string; label: string }
+> = {
+  active: { pill: 'green', labelKey: 'active', label: 'Active' },
+  pending: { pill: 'amber', labelKey: 'pending', label: 'Pending' },
+  disabled: { pill: 'red', labelKey: 'disabled', label: 'Disabled' },
+};
 
 const CreateUserForm = ({ onDone }: { onDone: () => void }) => {
   const fetch = useFetch();
@@ -79,14 +92,21 @@ const InviteMemberForm = ({ onDone }: { onDone: () => void }) => {
   const form = useForm({ values: { email: '', roleId: '', sendEmail: true }, resolver, mode: 'onChange' });
 
   const submit = useCallback(async (values: { email: string; roleId: string; sendEmail: boolean }) => {
-    const { url } = await (await fetch('/settings/team', {
+    const res = await fetch('/settings/team', {
       method: 'POST',
       body: JSON.stringify({
         email: values.email,
         sendEmail: values.sendEmail,
         ...(values.roleId ? { roleId: values.roleId } : {}),
       }),
-    })).json();
+    });
+    const body = await res.json().catch(() => ({} as any));
+    if (!res.ok) {
+      const msg = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+      toast.show(msg || t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+      return;
+    }
+    const { url } = body;
     if (values.sendEmail) {
       toast.show(t('invitation_link_sent', 'Invitation link sent'), 'success');
     } else {
@@ -132,8 +152,6 @@ export const TeamsComponent = () => {
   const { hasPermission, isOwner } = usePermissions();
   const { data: rolesList } = useRoles();
   const canManageMembers = hasPermission('members', 'manage');
-  const canManageRoles =
-    hasPermission('members', 'manage') || hasPermission('settings', 'update');
 
   const roleById = useMemo(() => {
     const map = new Map<string, RoleItem>();
@@ -147,13 +165,17 @@ export const TeamsComponent = () => {
     (m: { roleId: string | null; user: { id: string } }) =>
       canManageMembers &&
       m.user.id !== user?.id &&
-      (isOwner || roleById.get(m.roleId || '')?.key !== 'owner'),
+      (isOwner || !(
+        roleById.get(m.roleId || '')?.isSystem &&
+        roleById.get(m.roleId || '')?.key === 'owner'
+      )),
     [canManageMembers, isOwner, roleById, user?.id]
   );
 
   const loadTeam = useCallback(async () => {
     return (await (await fetch('/settings/team')).json()).users as Array<{
       roleId: string | null;
+      disabled?: boolean;
       user: {
         email: string;
         id: string;
@@ -249,16 +271,12 @@ export const TeamsComponent = () => {
     return `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=6366f1&color=fff&size=40`;
   }, []);
 
-  const getStatus = useCallback((m: any) => {
-    return m.user.activated !== false ? 'active' : 'pending';
-  }, []);
-
   return (
     <div className="flex flex-col">
       <div className="flex items-center justify-end gap-[8px] mb-[16px]">
-        <Button onClick={openInvite}>{t('invite_member', 'Invite Member')}</Button>
+        {canManageMembers && <Button onClick={openInvite}>{t('invite_member', 'Invite Member')}</Button>}
         {canManageMembers && <Button secondary onClick={openCreateUser}>{t('create_user', 'Create User')}</Button>}
-        {canManageRoles && <Button secondary onClick={openManageRoles}>{t('manage_roles', 'Manage roles')}</Button>}
+        {canManageMembers && <Button secondary onClick={openManageRoles}>{t('manage_roles', 'Manage roles')}</Button>}
       </div>
 
       <div className="flex items-center mobile:flex-col mobile:items-stretch gap-[12px] mb-[16px]">
@@ -318,7 +336,7 @@ export const TeamsComponent = () => {
         {!isLoading && !error && (!data || data.length === 0) && (
           <div className="flex flex-col items-center py-[40px] gap-[16px]">
             <div className="text-newTableText text-[14px]">{t('no_team_members', 'No team members yet')}</div>
-            <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>
+            {canManageMembers && <Button onClick={openInvite}>{t('invite_first_member', 'Invite your first member')}</Button>}
           </div>
         )}
 
@@ -362,12 +380,15 @@ export const TeamsComponent = () => {
                 {
                   key: 'status',
                   header: t('status', 'Status:'),
-                  render: (m: any) => (
-                    <StatusPill
-                      status={getStatus(m) === 'active' ? 'green' : 'amber'}
-                      label={getStatus(m) === 'active' ? t('active', 'Active') : t('pending', 'Pending')}
-                    />
-                  ),
+                  render: (m: any) => {
+                    const status = STATUS_DISPLAY[getTeamMemberStatus(m)];
+                    return (
+                      <StatusPill
+                        status={status.pill}
+                        label={t(status.labelKey, status.label)}
+                      />
+                    );
+                  },
                 },
                 {
                   key: 'actions',

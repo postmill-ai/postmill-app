@@ -39,6 +39,14 @@ const normalizeHtml = (html: string): string => {
   return sanitizeTextStyleAttributes(String(DOMPurify.sanitize(html, config)));
 };
 
+/**
+ * Turn hard breaks into newlines. Applied after block/list newline
+ * normalization, so the structural newlines introduced by `<p>`/`<li>` are
+ * still collapsed while Shift+Enter breaks are preserved.
+ */
+const convertHardBreaks = (html: string): string =>
+  html.replace(/<br\s*\/?>/gi, '\n');
+
 const bold = {
   a: '𝗮',
   b: '𝗯',
@@ -357,30 +365,33 @@ export const stripHtmlValidation = (
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/&amp;/gi, '&')
-    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/^<p[^>]*>/i, '')
     .replace(/<p[^>]*>/gi, '\n')
     .replace(/<\/p>/gi, '');
 
   if (none) {
-    return striptags(html).replace(/&gt;/gi, '>').replace(/&lt;/gi, '<');
+    return striptags(convertHardBreaks(html))
+      .replace(/&gt;/gi, '>')
+      .replace(/&lt;/gi, '<');
   }
 
   if (replaceBold) {
     const processedHtml = convertMention(
       convertToAscii(
-        html
-          .replace(
-            /<a.*?href="([.\s\S]*?)".*?>([.\s\S]*?)<\/a>/g,
-            (match, p1, p2) => {
-              return `<a href="${p1}">${p1}</a>`;
-            }
-          )
-          .replace(/<ul>/, '\n<ul>')
-          .replace(/<\/ul>\n/, '</ul>')
-          .replace(/<li.*?>([.\s\S]*?)<\/li.*?>/gm, (match, p1) => {
-            return `<li><p>- ${p1.replace(/\n/gm, '')}\n</p></li>`;
-          })
+        convertHardBreaks(
+          html
+            .replace(
+              /<a.*?href="([.\s\S]*?)".*?>([.\s\S]*?)<\/a>/g,
+              (match, p1, p2) => {
+                return `<a href="${p1}">${p1}</a>`;
+              }
+            )
+            .replace(/<ul>/, '\n<ul>')
+            .replace(/<\/ul>\n/, '</ul>')
+            .replace(/<li.*?>([.\s\S]*?)<\/li.*?>/gm, (match, p1) => {
+              return `<li><p>- ${p1.replace(/\n/gm, '')}\n</p></li>`;
+            })
+        )
       ),
       convertMentionFunction
     );
@@ -395,10 +406,26 @@ export const stripHtmlValidation = (
   }
 
   // Strip all other tags
-  return striptags(html, ['ul', 'li', 'h1', 'h2', 'h3'])
+  return striptags(convertHardBreaks(html), ['ul', 'li', 'h1', 'h2', 'h3'])
     .replace(/&gt;/gi, '>')
     .replace(/&lt;/gi, '<');
 };
+
+/**
+ * Replace mentions with a caller-provided rendering.
+ *
+ * The opening tag must be the one that owns `data-mention-id`: a loose
+ * `.*?` here starts at any earlier `<span>` and swallows the text between it
+ * and the mention (a styled word before a mention used to disappear).
+ */
+export const replaceMentionSpans = (
+  value: string,
+  replace: (idOrHandle: string, name: string) => string
+): string =>
+  value.replace(
+    /<span\b[^>]*\bdata-mention-id="([^"]*)"[^>]*>([\s\S]*?)<\/span>/gi,
+    (_match, id: string, name: string) => replace(id, name)
+  );
 
 export const convertMention = (
   value: string,
@@ -408,11 +435,29 @@ export const convertMention = (
     return value;
   }
 
+  return replaceMentionSpans(
+    value,
+    (id, name) => `<span>` + process(id, name) + `</span>`
+  );
+};
+
+/**
+ * Script and small caps have no native Markdown/HTML equivalent, so the
+ * publish path falls back to plain text for those channels. Previews render
+ * through the normal (Unicode) converter, so they must drop these two spans
+ * first or they show styling the published post will not carry.
+ */
+export const stripUnsupportedTextStyles = (
+  value: string,
+  editor: string | undefined
+): string => {
+  if (editor !== 'markdown' && editor !== 'html') {
+    return value;
+  }
+
   return value.replace(
-    /<span.*?data-mention-id="([.\s\S]*?)"[.\s\S]*?>([.\s\S]*?)<\/span>/gi,
-    (match, id, name) => {
-      return `<span>` + process(id, name) + `</span>`;
-    }
+    /<span\b[^>]*\bdata-text-style\s*=\s*(["'])(?:script|small-caps)\1[^>]*>([\s\S]*?)<\/span>/gi,
+    (_match, _quote: string, inner: string) => inner
   );
 };
 
@@ -478,8 +523,12 @@ const convertStyledCharacter = (char: string, styles: Set<string>): string => {
   return converted;
 };
 
+// Tokens that must survive styling untouched. The email local part and domain
+// labels are bounded to their RFC sizes: an unbounded `+` here rescans the
+// rest of an unbroken token from every position and turns conversion
+// quadratic (an 80k-character caption took ~28s before the bound).
 const UNCONVERTED_TEXT_TOKENS =
-  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_.@/-])www\.[^\s<>"']+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
+  /&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|https?:\/\/[^\s<>"']+|(?<![\p{L}\p{N}_.@/-])www\.[^\s<>"']+|[\p{L}\p{N}._%+-]{1,64}@[\p{L}\p{N}-]{1,63}(?:\.[\p{L}\p{N}-]{1,63}){1,10}|(?<![\p{L}\p{N}_@])@[\p{L}\p{N}._-]+|(?<![\p{L}\p{N}_#])#[\p{L}\p{N}_]+/giu;
 
 const INLINE_TEXT_TAGS = new Set([
   'a',
@@ -528,13 +577,15 @@ const convertStyledText = (
 };
 
 export const convertToAscii = (value: string): string => {
-  const activeMarks: ActiveTextMark[] = [];
+  const openTags: Array<{ tag: string; mark: ActiveTextMark | null }> = [];
+  const currentStyles = () =>
+    new Set(openTags.flatMap((frame) => frame.mark?.styles || []));
   const tokens = value.match(/<\/?[a-z][^>]*>|[^<]+/gi) || [];
   const parsedTokens: ParsedHtmlToken[] = tokens.map((token) => {
     if (!token.startsWith('<')) {
       return {
         value: token,
-        styles: new Set(activeMarks.flatMap((mark) => mark.styles)),
+        styles: currentStyles(),
         inline: true,
       };
     }
@@ -542,17 +593,19 @@ export const convertToAscii = (value: string): string => {
     const closingTag = token.match(/^<\/([a-z0-9]+)\s*>/i);
     if (closingTag) {
       const tagName = closingTag[1].toLowerCase();
-      const index = activeMarks.map((mark) => mark.tag).lastIndexOf(tagName);
+      // Pop the frame this closing tag actually opened. A mention span has no
+      // mark of its own; matching only by tag name used to pop the enclosing
+      // style span instead and stop styling the text after the mention.
+      const index = openTags.map((frame) => frame.tag).lastIndexOf(tagName);
       if (index !== -1) {
-        activeMarks.splice(index, 1);
+        openTags.splice(index, 1);
       }
       return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
     }
 
     const tagName = token.match(/^<([a-z0-9]+)\b/i)?.[1]?.toLowerCase() || '';
-    const activeMark = stylesForOpeningTag(token);
-    if (activeMark && !token.endsWith('/>')) {
-      activeMarks.push(activeMark);
+    if (tagName && tagName !== 'br' && !token.endsWith('/>')) {
+      openTags.push({ tag: tagName, mark: stylesForOpeningTag(token) });
     }
     return { value: token, styles: null, inline: INLINE_TEXT_TAGS.has(tagName) };
   });

@@ -262,11 +262,22 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     modal.openModal({
       title: t('analytics_explain_period', 'Explain this period'),
       withCloseButton: true,
-      children: <NarrateModal from={from} to={to} />,
+      children: (
+        <NarrateModal
+          from={from}
+          to={to}
+          integrations={integrations}
+          campaigns={campaigns}
+        />
+      ),
     });
   };
 
-  const { data: metricDrillData } = useMetricDrill({
+  const {
+    data: metricDrillData,
+    error: metricDrillError,
+    mutate: retryMetricDrill,
+  } = useMetricDrill({
     metric: selectedMetric || '',
     from,
     to,
@@ -275,7 +286,11 @@ export const OverviewTab: FC<OverviewTabProps> = ({
     campaigns,
   });
 
-  const { data: dayDrillData } = useDayDrill({
+  const {
+    data: dayDrillData,
+    error: dayDrillError,
+    mutate: retryDayDrill,
+  } = useDayDrill({
     date: selectedDate || '',
     metric: selectedMetric || '',
     integrations,
@@ -542,13 +557,17 @@ export const OverviewTab: FC<OverviewTabProps> = ({
 
       <MetricDetailPanel
         data={metricDrillData}
+        error={metricDrillError}
         open={!!selectedMetric && !selectedDate}
         onClose={() => onSelectMetric('')}
+        onRetry={() => retryMetricDrill()}
       />
       <DayDetailPanel
         data={dayDrillData}
+        error={dayDrillError}
         open={!!selectedDate}
         onClose={() => onSelectDate?.('')}
+        onRetry={() => retryDayDrill()}
       />
     </div>
   );

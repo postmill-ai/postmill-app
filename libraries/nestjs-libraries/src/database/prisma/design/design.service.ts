@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createReadStream, promises as fs } from 'fs';
 import { resolve, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
@@ -26,10 +26,13 @@ import {
   FileRefRemap,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/doc-file-refs';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { FileService, nameMatchingMime } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
+import { resolveCompositionFileSources } from '@postmill-ai/nestjs-libraries/media/design-render/composition-file-sources';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { isBlankDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc-blank';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
@@ -369,12 +372,14 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
+    updatedAt?: string;
   }) {
     if (data.folderId) await this._fileService.getFolder(orgId, data.folderId);
     // A rename through the API carries a name but not the marker; only the
     // Designer's own autosave sends one. Leave the flag untouched on a
     // doc-only save so an existing user-named design is never reset.
-    const payload: typeof data & { doc?: any } = { ...data };
+    const { updatedAt, ...updateData } = data;
+    const payload: Omit<typeof data, 'updatedAt'> & { doc?: any } = { ...updateData };
     if (payload.isUserNamed === undefined && data.name !== undefined) {
       payload.isUserNamed = true;
     }
@@ -385,11 +390,26 @@ export class DesignService {
       this._storageService
     );
     try {
-      return await this.updateDesignPersisted(orgId, id, { ...payload, doc });
+      return await this.updateDesignPersisted(orgId, id, { ...payload, doc }, updatedAt);
     } catch (error) {
       await cleanupDesignerInlineFiles(orgId, createdFileIds, this._fileService);
       throw error;
     }
+  }
+
+  private async persistDesignUpdate(
+    id: string,
+    orgId: string,
+    data: Parameters<DesignRepository['update']>[2],
+    expectedUpdatedAt?: string,
+  ) {
+    const updated = expectedUpdatedAt
+      ? await this._designRepository.update(id, orgId, data, new Date(expectedUpdatedAt))
+      : await this._designRepository.update(id, orgId, data);
+    if (updated !== null) return updated;
+    const current = await this._designRepository.findById(orgId, id);
+    if (!current) throw new NotFoundException('Design not found');
+    throw new ConflictException('Design changed since it was loaded');
   }
 
   private async updateDesignPersisted(orgId: string, id: string, data: {
@@ -401,7 +421,7 @@ export class DesignService {
     previewFileId?: string;
     folderId?: string | null;
     isUserNamed?: boolean;
-  }) {
+  }, expectedUpdatedAt?: string) {
     let payload: any = { ...data };
     if (data.previewFileId) {
       await this._assertOwnedFile(orgId, data.previewFileId);
@@ -412,7 +432,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -430,7 +450,7 @@ export class DesignService {
       const previous = payload.previewFileId !== undefined
         ? await this._designRepository.findById(orgId, id)
         : null;
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       await this._cleanupReplacedFile(orgId, previous?.previewFileId, payload.previewFileId);
       return updated;
     }
@@ -448,7 +468,7 @@ export class DesignService {
       payload.previewDataUrl = null;
     }
     try {
-      const updated = await this._designRepository.update(id, orgId, payload);
+      const updated = await this.persistDesignUpdate(id, orgId, payload, expectedUpdatedAt);
       if (regenId) {
         await this._cleanupReplacedFile(orgId, previous?.previewFileId, regenId);
       }
@@ -546,8 +566,8 @@ export class DesignService {
   }
 
   /**
-   * Snapshot the design's CURRENT doc as a version. `auto` marks the safety
-   * snapshot taken inside restoreVersion — autosave NEVER calls this.
+   * Snapshot the design's CURRENT doc as a version. `auto` marks a safety
+   * snapshot taken before a restore or agent overwrite — autosave NEVER calls this.
    */
   async createVersion(
     orgId: string,
@@ -589,6 +609,8 @@ export class DesignService {
   }
 
   async getVersion(orgId: string, designId: string, versionId: string) {
+    const design = await this._designRepository.findById(orgId, designId);
+    if (!design) throw new NotFoundException('Design not found');
     const version = await this._designRepository.findVersion(orgId, designId, versionId);
     if (!version) throw new NotFoundException('Version not found');
     return version;
@@ -624,6 +646,8 @@ export class DesignService {
   }
 
   async deleteVersion(orgId: string, designId: string, versionId: string) {
+    const design = await this._designRepository.findById(orgId, designId);
+    if (!design) throw new NotFoundException('Design not found');
     const version = await this._designRepository.findVersion(orgId, designId, versionId);
     if (!version) throw new NotFoundException('Version not found');
     await this._designRepository.deleteVersion(orgId, designId, versionId);
@@ -788,6 +812,8 @@ export class DesignService {
     thumbnailFileId?: string;
     brandProfileId?: string | null;
   }) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     if (data.brandProfileId) await this._brandsService.getBrandStrict(orgId, data.brandProfileId);
     const { doc, createdFileIds } = await materializeDesignerInlineAssets(
       orgId,
@@ -852,6 +878,8 @@ export class DesignService {
   }
 
   async deleteTemplate(orgId: string, id: string) {
+    const template = await this._designRepository.findTemplateForOrg(id, orgId);
+    if (!template) throw new NotFoundException('Template not found');
     return this._designRepository.deleteTemplate(id, orgId);
   }
 
@@ -1042,12 +1070,46 @@ export class DesignService {
     const remapped = refMap.size ? rewriteDocFileRefs(validated, refMap) : validated;
     const stripped = this._designerDocService.stripIds(remapped);
     const normalized = this._designerDocService.assignIdsAndNormalize(stripped);
+    const resolved = await this._resolveImportedFileSources(orgId, normalized);
 
     const stem = (file.originalname || '').replace(/\.(pdesign|json)$/i, '');
     const name = importedName
       || (stem.trim() ? sanitizeDownloadName(stem) : 'Imported design');
 
-    return this.createDesign(orgId, userId, { name, doc: normalized });
+    return this.createDesign(orgId, userId, { name, doc: resolved });
+  }
+
+  /**
+   * Import is the documented way a fileId-only media reference enters the
+   * system (a hand-written or third-party .json): `src` and `fileId` are
+   * independently optional in the schema, and lenient validation accepts a
+   * clip whose only reference is the File id. Every renderer draws from
+   * `src`, so resolve those references to the IMPORTING org's File paths
+   * before the doc is stored — the editor, previews and export then all see a
+   * renderable source. An unresolvable reference (e.g. a v1 cross-org import,
+   * which is documented to stay broken) is left verbatim rather than failing
+   * the import; the render enqueue reports it instead of silently omitting it.
+   */
+  private async _resolveImportedFileSources(
+    orgId: string,
+    doc: DesignerDoc
+  ): Promise<DesignerDoc> {
+    let changed = false;
+    const outputs = await Promise.all(
+      doc.outputs.map(async (output) => {
+        if (!('tracks' in output)) return output;
+        const { composition } = await resolveCompositionFileSources(
+          output,
+          async (fileId) => {
+            const file = await this._fileService.getFileById(orgId, fileId);
+            return file ? { path: file.path, type: file.type } : null;
+          }
+        );
+        if (composition !== output) changed = true;
+        return composition as typeof output;
+      })
+    );
+    return changed ? { ...doc, outputs } : doc;
   }
 
   /**
@@ -1063,31 +1125,87 @@ export class DesignService {
   ): Promise<Map<string, FileRefRemap>> {
     const map = new Map<string, FileRefRemap>();
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
-    for (const [oldId, entry] of Object.entries(manifest.assets ?? {})) {
-      const bytes = assets.get(entry.path);
-      if (!bytes) {
-        throw new BadRequestException(
-          `The .pdesign file is missing the bundled asset ${entry.path}`
-        );
+    try {
+      for (const [oldId, entry] of Object.entries(manifest.assets ?? {})) {
+        const bytes = assets.get(entry.path);
+        if (!bytes) {
+          throw new BadRequestException(
+            `The .pdesign file is missing the bundled asset ${entry.path}`
+          );
+        }
+        let data = Buffer.from(bytes);
+        let mime = entry.mime;
+        let originalName = entry.originalName || oldId;
+        // The manifest's mime is declared by the file; writeBuffer re-sniffs the
+        // bytes, so detect TIFF from the payload too.
+        if ((await fromBuffer(data))?.mime === 'image/tiff') {
+          try {
+            const png = await convertTiffToPng(data);
+            data = png.data;
+            mime = 'image/png';
+            originalName = nameMatchingMime(originalName, mime);
+          } catch {
+            throw new BadRequestException(
+              `Bundled asset "${entry.originalName}" could not be stored: unsupported TIFF`
+            );
+          }
+        }
+        let path: string;
+        try {
+          // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
+          path = await adapter.writeBuffer(data, mime);
+        } catch (err) {
+          throw new BadRequestException(
+            `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
+          );
+        }
+        try {
+          // Meter and quota-check the bytes actually unpacked, never the
+          // manifest's self-reported size — a crafted `size: 0` must not bypass
+          // the hosted storage cap.
+          const saved = await this._fileService.saveFile(
+            orgId,
+            originalName,
+            path,
+            originalName,
+            undefined,
+            data.length
+          );
+          map.set(oldId, { id: saved.id, path });
+        } catch (err) {
+          // The object is already stored. On ANY post-write failure (402 quota,
+          // folder ownership, DB error) best-effort delete it so a failed import
+          // does not leak orphan bytes. Cleanup failure is logged, never
+          // rethrown — the original error must surface.
+          try {
+            await adapter.removeFile(path);
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to clean up stored asset ${path} after import failure: ${(cleanupErr as Error)?.message}`
+            );
+          }
+          throw err;
+        }
       }
-      let path: string;
-      try {
-        // writeBuffer re-sniffs and enforces STORED_ARTIFACT_ALLOWED_MIME.
-        path = await adapter.writeBuffer(Buffer.from(bytes), entry.mime);
-      } catch (err) {
-        throw new BadRequestException(
-          `Bundled asset "${entry.originalName}" could not be stored: ${(err as Error)?.message}`
-        );
+    } catch (err) {
+      // A later asset failed after earlier ones were saved: roll back the
+      // already-saved rows and objects. The failed asset itself was cleaned up
+      // above. Use the local adapter that wrote the objects, not
+      // FileService.deleteFile — that resolves the row's folder adapter, which
+      // may be a BYO bucket.
+      for (const { id, path } of map.values()) {
+        await this._fileService.hardDeleteFileRecord(orgId, id).catch((cleanupErr) => {
+          this._logger.warn(
+            `Failed to roll back file record ${id} after import failure: ${(cleanupErr as Error)?.message}`
+          );
+        });
+        await adapter.removeFile(path).catch((cleanupErr) => {
+          this._logger.warn(
+            `Failed to roll back stored asset ${path} after import failure: ${(cleanupErr as Error)?.message}`
+          );
+        });
       }
-      const saved = await this._fileService.saveFile(
-        orgId,
-        entry.originalName || oldId,
-        path,
-        entry.originalName,
-        undefined,
-        entry.size
-      );
-      map.set(oldId, { id: saved.id, path });
+      throw err;
     }
     return map;
   }

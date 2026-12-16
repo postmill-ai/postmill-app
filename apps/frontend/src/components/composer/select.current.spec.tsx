@@ -6,6 +6,7 @@ import {
   fireEvent,
   cleanup,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { SelectCurrent } from './select.current';
 import { useLaunchStore } from './store';
@@ -225,17 +226,64 @@ describe('SelectCurrent', () => {
         name: 'Dribbble · Second design account · Title is required',
       }),
     ).toBeDefined();
-    expect(
-      container.querySelector('[data-validation-indicator="dribbble-1"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelectorAll(
-        '[data-tooltip-content="No longer in global mode"]',
-      ),
-    ).toHaveLength(1);
+    const invalidIndicator = container.querySelector(
+      '[data-validation-indicator="dribbble-1"]',
+    );
+    expect(invalidIndicator).not.toBeNull();
+    // The tab track clips both axes at its edge. Keep the 10px validation dot
+    // fully inside the tile instead of hanging 3px over the bottom/start.
+    expect(invalidIndicator?.className).toContain('bottom-0');
+    expect(invalidIndicator?.className).toContain('inset-s-0');
+    expect(invalidIndicator?.className).not.toContain('-bottom-[3px]');
+    expect(invalidIndicator?.className).not.toContain('inset-s-[-3px]');
+
+    const globalIndicator = container.querySelector(
+      '[data-tooltip-content="No longer in global mode"]',
+    );
+    expect(globalIndicator).not.toBeNull();
+    expect(globalIndicator?.className).toContain('top-0');
+    expect(globalIndicator?.className).toContain('inset-e-0');
+    expect(globalIndicator?.className).not.toContain('-top-[3px]');
+    expect(globalIndicator?.className).not.toContain('inset-e-[-3px]');
 
     fireEvent.click(tab);
     expect(useLaunchStore.getState().current).toBe('dribbble-1');
+  });
+
+  it('marks an invalid channel folded into the More channels menu', () => {
+    const integrations = Array.from({ length: 9 }, (_, index) => ({
+      ...integration,
+      id: `facebook-${index + 1}`,
+      name: `Account ${index + 1}`,
+      identifier: 'facebook',
+      providerName: 'Facebook',
+    }));
+    const invalid = integrations[8];
+    useLaunchStore.setState({
+      integrations,
+      selectedIntegrations: integrations.map((item) => ({
+        integration: item,
+        settings: {},
+      })),
+      current: 'global',
+      internal: [],
+      providerValidation: {
+        [invalid.id]: { valid: false, errors: ['Title is required'] },
+      },
+    });
+    render(<SelectCurrent onEditChannels={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'More channels' })[0],
+    );
+
+    const entry = within(screen.getByRole('menu')).getByRole('menuitem', {
+      name: 'Facebook · Account 9 · Title is required',
+    });
+    expect(entry.textContent).toContain('Facebook · Account 9');
+    expect(
+      entry.querySelector(`[data-validation-indicator="${invalid.id}"]`),
+    ).not.toBeNull();
   });
 
   it('keeps the locked presentation', () => {

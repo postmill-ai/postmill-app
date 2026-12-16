@@ -1,6 +1,17 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { RetentionActivity } from './retention.activity';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
+
+const RETENTION_ENV_KEYS = [
+  'ERRORS_RETENTION_DAYS',
+  'NOTIFICATIONS_RETENTION_DAYS',
+  'MULTIPART_UPLOAD_RETENTION_DAYS',
+  'MASTRA_TRACE_RETENTION_DAYS',
+  'SOFT_DELETE_RETENTION_DAYS',
+  'BLANK_DESIGN_RETENTION_DAYS',
+  'AI_DESIGNER_SESSION_RETENTION_DAYS',
+  'IP_RETENTION_DAYS',
+];
 
 function makeRepository() {
   return {
@@ -21,8 +32,12 @@ function makeRepository() {
 
 describe('RetentionActivity', () => {
   beforeEach(() => {
-    delete process.env.ERRORS_RETENTION_DAYS;
-    delete process.env.IP_RETENTION_DAYS;
+    for (const key of RETENTION_ENV_KEYS) delete process.env[key];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
   it('runs every prune and reports counts', async () => {
@@ -70,4 +85,65 @@ describe('RetentionActivity', () => {
     const [cutoff] = vi.mocked(repository.deleteIncompleteMultipartUploadsOlderThan).mock.calls[0];
     expect(cutoff).toBeInstanceOf(Date);
   });
+
+  it('honors a fractional soft-delete window instead of collapsing it to zero', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+    vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.5');
+    const repository = makeRepository();
+    const activity = new RetentionActivity(repository);
+
+    await activity.runRetention();
+
+    // 0.5 days = 12 hours, not a current-time cutoff that purges rows deleted moments ago.
+    const expected = '2026-12-12T00:00:00.000Z';
+    for (const purge of [
+      repository.purgeSoftDeletedPosts,
+      repository.purgeSoftDeletedFiles,
+      repository.purgeSoftDeletedDesignVersions,
+    ]) {
+      const [cutoff] = vi.mocked(purge).mock.calls[0];
+      expect(cutoff.toISOString()).toBe(expected);
+      expect(cutoff.getTime()).toBeLessThan(Date.now());
+    }
+  });
+
+  it('retains fractional windows above one day without truncating them', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+    vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '1.5');
+    const repository = makeRepository();
+    const activity = new RetentionActivity(repository);
+
+    await activity.runRetention();
+
+    const [cutoff] = vi.mocked(repository.purgeSoftDeletedPosts).mock.calls[0];
+    expect(cutoff.toISOString()).toBe('2026-12-11T00:00:00.000Z');
+  });
+
+  it('falls back to the default when a positive window is too small for a past cutoff', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+    // ~8.6e-5 ms: a positive day count, but Date would round the cutoff to "now".
+    vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', '0.000000001');
+    const repository = makeRepository();
+    const activity = new RetentionActivity(repository);
+
+    await activity.runRetention();
+
+    const [cutoff] = vi.mocked(repository.purgeSoftDeletedPosts).mock.calls[0];
+    expect(cutoff.toISOString()).toBe('2026-11-12T12:00:00.000Z');
+  });
+
+  it.each(['0', '-1', 'abc', 'Infinity', '1e20'])(
+    'falls back to the default for an unusable retention value "%s"',
+    async (raw) => {
+      vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00.000Z') });
+      vi.stubEnv('SOFT_DELETE_RETENTION_DAYS', raw);
+      const repository = makeRepository();
+      const activity = new RetentionActivity(repository);
+
+      await activity.runRetention();
+
+      const [cutoff] = vi.mocked(repository.purgeSoftDeletedPosts).mock.calls[0];
+      expect(cutoff.toISOString()).toBe('2026-11-12T12:00:00.000Z');
+    }
+  );
 });

@@ -74,6 +74,8 @@ describe('StockPhotos in Elements mode', () => {
       type: 'image',
       width: 1600,
       height: 900,
+      id: photo.id,
+      stockType: 'photo',
       downloadLocation: photo.downloadLocation,
       attribution: { provider: 'Unsplash' },
     });

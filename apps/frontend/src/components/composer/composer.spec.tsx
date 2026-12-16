@@ -35,14 +35,77 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const secondChannel = {
+  id: 'channel-2',
+  identifier: 'instagram',
+  name: 'Second channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
 const existingData = {
+  group: 'group-1',
   integration: channel.id,
   settings: {},
   posts: [
     {
       id: 'post-1',
+      integrationId: channel.id,
       content: 'Loaded existing content',
       delay: 0,
+      image: [],
+      tags: [],
+    },
+  ],
+};
+
+const healthyChannel = {
+  ...channel,
+  id: 'channel-2',
+  name: 'Healthy scheduled channel',
+} as any;
+
+// The group endpoint returns every channel's thread in one payload: the root
+// posts first, then their replies. Only the disconnected channel's thread is a
+// recovery candidate.
+const mixedGroup = {
+  group: 'group-1',
+  integration: channel.id,
+  settings: {},
+  posts: [
+    {
+      id: 'post-1',
+      integrationId: channel.id,
+      integration: { id: channel.id },
+      content: 'Disconnected channel content',
+      delay: 0,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2',
+      integrationId: healthyChannel.id,
+      integration: { id: healthyChannel.id },
+      content: 'Healthy scheduled content',
+      delay: 0,
+      image: [],
+      tags: [],
+      state: 'QUEUE',
+      publishDate: '2030-01-01T10:00:00.000Z',
+    },
+    {
+      id: 'post-1-reply',
+      integrationId: channel.id,
+      content: 'Disconnected channel reply',
+      delay: 10,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2-reply',
+      integrationId: healthyChannel.id,
+      content: 'Healthy scheduled reply',
+      delay: 10,
       image: [],
       tags: [],
     },
@@ -126,5 +189,173 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it('opens a disconnected post as an editable channel-less draft', async () => {
+    render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer allIntegrations={[]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().global).toEqual([
+      expect.objectContaining({
+        id: 'post-1',
+        content: '<p>Loaded existing content</p>',
+        media: [],
+      }),
+    ]);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('recovers only the disconnected channel thread from a mixed group', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer allIntegrations={[healthyChannel]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('keeps disconnected recovery scope empty when other group channels are connected', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer
+          allIntegrations={[healthyChannel]}
+          integrations={[healthyChannel]}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('loads every channel of a group and opens the requested one', async () => {
+    const post = (id: string, overrides: Record<string, unknown> = {}) => ({
+      id,
+      parentPostId: null,
+      content: id,
+      delay: 0,
+      image: [],
+      settings: '{}',
+      tags: [],
+      ...overrides,
+    });
+    const groupData = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        post('post-1', { integration: { id: channel.id } }),
+        post('post-2', {
+          integration: { id: secondChannel.id },
+          settings: JSON.stringify({ post_type: 'reel' }),
+        }),
+        post('post-1-thread', { parentPostId: 'post-1' }),
+        post('post-2-thread', { parentPostId: 'post-2' }),
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={groupData}>
+        <Composer
+          allIntegrations={[channel, secondChannel]}
+          integrations={[channel, secondChannel]}
+          focusedChannel={secondChannel.id}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-1-thread' }),
+          ],
+        }),
+        expect.objectContaining({
+          integration: secondChannel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-2' }),
+            expect.objectContaining({ id: 'post-2-thread' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id, secondChannel.id]);
+    expect(useLaunchStore.getState().current).toBe(secondChannel.id);
+  });
+
+  it('seeds a flat thread for one channel without clearing the channel', async () => {
+    const flatThread = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        {
+          id: 'post-1',
+          parentPostId: null,
+          content: 'First post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+        {
+          id: 'post-2',
+          parentPostId: null,
+          content: 'Second post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={flatThread}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-2' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id]);
+    expect(useLaunchStore.getState().current).toBe(channel.id);
   });
 });

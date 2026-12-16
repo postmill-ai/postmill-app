@@ -1,5 +1,5 @@
 import '@postmill-ai/nestjs-libraries/ai-designer/agent-mesh/agent-mesh-env.shim';
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { HttpException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import {
   registerInProcessAgent,
   type InProcessHandler,
@@ -416,6 +416,13 @@ export class AiDesignerAssetService implements OnModuleInit {
    */
   private _isTransientGenerationError(err: unknown): boolean {
     if (err instanceof ProviderUpstreamError) return err.retryable;
+    if (err instanceof HttpException) {
+      // A refused import/save is an admission or validation decision, not an
+      // upstream hiccup: 402 storage quota, 413 size, 415 type and 422
+      // download all fail identically on a second paid roll. Only a
+      // server-side 5xx is worth retrying.
+      return err.getStatus() >= 500;
+    }
     if (
       err instanceof DefaultNotConfiguredError ||
       err instanceof CapabilityNotAvailable ||
@@ -563,6 +570,56 @@ export class AiDesignerAssetService implements OnModuleInit {
     }
   }
 
+  /**
+   * Import a stock result. Free-provider results are fetched directly from the
+   * search URL; content-pack results are previews/comps, so mint the licensed
+   * download by asset id first and rasterize provider-chosen SVGs server-side.
+   */
+  private async _importStockResult(
+    orgId: string,
+    item: { id: string; url: string; source: string; attribution?: Record<string, unknown> },
+    capability: 'photos' | 'vectors',
+    name: string,
+    sessionId?: string
+  ) {
+    const isContentPack = this._stockMedia.isContentPackSource(item.source);
+    if (isContentPack && !item.id) {
+      // Fail rather than store the preview: a content pack we cannot address by
+      // id cannot yield a licensed asset.
+      throw new Error(
+        `Content pack item from "${item.source}" is missing its asset id`
+      );
+    }
+    // `attribution` is only present once the provider discloses licensing
+    // metadata on the download response (Vecteezy's requires_attribution /
+    // required_attribution_url); keep it when present so the saved file carries
+    // the credit the license requires. The widened annotation keeps this
+    // forward-compatible with the content-pack download contract.
+    const minted: {
+      url: string;
+      attribution?: Record<string, unknown>;
+    } | null = isContentPack
+      ? await this._stockMedia.importContentPackAsset(
+          orgId,
+          item.source,
+          item.id,
+          capability
+        )
+      : null;
+
+    return this._fileService.importFromUrl(orgId, {
+      url: minted ? minted.url : item.url,
+      name,
+      source: item.source,
+      attribution: minted?.attribution
+        ? { ...item.attribution, ...minted.attribution }
+        : item.attribution,
+      aiDesigner: 'asset',
+      aiDesignerSessionId: sessionId,
+      ...(isContentPack ? { rasterizeSvg: true } : {}),
+    });
+  }
+
   /** Stock vector art (Pixabay raster renders), imported like a photo. */
   private async _tryVector(
     orgId: string,
@@ -578,14 +635,13 @@ export class AiDesignerAssetService implements OnModuleInit {
       );
       const item = (Array.isArray(response.results) ? response.results : [])[0];
       if (!item) return null;
-      const file = await this._fileService.importFromUrl(orgId, {
-        url: item.url,
-        name: need.brief.slice(0, 40),
-        source: item.source,
-        attribution: item.attribution,
-        aiDesigner: 'asset',
-        aiDesignerSessionId: sessionId,
-      });
+      const file = await this._importStockResult(
+        orgId,
+        item,
+        'vectors',
+        need.brief.slice(0, 40),
+        sessionId
+      );
       return await this._toResult(need, file, 'stock', {
         stockId: typeof item.id === 'string' ? item.id : undefined,
       });
@@ -623,14 +679,13 @@ export class AiDesignerAssetService implements OnModuleInit {
         return null;
       }
 
-      const file = await this._fileService.importFromUrl(orgId, {
-        url: item.url,
-        name: need.brief.slice(0, 40),
-        source: item.source,
-        attribution: item.attribution,
-        aiDesigner: 'asset',
-        aiDesignerSessionId: sessionId,
-      });
+      const file = await this._importStockResult(
+        orgId,
+        item,
+        'photos',
+        need.brief.slice(0, 40),
+        sessionId
+      );
 
       return await this._toResult(need, file, 'stock', {
         focalPoint: this._stockFocalPoint(item),
@@ -736,15 +791,27 @@ export class AiDesignerAssetService implements OnModuleInit {
       const buffer = Buffer.from(match[2], 'base64');
       if (buffer.length > MAX_DATA_URL_MEDIA_BYTES) return null;
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+      // Quota-check the real bytes BEFORE writing, like every other buffer
+      // path: the row save below re-checks with the same count, so an
+      // over-quota asset is never written and cannot leave an untracked
+      // object behind when the check would have refused it.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
       const path = await adapter.writeBuffer(buffer, mime);
-      const file = await this._fileService.saveGeneratedMedia(orgId, {
-        name: brief.slice(0, 40) || 'ai-asset',
-        path,
-        type: mime,
-        folderId: null,
-        fileSize: buffer.length,
-        metadata: this._assetStamp(sessionId),
-      });
+      let file;
+      try {
+        file = await this._fileService.saveGeneratedMedia(orgId, {
+          name: brief.slice(0, 40) || 'ai-asset',
+          path,
+          type: mime,
+          folderId: null,
+          fileSize: buffer.length,
+          metadata: this._assetStamp(sessionId),
+        });
+      } catch (err) {
+        // The object already exists; a failed row save must not orphan it.
+        await adapter.removeFile(path).catch(() => undefined);
+        throw err;
+      }
       return { id: file.id, path: file.path };
     } catch {
       return null;
@@ -765,15 +832,26 @@ export class AiDesignerAssetService implements OnModuleInit {
         .toBuffer();
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+      // Same pre-write quota gate as the data-URL import: check the gradient
+      // bytes before they reach storage, so an over-quota fallback is refused
+      // instead of written and orphaned.
+      await this._storageService.assertWithinQuota(orgId, buffer.length);
       const path = await adapter.writeBuffer(buffer, 'image/png');
-      const file = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${need.brief.slice(0, 40)}-fallback`,
-        path,
-        type: 'image/png',
-        folderId: null,
-        fileSize: buffer.length,
-        metadata: this._assetStamp(sessionId),
-      });
+      let file;
+      try {
+        file = await this._fileService.saveGeneratedMedia(orgId, {
+          name: `${need.brief.slice(0, 40)}-fallback`,
+          path,
+          type: 'image/png',
+          folderId: null,
+          fileSize: buffer.length,
+          metadata: this._assetStamp(sessionId),
+        });
+      } catch (err) {
+        // The object already exists; a failed row save must not orphan it.
+        await adapter.removeFile(path).catch(() => undefined);
+        throw err;
+      }
 
       return await this._toResult(need, file, 'gradient');
     } catch (err) {

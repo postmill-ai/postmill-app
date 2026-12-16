@@ -80,8 +80,25 @@ export class BackfillService {
       true,
     );
     await this._runStep(
+      'agent design preview visibility',
+      (tx) => this.backfillAgentDesignPreviews(tx),
+      true,
+    );
+    await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
+      true,
+    );
+    // KAN-1601: Pinterest PIN_CLICK_RATE used to be stored as a 0–1 fraction
+    // while percent consumers render 0–100. A multiplication is not idempotent,
+    // so this step also writes its own ledger marker in the same transaction
+    // (see `_runStep`'s `ledgerInTransaction`) and selects rows by write time,
+    // not value — weekly flow sums can exceed 1 and a corrected 0.45% read is
+    // indistinguishable from a legacy 45% fraction.
+    await this._runStep(
+      'Pinterest pin click rate percent',
+      (tx) => this.backfillPinClickRatePercent(tx),
+      true,
       true,
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
@@ -125,8 +142,6 @@ export class BackfillService {
       ['orgVpnConfig', 'credentials', false],
       ['authProviderConfig', 'clientId', false],
       ['authProviderConfig', 'clientSecret', false],
-      // Lifetime-deal codes (CodesService / PaymentsService.lifetimeDeal).
-      ['usedCodes', 'code', false],
     ];
 
     for (const [model, column, plaintextFallback] of targets) {
@@ -142,7 +157,7 @@ export class BackfillService {
   ) {
     const delegate = (tx as any)[model];
     // NOTE: no `{ [column]: { not: null } }` clause — Prisma rejects `not: null`
-    // on NON-nullable String fields (Integration.token, UsedCodes.code), and the
+    // on NON-nullable String fields (Integration.token), and the
     // typeof guard below already skips null values for the nullable columns.
     const rows: Array<{ id: string; [key: string]: unknown }> =
       await delegate.findMany({
@@ -193,6 +208,7 @@ export class BackfillService {
     label: string,
     fn: (tx: Prisma.TransactionClient) => Promise<void>,
     oneTime = false,
+    ledgerInTransaction = false,
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime) {
@@ -207,10 +223,19 @@ export class BackfillService {
       if (applied) return;
     }
     try {
-      await this.prisma.$transaction(fn);
+      await this.prisma.$transaction(async (tx) => {
+        if (oneTime && ledgerInTransaction) {
+          // Challenge the unique key BEFORE the mutation. Concurrent replicas
+          // both pass the wasApplied() read above; the loser blocks on this
+          // insert and then aborts on the unique violation, so it cannot scale
+          // the same rows again. A rolled-back step removes the marker too.
+          await tx.migrationLedger.create({ data: { key } });
+        }
+        await fn(tx);
+      });
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
-      if (oneTime) {
+      if (oneTime && !ledgerInTransaction) {
         try {
           await this._ledger.markApplied(key);
         } catch {
@@ -327,14 +352,28 @@ export class BackfillService {
     const orgs = await this.prisma.organization.findMany({
       select: { id: true },
     });
+    const failedOrgIds: string[] = [];
     for (const org of orgs) {
       try {
         await this._defaultsSeed.seedUnset(org.id);
       } catch (err) {
+        failedOrgIds.push(org.id);
         this._logger.warn(
           `Default-model backfill failed for org ${org.id}: ${(err as Error).message}`,
         );
       }
+    }
+    // Throw after the whole sweep so _runStep does not mark this one-time step
+    // applied. The ledger gate then retries it on a later boot, and seedUnset
+    // only writes categories that are still unset, so the orgs that already
+    // succeeded are no-ops on the retry.
+    if (failedOrgIds.length > 0) {
+      const sample = failedOrgIds.slice(0, 10).join(', ');
+      const suffix =
+        failedOrgIds.length > 10 ? `, … (${failedOrgIds.length} total)` : '';
+      throw new Error(
+        `Default-model backfill failed for ${failedOrgIds.length}/${orgs.length} organization(s): ${sample}${suffix}`,
+      );
     }
   }
 
@@ -409,7 +448,7 @@ export class BackfillService {
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
-    await tx.aISystemSettings.update({
+    await tx.aISystemSettings.updateMany({
       where: { id: aiSettings.id },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
@@ -462,10 +501,96 @@ export class BackfillService {
     }
 
     const { perOrgCaps: _migrated, ...remaining } = budget;
-    await tx.aISystemSettings.update({
+    await tx.aISystemSettings.updateMany({
       where: { id: aiSettings.id },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
+  }
+
+  /**
+   * KAN-1601: Pinterest's PIN_CLICK_RATE arrives as a 0–1 fraction, but percent
+   * metrics are stored and rendered as 0–100. The adapter now normalizes on
+   * write; convert rows written before this step once so historical KPIs,
+   * charts, drills and alert rules match.
+   *
+   * Rows are selected by write time, never by value: a weekly flow sum may be
+   * above 1 (e.g. 1.05), and a corrected low rate (0.45%) is otherwise
+   * indistinguishable from a legacy fraction (45%). `AnalyticsSnapshot` refreshes
+   * `createdAt` on every channel write, so rows the new adapter writes after the
+   * cutoff are left alone.
+   *
+   * `gte`/`lte` alert-rule thresholds are compared directly with snapshot values
+   * and also become an anomaly `baseline` when they fire, so they convert too.
+   * `change_pct` thresholds are week-over-week percentages and stay as they are.
+   */
+  private async backfillPinClickRatePercent(tx: Prisma.TransactionClient) {
+    const [{ now: cutoff }] = await tx.$queryRaw<Array<{ now: Date }>>(
+      Prisma.sql`SELECT now() AS now`,
+    );
+
+    const snapshots = await tx.analyticsSnapshot.findMany({
+      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+      select: { id: true, value: true, createdAt: true },
+    });
+    for (const row of snapshots) {
+      if (!(row.createdAt < cutoff)) continue;
+      await tx.analyticsSnapshot.updateMany({
+        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+        data: { value: row.value * 100 },
+      });
+    }
+
+    // The Pinterest adapter does not emit post-level click rate today, but the
+    // metric key is shared; normalize any historical rows the same way.
+    const postSnapshots = await tx.postAnalyticsSnapshot.findMany({
+      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+      select: { id: true, value: true, createdAt: true },
+    });
+    for (const row of postSnapshots) {
+      if (!(row.createdAt < cutoff)) continue;
+      await tx.postAnalyticsSnapshot.updateMany({
+        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+        data: { value: row.value * 100 },
+      });
+    }
+
+    const anomalies = await tx.analyticsAnomaly.findMany({
+      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+      select: { id: true, value: true, baseline: true, createdAt: true },
+    });
+    for (const row of anomalies) {
+      if (!(row.createdAt < cutoff)) continue;
+      await tx.analyticsAnomaly.updateMany({
+        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
+        data: { value: row.value * 100, baseline: row.baseline * 100 },
+      });
+    }
+
+    const rules = await tx.analyticsAlertRule.findMany({
+      where: {
+        metric: 'pin_click_rate',
+        comparator: { in: ['gte', 'lte'] },
+        updatedAt: { lt: cutoff },
+      },
+      select: { id: true, comparator: true, threshold: true, updatedAt: true },
+    });
+    for (const rule of rules) {
+      if (
+        !['gte', 'lte'].includes(rule.comparator) ||
+        !(rule.updatedAt < cutoff)
+      ) {
+        continue;
+      }
+      await tx.analyticsAlertRule.updateMany({
+        where: {
+          id: rule.id,
+          metric: 'pin_click_rate',
+          comparator: { in: ['gte', 'lte'] },
+          updatedAt: { lt: cutoff },
+        },
+        data: { threshold: rule.threshold * 100 },
+      });
+    }
   }
 
   /**
@@ -546,6 +671,51 @@ export class BackfillService {
           data: { fileSize: size, metadata: metadata as Prisma.InputJsonValue },
         });
       }
+    }
+  }
+
+  /**
+   * The agent design tool used to save its rendered previews through
+   * FileService.saveFile without the `internal: 'design-preview'` stamp, so
+   * each run added a visible `design-preview-<timestamp>.png` to the user's
+   * Files library. Stamp those legacy rows as internal; new previews are
+   * written through DesignPreviewService, which sets the marker itself.
+   */
+  private async backfillAgentDesignPreviews(tx: Prisma.TransactionClient) {
+    // Only the agent tool's own output: it wrote `name` and `originalName` as
+    // the same generated `design-preview-<timestamp>.png`. Storage adapters
+    // rewrite `name` on upload but preserve the user's `originalName`, so a
+    // user re-uploading such a file (or naming a file that way) must not match.
+    const rows = await tx.file.findMany({
+      where: {
+        deletedAt: null,
+        type: 'image',
+        metadata: { path: ['internal'], equals: Prisma.AnyNull },
+        name: { startsWith: 'design-preview-' },
+      },
+      select: { id: true, name: true, originalName: true, metadata: true },
+    });
+
+    for (const row of rows) {
+      if (
+        !/^design-preview-\d+\.png$/.test(row.name) ||
+        row.originalName !== row.name
+      ) {
+        continue;
+      }
+      const metadata =
+        typeof row.metadata === 'object' &&
+        row.metadata !== null &&
+        !Array.isArray(row.metadata)
+          ? { ...(row.metadata as Record<string, unknown>) }
+          : {};
+      metadata.internal = 'design-preview';
+      // updateMany: a row deleted between the read and the write must not throw
+      // P2025 and roll the whole one-time step back on every boot.
+      await tx.file.updateMany({
+        where: { id: row.id, deletedAt: null },
+        data: { metadata: metadata as Prisma.InputJsonValue },
+      });
     }
   }
 }

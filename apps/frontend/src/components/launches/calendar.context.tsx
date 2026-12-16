@@ -26,6 +26,7 @@ import { getTimezone, newDayjs } from '@postmill-ai/frontend/components/layout/s
 import { Brand, useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { expandPosts } from '@postmill-ai/helpers/utils/posts.list.minify';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 import {
   usePostPause,
   PostPauseStatus,
@@ -86,7 +87,7 @@ export const CalendarContext = createContext({
   undatedPosts: [] as CalendarPost[],
   undatedLoading: false,
   undatedLimitReached: false,
-  reloadCalendarView: () => {
+  reloadCalendarView: async () => {
     /** empty **/
   },
   display: 'week',
@@ -100,7 +101,7 @@ export const CalendarContext = createContext({
   changeDate: (id: string, date: dayjs.Dayjs) => {
     /** empty **/
   },
-  clearDateOverride: (id: string) => {
+  clearDateOverride: (id: string, expected?: string) => {
     /** empty **/
   },
   // List view specific — the list renders the same date-range `posts` the
@@ -462,11 +463,10 @@ export const CalendarWeekProvider: FC<{
     return (await fetch('/sets')).json();
   }, [fetch]);
 
-  const loadCampaigns = useCallback(async () => {
-    const r = await fetch('/campaigns');
-    if (!r.ok) return [];
-    return r.json();
-  }, [fetch]);
+  const loadCampaigns = useCallback(
+    () => loadCampaignCatalog(fetch, () => []),
+    [fetch]
+  );
 
   const loadTags = useCallback(async () => {
     const r = await fetch('/posts/tags');
@@ -576,10 +576,10 @@ export const CalendarWeekProvider: FC<{
     );
   }, [posts, dateOverrides]);
 
-  const filteredPosts = useMemo(() => {
+  const filterPostSet = useCallback((postSet: CalendarPost[]) => {
     // State filter (All/Scheduled/Draft/Published) applies to BOTH the calendar
     // and the list, so it lives here on the shared post set.
-    let base = internalData;
+    let base = postSet;
     if (listState !== 'all') {
       const wanted =
         listState === 'scheduled'
@@ -709,7 +709,6 @@ export const CalendarWeekProvider: FC<{
 
     return filtered;
   }, [
-    internalData,
     engagementFilter,
     listState,
     channelFilter,
@@ -725,47 +724,18 @@ export const CalendarWeekProvider: FC<{
     unreadOnly,
   ]);
 
-  const filteredUndatedPosts = useMemo(() => {
-    let base = undatedPosts.filter(
-      (post: CalendarPost) => !dateOverrides[post.id]
-    );
-    if (listState !== 'all' && listState !== 'draft') return [];
-    if (channelFilter.length) {
-      const set = new Set(channelFilter);
-      base = base.filter((post) => set.has(post.integration?.id || ''));
-    }
-    if (campaignFilter.length) {
-      base = base.filter((post) => matchesCampaignFilter(post, campaignFilter));
-    }
-    if (tagFilter.length) {
-      const set = new Set(tagFilter);
-      base = base.filter((post) =>
-        (post.tags || []).some((tag) => set.has(tag?.tag?.id))
-      );
-    }
-    if (platformFilter.length) {
-      const set = new Set(platformFilter);
-      base = base.filter((post) =>
-        set.has(post.integration?.providerIdentifier || '')
-      );
-    }
-    if (contentSearch.trim()) {
-      const query = contentSearch.trim().toLowerCase();
-      base = base.filter((post) =>
-        (post.content || '').replace(/<[^>]*>/g, ' ').toLowerCase().includes(query)
-      );
-    }
-    return base;
-  }, [
-    undatedPosts,
-    dateOverrides,
-    listState,
-    channelFilter,
-    campaignFilter,
-    tagFilter,
-    platformFilter,
-    contentSearch,
-  ]);
+  const filteredPosts = useMemo(
+    () => filterPostSet(internalData),
+    [filterPostSet, internalData]
+  );
+
+  const filteredUndatedPosts = useMemo(
+    () =>
+      filterPostSet(
+        undatedPosts.filter((post: CalendarPost) => !dateOverrides[post.id])
+      ),
+    [dateOverrides, filterPostSet, undatedPosts]
+  );
 
   const changeDate = useCallback((id: string, date: dayjs.Dayjs) => {
     setDateOverrides((prev) => ({
@@ -776,9 +746,13 @@ export const CalendarWeekProvider: FC<{
     }));
   }, []);
 
-  const clearDateOverride = useCallback((id: string) => {
+  const clearDateOverride = useCallback((id: string, expected?: string) => {
     setDateOverrides((prev) => {
       if (!(id in prev)) return prev;
+      // Only drop the override this caller set. A slower earlier drag can
+      // finish after a newer drop of the same post; without the guard it would
+      // delete the newer optimistic date and flash the older server value.
+      if (expected !== undefined && prev[id] !== expected) return prev;
       const next = { ...prev };
       delete next[id];
       return next;
@@ -841,9 +815,11 @@ export const CalendarWeekProvider: FC<{
     setUnreadOnly(false);
   }, []);
 
-  const reloadCalendarView = useCallback(() => {
-    mutateCalendar();
-    mutateUndatedDrafts();
+  const reloadCalendarView = useCallback(async () => {
+    // Settle both revalidations before resolving so callers can drop an
+    // optimistic date override only once the server-authoritative data is in
+    // the SWR cache. allSettled keeps one failed request from hiding the other.
+    await Promise.allSettled([mutateCalendar(), mutateUndatedDrafts()]);
   }, [mutateCalendar, mutateUndatedDrafts]);
 
   const reloadPauseStatus = useCallback(() => {

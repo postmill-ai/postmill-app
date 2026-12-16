@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: vi.fn(),
@@ -41,6 +44,11 @@ vi.mock(
     normalizeMetric: vi.fn(),
     METRIC_REGISTRY: {
       impressions: { label: 'Impressions', format: 'count', kind: 'flow' },
+      avg_view_percentage: {
+        label: 'Average View Percentage',
+        format: 'percent',
+        kind: 'flow',
+      },
       followers: { label: 'Followers', format: 'count', kind: 'stock' },
     },
   })
@@ -127,10 +135,17 @@ describe('AnalyticsActivity', () => {
       getDayPostSnapshots: vi.fn().mockResolvedValue([]),
       getRecentAnomaly: vi.fn().mockResolvedValue(null),
       createAnomalies: vi.fn().mockResolvedValue({ count: 0 }),
-      createAnomaliesAndStampRules: vi.fn().mockResolvedValue({
-        created: { count: 0 },
+      // Mirror the repository's createManyAndReturn result: `created` contains
+      // only the rows actually inserted this run.
+      createAnomaliesAndStampRules: vi.fn().mockImplementation((rows: any[]) => ({
+        created: rows.map((row) => ({
+          integrationId: row.integrationId,
+          metric: row.metric,
+          date: row.date,
+          direction: row.direction,
+        })),
         stamped: { count: 0 },
-      }),
+      })),
       getSnapshots: vi.fn().mockResolvedValue([]),
       getMetricDetailTopPosts: vi.fn().mockResolvedValue([]),
       listAnomalies: vi.fn().mockResolvedValue([]),
@@ -1440,7 +1455,9 @@ describe('AnalyticsActivity', () => {
       const weekly = weeklyRows[0];
       expect(weekly.metric).toBe('impressions');
       expect(weekly.value).toBe(60); // 10 + 20 + 30
-      expect(dayjs(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(weekly.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
       expect(weekly.organizationId).toBe('org-1');
     });
 
@@ -1504,7 +1521,9 @@ describe('AnalyticsActivity', () => {
       expect(impressions.postId).toBe('p1');
       expect(impressions.integrationId).toBe('int-1');
       expect(impressions.value).toBe(20); // latest in-week level (Jan 6), not 10+20
-      expect(dayjs(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
+      // Weekly buckets are UTC ISO-week starts; format in UTC so the expected
+      // Monday is the same on every host timezone.
+      expect(dayjs.utc(impressions.date).format('YYYY-MM-DD')).toBe('2023-01-02'); // Monday
 
       const followers = weeklyRows.find((r: any) => r.metric === 'followers');
       expect(followers.value).toBe(540); // latest in-week level (Jan 6)
@@ -1567,19 +1586,23 @@ describe('AnalyticsActivity', () => {
   });
 
   describe('detectAnomalies (4.6)', () => {
-    // 28 flat baseline days for i1/impressions, then a large spike on day 29.
+    const dayAgo = (days: number) =>
+      dayjs().subtract(days, 'day').startOf('day').toDate();
+
+    // 28 flat baseline days for i1/impressions, then a large spike yesterday —
+    // the newest complete day the sweep may detect.
     const spikeSeries = () => {
       const rows = Array.from({ length: 28 }, (_, i) => ({
         integrationId: 'i1',
         metric: 'impressions',
         value: 100,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(29 - i),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'impressions',
         value: 900,
-        date: new Date(2024, 5, 29),
+        date: dayAgo(1),
       });
       return rows;
     };
@@ -1599,6 +1622,7 @@ describe('AnalyticsActivity', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].direction).toBe('spike');
       expect(rows[0].notifiedAt).toBeInstanceOf(Date);
+      expect(webhooksService.dispatchEvent).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0]).toMatchObject({
         orgId: 'org-1',
@@ -1619,6 +1643,102 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
       const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
       expect(rows[0].notifiedAt).toBeUndefined();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
+      // Cooldown gates every delivery channel, including webhooks.
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+    });
+
+    it('does not re-detect a stale latest point once no new snapshot arrives', async () => {
+      // The channel stopped producing snapshots after the spike three days ago.
+      // That spike was already persisted/alerted; every later sweep must not
+      // treat it as a fresh anomaly again.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(31 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(3),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
+    });
+
+    it('still detects a lagged day when this sweep first wrote its snapshot', async () => {
+      // Some providers report D-2 data. The candidate is older than yesterday,
+      // but its row was freshly written today, so it is a new point.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(30 - i),
+        createdAt: dayAgo(30 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(2),
+        createdAt: new Date(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(persisted[0].date).toEqual(dayAgo(2));
+    });
+
+    it("detects a lagged day whose snapshot the channel sync wrote after yesterday's detection", async () => {
+      // Some providers report D-2 data. Yesterday's sweep saw only D-3 because
+      // the channel sync for D-2 finished after detection ran; D-2's row was
+      // written later that day. It must still be tested today, or it never is.
+      const rows = Array.from({ length: 28 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 100,
+        date: dayAgo(31 - i),
+        createdAt: dayAgo(31 - i),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 900,
+        date: dayAgo(3),
+        createdAt: dayjs(dayAgo(1)).add(130, 'minute').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(persisted[0].date).toEqual(dayAgo(3));
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not dispatch side effects when the anomaly row already exists', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      // skipDuplicates would return an empty `created` set for a repeated key.
+      analyticsRepository.createAnomaliesAndStampRules.mockResolvedValue({
+        created: [],
+        stamped: { count: 0 },
+      });
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      expect(webhooksService.dispatchEvent).not.toHaveBeenCalled();
       expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
     });
 
@@ -1696,7 +1816,7 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'followers',
         value,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(10 - i),
       }));
 
     const changingLikes = (trailingValue: number) =>
@@ -1704,7 +1824,7 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'likes',
         value: i < 7 ? 100 : trailingValue,
-        date: new Date(2024, 5, i + 1),
+        date: dayAgo(14 - i),
       }));
 
     it('fires a gte rule once, writes an anomaly with ruleId, and stamps lastFiredAt', async () => {
@@ -1772,6 +1892,31 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.updateAlertRule).not.toHaveBeenCalled();
       // No auto-anomaly on a flat stock series and the rule is suppressed → nothing persisted.
       expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+    });
+
+    it('does NOT evaluate alert rules against a stale latest point', async () => {
+      const stale = flatFollowers(12000).map((row) => ({
+        ...row,
+        date: dayjs(row.date).subtract(2, 'day').toDate(),
+      }));
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(stale);
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-1',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).not.toHaveBeenCalled();
+      expect(notificationService.notifyAnalyticsAnomaly).not.toHaveBeenCalled();
     });
 
     it('does NOT fire a gte rule when the latest value is below threshold', async () => {
@@ -1890,6 +2035,14 @@ describe('AnalyticsActivity', () => {
       // exactly one row for the shared key, and it carries the rule attribution
       expect(impressionRows).toHaveLength(1);
       expect(impressionRows[0].ruleId).toBe('rule-42');
+      // The merged row stores the RULE evaluation, not the detector's trailing
+      // mean: baseline 500 is the rule threshold, value 900 / deviation 0.8 are
+      // the rule's actual result. The card labels this row `vs 500 threshold`;
+      // keeping the detector baseline (100) would label it `vs 100 threshold`.
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
       // exactly one notification, carrying the rule result rather than the detector baseline
       expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(1);
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].rule).toEqual({
@@ -1907,6 +2060,57 @@ describe('AnalyticsActivity', () => {
       expect(
         analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][3]
       ).toBeInstanceOf(Date);
+    });
+
+    it('merges a change_pct rule onto a detector row with the prior-7-day sum as the stored baseline', async () => {
+      // 14 flat days of 100 likes, then a day-15 spike to 10,000. The detector
+      // fires on the raw spike; a change_pct rule on the SAME (integration,
+      // metric, day) also fires (trailing 7 days = 10,600 vs prior 7 = 700).
+      // The merged row must store the rule's 7-day sums, not a detector mean.
+      // Relative dates: the sweep only tests a fresh latest point (yesterday),
+      // so fixed historical dates would be skipped as stale.
+      const rows = Array.from({ length: 14 }, (_, i) => ({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 100,
+        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+      }));
+      rows.push({
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 10000,
+        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+      });
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-change-merge',
+          integrationId: null,
+          metric: 'likes',
+          comparator: 'change_pct',
+          threshold: 20,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const likeRows = persisted.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'likes'
+      );
+      expect(likeRows).toHaveLength(1);
+      expect(likeRows[0].ruleId).toBe('rule-change-merge');
+      // The card resolves the rule comparator to `change_pct` and renders the
+      // baseline as `vs 700 prior 7 days`; a detector baseline here would be
+      // ~100 and mislabel the stored sum as an average.
+      expect(likeRows[0].value).toBe(10600);
+      expect(likeRows[0].baseline).toBe(700);
+      expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
+      expect(likeRows[0].direction).toBe('spike');
     });
   });
 
@@ -1965,6 +2169,36 @@ describe('AnalyticsActivity', () => {
       expect(payload.metrics[0]).toMatchObject({ label: 'Impressions', thisWeek: 190, changePct: 90 });
     });
 
+    it('compares only complete days, excluding the partial current day', async () => {
+      // Monday 02:00 — the local moment the weekly sweep fires. Today's rows
+      // are only ~2 hours old, so both windows must end yesterday. Construct
+      // the dates in local time: the activity builds local-day bounds, so UTC
+      // literals would fail west of UTC.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 0, 0, 0));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([]) // this week
+          .mockResolvedValueOnce([]); // last week
+
+        await activity.buildWeeklySummary('org-1');
+
+        const [thisCall, lastCall] =
+          analyticsRepository.getSnapshots.mock.calls;
+        // Two adjacent, equal 7-day windows, both of complete days.
+        expect(thisCall[2]).toEqual(new Date(2026, 5, 8));
+        expect(thisCall[3]).toEqual(new Date(2026, 5, 14, 23, 59, 59, 999));
+        expect(lastCall[2]).toEqual(new Date(2026, 5, 1));
+        expect(lastCall[3]).toEqual(new Date(2026, 5, 7, 23, 59, 59, 999));
+        // The current day (00:00 Monday onward) is never included.
+        expect(thisCall[3].getTime()).toBeLessThan(
+          new Date(2026, 5, 15).getTime()
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('yields null changePct when last week has no data', async () => {
       analyticsRepository.getSnapshots
         .mockResolvedValueOnce([snap('i1', 'impressions', 200)])
@@ -1974,6 +2208,46 @@ describe('AnalyticsActivity', () => {
 
       const impressions = summary!.metrics.find((m) => m.metric === 'impressions');
       expect(impressions).toMatchObject({ thisWeek: 200, lastWeek: 0, changePct: null });
+    });
+
+    it('averages percent flow metrics for both weeks instead of summing them', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 50),
+          snap('i2', 'avg_view_percentage', 70),
+        ])
+        .mockResolvedValueOnce([
+          snap('i1', 'avg_view_percentage', 40),
+          snap('i2', 'avg_view_percentage', 60),
+        ]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      const percent = summary!.metrics.find(
+        (m) => m.metric === 'avg_view_percentage'
+      );
+      // avg(50, 70) = 60, never 120; avg(40, 60) = 50
+      expect(percent).toMatchObject({ thisWeek: 60, lastWeek: 50 });
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.metrics[0]).toMatchObject({ thisWeek: 60 });
+    });
+
+    it('leaves percent metrics out of the best-channel total', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([
+          snap('i1', 'impressions', 100),
+          snap('i2', 'impressions', 50),
+          snap('i2', 'avg_view_percentage', 90),
+        ])
+        .mockResolvedValueOnce([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      // i2's 90% is a level, not 90 extra events, so i1 still wins.
+      expect(summary!.bestChannel).toMatchObject({
+        integrationId: 'i1',
+        total: 100,
+      });
     });
 
     it('adds an anomaly recap line when anomalies were flagged this week', async () => {
@@ -1990,6 +2264,32 @@ describe('AnalyticsActivity', () => {
       expect(summary!.anomalyRecap).toBe('2 analytics alerts flagged this week');
       const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
       expect(payload.anomalyRecap).toBe('2 analytics alerts flagged this week');
+    });
+
+    it("counts only this window's alerts in the anomaly recap", async () => {
+      // Monday 02:30 local — the weekly sweep. The daily sweep flagged the
+      // June 8 alert on June 9, so it belongs to last week's digest and must
+      // not be counted again now that thisFrom starts on June 8.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 5, 15, 2, 30));
+      try {
+        analyticsRepository.getSnapshots
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+          .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+        analyticsRepository.listAnomalies.mockResolvedValue([
+          { id: 'a1', createdAt: new Date(2026, 5, 15, 2, 10) },
+          { id: 'a2', createdAt: new Date(2026, 5, 14, 2, 10) },
+          { id: 'a3', createdAt: new Date(2026, 5, 8, 2, 10) },
+        ]);
+
+        const summary = await activity.buildWeeklySummary('org-1');
+
+        expect(summary!.anomalyRecap).toBe(
+          '2 analytics alerts flagged this week'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('returns null and does NOT notify when the org has no integrations', async () => {

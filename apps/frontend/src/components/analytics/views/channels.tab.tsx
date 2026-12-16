@@ -45,6 +45,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     [health]
   );
 
+  // Filter here rather than in the shared overview payload: byChannel also feeds
+  // campaign reports, public share reports and the agent tool, where a channel
+  // may still need to be named even when it cannot report analytics. Capability,
+  // not identity, decides — LINE implements analytics() and stays; Slack does not.
   const measurableChannels = useMemo(
     () =>
       data?.byChannel?.filter(
@@ -62,7 +66,11 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
     );
   }, [focusIntegration, channels]);
 
-  const { data: channelDetail } = useChannelDetail({
+  const {
+    data: channelDetail,
+    error: channelDetailError,
+    mutate: retryChannelDetail,
+  } = useChannelDetail({
     integrationId: focusedChannel?.integrationId || '',
     from,
     to,
@@ -139,8 +147,10 @@ export const ChannelsTab: FC<ChannelsTabProps> = ({
       <ChannelDetailPanel
         channel={focusedChannel || { integrationId: '', name: '', identifier: '', picture: '' }}
         data={channelDetail}
+        error={channelDetailError}
         open={!!focusIntegration && !!focusedChannel}
         onClose={() => onSelectChannel('')}
+        onRetry={() => retryChannelDetail()}
         from={from}
         to={to}
         compare={compare}

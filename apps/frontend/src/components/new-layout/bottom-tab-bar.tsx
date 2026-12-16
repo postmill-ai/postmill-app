@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback, useEffect, useRef, useState } from 'react';
+import { FC, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import clsx from 'clsx';
@@ -13,9 +13,11 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useHasOpenModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { useModalFocusTrap } from '@postmill-ai/frontend/components/layout/modal-focus';
+import { acquireBlurMe } from '@postmill-ai/frontend/components/layout/blur-me';
 import { useFullscreen } from '@postmill-ai/frontend/components/media-tools/use-fullscreen';
 import { MenuItemRow } from './menu-item-row';
-import { CreateMenuItems } from './create-menu-items';
+import { CreateMenuItems, useCreateMenuGates } from './create-menu-items';
 
 const NAVIGATION_PATHS = [
   '/dashboard',
@@ -69,10 +71,10 @@ export const BottomTabBar: FC = () => {
   const user = useUser();
   const permissions = usePermissions();
   const t = useT();
+  const { canCreateAny } = useCreateMenuGates();
   const pathname = usePathname();
   const hasOpenModals = useHasOpenModals();
   const [sheet, setSheet] = useState<'more' | 'create' | null>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
   const { isFullscreen } = useFullscreen();
   // Must stay in lockstep with the `mobile:` Tailwind variant (tailwind.css) that
   // shows this bar. On desktop the bar is only hidden with CSS, so without this
@@ -99,22 +101,32 @@ export const BottomTabBar: FC = () => {
     setLastPath(pathname);
     if (sheet) setSheet(null);
   }
+  // CSS hides the sheet above the mobile breakpoint, so release its modal state too.
+  if (sheet && !isNarrow) setSheet(null);
 
   useEffect(() => {
     if (!sheet) return;
-    const previousFocus = document.activeElement as HTMLElement | null;
+    const background = Array.from(
+      document.querySelectorAll<HTMLElement>('.blurMe')
+    );
+    const previousInert = background.map((element) => element.inert);
+    background.forEach((element) => {
+      element.inert = true;
+    });
+    const releaseBlur = acquireBlurMe();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSheet(null);
     };
     document.addEventListener('keydown', handleKeyDown);
-    sheetRef.current
-      ?.querySelector<HTMLElement>('a[href], button:not([disabled])')
-      ?.focus();
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
-      previousFocus?.focus();
+      background.forEach((element, index) => {
+        element.inert = previousInert[index];
+      });
+      releaseBlur();
     };
   }, [sheet]);
+  const sheetRef = useModalFocusTrap(!!sheet);
 
   if (hasOpenModals || isFullscreen) return null;
 
@@ -191,27 +203,30 @@ export const BottomTabBar: FC = () => {
       <nav
         className="hidden mobile:flex fixed bottom-0 inset-x-0 z-200 bg-newBgColorInner border-t border-newTableBorder pb-[env(safe-area-inset-bottom)]"
         aria-label={t('primary', 'Primary')}
+        inert={!!sheet}
       >
         <div className="flex h-[60px] flex-1 items-stretch">
           {primary.slice(0, 2).map(renderNavigationItem)}
-          <button
-            type="button"
-            onClick={() => setSheet('create')}
-            aria-expanded={sheet === 'create'}
-            aria-haspopup="dialog"
-            aria-controls="bottom-create-sheet"
-            className={clsx(
-              tabClass,
-              sheet === 'create'
-                ? 'text-btnPrimaryAccent'
-                : 'text-textItemBlur hover:text-newTextColor'
-            )}
-          >
-            <span className="flex h-[40px] w-[40px] items-center justify-center rounded-full bg-linear-to-br from-btnPrimary to-ai text-white shadow-menu">
-              {CreateIcon}
-            </span>
-            <span className={tabLabelClass}>{t('create', 'Create')}</span>
-          </button>
+          {canCreateAny && (
+            <button
+              type="button"
+              onClick={() => setSheet('create')}
+              aria-expanded={sheet === 'create'}
+              aria-haspopup="dialog"
+              aria-controls="bottom-create-sheet"
+              className={clsx(
+                tabClass,
+                sheet === 'create'
+                  ? 'text-btnPrimaryAccent'
+                  : 'text-textItemBlur hover:text-newTextColor'
+              )}
+            >
+              <span className="flex h-[40px] w-[40px] items-center justify-center rounded-full bg-linear-to-br from-btnPrimary to-ai text-white shadow-menu">
+                {CreateIcon}
+              </span>
+              <span className={tabLabelClass}>{t('create', 'Create')}</span>
+            </button>
+          )}
           {primary[2] && renderNavigationItem(primary[2])}
           <button
             type="button"
@@ -248,15 +263,13 @@ export const BottomTabBar: FC = () => {
             role="dialog"
             aria-modal="true"
             aria-label={sheet === 'create' ? t('create', 'Create') : t('more', 'More')}
+            tabIndex={-1}
             className="absolute bottom-0 inset-x-0 max-h-[78vh] overflow-y-auto bg-newBgColorInner rounded-t-[16px] p-[12px] pb-[calc(env(safe-area-inset-bottom)+12px)] shadow-[0_-8px_24px_rgba(0,0,0,0.25)]"
           >
             <div className="mx-auto mb-[10px] h-[4px] w-[40px] rounded-full bg-newTableBorder" />
             {sheet === 'create' ? (
               <div role="menu" aria-label={t('create', 'Create')}>
-                <CreateMenuItems
-                  onSelect={() => setSheet(null)}
-                  showChannel={permissions.isAdmin}
-                />
+                <CreateMenuItems onSelect={() => setSheet(null)} />
               </div>
             ) : (
               <div className="flex flex-col gap-[2px]">

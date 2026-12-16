@@ -36,7 +36,7 @@ Every environment variable Postmill recognises, sourced from `.env.example`. All
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `ORG_PORTABILITY_SPOOL_DIR` | `${TMPDIR}/postmill-org-archives` | Private, mode-0600 archive spool. Keep it outside the upload root, public buckets, and repository; completed exports expire 24 hours after they finish |
+| `ORG_PORTABILITY_SPOOL_DIR` | `${TMPDIR}/postmill-org-archives` | Private, mode-0600 archive spool. Keep it outside the upload root, public buckets, and repository; completed exports expire 24 hours after they finish. Use a dedicated directory. The hourly expiry job deletes any file in it that is older than 24 hours and not tied to a job |
 | `ORG_PORTABILITY_MAX_ARCHIVE_BYTES` | `4293918720` | Maximum archive size: 4 GiB minus 1 MiB. Larger overrides are capped because the streaming writer does not emit ZIP64 |
 | `ORG_PORTABILITY_MAX_ASSET_BYTES` | `2147483647` | Maximum source size for each exported file |
 
@@ -52,7 +52,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_API_KEY` | — | API key for Resend, SendGrid, Mailgun, or Postmark |
 | `EMAIL_FROM_ADDRESS` | — | Sender email address |
 | `EMAIL_FROM_NAME` | — | Sender display name |
-| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook |
+| `EMAIL_WEBHOOK_SECRET` | — | Signing secret / verification key for the active provider's webhook. Mailgun: the account's HTTP webhook signing key (not `EMAIL_API_KEY`); Mailgun webhooks fail closed when unset |
 | `EMAIL_MAILGUN_DOMAIN` | — | Mailgun sending domain (required for `mailgun`) |
 | `EMAIL_REGION` | `us` | API region for Mailgun (`us`/`eu`) and SES region |
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
@@ -64,10 +64,10 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_SMTP_USER` | — | SMTP authentication username (optional for open relays) |
 | `EMAIL_SMTP_PASS` | — | SMTP authentication password |
 | `EMAIL_LOG_RETENTION_DAYS` | `90` | Days to keep email log metadata before pruning |
-| `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, and `GENERIC` OIDC sign-ins still provision |
+| `DISABLE_REGISTRATION` | `false` | Set to `true` to disable self-registration. The first user of an empty instance can still register, `GENERIC` OIDC sign-ins still provision, and a valid unused invite still admits the invitee to the inviting org |
 | `DISALLOW_PLUS` | `false` | Set to `true` to reject email/password (`LOCAL`) registrations whose address contains a `+` |
 
-The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn.
+The webhook endpoint is at `POST /webhooks/email`, signature-verified, and registered outside CSRF (same as Stripe). SES uses SNS topic verification; `EMAIL_WEBHOOK_SECRET` can optionally hold the expected SNS TopicArn. Mailgun events use the documented JSON-body signature (`timestamp + token`, HMAC-SHA256 with the HTTP webhook signing key), a 12-hour timestamp freshness window (Mailgun retries for about 8 hours), and one-time token claims in Redis (24-hour TTL) so a captured signed body cannot be replayed with different `event-data`. Claims are released when event processing fails so Mailgun's retry is accepted.
 
 ### Provider credential setup
 
@@ -75,7 +75,7 @@ The webhook endpoint is at `POST /webhooks/email`, signature-verified, and regis
 |----------|---------------|------------------------|
 | **Resend** | Create an API key at resend.com | In webhook settings on the Resend dashboard |
 | **SendGrid** | Create a "Full Access" API key at sendgrid.com/settings/api_keys | Enable Event Webhook and copy the Verification Key |
-| **Mailgun** | Use SMTP credentials or create a Mailgun API key | Sent via the Mailgun webhook setup page. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
+| **Mailgun** | Use SMTP credentials or create a Mailgun API key | HTTP webhook signing key under Settings → API Security. This is not `EMAIL_API_KEY`. Also set `EMAIL_MAILGUN_DOMAIN` and `EMAIL_REGION` |
 | **Postmark** | Create a server API token at postmarkapp.com | Generated when creating a webhook in the server settings |
 | **Amazon SES** | IAM credentials, or fall back to `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` | SES uses SNS. Subscribe `POST /webhooks/email` to the SNS topic; `EMAIL_WEBHOOK_SECRET` can pin the TopicArn |
 | **SMTP** | No API key — set host/port/secure/user/pass | Webhooks are not supported |
@@ -155,9 +155,10 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `ENCRYPTION_KEY` | (derived from `JWT_SECRET`) | 32-byte base64 or hex key for AES-256-GCM encryption at rest. Falls back to SHA-256 of `JWT_SECRET` if unset. See [Security](./security.md). **Warning:** introducing `ENCRYPTION_KEY` on a deployment that previously derived the key from `JWT_SECRET` makes all existing `v2:`-prefixed secrets undecryptable (single-key model) — set it from the first deploy, or plan a re-encryption of stored secrets |
+| `ENTERPRISE_PROVISIONING_SECRET` | — | Separate 32+ character HS256 secret for the optional external `/enterprise` provisioning routes (`create-user`, `url`, `delete-channel`). Unset, shorter than 32 characters, or identical to `JWT_SECRET` = provisioning disabled. Tokens must carry `purpose: 'enterprise-provision'`, `iat`, and `exp`, with a positive lifetime of at most five minutes. The `create-user` payload requires a non-empty `id`, a valid `email`, and a 1–64 character `saasName` containing only letters, digits, `_`, and `-`, starting and ending with a letter or digit; the literal `undefined` is rejected |
 | `INTEGRATION_RETURN_URL_ALLOWLIST` | — | Comma-separated allowed partner origins for integration/enterprise return URLs |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Comma-separated private CIDRs to allow for self-hosted provider instances (opt-in SSRF exception) |
-| `RESTRICT_UPLOAD_DOMAINS` | — | When set, media attached to a post must contain this domain in its path; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
+| `RESTRICT_UPLOAD_DOMAINS` | — | Comma-separated hostnames (optional `host:port`) allowed as the origin of media attached to a post. When set, the URL host must match an entry exactly; saving a post with externally-hosted media is rejected (HTTP 400). Use the domain of your own upload endpoint |
 | `NOT_SECURED` | — | Dev-only toggle. With `NODE_ENV=development` it skips Helmet/HSTS and drops the `Secure`/`sameSite` flags on auth and CSRF cookies; it also suppresses the production fail-fast config exit. Never set in production |
 
 ## Payments
@@ -260,7 +261,7 @@ Settings → Template Store pairs one organization with a Postmill Templates org
 | `TEMPLATE_STORE_MAX_PART_BYTES` | `209715200` | Expected store part limit used to reject known source/projected/actual overages before credits or upload |
 | `TEMPLATE_STORE_MAX_SUBMISSION_BYTES` | `629145600` | Expected whole-submission limit and per-organization temporary-artifact cap |
 | `TEMPLATE_STORE_UPLOAD_TIMEOUT_MS` | `1800000` | Caller-owned event-driven upload deadline (30 minutes). Selling requires Inngest (`USE_INNGEST=true`); preflight and creation reject submissions when background jobs are unavailable |
-| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler never claims it after this long (30 minutes) with `handler_unavailable`, stopping the redispatch loop until an operator re-syncs Inngest and resumes it |
+| `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` | `1800000` | Fail a submission whose Inngest handler does not claim it in time (30 minutes), whether the handler is missing or the queue is busy, with `handler_unavailable`; stops the redispatch loop until an operator re-syncs Inngest and resumes it |
 
 The exact `<TEMPLATE_STORE_URL>/auth/callback/postmill` must also appear in `FEDERATION_TRUSTED_REDIRECT_URIS`, or store sign-in cannot return to the store. The store must be able to reach `<FRONTEND_URL>/.well-known/postmill-identity`: a private or localhost install cannot pair with the public hosted store. Two local deployments may pair over loopback when their explicit loopback/SSRF settings permit it. The settings readiness screen reports both configuration requirements before opening consent.
 
@@ -332,6 +333,7 @@ Apart from the operator-level payment providers above, these channel and comms v
 | `VK_ID` | VK (id only, no secret) |
 | `WHOP_CLIENT_ID` | Whop (id only, PKCE) |
 | `TELEGRAM_TOKEN` | Telegram bot token (token-only) |
+| `TELEGRAM_COMMS_TOKEN` | Telegram comms platform app — dedicated chat bot token, separate from `TELEGRAM_TOKEN` (comms only; see [Platform Comms Apps](./platform-comms-apps.md#telegram)) |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE Messaging API channel access token (token-only) |
 | `SLACK_SIGNING_SECRET` | Slack comms platform app — webhook signing secret (comms only; see [Platform Comms Apps](./platform-comms-apps.md#slack)) |
 | `DISCORD_PUBLIC_KEY` | Discord comms platform app — interaction webhook verification (comms only; see [Platform Comms Apps](./platform-comms-apps.md#discord)) |
@@ -389,11 +391,16 @@ billing limit was reached (HTTP 429): …"). `kind` is one of `auth`, `quota`, `
 `timeout` and `unavailable` unless the provider SDK says otherwise; `settingsUrl` points at the
 settings page where the org fixes the key or plan (`/settings/ai`, `/settings/content/ai-media`, …).
 The backend logs one `provider upstream error <domain>/<provider> <kind> HTTP <status>` warning per
-occurrence. Sentry receives **only** `unavailable` / `timeout` / `unknown` kinds, as warnings tagged
-`provider` + `kind` (provider outages are worth seeing; a user's expired key or exhausted plan is not
-an application error). A 500 from the API therefore always means a Postmill-side failure — and since
-v1.4.0 every uncaught controller 500 is captured by the Sentry catch-all filter
-(`SentryReportFilter`), so expect such issues to appear in Sentry where they were previously silent.
+occurrence. Sentry receives **no** events for these — a provider outage, a bad key, an exhausted
+plan, or Postmill's own circuit breaker tripping is operational signal, not an application error —
+except an unclassified 4xx (`unknown` with a 4xx `upstreamStatus`), which means the request
+Postmill built was wrong and is reported as a warning per provider and status.
+Watch provider health — `GET /admin/providers/health` for media, storage and the other kernel
+domains, and `GET /admin/ai-settings/health` for AI — and the warning log instead; reporting outages
+as Sentry issues only creates tickets that reopen on every outage. A 500 from the API therefore
+always means a Postmill-side failure — and since v1.4.0 every uncaught controller 500 is captured by
+the Sentry catch-all filter (`SentryReportFilter`), so expect such issues to appear in Sentry where
+they were previously silent.
 
 ## AI Designer chatbot
 

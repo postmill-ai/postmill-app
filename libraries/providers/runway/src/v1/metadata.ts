@@ -90,23 +90,15 @@ export const metadata: ProviderMetadata = {
             "name": "ratio",
             "type": "select",
             "label": "Ratio",
-            "default": "1280:720",
+            "default": "1280:768",
             "options": [
               {
-                "value": "1280:720",
-                "label": "Landscape 1280×720"
+                "value": "1280:768",
+                "label": "Landscape 1280×768"
               },
               {
-                "value": "720:1280",
-                "label": "Portrait 720×1280"
-              },
-              {
-                "value": "960:960",
-                "label": "Square 960×960"
-              },
-              {
-                "value": "1584:672",
-                "label": "Wide 1584×672"
+                "value": "768:1280",
+                "label": "Portrait 768×1280"
               }
             ]
           },

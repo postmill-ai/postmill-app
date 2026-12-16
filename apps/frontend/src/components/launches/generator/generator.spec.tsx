@@ -82,6 +82,60 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     expect(pushMock).not.toHaveBeenCalled();
   });
 
+  it('maps a typed budget refusal to the friendly cap sentence, not the reason code', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      text: async () =>
+        JSON.stringify({ error: 'BudgetExceeded', message: 'org_budget_exceeded' }),
+    });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() =>
+      expect(showMock).toHaveBeenCalledWith(
+        "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers.",
+        'warning'
+      )
+    );
+    expect(showMock).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
+
+  it('maps a legacy bare budget reason code on the message field', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 500,
+      text: async () => JSON.stringify({ message: 'org_budget_exceeded' }),
+    });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() =>
+      expect(showMock).toHaveBeenCalledWith(
+        "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers.",
+        'warning'
+      )
+    );
+  });
+
+  it('maps a mid-stream bare budget reason code to the friendly cap sentence', async () => {
+    const reader = makeReader(['{"error":"org_budget_exceeded"}\n']);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() =>
+      expect(showMock).toHaveBeenCalledWith(
+        "Your organization's AI budget cap has been reached. Adjust it in Settings → AI → LLM Providers.",
+        'warning'
+      )
+    );
+    expect(showMock).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
+
   it('surfaces a mid-stream {error} NDJSON line as a toast', async () => {
     const reader = makeReader(['{"error":"boom"}\n']);
     fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
@@ -105,5 +159,22 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     await waitFor(() => expect(pushMock).toHaveBeenCalled());
     expect(showMock).not.toHaveBeenCalled();
     expect(pushMock.mock.calls[0][0]).toContain('/posts/post?');
+  });
+
+  it('carries generated pictures into the composer navigation', async () => {
+    const reader = makeReader([
+      '{"name":"post-time","data":{"output":{"content":[{"content":"hello","image":{"id":"file-1","name":"gen.png","path":"/uploads/gen.png"}}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalled());
+    const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
+    expect(url.searchParams.get('content')).toBe(
+      encodeURIComponent('H\nhello')
+    );
+    expect(url.searchParams.get('image')).toBe('file-1');
   });
 });

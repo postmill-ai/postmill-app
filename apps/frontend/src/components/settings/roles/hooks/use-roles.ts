@@ -3,7 +3,20 @@
 import { useCallback } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { createFetchError } from '../../shared/fetch-error';
+
+// These reads are gated Read/TEAM_MEMBERS, so a seat-capped org gets a 402 that
+// LayoutContext.afterRequest has already surfaced. Tag the status so the hook's
+// retry policy can skip it: re-requesting cannot succeed and re-opens the
+// payment dialog the user just dismissed.
+const throwLoadError = (
+  response: Response,
+  messageKey: string,
+  fallback: string
+): never => {
+  throw createFetchError(messageKey, fallback, response.status);
+};
 
 export interface PermissionItem {
   id: string;
@@ -39,11 +52,12 @@ export const useRoles = () => {
   const fetch = useFetch();
   const load = useCallback(async (): Promise<RoleItem[]> => {
     const res = await fetch('/settings/roles');
-    if (!res.ok) throw createFetchError('failed_to_load_roles', 'Failed to load roles');
+    if (!res.ok) throwLoadError(res, 'failed_to_load_roles', 'Failed to load roles');
     return res.json();
   }, [fetch]);
   return useSWR<RoleItem[]>('/settings/roles', load, {
     revalidateOnFocus: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };
 
@@ -51,11 +65,12 @@ export const usePermissionsCatalog = () => {
   const fetch = useFetch();
   const load = useCallback(async (): Promise<PermissionItem[]> => {
     const res = await fetch('/settings/roles/permissions');
-    if (!res.ok) throw createFetchError('failed_to_load_permissions_catalog', 'Failed to load permissions catalog');
+    if (!res.ok) throwLoadError(res, 'failed_to_load_permissions_catalog', 'Failed to load permissions catalog');
     return res.json();
   }, [fetch]);
   return useSWR<PermissionItem[]>('/settings/roles/permissions', load, {
     revalidateOnFocus: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };
 
@@ -63,11 +78,12 @@ export const useTeamMembers = () => {
   const fetch = useFetch();
   const load = useCallback(async (): Promise<TeamMemberItem[]> => {
     const res = await fetch('/settings/team');
-    if (!res.ok) throw createFetchError('failed_to_load_team', 'Failed to load team');
+    if (!res.ok) throwLoadError(res, 'failed_to_load_team', 'Failed to load team');
     const data: { users?: TeamMemberItem[] } = await res.json();
     return data.users || [];
   }, [fetch]);
   return useSWR<TeamMemberItem[]>('/settings/team/roles-tab', load, {
     revalidateOnFocus: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };

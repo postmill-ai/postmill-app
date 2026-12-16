@@ -30,8 +30,114 @@ describe('runway media adapter', () => {
     expect(body.promptText).toBe('a cat surfing');
     expect(body.model).toBe('gen4_turbo');
     expect(body.duration).toBe(10);
+    expect(body.ratio).toBe('1280:720');
     // Remaining native input params ride straight into the body.
     expect(body.seed).toBe(7);
+  });
+
+  it('defaults gen3a_turbo to its documented landscape ratio instead of 1280:720', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-123' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+
+    await adapter.generateVideo('a cat surfing', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      input: { promptImage: 'https://img/me.png' },
+    });
+
+    expect(JSON.parse(recs[0].body).ratio).toBe('1280:768');
+  });
+
+  it('maps orientation hints to gen3a_turbo documented ratios in both directions', async () => {
+    const landscape = makeCtx(() => res({ id: 'task-1' }));
+    const a1: any = runwayMediaModule.create(landscape.ctx as any);
+    await a1.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      input: { promptImage: 'https://img/me.png' },
+      aspectRatio: '16:9',
+      aspect: 'wide',
+    });
+    expect(JSON.parse(landscape.recs[0].body).ratio).toBe('1280:768');
+
+    const portrait = makeCtx(() => res({ id: 'task-2' }));
+    const a2: any = runwayMediaModule.create(portrait.ctx as any);
+    await a2.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      input: { promptImage: 'https://img/me.png' },
+      aspectRatio: '9:16',
+      aspect: 'tall',
+    });
+    expect(JSON.parse(portrait.recs[0].body).ratio).toBe('768:1280');
+  });
+
+  it('coerces a stale gen3a_turbo 1280:720 default to a documented ratio', async () => {
+    const { recs, ctx } = makeCtx(() => res({ id: 'task-123' }));
+    const adapter: any = runwayMediaModule.create(ctx as any);
+
+    await adapter.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:720' },
+    });
+
+    expect(JSON.parse(recs[0].body).ratio).toBe('1280:768');
+  });
+
+  it('lets a requested orientation beat a stored ratio for gen3a_turbo and newer models', async () => {
+    const gen3 = makeCtx(() => res({ id: 'task-1' }));
+    const a1: any = runwayMediaModule.create(gen3.ctx as any);
+    await a1.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen3a_turbo',
+      aspectRatio: '9:16',
+      aspect: 'tall',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:768' },
+    });
+    expect(JSON.parse(gen3.recs[0].body).ratio).toBe('768:1280');
+
+    const newerPortrait = makeCtx(() => res({ id: 'task-2' }));
+    const a2: any = runwayMediaModule.create(newerPortrait.ctx as any);
+    await a2.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      aspectRatio: '9:16',
+      input: { promptImage: 'https://img/me.png', ratio: '1280:720' },
+    });
+    expect(JSON.parse(newerPortrait.recs[0].body).ratio).toBe('720:1280');
+
+    const newerLandscape = makeCtx(() => res({ id: 'task-3' }));
+    const a3: any = runwayMediaModule.create(newerLandscape.ctx as any);
+    await a3.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      aspectRatio: '16:9',
+      input: { promptImage: 'https://img/me.png', ratio: '720:1280' },
+    });
+    expect(JSON.parse(newerLandscape.recs[0].body).ratio).toBe('1280:720');
+  });
+
+  it('keeps newer models on the 720p ratio family', async () => {
+    const explicit = makeCtx(() => res({ id: 'task-1' }));
+    const a1: any = runwayMediaModule.create(explicit.ctx as any);
+    await a1.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      input: { promptImage: 'https://img/me.png', ratio: '1584:672' },
+    });
+    expect(JSON.parse(explicit.recs[0].body).ratio).toBe('1584:672');
+
+    const portrait = makeCtx(() => res({ id: 'task-2' }));
+    const a2: any = runwayMediaModule.create(portrait.ctx as any);
+    await a2.generateVideo('x', {
+      apiKey: 'runway-key',
+      model: 'gen4_turbo',
+      input: { promptImage: 'https://img/me.png' },
+      aspectRatio: '9:16',
+      aspect: 'tall',
+    });
+    expect(JSON.parse(portrait.recs[0].body).ratio).toBe('720:1280');
   });
 
   it('pollJob parses RUNNING → pending and SUCCEEDED → completed with output[0]', async () => {

@@ -13,6 +13,10 @@ vi.mock('./context', () => ({
 }));
 
 const dragState = vi.hoisted(() => ({ options: undefined as any }));
+const permissionState = vi.hoisted(() => ({
+  resolved: true,
+  canUpdatePosts: true,
+}));
 
 vi.mock('react-dnd', () => ({
   useDrag: (factory: () => any) => {
@@ -38,6 +42,16 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
     id: 'user-1',
     impersonate: false,
     isSuperAdmin: false,
+  }),
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionState.resolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update'
+        ? permissionState.canUpdatePosts
+        : false,
   }),
 }));
 
@@ -138,6 +152,8 @@ function baseProps(overrides?: Partial<CalendarItemProps>): CalendarItemProps {
 describe('CalendarItem card layout (C2)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionState.resolved = true;
+    permissionState.canUpdatePosts = true;
     calendarState.pauseStatus = null;
     calendarState.timezone = undefined;
     calendarState.userTimezone = undefined;
@@ -340,6 +356,27 @@ describe('CalendarItem card layout (C2)', () => {
       fireEvent.click(edit);
       expect(props.editPost).toHaveBeenCalledOnce();
     });
+
+    it('offers only the safe published actions, never the public preview', () => {
+      const props = baseProps({
+        state: 'PUBLISHED',
+        post: basePost({ state: 'PUBLISHED' }),
+      });
+      render(<CalendarItem {...props} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Post actions' }));
+
+      expect(screen.queryByRole('menuitem', { name: 'Preview Post' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Edit Post' })).toBeNull();
+      expect(
+        screen.getByRole('menuitem', { name: 'Duplicate as new post' })
+      ).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'View on X' })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: 'Statistics' })).toBeTruthy();
+      expect(
+        screen.getByRole('menuitem', { name: 'Remove from Postmill only' })
+      ).toBeTruthy();
+    });
   });
 
   describe('draft post', () => {
@@ -385,6 +422,30 @@ describe('CalendarItem card layout (C2)', () => {
         'border-dashed'
       );
     });
+  });
+
+  it('aggregates unread replies across grouped channels', () => {
+    const first = basePost({ unreadComments: 0 });
+    const second = basePost({
+      id: 'post-2',
+      unreadComments: 3,
+      integration: {
+        id: 'int-2',
+        providerIdentifier: 'facebook',
+        picture: '/fb.jpg',
+        name: 'Facebook',
+      },
+    });
+    const card = createCalendarCard(first, [first, second]);
+    const { container } = render(
+      <CalendarItem {...baseProps()} post={first} card={card} />
+    );
+
+    const badge = container.querySelector(
+      '[data-tooltip-content="3 unread reply"]'
+    );
+    expect(badge).toBeTruthy();
+    expect(badge!.textContent).toBe('3');
   });
 
   describe('failed post', () => {
@@ -506,6 +567,64 @@ describe('CalendarItem card layout (C2)', () => {
       }
     );
 
+    it('renders one valid link per destination for a comma-joined release URL', () => {
+      const releaseURL =
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/,https://www.reddit.com/r/webdev/comments/bbb/post/';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'reddit',
+              picture: '/reddit.jpg',
+              name: 'Reddit',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Reddit/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://www.reddit.com/r/selfhosted/comments/aaa/post/',
+        'https://www.reddit.com/r/webdev/comments/bbb/post/',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Reddit (r/selfhosted)',
+        'View on Reddit (r/webdev)',
+      ]);
+    });
+
+    it('numbers per-destination links for a multi-channel Farcaster post', () => {
+      const releaseURL =
+        'https://warpcast.com/alice/0xaaa,https://warpcast.com/alice/0xbbb';
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            releaseURL,
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'wrapcast',
+              picture: '/wrapcast.jpg',
+              name: 'Farcaster',
+            },
+          })}
+        />
+      );
+
+      const links = screen.getAllByRole('link', { name: /View on Wrapcast/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        'https://warpcast.com/alice/0xaaa',
+        'https://warpcast.com/alice/0xbbb',
+      ]);
+      expect(links.map((link) => link.textContent)).toEqual([
+        'View on Wrapcast (1)',
+        'View on Wrapcast (2)',
+      ]);
+    });
+
     it('offers duplicate and Postmill-only removal instead of full editing', () => {
       render(<CalendarItem {...baseProps()} />);
       fireEvent.click(screen.getByLabelText('Post actions'));
@@ -527,6 +646,35 @@ describe('CalendarItem card layout (C2)', () => {
       expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
       await waitFor(() => expect(retryPost).toHaveBeenCalledTimes(1));
+    });
+
+    it('hides Retry without posts:update while keeping the error and Reconnect', () => {
+      permissionState.canUpdatePosts = false;
+      render(
+        <CalendarItem
+          {...baseProps({
+            state: 'ERROR',
+            retryPost: vi.fn(),
+            reconnectChannel: vi.fn(),
+            integrations: [],
+          })}
+          post={basePost({
+            state: 'ERROR',
+            error: 'Facebook was disconnected',
+            integration: {
+              id: 'int-1',
+              providerIdentifier: 'x',
+              picture: '/x.jpg',
+              name: 'X',
+              refreshNeeded: true,
+            } as any,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Facebook was disconnected')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
     });
 
     it('shows reconnect only when the channel needs authentication', async () => {
@@ -717,6 +865,41 @@ describe('CalendarItem card layout (C2)', () => {
       );
 
       expect(screen.getByText('Paused')).toBeTruthy();
+    });
+
+    it('keeps a future repeat paused after the original publishes', () => {
+      calendarState.pauseStatus = { paused: true };
+      render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            publishDate: new Date(Date.now() + 7 * 86400000),
+            intervalInDays: 7,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Scheduled')).toBeTruthy();
+      expect(screen.getByText('Paused')).toBeTruthy();
+    });
+
+    it('does not call a future repeat already published', () => {
+      calendarState.pauseStatus = { paused: false };
+      const { container } = render(
+        <CalendarItem
+          {...baseProps()}
+          post={basePost({
+            publishDate: new Date(Date.now() + 7 * 86400000),
+            intervalInDays: 7,
+          })}
+        />
+      );
+
+      expect(screen.getByText('Scheduled')).toBeTruthy();
+      expect(
+        screen.queryByText("Already published. It can't be moved.")
+      ).toBeNull();
+      expect(container.innerHTML).not.toContain('opacity-75');
     });
   });
 

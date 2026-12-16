@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   push: vi.fn(),
   changeDate: vi.fn(),
+  clearDateOverride: vi.fn(),
   reload: vi.fn(),
 }));
 
@@ -95,6 +96,7 @@ const calendar = {
   ],
   posts: [post],
   changeDate: mocks.changeDate,
+  clearDateOverride: mocks.clearDateOverride,
   display: 'week',
   reloadCalendarView: mocks.reload,
   sets: [],

@@ -42,7 +42,7 @@ Supporting types (same file):
 
 ## 2. Base class: `BaseShortLinkAdapter`
 
-`libraries/providers/kernel/src/domains/shortlink.ts`. The base owns the two copy-pasted bodies — `validateCredentials` (GET an auth-protected endpoint, non-2xx ⇒ error) and `linkStatistics` (loop links, per-link `'0'` fallback on failure). The subclass fills three abstract hooks plus the provider-specific surface:
+`libraries/providers/kernel/src/domains/shortlink.ts`. The base owns the two copy-pasted bodies — `validateCredentials` (GET an auth-protected endpoint, non-2xx ⇒ error) and `linkStatistics` (per-link loop; a link whose request fails is omitted, never reported as `'0'`). The subclass fills three abstract hooks plus the provider-specific surface:
 
 - `protected _headers(ctx)` — auth header set (`Bearer`, `Api-Key`, …).
 - `protected _validateUrl(ctx)` — an endpoint whose 2xx proves the credentials.
@@ -110,7 +110,7 @@ Schema: `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. **A new 
 |---|---|---|
 | `OrgShortLinkConfig` (schema.prisma:1225) | Per-org provider config | `identifier`, `version` (default `"v1"`), `enabled`, `isActive`, `credentials` (encrypted), `customDomain`, `name`, `accountFingerprint`, `extraConfig`; `@@unique([organizationId, identifier, version, accountFingerprint])` |
 | `ShortLink` (schema.prisma:1246) | A shortened URL | `provider`, `providerVersion`, `shortUrl`, `originalUrl`, `providerLinkId?`, `postId?`; `@@unique([organizationId, shortUrl])` |
-| `ShortLinkSnapshot` (schema.prisma:1265) | Daily click counts | `clicks Float`, `date @db.Date`; `@@unique([shortLinkId, date])` |
+| `ShortLinkSnapshot` (schema.prisma:1265) | Lifetime click total per link, snapshotted daily | `clicks Float`, `date @db.Date`; `@@unique([shortLinkId, date])` |
 
 Multi-instance support: an org can hold several configs for one provider, distinguished by `accountFingerprint`; `isActive` marks the primary.
 

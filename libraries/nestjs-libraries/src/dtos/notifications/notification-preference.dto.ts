@@ -2,6 +2,7 @@ import {
   ArrayMaxSize,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsOptional,
   IsString,
   IsUUID,
@@ -37,6 +38,11 @@ export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
 ];
 
 export type DigestFrequency = 'instant' | 'daily' | 'weekly' | 'never';
+
+// Presentation types offered by Settings → Broadcast. Kept as a runtime array so
+// the DTO can validate against the same list the form renders.
+export const BROADCAST_TYPES = ['info', 'warning', 'announcement'] as const;
+export type BroadcastType = (typeof BROADCAST_TYPES)[number];
 
 export interface ChannelToggles {
   email: boolean;
@@ -145,6 +151,12 @@ export class BroadcastNotificationDto {
 
   @IsString()
   message!: string;
+
+  // The form has always sent its presentation type; declaring it here keeps the
+  // global whitelist pipe (forbidNonWhitelisted) from rejecting every submission.
+  @IsOptional()
+  @IsIn(BROADCAST_TYPES)
+  type?: BroadcastType;
 
   @IsOptional()
   @IsUUID('4', { each: true })

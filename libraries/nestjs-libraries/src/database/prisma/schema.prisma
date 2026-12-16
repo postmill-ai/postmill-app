@@ -20,6 +20,9 @@ model Organization {
   updatedAt           DateTime             @updatedAt
   setupCompletedAt    DateTime?            // null = onboarding wizard not finished; additive, nullable
   pausedAt            DateTime?
+  resumeDispatchPausedAt DateTime?
+  resumeDispatchPendingAt DateTime?
+  resumeDispatchClaimedAt DateTime?
   pausedById          String?
   pausedBy            User?                @relation("organizationPausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
   allowTrial          Boolean              @default(false)
@@ -34,6 +37,7 @@ model Organization {
   fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
+  commentDigestLastNotifiedAt DateTime?
   plugs               Plugs[]
   post                Post[]               @relation("organization")
   socialComments      SocialComment[]
@@ -87,6 +91,8 @@ model Organization {
   designShares         DesignShare[]
   designShareComments  DesignShareComment[]
   calendarShares       CalendarShare[]
+  analyticsShares      AnalyticsShare[]
+  analyticsAlertRules  AnalyticsAlertRule[]
   designTemplates      DesignTemplate[]
   designTemplateFolders DesignTemplateFolder[]
   designerRecentOpens  DesignerRecentOpen[]
@@ -188,7 +194,7 @@ model UsedCodes {
   updatedAt    DateTime     @updatedAt
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
-  @@index([code])
+  @@unique([code])
 }
 
 model UserOrganization {
@@ -462,6 +468,9 @@ model AnalyticsAlertRule {
   // (a dangling rule would silently never fire; SetNull would silently widen
   // the rule to every channel).
   integration     Integration? @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  // Org-scope is the lifetime owner: organization erasure must remove both
+  // channel-scoped and org-wide (integrationId = null) rules.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   metric          String
   comparator      String   // 'gte' | 'lte' | 'change_pct'
   threshold       Float
@@ -485,6 +494,10 @@ model AnalyticsShare {
   config          Json?    // { integrations?: string[], rangePreset?: string }
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  // The public token's lifetime is the organization's: erasure cascades the
+  // share row so the old URL becomes unknown (404), not an orphaned report.
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }
 
 // Platform-wide (super-admin curated) list of "featured" providers. A provider
@@ -563,6 +576,8 @@ model Post {
   image                      String?
   creationMethod             CreationMethod            @default(UNKNOWN)
   intervalInDays             Int?
+  repeatGeneration           Int                       @default(0)
+  lastRepeatOccurrence       DateTime?
   error                      String?
   createdAt                  DateTime                  @default(now())
   updatedAt                  DateTime                  @updatedAt
@@ -716,6 +731,9 @@ model InboxSavedReply {
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
+  // Null = visible to the whole organization (legacy/default). A user id
+  // restricts the row to that member only (e.g. a user's own late export).
+  targetUserId   String?
   type           String       @default("general")
   title          String?
   content        String
@@ -728,6 +746,7 @@ model Notifications {
   reads          NotificationRead[]
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, targetUserId, createdAt])
   @@index([organizationId, type])
   @@index([deletedAt])
 }
@@ -1146,6 +1165,7 @@ model OAuthAuthorization {
   scope                 String?      // requested scopes
   tokenExpiresAt        DateTime?    // access token expiry
   refreshToken          String?      // refresh token (encrypted)
+  previousRefreshToken  String?
   refreshTokenExpiresAt DateTime?    // refresh token expiry
   revokedAt             DateTime?
   createdAt             DateTime     @default(now())
@@ -1157,6 +1177,7 @@ model OAuthAuthorization {
   @@unique([oauthAppId, userId, organizationId])
   @@index([accessToken])
   @@index([authorizationCode])
+  @@index([previousRefreshToken])
   @@index([oauthAppId])
   @@index([userId])
   @@index([organizationId])
@@ -1170,6 +1191,12 @@ model OAuthAuthorization {
 model InstanceIdentity {
   id            String    @id @default(uuid())
   kid           String    @unique
+  // Singleton anchor: every insert carries this fixed key, so two replicas racing
+  // their first use collide on the unique index instead of persisting divergent
+  // signing keys. Nullable so rows written before the column existed (including
+  // divergent duplicates) stay valid — NULLs do not collide. Keep in sync with
+  // FEDERATION_IDENTITY_SINGLETON_KEY in federation.service.ts.
+  singletonKey  String?   @unique @default("instance")
   publicJwk     Json
   privateKeyEnc String
   createdAt     DateTime  @default(now())
@@ -1258,7 +1285,7 @@ model AIOrgProviderConfig {
   identifier             String
   version                String   @default("v1")
   enabled                Boolean  @default(false)
-  isActive               Boolean  @default(false) // only one can be active per org
+  isActive               Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials            String?
   defaultModel           String?
   reasoningModel         String?
@@ -1300,7 +1327,7 @@ model OrgShortLinkConfig {
   identifier     String
   version        String   @default("v1")
   enabled        Boolean  @default(false)
-  isActive       Boolean  @default(false)
+  isActive       Boolean  @default(false) // at most one active per org; DB partial unique index enforces it
   credentials    String?
   customDomain   String?
   name           String?
@@ -1383,6 +1410,10 @@ model AppRole {
   permissions    AppRolePermission[]
   memberships    UserOrganization[]
 
+  // System-template rows (organizationId IS NULL AND isSystem = true) are also
+  // protected by the partial unique index `AppRole_system_key_unique` created in
+  // migration 20261212000000_reconcile_system_roles. Prisma cannot model partial
+  // indexes; `migrate diff` ignores it, so keep it in the migration only.
   @@unique([organizationId, key])
   @@index([organizationId])
 }
@@ -1426,6 +1457,7 @@ model TemplateStoreSubmission {
   archivePath           String?
   archiveSha256         String?
   archiveBytes          Int          @default(0)
+  reservedBytes         Int          @default(0)
   listingJson           Json?
   listingEnrichedAt     DateTime?
   renders               Json         @default("[]")
@@ -1546,7 +1578,7 @@ model MediaProviderConfig {
   identifier          String
   version             String         @default("v1")
   enabled             Boolean        @default(false)
-  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); only one per org
+  isActive            Boolean        @default(false) // the org's Primary media provider (call-time default); at most one per org, DB partial unique index
   credentials         String?        // encrypted
   storageProviderId   String?        // null = LOCAL
   storageRootFolderId String?        // root folder in storage
@@ -1759,12 +1791,14 @@ model AIMediaJob {
   // no backfill is required; existing rows default to "v1".
   version     String       @default("v1")
   inputJson   String?
+  idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User?        @relation(fields: [userId], references: [id])
 
+  @@unique([organizationId, idempotencyKey])
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by

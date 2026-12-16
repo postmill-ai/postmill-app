@@ -63,4 +63,40 @@ describe('useAlertRules', () => {
     expect(mockFetchFn.mock.calls[0][0]).toBe('/public/v1/analytics/alert-rules/r1');
     expect(mockFetchFn.mock.calls[0][1].method).toBe('DELETE');
   });
+
+  it('keeps the server validation detail on create errors', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        message: [
+          'metric must be a channel-level metric; one of: followers',
+          'metric should not be empty',
+        ],
+      }),
+    });
+    const { result } = renderHook(() => useAlertRules());
+    await expect(
+      result.current.create({ ...rule, metric: 'upvote_ratio' } as any)
+    ).rejects.toMatchObject({
+      messageKey: 'alert_rule_create_failed',
+      detail:
+        'metric must be a channel-level metric; one of: followers metric should not be empty',
+    });
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the generic update error when the body is not JSON', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => {
+        throw new Error('not json');
+      },
+    });
+    const { result } = renderHook(() => useAlertRules());
+    await expect(result.current.update('r1', { enabled: false })).rejects.toMatchObject({
+      messageKey: 'alert_rule_update_failed',
+      message: 'Failed to update alert rule',
+    });
+    expect(mockMutate).not.toHaveBeenCalled();
+  });
 });

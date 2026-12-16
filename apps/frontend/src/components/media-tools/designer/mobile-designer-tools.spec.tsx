@@ -1,6 +1,10 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import i18next from 'i18next';
+import { I18nextProvider } from 'react-i18next';
+import pl from '@postmill-ai/react/translation/locales/pl/translation.json';
+import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
 import { MobileQuickActions, MobileToolsDialog, MobileToolsSheet, MobileWorkspaceSheet } from './mobile-designer-tools';
 import { createDesignerStore, type VideoOutput } from './designer.store';
 import { railMemoryKey } from './tools';
@@ -89,6 +93,41 @@ describe('MobileQuickActions', () => {
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips).toHaveLength(1);
     expect((store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips[0].id).not.toBe('clip-1');
   });
+
+  it('duplicates a multi-clip selection in one undoable operation', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks[0].id;
+    store.getState().addClip(0, trackId, {
+      id: 'clip-1', startMs: 0, endMs: 1000, src: '/image.png',
+      x: 0, y: 0, width: 100, height: 100, groupId: 'source-group',
+    });
+    store.getState().addClip(0, trackId, {
+      id: 'clip-2', startMs: 2000, endMs: 3000, src: '/image.png',
+      x: 100, y: 100, width: 100, height: 100, groupId: 'source-group',
+    });
+    store.getState().setSelectedClip({ outputIndex: 0, trackId, clipId: 'clip-1' });
+    store.getState().setSelectedClips([
+      { trackId, clipId: 'clip-1' },
+      { trackId, clipId: 'clip-2' },
+    ]);
+    store.getState().setPlayhead(4000);
+    const historyLength = store.getState().history.length;
+    render(<MobileQuickActions store={store} onSave={vi.fn()} onOpenTools={vi.fn()} onToggleInspector={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate', exact: true }));
+
+    let clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips).toHaveLength(4);
+    expect(store.getState().history).toHaveLength(historyLength + 1);
+    expect(store.getState().selectedClips).toHaveLength(2);
+    expect(clips.filter((clip) => clip.groupId && clip.groupId !== 'source-group')).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo', exact: true }));
+    clips = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(clips.map((clip) => clip.id)).toEqual(['clip-1', 'clip-2']);
+  });
 });
 
 describe('MobileToolsSheet', () => {
@@ -114,12 +153,13 @@ describe('MobileToolsSheet', () => {
   });
 
   it('falls back to a working tool when Perspective Crop was remembered', () => {
+    const onSelect = vi.fn();
     render(
       <MobileToolsSheet
         activeTool="move"
         lastToolPerGroup={{ [railMemoryKey('select')]: 'crop-perspective' }}
         aiAvailable
-        onSelect={vi.fn()}
+        onSelect={onSelect}
         activeToolOptions={{}}
         onToolOptionChange={vi.fn()}
         onOpenBrand={vi.fn()}
@@ -131,7 +171,53 @@ describe('MobileToolsSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show Select tools', exact: true }));
     const pending = screen.getByRole('button', { name: /Perspective Crop/ });
     expect(pending.hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: /^Crop\b/ }).hasAttribute('disabled')).toBe(false);
+    expect(pending.getAttribute('data-tooltip-content')).toContain('not available yet');
+    expect(pending.getAttribute('data-tooltip-content')).not.toContain('(C)');
+    fireEvent.click(pending);
+    expect(onSelect).not.toHaveBeenCalled();
+    const workingCrop = screen.getByRole('button', { name: /^Crop\b/ });
+    expect(workingCrop.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(workingCrop);
+    expect(onSelect).toHaveBeenCalledWith('crop');
+  });
+
+  it.each([
+    {
+      locale: 'ru',
+      translation: ru,
+      expected: 'Перспективное кадрирование пока недоступно.',
+    },
+    {
+      locale: 'pl',
+      translation: pl,
+      expected: 'Kadrowanie perspektywiczne nie jest jeszcze dostępne.',
+    },
+  ])('keeps the grammatically correct $locale hint on the pending row', async ({ locale, translation, expected }) => {
+    const instance = i18next.createInstance();
+    await instance.init({
+      lng: locale,
+      fallbackLng: 'en',
+      defaultNS: 'translation',
+      resources: { [locale]: { translation } },
+      interpolation: { escapeValue: false },
+    });
+    render(
+      <I18nextProvider i18n={instance}>
+        <MobileToolsSheet
+          activeTool="move"
+          lastToolPerGroup={{}}
+          aiAvailable
+          onSelect={vi.fn()}
+          activeToolOptions={{}}
+          onToolOptionChange={vi.fn()}
+          onOpenBrand={vi.fn()}
+        />
+      </I18nextProvider>
+    );
+    const collapsed = screen.getByRole('button', { name: translation.tool_marquee_rect });
+    fireEvent.click(collapsed.parentElement!.querySelector('button[aria-expanded="false"]') as HTMLElement);
+    const pending = screen.getByRole('button', { name: new RegExp(translation.tool_crop_perspective) });
+    expect(pending.getAttribute('data-tooltip-content')).toBe(expected);
   });
 
   it('exposes non-default members with their own shortcuts and hints', () => {

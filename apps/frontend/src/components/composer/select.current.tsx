@@ -52,13 +52,37 @@ export const SelectCurrent: FC<{
         label: t('all_channels', 'All channels'),
         onClick: () => selectTab('global'),
       },
-      ...selectedIntegrations.map(({ integration }) => ({
-        key: integration.id,
-        label: `${getChannelPlatformName(integration)} · ${integration.name}`,
-        onClick: () => selectTab(integration.id),
-      })),
+      ...selectedIntegrations.map(({ integration }) => {
+        const platform = getChannelPlatformName(integration);
+        const label = `${platform} · ${integration.name}`;
+        const validation = providerValidation[integration.id];
+        const error =
+          validation?.valid === false
+            ? validation.errors[0] ||
+              t('please_fix_your_settings', 'Please fix your settings')
+            : null;
+        return {
+          key: integration.id,
+          // The ⋮ menu renders `label` and is built before `renderItem`, so the
+          // required-field marker has to live on the item itself too.
+          label: error ? (
+            <span className="flex items-center gap-[6px]">
+              <span
+                aria-hidden="true"
+                data-validation-indicator={integration.id}
+                className="h-[6px] w-[6px] shrink-0 rounded-full bg-dangerText"
+              />
+              <span>{label}</span>
+            </span>
+          ) : (
+            label
+          ),
+          ariaLabel: error ? `${label} · ${error}` : label,
+          onClick: () => selectTab(integration.id),
+        };
+      }),
     ],
-    [selectTab, selectedIntegrations, t],
+    [providerValidation, selectTab, selectedIntegrations, t],
   );
 
   return (
@@ -186,7 +210,7 @@ export const SelectCurrent: FC<{
                   <span
                     aria-hidden="true"
                     data-validation-indicator={item.key}
-                    className="absolute -bottom-[3px] inset-s-[-3px] h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
+                    className="absolute bottom-0 inset-s-0 h-[10px] w-[10px] rounded-full border-2 border-newBgColorInner bg-dangerText"
                   />
                 )}
               </div>
@@ -227,7 +251,7 @@ export const IsGlobal: FC<{ id: string }> = ({ id }) => {
         'no_longer_global_mode',
         'No longer in global mode',
       )}
-      className="absolute -top-[3px] inset-e-[-3px] h-[10px] w-[10px] rounded-full bg-btnPrimary"
+      className="absolute top-0 inset-e-0 h-[10px] w-[10px] rounded-full bg-btnPrimary"
     />
   );
 };

@@ -68,6 +68,7 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   artifact_invalid: t('sell_error_artifact_invalid', 'The store rejected the design package as invalid. Review the design’s assets and fonts before starting a new submission.'),
   submission_expired: t('sell_error_submission_expired', 'The submission expired before the store confirmed an outcome. Reconcile it in the selling dashboard before creating another one.'),
   upload_outcome_unknown: t('sell_error_upload_unknown', 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.'),
+  handler_unavailable: t('sell_error_handler_unavailable', 'The submission did not start processing. Choose Resume submission to try again; if it keeps failing, ask an administrator to check the background job system.'),
 } as Record<string, string>)[errorCode || ''];
 
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
@@ -424,7 +425,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
               <h2 className="mt-[10px] text-[25px] font-[700] tracking-[-0.02em] text-textColor">
                 {submission.errorCode === 'pairing_repair_required' ? t('sell_repair_title', 'Reconnect the store to continue') : submission.status === 'awaiting_credits' ? t('sell_credits_title', 'Video-export allowance is needed') : submission.status === 'uncertain' ? t('sell_uncertain_title', 'The upload outcome is uncertain') : t('sell_preparing_title', 'Preparing your design for review')}
               </h2>
-              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', 'You can close this window. The saved submission continues on the server and resumes here when you reopen Sell Design.')}</p>
+              <p className="mt-[12px] text-[14px] leading-[1.7] text-newTableText">{submission.processingError || t('sell_progress_description', "You can close this window. The submission continues on the server, and we'll notify you when it is accepted by the store or fails.")}</p>
               <div className="mt-[22px] flex flex-col gap-[10px]">
                 {renders.map((render, index) => (
                   <div key={render.outputId} className="flex items-center justify-between gap-[12px] border-b border-newTableBorder pb-[8px] text-[12px]"><span className="text-textColor">{outputName(render.outputId, index)}</span><span className="text-newTableText">{renderStatusLabel(render.status, t)}</span></div>

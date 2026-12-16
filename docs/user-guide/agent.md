@@ -123,8 +123,10 @@ proposed plan for the coming week and saves it as a **new agent thread** so you 
 it and keep the conversation going.
 
 * **Opt-in and off by default.** Turn it on under your profile's **Notifications** tab
-  (`/user/me/notifications`) → **Agent briefs** (per channel: email, push, in-app). If no one in your organization enables it,
-  the weekly run is skipped entirely.
+  (`/user/me/notifications`) → **Agent briefs** (per channel: email, push, in-app).
+  A member linked to a chat app in Settings → Comms with **Agent briefs** ticked under
+  **Send these notifications** also counts. If no active member of your organization has
+  it enabled either way, the weekly run is skipped entirely.
 * **Read-only.** The proactive run can *analyze and draft* but never schedules, replies,
   deletes, or spends on media on its own — you review its suggestions and act on them
   interactively.

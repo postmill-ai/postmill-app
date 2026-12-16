@@ -38,6 +38,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: ({ variant }: { variant?: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
   EmptyState: ({ title, description, action }: { title?: string; description?: string; action?: React.ReactNode }) => (
     <div data-testid="empty-state">
       <p data-testid="empty-title">{title}</p>
@@ -88,6 +94,21 @@ describe('CampaignsWidget', () => {
     );
   });
 
+  it('shows a retryable error instead of no campaigns after an initial failure', () => {
+    const mutate = vi.fn();
+    mockHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load campaigns'),
+      isLoading: false,
+      mutate,
+    });
+    render(<CampaignsWidget />);
+
+    expect(screen.queryByTestId('empty-state')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('navigates to campaign creation when permitted and hides it from viewers', () => {
     mockHook.mockReturnValue({ data: [], isLoading: false });
     const { rerender } = render(<CampaignsWidget />);
@@ -128,6 +149,23 @@ describe('CampaignsWidget', () => {
     expect(screen.getByText('500 / 500')).toBeTruthy();
     // Campaign with zero posts should have no visible bar children.
     expect(screen.getByText('Winter Promo').closest('button')).toBeTruthy();
+  });
+
+  it('uses the human label and percent units for engagement-rate goals', () => {
+    mockHook.mockReturnValue({
+      data: [
+        makeCampaign({
+          goals: [{ metric: 'engagement_rate', target: 5.5, current: 4.75, pct: 86 }],
+        }),
+      ],
+      isLoading: false,
+    });
+
+    render(<CampaignsWidget />);
+
+    expect(screen.getByText('Engagement rate')).toBeTruthy();
+    expect(screen.getByText('4.75% / 5.5%')).toBeTruthy();
+    expect(screen.queryByText('engagement_rate')).toBeNull();
   });
 
   it('shows "Ends today" for a campaign ending today and days-left otherwise', () => {

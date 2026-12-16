@@ -158,4 +158,68 @@ describe('RagController Brand Kit contract', () => {
       pineconeApiKey: 'old-key',
     });
   });
+
+  it('tests the connection with explicitly cleared secrets instead of the stored ones', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
+
+  it('falls back to stored secrets when the connection test omits them', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'stored-key',
+      pgUrl: 'postgres://stored',
+      pineconeApiKey: 'stored-pine',
+    });
+  });
+
+  it('treats null connection-test secrets as cleared', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'stored-key',
+        pgUrl: 'postgres://stored',
+        pineconeApiKey: 'stored-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: null,
+      pgUrl: null,
+      pineconeApiKey: null,
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: '',
+      pgUrl: '',
+      pineconeApiKey: '',
+    });
+  });
 });

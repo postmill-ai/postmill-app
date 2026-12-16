@@ -11,8 +11,10 @@ import {
   createReadStream,
   createWriteStream,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
+  type Dirent,
 } from 'fs';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
@@ -39,6 +41,7 @@ import {
 import {
   ORG_EXPORT_SCHEMA,
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   ORG_PORTABILITY_EXPORT_EVENT,
   orgPortabilityMaxArchiveBytes,
@@ -153,7 +156,11 @@ export class OrgPortabilityService {
 
   async listJobs(orgId: string, ownerId: string) {
     await this._assertOwner(orgId, ownerId);
-    return (await this._repository.listOwnedJobs(orgId, ownerId)).map((job) => this._publicJob(job));
+    // /org-portability/jobs backs the Organization export page. Import jobs share
+    // the same job table but have no export spool, so expose only exports here.
+    return (await this._repository.listOwnedJobs(orgId, ownerId))
+      .filter((job) => job.kind === 'export')
+      .map((job) => this._publicJob(job));
   }
 
   async getJob(orgId: string, ownerId: string, jobId: string) {
@@ -202,11 +209,59 @@ export class OrgPortabilityService {
   }
 
   async purgeExpired(): Promise<number> {
-    const jobs = await this._repository.expireJobs(new Date());
+    const now = new Date();
+    const jobs = await this._repository.expireJobs(now);
+    const removed = new Set<string>();
     for (const job of jobs) {
-      if (job.spoolPath) rmSync(job.spoolPath, { force: true });
+      if (!job.spoolPath) continue;
+      const resolved = path.resolve(job.spoolPath);
+      rmSync(resolved, { force: true });
+      removed.add(resolved);
     }
+    // A job row can disappear without this sweep seeing it (for example an
+    // organization cascade from an older release, or a race with completion).
+    // Sweep the private spool independently so an unreferenced archive cannot
+    // outlive the documented 24-hour retention window.
+    await this._purgeOrphanedSpoolFiles(now, removed);
     return jobs.length;
+  }
+
+  private async _purgeOrphanedSpoolFiles(
+    now: Date,
+    alreadyRemoved: Set<string>,
+  ): Promise<void> {
+    const spoolRoot = path.resolve(
+      process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'),
+    );
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(spoolRoot, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
+    const referenced = new Set(
+      (await this._repository.spoolPaths())
+        .map((job) => job.spoolPath)
+        .filter((value): value is string => !!value)
+        .map((value) => path.resolve(value)),
+    );
+    const cutoff = now.getTime() - ORG_PORTABILITY_JOB_TTL_HOURS * 3_600_000;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path.resolve(spoolRoot, entry.name);
+      if (alreadyRemoved.has(filePath) || referenced.has(filePath)) continue;
+      try {
+        if (statSync(filePath).mtime.getTime() > cutoff) continue;
+        rmSync(filePath, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          this._logger.warn(
+            `Failed to delete orphaned organization archive ${entry.name}: ${(error as Error)?.message}`,
+          );
+        }
+      }
+    }
   }
 
   private _cleanValue(value: any): any {
@@ -415,12 +470,19 @@ export class OrgPortabilityService {
       const secrets: OrgPortabilitySecretRef[] = [];
       const organization = await this._repository.organization(job.organizationId);
       if (!organization) throw new Error('Organization not found during export');
+      // The File domain and the asset inventory must describe the same snapshot. Reading the
+      // files once and using that list for both prevents an upload racing between the two reads
+      // from leaving a stored asset with no File row (and therefore no owner to meter or delete).
+      const fileRows = await this._repository.files(job.organizationId);
       await this._writeDomain(writer, counts, domainHashes, 'organization', asArray([this._cleanValue(organization)]));
       await this._writeDomain(writer, counts, domainHashes, 'members', asArray(await this._repository.members(job.organizationId)));
       await this._writeDomain(writer, counts, domainHashes, 'customRoles', asArray(await this._repository.customRoles(job.organizationId)));
 
       for (const model of orgPortabilityModelNames()) {
-        await this._writeDomain(writer, counts, domainHashes, model, this._modelRows(model, job.organizationId, secrets));
+        const rows = model === 'File'
+          ? asArray(fileRows.map((row) => this._cleanRow('File', row, secrets)))
+          : this._modelRows(model, job.organizationId, secrets);
+        await this._writeDomain(writer, counts, domainHashes, model, rows);
       }
       for (const relation of ORG_PORTABILITY_RELATION_DOMAINS) {
         const rows = relation === 'integrationWebhooks'
@@ -432,7 +494,7 @@ export class OrgPortabilityService {
       const assets: Record<string, OrgPortabilityAssetManifest> = {};
       const writtenAssets = new Set<string>();
       let uniqueAssetBytes = 0n;
-      for (const file of await this._repository.files(job.organizationId)) {
+      for (const file of fileRows) {
         const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? file.metadata as Record<string, unknown>
           : {};

@@ -13,6 +13,7 @@ import { FilePreview } from './file-preview';
 import { formatVideoDuration, getDesignLabel, getFilePresentation } from './file-presentation';
 import { useOpenFileInDesigner } from './use-open-file-in-designer';
 import { VideoPosterControls } from './video-poster-controls';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 
 const formatDate = (dateStr: string) => {
   try {
@@ -103,25 +104,49 @@ export const FileDetailsPanel: FC<{
 
   const panelRef = useRef<HTMLDivElement>(null);
 
+  const reportMutationError = useCallback(async (res: Response | undefined, fallback: string) => {
+    toaster.show(res ? await readErrorMessage(res, fallback) : fallback, 'warning');
+  }, [toaster]);
+
   const handleSaveName = useCallback(async () => {
-    if (name.trim() && name.trim() !== displayName) {
-      await fetch(`/files/${file.id}/rename`, {
+    if (!name.trim() || name.trim() === displayName) {
+      setEditingName(false);
+      return;
+    }
+    try {
+      const res = await fetch(`/files/${file.id}/rename`, {
         method: 'PUT',
         body: JSON.stringify({ name: name.trim() }),
       });
-      onRefresh();
+      if (!res.ok) {
+        await reportMutationError(res, t('failed_to_rename_file', 'Failed to rename file'));
+        return;
+      }
+    } catch {
+      await reportMutationError(undefined, t('failed_to_rename_file', 'Failed to rename file'));
+      return;
     }
+    onRefresh();
     setEditingName(false);
-  }, [name, displayName, file, fetch, onRefresh]);
+  }, [name, displayName, file, fetch, onRefresh, reportMutationError, t]);
 
   const handleSaveDescription = useCallback(async () => {
-    await fetch(`/files/${file.id}/description`, {
-      method: 'PUT',
-      body: JSON.stringify({ description }),
-    });
+    try {
+      const res = await fetch(`/files/${file.id}/description`, {
+        method: 'PUT',
+        body: JSON.stringify({ description }),
+      });
+      if (!res.ok) {
+        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        return;
+      }
+    } catch {
+      await reportMutationError(undefined, t('failed_to_save_file', 'Failed to save file'));
+      return;
+    }
     onRefresh();
     toaster.show(t('description_saved', 'Description saved'), 'success');
-  }, [description, file, fetch, onRefresh, toaster, t]);
+  }, [description, file, fetch, onRefresh, reportMutationError, toaster, t]);
 
   const handleAddTag = useCallback(async (tag: string) => {
     const trimmed = tag.trim();
@@ -129,22 +154,46 @@ export const FileDetailsPanel: FC<{
     const newTags = [...tags, trimmed];
     setTags(newTags);
     setTagsInput('');
-    await fetch(`/files/${file.id}/tags`, {
-      method: 'PUT',
-      body: JSON.stringify({ tags: newTags }),
-    });
+    try {
+      const res = await fetch(`/files/${file.id}/tags`, {
+        method: 'PUT',
+        body: JSON.stringify({ tags: newTags }),
+      });
+      if (!res.ok) {
+        setTags(tags);
+        setTagsInput(trimmed);
+        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        return;
+      }
+    } catch {
+      setTags(tags);
+      setTagsInput(trimmed);
+      await reportMutationError(undefined, t('failed_to_save_file', 'Failed to save file'));
+      return;
+    }
     onRefresh();
-  }, [tags, file, fetch, onRefresh]);
+  }, [tags, file, fetch, onRefresh, reportMutationError, t]);
 
   const handleRemoveTag = useCallback(async (tag: string) => {
     const newTags = tags.filter(t => t !== tag);
     setTags(newTags);
-    await fetch(`/files/${file.id}/tags`, {
-      method: 'PUT',
-      body: JSON.stringify({ tags: newTags }),
-    });
+    try {
+      const res = await fetch(`/files/${file.id}/tags`, {
+        method: 'PUT',
+        body: JSON.stringify({ tags: newTags }),
+      });
+      if (!res.ok) {
+        setTags(tags);
+        await reportMutationError(res, t('failed_to_save_file', 'Failed to save file'));
+        return;
+      }
+    } catch {
+      setTags(tags);
+      await reportMutationError(undefined, t('failed_to_save_file', 'Failed to save file'));
+      return;
+    }
     onRefresh();
-  }, [tags, file, fetch, onRefresh]);
+  }, [tags, file, fetch, onRefresh, reportMutationError, t]);
 
   const handleCopyUrl = useCallback(() => {
     navigator.clipboard.writeText(mediaDirectory.set(file.path));
@@ -154,11 +203,20 @@ export const FileDetailsPanel: FC<{
   }, [file, mediaDirectory, toaster, t]);
 
   const handleDelete = useCallback(async () => {
-    await fetch(`/files/${file.id}/trash`, { method: 'POST' });
+    try {
+      const res = await fetch(`/files/${file.id}/trash`, { method: 'POST' });
+      if (!res.ok) {
+        await reportMutationError(res, t('failed_to_delete_file', 'Failed to delete file'));
+        return;
+      }
+    } catch {
+      await reportMutationError(undefined, t('failed_to_delete_file', 'Failed to delete file'));
+      return;
+    }
     onRefresh();
     onClose();
     toaster.show(t('file_moved_to_trash', 'File moved to trash'), 'success');
-  }, [file, fetch, onRefresh, onClose, toaster, t]);
+  }, [file, fetch, onRefresh, reportMutationError, onClose, toaster, t]);
 
   const handleDownload = useCallback(() => {
     downloadFile(mediaDirectory.set(file.path), displayName);

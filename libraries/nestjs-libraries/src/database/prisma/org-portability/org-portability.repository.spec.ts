@@ -222,4 +222,47 @@ describe('OrgPortabilityRepository template-store artifacts', () => {
       orderBy: { id: 'asc' },
     });
   });
+
+  it('exports the same File rows as the asset inventory', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({ file: { findMany } } as any);
+    await repository.modelBatch('file', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [{
+          OR: [
+            { metadata: { path: ['internal'], equals: expect.anything() } },
+            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+          ],
+        }],
+      },
+    }));
+  });
+
+  it('omits usage events whose File is excluded from the archive', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      fileUsageEvent: { findMany },
+    } as any);
+    await repository.modelBatch('fileUsageEvent', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        file: {
+          is: {
+            organizationId: 'org-1',
+            deletedAt: null,
+            AND: [{
+              OR: [
+                { metadata: { path: ['internal'], equals: expect.anything() } },
+                { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+              ],
+            }],
+          },
+        },
+      },
+    }));
+  });
 });

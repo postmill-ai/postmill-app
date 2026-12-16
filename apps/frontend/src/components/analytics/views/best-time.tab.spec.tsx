@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -47,17 +47,24 @@ describe('BestTimeTab', () => {
     expect(onContentStatus).toHaveBeenCalledWith('empty');
   });
 
-  it('reports a settled request error', () => {
+  it('renders a request error with retry instead of an empty state', () => {
     const onContentStatus = vi.fn();
+    const mutate = vi.fn();
     mockUseBestTime.mockReturnValue({
       data: undefined,
       error: new Error('boom'),
       isLoading: false,
+      mutate,
       DAY_LABELS,
       HOUR_LABELS,
     });
     render(<BestTimeTab onContentStatus={onContentStatus} />);
+
+    expect(screen.getByText('Failed to load best time data')).toBeTruthy();
+    expect(screen.queryByText('No data available yet')).toBeNull();
     expect(onContentStatus).toHaveBeenCalledWith('error');
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledOnce();
   });
 
   it('renders the heatmap grid across the full engagement colour range', () => {
@@ -81,6 +88,37 @@ describe('BestTimeTab', () => {
       expect(consoleError.mock.calls.flat().join(' ')).not.toContain('unique "key" prop');
     } finally {
       consoleError.mockRestore();
+    }
+  });
+
+  it('renders one keyed header for every hour without duplicate-key warnings', () => {
+    mockUseBestTime.mockReturnValue({
+      data: {
+        heatmap: [{ day: 0, hour: 0, engagement: 10, postCount: 3, avgEngagement: 10 }],
+      },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.localStorage.setItem('isUS', 'US');
+    try {
+      const { container } = render(<BestTimeTab integrations={['i1']} />);
+      const headers = Array.from(
+        container.querySelectorAll<HTMLElement>('.whitespace-nowrap'),
+      );
+
+      expect(headers).toHaveLength(24);
+      expect(headers.map((header) => header.textContent)).toEqual(
+        HOUR_LABELS.map((label) => label.fallback),
+      );
+      expect(new Set(headers.map((header) => header.textContent)).size).toBe(24);
+      expect(consoleError.mock.calls.flat().join(' ')).not.toContain(
+        'unique "key" prop',
+      );
+    } finally {
+      consoleError.mockRestore();
+      window.localStorage.clear();
     }
   });
 
@@ -110,6 +148,28 @@ describe('BestTimeTab', () => {
     });
     render(<BestTimeTab integrations={['i1', 'i2']} />);
     expect(screen.getByLabelText('Channel')).toBeTruthy();
+  });
+
+  it('drops a local channel selection excluded by a later dashboard filter', () => {
+    mockUseIntegrationList.mockReturnValue({
+      data: [
+        { id: 'i1', name: 'Twitter', identifier: 'x', picture: '' },
+        { id: 'i2', name: 'Insta', identifier: 'instagram', picture: '' },
+      ],
+    } as any);
+    mockUseBestTime.mockReturnValue({
+      data: { heatmap: [{ day: 0, hour: 0, engagement: 1, postCount: 3, avgEngagement: 1 }] },
+      isLoading: false,
+      DAY_LABELS,
+      HOUR_LABELS,
+    });
+    const view = render(<BestTimeTab integrations={['i1', 'i2']} />);
+
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'i1' } });
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i1', 'i2'], 'i1');
+
+    view.rerender(<BestTimeTab integrations={['i2']} />);
+    expect(mockUseBestTime).toHaveBeenLastCalledWith(['i2'], undefined);
   });
 
   it('shows an empty state with a singular sample when no cell has engagement', () => {

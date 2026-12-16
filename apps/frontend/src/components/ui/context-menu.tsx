@@ -158,7 +158,7 @@ export const ContextMenu: FC<ContextMenuProps> = ({
         }
         return (
           <button
-            key={typeof item.label === 'string' ? item.label : `item-${i}`}
+            key={`item-${i}`}
             type="button"
             role="menuitem"
             data-item-index={i}

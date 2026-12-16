@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readErrorMessage } from './read-error-message';
 
-const res = (body: unknown) =>
-  ({ json: () => Promise.resolve(body) }) as unknown as Response;
+const res = (body: unknown, status?: number) =>
+  ({ status, json: () => Promise.resolve(body) }) as unknown as Response;
 
 const badJsonRes = () =>
   ({ json: () => Promise.reject(new Error('not json')) }) as unknown as Response;
@@ -50,6 +50,33 @@ describe('readErrorMessage', () => {
         'fallback'
       )
     ).resolves.toBe('Model "acme/slow-video" is not allowed');
+  });
+
+  it('maps the framework throttler body to the user-facing rate-limit notice', async () => {
+    const throttled = await readErrorMessage(
+      res(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        429
+      ),
+      'fallback'
+    );
+    expect(throttled).not.toContain('ThrottlerException');
+    expect(throttled).toMatch(/too many requests/i);
+
+    const generic = await readErrorMessage(
+      res({ statusCode: 429, message: 'Too Many Requests' }, 429),
+      'fallback'
+    );
+    expect(generic).toBe(throttled);
+  });
+
+  it('keeps a specific 429 reason instead of the generic notice', async () => {
+    await expect(
+      readErrorMessage(
+        res({ statusCode: 429, message: 'Image provider is rate limited' }, 429),
+        'fallback'
+      )
+    ).resolves.toBe('Image provider is rate limited');
   });
 
   it('falls back when the body has nothing usable', async () => {

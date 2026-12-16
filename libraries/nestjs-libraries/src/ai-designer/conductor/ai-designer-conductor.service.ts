@@ -5718,7 +5718,15 @@ export class AiDesignerConductorService {
       ctx.orgId,
       render.designId,
       render,
-      { name: revisionName, saveFolderId }
+      {
+        name: revisionName,
+        saveFolderId,
+        // The revision is a NEW Design row; its delivery replaces the target
+        // design's delivered pages, so registration retires those too
+        // (KAN-2104) instead of leaving every earlier revision's pages in
+        // Files and in hosted usage.
+        supersedesDesignId: targetDesignId,
+      }
     );
     if (deliveryPreviews) render = { ...render, outputPreviews: deliveryPreviews };
 

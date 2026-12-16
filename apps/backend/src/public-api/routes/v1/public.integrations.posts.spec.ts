@@ -5,10 +5,55 @@ vi.mock('@sentry/nestjs', () => ({ metrics: { count: vi.fn() } }));
 vi.mock('file-type', () => ({ fromBuffer: vi.fn() }));
 
 import { HttpException } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+
+describe('PublicIntegrationsController.findSlot', () => {
+  const org = { id: 'org-1' } as any;
+  const postsService = {
+    findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
+  };
+  const ctrl = new (PublicIntegrationsController as any)(
+    {},
+    postsService,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  );
+
+  it('registers an org-wide route for the no-argument SDK call', () => {
+    expect(
+      Reflect.getMetadata(
+        PATH_METADATA,
+        PublicIntegrationsController.prototype.findSlot
+      )
+    ).toBe('/find-slot');
+  });
+
+  it('finds a slot across all integrations when no id is supplied', async () => {
+    await expect(ctrl.findSlot(org)).resolves.toEqual({
+      date: '2026-06-01T01:20:00',
+    });
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: undefined,
+    });
+  });
+
+  it('keeps the single-integration route and filter', async () => {
+    await ctrl.findSlotIntegration(org, 'int-1');
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: ['int-1'],
+    });
+  });
+});
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
@@ -26,7 +71,7 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
       {}, // aiDefaults
       {}, // aiMediaService
     );
-    return { ctrl, all };
+    return { ctrl, all, postsService };
   };
 
   const make = (count: number) =>
@@ -67,6 +112,48 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
     expect(res.cursor).toBeNull();
+  });
+
+  it('pages beyond 1,000 posts using the complete-window repository path', async () => {
+    const { ctrl, all, postsService } = make(1001);
+    const pageQuery = query({ limit: 100, cursor: 1000 });
+
+    const res = await ctrl.getPosts(org, pageQuery);
+
+    expect(res.posts).toEqual([all[1000]]);
+    expect(res.cursor).toBeNull();
+    expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
+  });
+
+  it('exposes every destination and keeps releaseURL a single valid URL', async () => {
+    const releaseURL =
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/';
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' }, releaseURL },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURL).toBe(
+      'https://www.reddit.com/r/a/comments/1/post/'
+    );
+    expect(res.posts[0].releaseURLs).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
+    ]);
+  });
+
+  it('returns a one-entry releaseURLs for a single destination and none without a URL', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'one', integration: { id: 'int-1' }, releaseURL: 'https://x.com/a/status/1' },
+      { id: 'none', integration: { id: 'int-1' }, releaseURL: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURLs).toEqual(['https://x.com/a/status/1']);
+    expect(res.posts[1]).not.toHaveProperty('releaseURLs');
+    expect(res.posts[1].releaseURL).toBeNull();
   });
 
   it('omits channel-less drafts from the stable public response', async () => {
@@ -110,6 +197,54 @@ describe('PublicIntegrationsController.deletePost — 4.2b unknown-id guard', ()
     const { ctrl, postsService } = make({ group: 'grp-1' });
     await ctrl.deletePost(org, 'p-1');
     expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'grp-1');
+  });
+});
+
+describe('PublicIntegrationsController.changePostStatus — imported post guard', () => {
+  it('rejects an imported published post before changing state or dispatching a workflow', async () => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue({
+        id: 'imported-1',
+        creationMethod: 'IMPORT',
+        state: 'PUBLISHED',
+        publishDate: new Date('2030-01-01T00:00:00.000Z'),
+        integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+      }),
+      changeState: vi.fn(),
+    };
+    const postsService = new PostsService(
+      postRepository as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const startWorkflow = vi.spyOn(postsService, 'startWorkflow').mockResolvedValue(undefined);
+    const ctrl = new PublicIntegrationsController(
+      {} as any,
+      postsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'imported-1', { status: 'schedule' }),
+    ).rejects.toMatchObject({ status: 400, message: 'Imported posts are read-only' });
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
   });
 });
 
@@ -165,6 +300,49 @@ describe('PublicIntegrationsController.createPost — 4.2d disabled-channel guar
     });
     await ctrl.createPost(org, body('schedule'));
     expect(postsService.validateAndCreatePost).toHaveBeenCalled();
+  });
+
+  // KAN-715: the documented Idempotency-Key used to be ignored entirely.
+  it('forwards the Idempotency-Key header to the service', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody, 'key-1');
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      'key-1'
+    );
+  });
+
+  it('passes undefined when the header is absent', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody);
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      undefined
+    );
   });
 });
 
@@ -293,6 +471,69 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     );
   });
 
+  it('routes an explicit image-to-video type with imageUrl to imageToVideo', async () => {
+    const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res).toEqual({
+      id: 'job-i2v',
+      status: 'pending',
+      artifactUrl: null,
+      provider: null,
+      error: null,
+    });
+    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      'https://cdn/frame.png',
+    );
+  });
+
+  it('rejects image-to-video without an imageUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'video-to-video',
+        output: 'horizontal',
+        customParams: { prompt: 'Restyle this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
+  it('treats a whitespace-only source URL as missing', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this', imageUrl: '   ' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+  });
+
   it('routes videoUrl to video-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ videoToVideo: 'job-v2v' });
     const res = await ctrl.generateVideo(org, {
@@ -402,6 +643,21 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     await expect(ctrl.getGenerateVideoJob(org, 'job-x')).rejects.toThrow();
   });
 
+  it('rejects an unsupported type with a 400 before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'text-to-vidoe',
+        output: 'vertical',
+        customParams: { prompt: 'Launch announcement' },
+      } as any),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.textToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.imageToVideo).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideo).not.toHaveBeenCalled();
+  });
+
   it('maps DefaultNotConfiguredError to a 409 conflict', async () => {
     const { ctrl, aiDefaults } = make();
     aiDefaults.textToVideo.mockRejectedValueOnce(
@@ -478,6 +734,7 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
     const integrationManager = {
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(unchecked),
+      requireClientInformation: vi.fn().mockResolvedValue({}),
     };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, {}, {}, {}, integrationManager, {}, {}, {}, {}, {}, {}

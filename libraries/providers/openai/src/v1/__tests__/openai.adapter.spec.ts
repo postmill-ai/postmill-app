@@ -114,6 +114,38 @@ describe('OpenAIAdapter', () => {
       ).rejects.toThrow(/SSRF/);
     });
 
+    it('returns a failed-connection result for a DNS transport error (KAN-1237)', async () => {
+      const err = Object.assign(new Error('getaddrinfo ENOTFOUND api.openai.com'), {
+        code: 'ENOTFOUND',
+      });
+      const safeFetch = vi.fn().mockRejectedValue(err);
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'sk-test',
+        baseURL: 'https://api.openai.com/v1',
+      });
+      expect(result).toEqual({ ok: false, error: 'Could not reach the Base URL (ENOTFOUND)' });
+    });
+
+    it('returns a failed-connection result for a timeout (KAN-1237)', async () => {
+      const safeFetch = vi
+        .fn()
+        .mockRejectedValue(new Error('safeFetch request timed out after 30000ms'));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'sk-test' });
+      expect(result).toEqual({
+        ok: false,
+        error: 'safeFetch request timed out after 30000ms',
+      });
+    });
+
+    it('uses a generic safe message for an unclassified transport failure (KAN-1237)', async () => {
+      const safeFetch = vi.fn().mockRejectedValue(new Error('fetch failed'));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'sk-test' });
+      expect(result).toEqual({ ok: false, error: 'Could not reach the Base URL' });
+    });
+
     it('maps 401 to a generic invalid-key message', async () => {
       const safeFetch = vi.fn().mockResolvedValue(new Response('internal', { status: 401 }));
       adapter.setSafeFetch(safeFetch);

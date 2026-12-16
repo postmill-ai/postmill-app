@@ -13,6 +13,7 @@ workspaces — no `package.json`, no install step, run directly with `node`/`bas
 |---|---|---|
 | `tools/db/` | `migrate-deploy-safe.mjs` and `schema-destructive-guard.mjs` (both CI gates), `postmill-migrate.sh` (documented runbook step), `schema-check.sh` (`prisma-schema-check`), one-shot backfills | A migration/schema helper that CI or an operator runbook invokes. |
 | `tools/codegen/` | `generate-studio-descriptor-registry.mjs`, `generate-openapi.mjs`, `generate-font-catalog.mjs`, `snapshot-replicate-catalog.mjs` | A generator whose **output is committed**. Follow the existing `--check` convention so CI can gate drift. |
+| `tools/stripe/` | `reconcile-orphaned-addons.mjs` (one-off operator tool, documented in the v1.7.0 upgrade notes) + pure `orphaned-addons.mjs` selection logic with a `node --test` unit test run in CI | A Stripe operator tool that a runbook invokes. |
 | `docker/` | `Dockerfile.dev`, `Dockerfile.dev-live`, `Containerfile.render`, both dev compose files, `nginx.conf` + `nginx.prod.conf` (prod = the all-in-one image's front proxy), `entrypoint.sh` (prod) + `dev-entrypoint.sh`, the build/create scripts | Any Docker artifact — except the three pinned at the repo root (see `AGENTS.md` § Repository layout). |
 | `e2e/` | Playwright specs, `auth.setup.ts`, `seed-test-data.js` | Browser-level tests and the fixtures they need. |
 
@@ -67,7 +68,7 @@ here. Tour of `libraries/nestjs-libraries/src/`:
 | `redis/` | `redis.service.ts` (shared `ioRedis` client), `redis-lock.ts` | Redis access. **Never run blocking commands (BRPOP/BLPOP/…) on the shared client** — use `ioRedis.duplicate()`. |
 | `short-linking/` | `short.link.service.ts`, `short-link-oauth.service.ts`, interface + error/filter | Short-link domain logic. |
 | `throttler/` | `throttler.provider.ts` — exports `ThrottlerBehindProxyGuard` (throttles by default, keyed behind proxy) | Rate-limit changes. |
-| `sentry/` + `otel/` | `initialize.sentry.ts` (init + **PII scrubber** — the no-secrets-in-Sentry backstop), `sentry.exception.ts`; `initialize.otel.ts` | Telemetry init changes. No secrets/PII in Sentry or logs. |
+| `sentry/` + `otel/` | `initialize.sentry.ts` (init, wiring the **PII scrubber** for events, logs and breadcrumbs — the no-secrets-in-Sentry backstop — from `sentry-scrubber.ts`), `sentry.exception.ts`; `initialize.otel.ts` | Telemetry init changes. No secrets/PII in Sentry or logs. |
 | `upload/` | `upload.module.ts`, `custom.upload.validation.ts`, `upload-limits.ts`, `data.url.ts` | File-upload handling/limits. |
 | `user/` | Request decorators: `user.from.request.ts` (`@UserFromRequest`), `org.from.request.ts` (`@OrgFromRequest`), `user.agent.ts`, `track.enum.ts` | Reading authenticated user/org in a controller — use these, don't re-parse. |
 | `vpn/` | `vpn-dispatcher.factory.ts` / `vpn-dispatcher.service.ts` (SOCKS5/HTTP-CONNECT egress), `org-vpn-config.service.ts`, `vpn.context.ts` | VPN/proxy egress for channel posting. |
@@ -103,7 +104,7 @@ Framework-agnostic utilities used by **both** frontend and backend. Key files un
 | `configuration/configuration.checker.ts` | `ConfigurationChecker` — fail-fast env validation at boot. |
 | `swagger/load.swagger.ts` | `loadSwagger(app)` mounts Swagger UI at `/docs`; `buildSwaggerDocument(app, opts)` returns the document and is what `tools/codegen/generate-openapi.mjs` uses, so `openapi.yml` and `/docs` can never disagree. |
 | `subdomain/` | `subdomain.management.ts`, `all.two.level.subdomain.ts` — subdomain helpers. |
-| `upload-limits.client.ts` | Client-side upload-limit constants. |
+| `upload-limits.client.ts` | Client-safe upload limits plus the shared `UPLOAD_MIME_EXTENSIONS` allowlist. Post attachment extensions are an explicit subset of that table, derived through it (`hasPostableMediaExtension`), so upload and post validation cannot drift. |
 | `utils/` (rest) | `is.dev.ts`, `timer.ts`, `strip.html.validation.ts`, `sanitize.post.content.ts`, `count.length.ts`, `utm.saver.tsx`, `valid.images.ts`, `valid.url.path.ts`, `strip.tags.ts`, `strip.links.ts`, `remove.markdown.ts`, `html.to.text.ts`, `read.or.fetch.ts`, `posts.list.minify.ts`, `use.fire.events.ts`, `use.wait.for.class.tsx`, `linkedin.company.prevent.remove.ts`, `has.extension.ts`, `is.general.server.side.ts` |
 
 Rule of thumb: if a helper is needed by both frontend and backend (or is framework-free), it goes
@@ -156,7 +157,9 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   writes). Dry runs make no files or writes. Apply atomically saves each old document as mode-`0600`
   JSON before updating it, logs the recovery path, and defaults to `$TMPDIR/postmill-template-reseed`
   (override with `TEMPLATE_RESEED_BACKUP_DIRECTORY`). Reseed results include before/after consistency
-  counts. `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
+  counts. The command exits nonzero when any matched template fails validation, write, or preview
+  regeneration, after processing the remaining matches; a fully successful run exits zero.
+  `audit-template-formats.ts` (`templates:audit-formats <report> [org]`) reads all active
   system templates, plus an exact organization when supplied, and atomically writes a sanitized
   mode-`0600` JSON report of rotated off-canvas text geometry, visible content intersecting blocking
   safe-zone obstructions (excluding full-bleed backgrounds), visible primary origins missing from
@@ -176,7 +179,11 @@ path. Full mechanics, versioning lifecycle, and how to add a provider: `agents/p
   Nest context. The shared `RBAC_SEED_ON_INIT` provider therefore skips RBAC seeding, backfills,
   featured-provider writes, and DesignTemplate reseeding for every CLI invocation (including
   audit/dry-run commands); ordinary backend bootstrap leaves the flag unset and retains the normal
-  RBAC → backfill → featured → DesignTemplate sequence. Explicit command tasks still perform their
+  RBAC seed first, then the backfill, featured-provider, and DesignTemplate steps concurrently (the
+  two seeders do not wait on the slow File-size backfill, and each step's failure is isolated).
+  The dev-only demo fixtures (`DEV_SEED_DEMO=true`) join that second group, so they start after the
+  system roles exist instead of racing the RBAC seed.
+  Explicit command tasks still perform their
   own documented writes. Touch this directory when adding an operator/maintenance command; **never** put request-path logic here.
 - **`apps/extension`** (`postmill-extension`) — Vite + `@crxjs` browser extension for cookie-based
   platform auth. `src/background.ts` is the service worker; `src/providers/` holds the per-site

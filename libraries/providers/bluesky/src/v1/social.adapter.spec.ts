@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BlueskyDto } from '@postmill-ai/provider-kernel';
 
 // Bluesky provider remediation tests:
 // - Agent and media HTTP uses the channel-aware SocialAbstract transport.
@@ -12,6 +13,8 @@ const h = vi.hoisted(() => ({
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
+  deleteLikeMock: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
@@ -62,8 +65,8 @@ vi.mock('@atproto/api', () => ({
         data: { displayName: 'User', handle: 'me.bsky.social', avatar: '' },
       };
     }
-    async getPostThread() {
-      return { data: { thread: { post: { likeCount: 0 } } } };
+    async getPostThread(args: any) {
+      return h.getPostThreadMock(args);
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -74,6 +77,9 @@ vi.mock('@atproto/api', () => ({
     }
     async uploadBlob() {
       return { data: { blob: { $link: 'blob-ref' } } };
+    }
+    async deleteLike(uri: string) {
+      return h.deleteLikeMock(uri);
     }
     app = {
       bsky: {
@@ -144,6 +150,11 @@ beforeEach(() => {
   h.serviceAuthArgs.length = 0;
   h.getJobStatusMock.mockReset();
   h.getAuthorFeedMock.mockReset();
+  h.getPostThreadMock.mockReset();
+  h.getPostThreadMock.mockResolvedValue({
+    data: { thread: { post: { likeCount: 0 } } },
+  });
+  h.deleteLikeMock.mockReset();
 
   installPorts();
 });
@@ -252,6 +263,12 @@ describe('BlueskyProvider.authenticate (S-19)', () => {
 });
 
 describe('BlueskyProvider remediation', () => {
+  it('declares the settings DTO so thread-finisher settings survive sanitization', () => {
+    const provider = new BlueskyProvider();
+
+    expect(provider.dto).toBe(BlueskyDto);
+  });
+
   it('fails with an actionable error when the channel has no stored credentials', async () => {
     // Demo-fixture / never-connected rows have an empty customInstanceDetails.
     // The guard must fire BEFORE fixedDecryption so the log says "reconnect the
@@ -507,6 +524,56 @@ describe('BlueskyProvider remediation', () => {
     expect(h.getJobStatusMock).toHaveBeenLastCalledWith({ jobId: 'job-1' });
   });
 
+  it('strips the query string from the video upload name', async () => {
+    const videoUrl = 'https://cdn.example.com/video.mp4?x=1';
+    const provider = new BlueskyProvider();
+    const transport = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: string) => {
+        if (url.includes('app.bsky.video.uploadVideo')) {
+          return new Response(JSON.stringify({ jobId: 'job-1' }), {
+            status: 200,
+          });
+        }
+        return new Response('media-bytes', { status: 200 });
+      });
+
+    h.getJobStatusMock.mockResolvedValue({
+      data: {
+        jobStatus: {
+          state: 'JOB_STATE_COMPLETED',
+          blob: { $link: 'vid-blob' },
+        },
+      },
+    });
+
+    await provider.post(
+      'me.bsky.social',
+      'unused-access-token',
+      [
+        {
+          id: 'p1',
+          message: 'video post',
+          media: [{ path: videoUrl }],
+          settings: {},
+        } as any,
+      ],
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    const uploadCall = transport.mock.calls.find(([url]) =>
+      String(url).includes('app.bsky.video.uploadVideo')
+    );
+    expect(new URL(String(uploadCall![0])).searchParams.get('name')).toBe(
+      'video.mp4'
+    );
+    expect(transport).toHaveBeenCalledWith(
+      videoUrl,
+      { validateRedirects: true },
+      'bluesky'
+    );
+  });
+
   it('resolves the service-auth audience from the account PDS DID doc', async () => {
     const videoUrl = 'https://cdn.example.com/video.mp4';
     const provider = new BlueskyProvider();
@@ -651,6 +718,7 @@ describe('BlueskyProvider.listPublishedPosts', () => {
   it('maps the author feed and preserves video posters without importing media', async () => {
     h.getAuthorFeedMock.mockResolvedValue({
       data: {
+        cursor: 'beyond-date-boundary',
         feed: [
           {
             post: {
@@ -696,6 +764,7 @@ describe('BlueskyProvider.listPublishedPosts', () => {
       { customInstanceDetails: 'encrypted' } as any
     );
 
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(1);
     expect(h.getAuthorFeedMock).toHaveBeenCalledWith({
       actor: 'did:plc:abc',
       limit: 50,
@@ -712,6 +781,168 @@ describe('BlueskyProvider.listPublishedPosts', () => {
         thumbnail: 'https://video.example.com/poster.jpg',
       }],
     }]);
+  });
+
+  it('follows cursors past reposts until enough original posts are collected', async () => {
+    h.getAuthorFeedMock
+      .mockResolvedValueOnce({
+        data: {
+          cursor: 'page-2',
+          feed: [
+            {
+              post: {
+                uri: 'at://did:plc:abc/app.bsky.feed.post/post-1',
+                author: { did: 'did:plc:abc' },
+                record: { text: 'first', createdAt: '2026-02-15T12:00:00.000Z' },
+              },
+            },
+            {
+              reason: { $type: 'app.bsky.feed.defs#reasonRepost' },
+              post: {
+                uri: 'at://did:plc:abc/app.bsky.feed.post/repost',
+                record: { text: 'repost', createdAt: '2026-02-15T11:00:00.000Z' },
+              },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          feed: [{
+            post: {
+              uri: 'at://did:plc:abc/app.bsky.feed.post/post-2',
+              author: { did: 'did:plc:abc' },
+              record: { text: 'second', createdAt: '2026-02-15T10:00:00.000Z' },
+            },
+          }],
+        },
+      });
+    const provider = new BlueskyProvider();
+
+    const result = await provider.listPublishedPosts(
+      'did:plc:abc',
+      'unused',
+      new Date('2026-02-01T00:00:00.000Z'),
+      2,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(2);
+    expect(h.getAuthorFeedMock).toHaveBeenNthCalledWith(2, {
+      actor: 'did:plc:abc',
+      limit: 2,
+      filter: 'posts_no_replies',
+      cursor: 'page-2',
+    });
+    expect(result.map((post) => post.id)).toEqual([
+      'at://did:plc:abc/app.bsky.feed.post/post-1',
+      'at://did:plc:abc/app.bsky.feed.post/post-2',
+    ]);
+  });
+
+  it('stops paging at a repost older than since', async () => {
+    const cursors = ['page-2', 'page-3', 'page-4', 'page-5', undefined];
+    let page = 0;
+    h.getAuthorFeedMock.mockImplementation(async () => {
+      const cursor = cursors[page++];
+      return {
+        data: {
+          cursor,
+          feed: [{
+            reason: {
+              $type: 'app.bsky.feed.defs#reasonRepost',
+              indexedAt: '2026-01-01T00:00:00.000Z',
+            },
+            post: {
+              uri: 'at://did:plc:abc/app.bsky.feed.post/repost',
+              record: { text: 'repost', createdAt: '2026-02-15T11:00:00.000Z' },
+            },
+          }],
+        },
+      };
+    });
+    const provider = new BlueskyProvider();
+
+    const result = await provider.listPublishedPosts(
+      'did:plc:abc',
+      'unused',
+      new Date('2026-02-01T00:00:00.000Z'),
+      50,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getAuthorFeedMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual([]);
+  });
+});
+
+describe('BlueskyProvider.likeComment unlike viewer state (KAN-1226)', () => {
+  const integration = { customInstanceDetails: 'encrypted' } as any;
+
+  it('deletes the account like reported by the authenticated thread view', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: {
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
+      },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
+    expect(h.getPostThreadMock).toHaveBeenCalledWith({
+      uri: 'at://comment/1',
+      depth: 0,
+      parentHeight: 0,
+    });
+    expect(h.deleteLikeMock).toHaveBeenCalledWith('at://like/mine');
+  });
+
+  it('reports an unlike when Bluesky confirms the account has no like', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: { thread: { post: { viewer: {} } } },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.likeComment(
+      'me.bsky.social',
+      'tok',
+      'at://post/1',
+      'at://comment/1',
+      false,
+      integration
+    );
+
+    expect(result).toEqual({ liked: false });
+    expect(h.deleteLikeMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects when deleteLike fails instead of reporting a successful unlike', async () => {
+    h.getPostThreadMock.mockResolvedValueOnce({
+      data: {
+        thread: { post: { viewer: { like: 'at://like/mine' } } },
+      },
+    });
+    h.deleteLikeMock.mockRejectedValueOnce(new Error('delete failed'));
+
+    const provider = new BlueskyProvider();
+    await expect(
+      provider.likeComment(
+        'me.bsky.social',
+        'tok',
+        'at://post/1',
+        'at://comment/1',
+        false,
+        integration
+      )
+    ).rejects.toThrow('delete failed');
   });
 });
 

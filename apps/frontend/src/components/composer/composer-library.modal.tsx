@@ -97,7 +97,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
   const {
     integrations,
+    brandId,
+    campaignId,
+    date,
+    tags,
     reset,
+    setAllIntegrations,
+    setBrandId,
+    setCampaignId,
+    setDate,
+    setTags,
     setGlobalValue,
     setGlobalValueText,
     addGlobalValueMedia,
@@ -106,7 +115,16 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   } = useLaunchStore(
     useShallow((state) => ({
       integrations: state.integrations,
+      brandId: state.brandId,
+      campaignId: state.campaignId,
+      date: state.date,
+      tags: state.tags,
       reset: state.reset,
+      setAllIntegrations: state.setAllIntegrations,
+      setBrandId: state.setBrandId,
+      setCampaignId: state.setCampaignId,
+      setDate: state.setDate,
+      setTags: state.setTags,
       setGlobalValue: state.setGlobalValue,
       setGlobalValueText: state.setGlobalValueText,
       addGlobalValueMedia: state.addGlobalValueMedia,
@@ -208,6 +226,11 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       const posts = Array.isArray(parsed) ? parsed : parsed?.posts || [];
 
       reset();
+      setAllIntegrations(integrations);
+      setBrandId(brandId);
+      setCampaignId(campaignId);
+      setDate(date);
+      setTags(tags);
       for (const post of posts) {
         const integration = integrations.find(
           (i) => i.id === post?.integration?.id
@@ -219,6 +242,7 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
 
       const values = (posts[0]?.value || []).map((v: any) => ({
         id: makeId(10),
+        key: makeId(10),
         content:
           (v.content || '').indexOf('<p>') > -1
             ? v.content
@@ -233,14 +257,23 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
       setGlobalValue(
         values.length
           ? values
-          : [{ content: '', id: makeId(10), delay: 0, media: [] }]
+          : [{ content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] }]
       );
       setCurrent('global');
       onClose();
     },
     [
       integrations,
+      brandId,
+      campaignId,
+      date,
+      tags,
       reset,
+      setAllIntegrations,
+      setBrandId,
+      setCampaignId,
+      setDate,
+      setTags,
       addOrRemoveSelectedIntegration,
       setGlobalValue,
       setCurrent,
@@ -251,7 +284,9 @@ export const ComposerLibraryModal: FC<ComposerLibraryModalProps> = ({
   const insertSignature = useCallback(
     (sig: SignatureItem) => {
       if (!useLaunchStore.getState().global.length) {
-        setGlobalValue([{ content: '', id: makeId(10), delay: 0, media: [] }]);
+        setGlobalValue([
+          { content: '', id: makeId(10), key: makeId(10), delay: 0, media: [] },
+        ]);
       }
       const current = useLaunchStore.getState().global[0];
       const prefix = current?.content ? '\n\n' : '';

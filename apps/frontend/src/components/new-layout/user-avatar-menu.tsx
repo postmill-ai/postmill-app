@@ -8,6 +8,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { visibleSettingsNav } from '@postmill-ai/frontend/components/settings/settings-nav.config';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { LanguageMenuRow } from '@postmill-ai/frontend/components/layout/language.component';
 import { StreakComponent } from '@postmill-ai/frontend/components/layout/streak.component';
@@ -26,10 +27,11 @@ export const UserAvatarMenu = () => {
   const t = useT();
   const permissions = usePermissions();
   const fetch = useFetch();
-  const { isSecured } = useVariables();
+  const { isSecured, isGeneral, billingEnabled } = useVariables();
   const { canReplay, replayTour } = useGuidedTour();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   // Same flow as LogoutComponent: confirm, revoke the server session (secured
   // deployments), then hit /auth/logout (proxy clears the cookie). The old
@@ -48,10 +50,15 @@ export const UserAvatarMenu = () => {
       window.location.href = '/auth/logout';
     }
   }, [fetch, isSecured, t]);
-  // R5: hide the Settings entry for members whose role lacks settings:read.
+  // Hide Settings only when the role cannot open any settings section — an
+  // Editor may only have Channels (channels:manage), not settings:read.
   // Shown optimistically while permissions load; backend 403s backstop.
   const showSettings =
-    !permissions.isResolved || permissions.hasPermission('settings', 'read');
+    !permissions.isResolved ||
+    visibleSettingsNav(
+      { user, permissions, isGeneral, billingEnabled, showLogout: true },
+      t
+    ).length > 0;
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -67,7 +74,11 @@ export const UserAvatarMenu = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      // Escape unmounts the focused menu row, so put focus back on the trigger
+      // instead of letting it fall to <body> and losing the keyboard user's place.
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     if (open) {
       document.addEventListener('keydown', handleKeyDown);
@@ -81,12 +92,13 @@ export const UserAvatarMenu = () => {
     <div className="relative" ref={ref}>
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setOpen(!open)}
         data-tour="account-menu"
         aria-expanded={open}
         aria-haspopup={true}
         aria-label={t('account_menu', 'Account menu')}
-        className="flex items-center gap-[8px] hover:text-newTextColor"
+        className="flex items-center gap-[8px] rounded-[8px] hover:text-newTextColor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         {user.profile?.avatarUrl || user.profile?.picture?.path ? (
           <SafeImage

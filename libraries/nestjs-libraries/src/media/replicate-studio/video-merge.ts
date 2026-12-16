@@ -8,6 +8,19 @@ import type { StorageService } from '@postmill-ai/nestjs-libraries/database/pris
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Node's promisified `execFile` resolves with `{ stdout, stderr }`; the unit-test
+ * double replaces `execFile` with a bare callback function, for which `promisify`
+ * resolves with stdout directly. Normalize both shapes.
+ */
+function execFileStdout(result: unknown): string {
+  if (typeof result === 'string') return result;
+  const stdout = (result as { stdout?: unknown } | null)?.stdout;
+  if (typeof stdout === 'string') return stdout;
+  if (Buffer.isBuffer(stdout)) return stdout.toString();
+  return '';
+}
+
 interface Clip {
   url?: string;
   fileId?: string;
@@ -98,8 +111,7 @@ async function trimClip(
 
 async function getVideoDuration(filePath: string): Promise<number> {
   const probe = async (extraArgs: string[]): Promise<number | undefined> => {
-    // util.promisify(execFile) resolves to stdout directly (not { stdout, stderr }).
-    const stdout = await execFileAsync('ffprobe', [
+    const result = await execFileAsync('ffprobe', [
       '-v',
       'error',
       ...extraArgs,
@@ -107,7 +119,7 @@ async function getVideoDuration(filePath: string): Promise<number> {
       'default=noprint_wrappers=1:nokey=1',
       filePath,
     ]);
-    const parsed = parseFloat(stdout.toString().trim());
+    const parsed = parseFloat(execFileStdout(result).trim());
     if (!Number.isNaN(parsed) && parsed > 0) {
       return parsed;
     }
@@ -138,6 +150,31 @@ async function getVideoDuration(filePath: string): Promise<number> {
   }
 
   throw new Error(`Could not determine duration for ${filePath}`);
+}
+
+/**
+ * Probe a local clip for an audio stream. A clip without one must not be
+ * referenced as `[i:a]`: ffmpeg aborts with "Stream specifier ':a' matches no
+ * streams". Unprobeable inputs resolve true so ffmpeg surfaces the real error
+ * instead of silently muting a clip that may have audio.
+ */
+async function hasAudioStream(filePath: string): Promise<boolean> {
+  try {
+    const result = await execFileAsync('ffprobe', [
+      '-v',
+      'error',
+      '-select_streams',
+      'a',
+      '-show_entries',
+      'stream=index',
+      '-of',
+      'csv=p=0',
+      filePath,
+    ]);
+    return execFileStdout(result).trim().length > 0;
+  } catch {
+    return true;
+  }
 }
 
 export interface LocalMergeInput {
@@ -187,13 +224,28 @@ export async function mergeLocalFiles(
   }
 
   const durations: number[] = [];
+  const audioStreams: boolean[] = [];
   for (const tf of tempFiles) {
     durations.push(await getVideoDuration(tf));
+    audioStreams.push(await hasAudioStream(tf));
   }
 
   const filterParts: string[] = [];
+  // A source with no audio track gets generated silence of the same duration,
+  // so acrossfade can mix silent and audible clips without referencing a
+  // nonexistent stream.
+  for (let i = 0; i < tempFiles.length; i++) {
+    if (!audioStreams[i]) {
+      filterParts.push(
+        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}];`,
+      );
+    }
+  }
+
+  const audioInput = (i: number): string => (audioStreams[i] ? `[${i}:a]` : `[sil${i}]`);
+
   let lastVideo = '[0:v]';
-  let lastAudio = '[0:a]';
+  let lastAudio = audioInput(0);
 
   for (let i = 1; i < tempFiles.length; i++) {
     const transIdx = i - 1;
@@ -219,7 +271,7 @@ export async function mergeLocalFiles(
     filterParts.push(
       `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut};`,
     );
-    filterParts.push(`${lastAudio}[${i}:a]acrossfade=d=${duration}${audOut};`);
+    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut};`);
 
     lastVideo = vidOut;
     lastAudio = audOut;
@@ -230,10 +282,13 @@ export async function mergeLocalFiles(
     ...ffmpegInputs,
     '-filter_complex',
     filterParts.join(''),
+    // Filtergraph outputs are addressed by their bracketed labels; a bare
+    // `-map v1` is an input stream specifier and ffmpeg fails with
+    // "Stream map 'v1' matches no streams".
     '-map',
-    lastVideo.replace(/[[\]]/g, ''),
+    lastVideo,
     '-map',
-    lastAudio.replace(/[[\]]/g, ''),
+    lastAudio,
     '-c:v',
     'libx264',
     '-preset',

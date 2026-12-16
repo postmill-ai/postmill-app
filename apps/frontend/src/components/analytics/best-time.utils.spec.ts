@@ -72,4 +72,42 @@ describe('best-time formatting and selection', () => {
       ).format('YYYY-MM-DD HH:mm'),
     ).toBe('2026-06-08 09:00');
   });
+
+  it.each([
+    {
+      name: 'same week across spring-forward',
+      now: '2026-03-07T08:00:00',
+      expectedLocal: '2026-03-09 09:00',
+      expectedInstant: '2026-03-09T13:00:00.000Z',
+    },
+    {
+      name: 'next week across spring-forward',
+      now: '2026-03-02T09:00:00',
+      expectedLocal: '2026-03-09 09:00',
+      expectedInstant: '2026-03-09T13:00:00.000Z',
+    },
+    {
+      name: 'same week across fall-back',
+      now: '2026-10-31T08:00:00',
+      expectedLocal: '2026-11-02 09:00',
+      expectedInstant: '2026-11-02T14:00:00.000Z',
+    },
+    {
+      name: 'next week across fall-back',
+      now: '2026-10-26T09:00:00',
+      expectedLocal: '2026-11-02 09:00',
+      expectedInstant: '2026-11-02T14:00:00.000Z',
+    },
+  ])(
+    'preserves the zoned wall time and instant for the $name',
+    ({ now, expectedLocal, expectedInstant }) => {
+      const result = nextBestTimeDate(
+        { day: 1, hour: 9 },
+        newDayjs(now, 'America/New_York'),
+      );
+
+      expect(result.format('YYYY-MM-DD HH:mm')).toBe(expectedLocal);
+      expect(result.toISOString()).toBe(expectedInstant);
+    },
+  );
 });

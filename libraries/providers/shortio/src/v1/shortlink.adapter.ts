@@ -113,11 +113,10 @@ export class ShortioAdapter implements ShortLinkCapability {
             clicks: String(data.clicks || '0'),
           });
         } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
+          // Omit an unreadable link: a failure is never reported as zero clicks.
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;
@@ -137,11 +136,17 @@ export class ShortioAdapter implements ShortLinkCapability {
     }
     const data = (await response.json()) as any;
     const links = Array.isArray(data) ? data : data.links || [];
-    return links.map((link: any) => ({
-      short: `https://${link.domain || this.defaultDomain}/${link.idString || link.path}`,
-      original: link.originalURL || '',
-      clicks: String(link.clicks || '0'),
-    }));
+    return links.map((link: any) => {
+      const canonical = link.secureShortURL || link.shortURL;
+      const short = typeof canonical === 'string' && /^https?:\/\//.test(canonical)
+        ? canonical
+        : `https://${this.resolveDomain(ctx)}/${link.path || link.idString}`;
+      return {
+        short,
+        original: link.originalURL || '',
+        clicks: String(link.clicks || '0'),
+      };
+    });
   }
 }
 

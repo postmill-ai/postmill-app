@@ -14,7 +14,7 @@ import { OverviewTab } from './views/overview.tab';
 import { ChannelsTab } from './views/channels.tab';
 import { PostsTab } from './views/posts.tab';
 import { DrillBreadcrumb } from './drill/drill.breadcrumb';
-import { DrillState, OverviewResponse } from './utils';
+import { createFetchError, DrillState, OverviewResponse } from './utils';
 import { usePosts } from './hooks/usePosts';
 import { ErrorBoundary } from './error.boundary';
 import { ExportButton } from './export.button';
@@ -31,6 +31,7 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
 import { ChartIcon, FilterIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { getTimezone } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
 
 function getDefaultFrom(): string {
   return dayjs().subtract(30, 'day').format('YYYY-MM-DD');
@@ -61,8 +62,10 @@ interface CampaignListItem {
 // for the filter dropdown and the overview chart's campaign bands (6.5).
 const useAnalyticsCampaigns = () => {
   const fetch = useFetch();
-  return useSWR<CampaignListItem[]>('/campaigns', (url: string) =>
-    fetch(url).then((r: Response) => r.json())
+  return useSWR<CampaignListItem[]>('/campaigns', () =>
+    loadCampaignCatalog(fetch, () => {
+      throw createFetchError('campaigns_fetch_failed', 'Failed to load campaigns');
+    })
   );
 };
 
@@ -128,7 +131,10 @@ export const AnalyticsDashboard: FC = () => {
   );
 
   const { data: campaignData } = useAnalyticsCampaigns();
-  const campaignList = useMemo(() => campaignData || [], [campaignData]);
+  const campaignList = useMemo(
+    () => (Array.isArray(campaignData) ? campaignData : []),
+    [campaignData]
+  );
   const campaigns = useMemo(
     () => campaignList.map((c) => ({ id: c.id, name: c.name })),
     [campaignList]
@@ -218,6 +224,7 @@ export const AnalyticsDashboard: FC = () => {
           ids.length && ids.length < allIntegrationIds.length
             ? ids.join(',')
             : undefined,
+        page: '1',
       });
     },
     [allIntegrationIds, updateParams]
@@ -225,7 +232,7 @@ export const AnalyticsDashboard: FC = () => {
 
   const handleCampaignsChange = useCallback(
     (ids: string[]) => {
-      updateParams({ campaigns: ids.length ? ids.join(',') : undefined });
+      updateParams({ campaigns: ids.length ? ids.join(',') : undefined, page: '1' });
     },
     [updateParams]
   );
@@ -236,6 +243,7 @@ export const AnalyticsDashboard: FC = () => {
         from: range.from,
         to: range.to,
         compare: String(range.compare),
+        page: '1',
       });
     },
     [updateParams]
@@ -312,11 +320,11 @@ export const AnalyticsDashboard: FC = () => {
     });
   }, [updateParams]);
 
+  const hasDateFilter = from !== getDefaultFrom() || to !== getDefaultTo();
   const hasActiveFilters = Boolean(
     selectedChannels.length ||
     selectedCampaigns.length ||
-    from !== getDefaultFrom() ||
-    to !== getDefaultTo()
+    hasDateFilter
   );
 
   const clearFilters = useCallback(() => {
@@ -393,6 +401,7 @@ export const AnalyticsDashboard: FC = () => {
             campaigns={campaigns}
             selectedCampaigns={selectedCampaigns}
             onCampaignsChange={handleCampaignsChange}
+            onClearAll={clearFilters}
             exportSlot={
               <div className="flex items-center gap-[8px]">
                 <ShareButton />
@@ -516,7 +525,7 @@ export const AnalyticsDashboard: FC = () => {
           )}
           {tab === 'shortlinks' && (
             <ErrorBoundary>
-              <ShortlinksTab from={from} to={to} filtered={hasActiveFilters} onClearFilters={clearFilters} />
+              <ShortlinksTab from={from} to={to} filtered={hasDateFilter} onClearFilters={clearFilters} />
             </ErrorBoundary>
           )}
           {tab === 'posts' && (

@@ -1,6 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
+export interface DesignShareSettings {
+  enabled: boolean;
+  commentsEnabled: boolean;
+  expiresAt: Date;
+}
+
+export interface DesignShareWriteData extends DesignShareSettings {
+  token: string;
+}
+
 const commentList = {
   orderBy: { createdAt: 'desc' as const },
   take: 100,
@@ -56,30 +66,58 @@ export class DesignShareRepository {
     });
   }
 
-  saveShare(
+  /**
+   * Insert the first share for a design. Returns `null` when another request
+   * won the unique `designId` race, so callers can reuse the persisted winner
+   * instead of replacing the token its response already returned.
+   */
+  async createShareIfAbsent(
     orgId: string,
     designId: string,
-    data: {
-      token: string;
-      enabled: boolean;
-      commentsEnabled: boolean;
-      expiresAt: Date;
-      resetApproval?: boolean;
-    },
+    data: DesignShareWriteData,
+  ) {
+    try {
+      return await this._share.model.designShare.create({
+        data: { organizationId: orgId, designId, ...data },
+        include: { comments: commentList },
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code === 'P2002') return null;
+      throw error;
+    }
+  }
+
+  async updateShare(
+    orgId: string,
+    designId: string,
+    data: DesignShareSettings,
+  ) {
+    await this._share.model.designShare.updateMany({
+      where: { designId, organizationId: orgId },
+      data,
+    });
+    return this.findShareByDesign(orgId, designId);
+  }
+
+  /**
+   * Rotate the token only while the link is disabled. The conditional write
+   * lets concurrent re-enables converge on one token: one request rotates, the
+   * others see no row to update and read back the winner's token.
+   */
+  async rotateTokenIfDisabled(
+    orgId: string,
+    designId: string,
+    data: DesignShareWriteData & { resetApproval?: boolean },
   ) {
     const { resetApproval = false, ...shareData } = data;
-    return this._share.model.designShare.upsert({
-      where: { designId },
-      create: { organizationId: orgId, designId, ...shareData },
-      update: {
-        token: data.token,
-        enabled: data.enabled,
-        commentsEnabled: data.commentsEnabled,
-        expiresAt: data.expiresAt,
+    const { count } = await this._share.model.designShare.updateMany({
+      where: { designId, organizationId: orgId, enabled: false },
+      data: {
+        ...shareData,
         ...(resetApproval ? { approvedAt: null, approvedBy: null } : {}),
       },
-      include: { comments: commentList },
     });
+    return count ? this.findShareByDesign(orgId, designId) : null;
   }
 
   async disableShare(orgId: string, designId: string) {

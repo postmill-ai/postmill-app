@@ -65,6 +65,16 @@ describe('PagesPanel Carousel', () => {
     expect(store.getState().doc.outputs[0].pages).toBeUndefined();
   });
 
+  it('bounds the inline page rename input to the document name limit', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    render(<PagesPanel store={store} visible />);
+
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Page 2' }));
+
+    expect(screen.getByRole('textbox', { name: 'Rename page' })).toHaveProperty('maxLength', 200);
+  });
+
   it('disables every page mutation while the format is frozen', () => {
     const store = createDesignerStore();
     store.getState().addPage();

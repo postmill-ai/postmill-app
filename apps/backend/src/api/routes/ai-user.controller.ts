@@ -26,8 +26,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
-import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
-import { rethrowProviderError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-provider-error';
+import { rethrowAiRouteError } from '@postmill-ai/nestjs-libraries/ai/governance/rethrow-ai-route-error';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
@@ -462,18 +461,7 @@ export class AiUserController {
           );
       }
     } catch (err) {
-      if (err instanceof HttpException) throw err;
-      rethrowProviderError(err);
-      if (err instanceof CapabilityNotAvailable) {
-        throw new HttpException(err.message, HttpStatus.SERVICE_UNAVAILABLE);
-      }
-      this._logger.error(
-        `media operation '${body.operation}' failed for org ${orgId}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        (err as Error).message || 'Media operation failed',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Media operation failed');
     }
   }
 
@@ -490,10 +478,7 @@ export class AiUserController {
         limit: query.limit || 10,
       });
     } catch (err) {
-      throw new HttpException(
-        (err as Error).message || 'Semantic search is not available',
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
+      rethrowAiRouteError(err, 'Semantic search is not available');
     }
   }
 
@@ -537,14 +522,7 @@ Include a mix of popular and niche hashtags. Return only the hashtags array.`;
 
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `hashtags failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Hashtag generation is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Hashtag generation is temporarily unavailable');
     }
   }
 
@@ -583,14 +561,7 @@ For each comment, determine if the sentiment is positive, negative, or neutral, 
 
         return result;
       } catch (err) {
-        rethrowProviderError(err);
-        this._logger.error(
-          `comment sentiment failed for org ${org.id}: ${(err as Error).message}`,
-        );
-        throw new HttpException(
-          'Sentiment analysis is temporarily unavailable',
-          HttpStatus.INTERNAL_SERVER_ERROR,
-        );
+        rethrowAiRouteError(err, 'Sentiment analysis is temporarily unavailable');
       }
     }
 
@@ -618,14 +589,7 @@ Provide a concise summary, key points raised, and suggested action items.`;
 
         return result;
       } catch (err) {
-        rethrowProviderError(err);
-        this._logger.error(
-          `comment summary failed for org ${org.id}: ${(err as Error).message}`,
-        );
-        throw new HttpException(
-          'Comment summary is temporarily unavailable',
-          HttpStatus.INTERNAL_SERVER_ERROR,
-        );
+        rethrowAiRouteError(err, 'Comment summary is temporarily unavailable');
       }
     }
 
@@ -634,18 +598,22 @@ Provide a concise summary, key points raised, and suggested action items.`;
 
 ${body.commentContent ? `Comment to reply to:\n"${body.commentContent}"\n\n` : ''}Draft a friendly, professional reply from the social media manager's perspective. Keep the reply concise, engaging, and on-brand.`;
 
-    const reply = await this._aiModelProvider.generateText(
-      'agent',
-      prompt,
-      {
-        system:
-          'You are a helpful social media assistant. Draft a reply to a comment on a social media post. Return only the reply text — no preamble, quotes, or explanation.',
-        orgId: org.id,
-        brandId: body.brandId,
-      },
-    );
+    try {
+      const reply = await this._aiModelProvider.generateText(
+        'agent',
+        prompt,
+        {
+          system:
+            'You are a helpful social media assistant. Draft a reply to a comment on a social media post. Return only the reply text — no preamble, quotes, or explanation.',
+          orgId: org.id,
+          brandId: body.brandId,
+        },
+      );
 
-    return { suggestion: reply };
+      return { suggestion: reply };
+    } catch (err) {
+      rethrowAiRouteError(err, 'Comment reply is temporarily unavailable');
+    }
   }
 
   @Post('/best-time')
@@ -712,14 +680,7 @@ ${body.commentContent ? `Comment to reply to:\n"${body.commentContent}"\n\n` : '
 
       return { suggestion, hasAnalyticsData: hasData };
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `best-time failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Best time analysis is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Best time analysis is temporarily unavailable');
     }
   }
 
@@ -784,14 +745,7 @@ Return exactly ${body.platforms.length} results, one per requested platform.`;
 
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `repurpose failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Content repurposing is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Content repurposing is temporarily unavailable');
     }
   }
 
@@ -826,14 +780,7 @@ Return exactly ${body.platforms.length} results, one per requested platform.`;
 
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `compliance check failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Compliance check is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Compliance check is temporarily unavailable');
     }
   }
 
@@ -874,14 +821,7 @@ For each locale, provide an accurate translation that preserves the meaning, ton
 
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `translate failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Translation is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Translation is temporarily unavailable');
     }
   }
 
@@ -900,14 +840,7 @@ For each locale, provide an accurate translation that preserves the meaning, ton
       );
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `brand-memory index failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Brand memory indexing is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Brand memory indexing is temporarily unavailable');
     }
   }
 
@@ -924,14 +857,7 @@ For each locale, provide an accurate translation that preserves the meaning, ton
       );
       return { hits };
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `brand-memory search failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Brand memory search is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Brand memory search is temporarily unavailable');
     }
   }
 
@@ -974,14 +900,7 @@ Choose ${count} distinct tones from options like: professional, casual, humorous
 
       return result;
     } catch (err) {
-      rethrowProviderError(err);
-      this._logger.error(
-        `variants failed for org ${org.id}: ${(err as Error).message}`,
-      );
-      throw new HttpException(
-        'Variant generation is temporarily unavailable',
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
+      rethrowAiRouteError(err, 'Variant generation is temporarily unavailable');
     }
   }
 

@@ -46,7 +46,7 @@ export const designProviderName = (identifier: string) => {
   return {
     instagram: 'Instagram',
     facebook: 'Facebook',
-    x: 'X (Twitter)',
+    x: 'X',
     linkedin: 'LinkedIn',
     threads: 'Threads',
     tiktok: 'TikTok',

@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(utc);
 
@@ -48,7 +49,8 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _storageService: StorageService,
-    private _auditService: AuditService
+    private _auditService: AuditService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
 
   // Best-effort audit (B4): a logging failure must never break the channel action.
@@ -209,7 +211,7 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const uploadedPicture = picture
@@ -307,6 +309,10 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationsList(org);
   }
 
+  hasActiveIntegration(org: string) {
+    return this._integrationRepository.hasActiveIntegration(org);
+  }
+
   getIntegrationsHealth(org: string) {
     return this._integrationRepository.getIntegrationsHealth(org);
   }
@@ -324,16 +330,26 @@ export class IntegrationService {
     return this._integrationRepository.getIntegrationById(org, id);
   }
 
+  existsByInternalId(org: string, internalId: string) {
+    return this._integrationRepository.existsByInternalId(org, internalId);
+  }
+
   getIntegrationsByIds(org: string, ids: string[]) {
     return this._integrationRepository.getIntegrationsByIds(org, ids);
   }
 
-  async refreshToken(provider: SocialProvider, refresh: string, orgId?: string) {
+  async refreshToken(
+    provider: SocialProvider,
+    refresh: string,
+    orgId?: string,
+    providerConfigId?: string | null
+  ) {
     try {
       const clientInformation = orgId
         ? await this._integrationManager.requireClientInformation(
             provider.identifier,
-            orgId
+            orgId,
+            providerConfigId
           ).catch(() => undefined)
         : undefined;
       const { refreshToken, accessToken, expiresIn, name } =
@@ -400,7 +416,12 @@ export class IntegrationService {
         continue;
       }
 
-      const data = await this.refreshToken(provider, integration.refreshToken!, integration.organizationId);
+      const data = await this.refreshToken(
+        provider,
+        integration.refreshToken!,
+        integration.organizationId,
+        integration.providerConfigId
+      );
 
       if (!data) {
         await this.informAboutRefreshError(
@@ -563,11 +584,18 @@ export class IntegrationService {
     return { success: true };
   }
 
+  // `forceRefresh` forces the token-refresh branch; it exists for the
+  // RefreshToken retry below. `skipFailureBackoff` only bypasses the
+  // integration-failed marker (used by the on-demand Refresh button so a failed
+  // channel can be retried immediately). Keep them separate: forcing a token
+  // refresh for a healthy static-token channel (X, Facebook, Telegram, …)
+  // makes those adapters return no access token, which disconnects the channel.
   async checkAnalytics(
     org: Organization,
     integration: string,
     date: string,
-    forceRefresh = false
+    forceRefresh = false,
+    skipFailureBackoff = false
   ): Promise<AnalyticsData[]> {
     const getIntegration = await this.getIntegrationById(org.id, integration);
 
@@ -604,7 +632,11 @@ export class IntegrationService {
         .catch(() => undefined);
       throw err;
     };
-    if (!forceRefresh && (await ioRedis.get(failureKey))) {
+    if (
+      !forceRefresh &&
+      !skipFailureBackoff &&
+      (await ioRedis.get(failureKey))
+    ) {
       throw new Error('Analytics refresh failed recently');
     }
 
@@ -637,6 +669,13 @@ export class IntegrationService {
       `integration:${org.id}:${integration}:${date}`
     );
     if (getIntegrationData) {
+      // A manual recovery (skipFailureBackoff) or a successful RefreshToken
+      // retry can be served from the warm success entry. The marker may still
+      // be set from an earlier (or concurrent) failure, so clear it here too:
+      // otherwise the next ordinary read throws despite this success.
+      if (forceRefresh || skipFailureBackoff) {
+        await ioRedis.del(failureKey).catch(() => undefined);
+      }
       return JSON.parse(getIntegrationData);
     }
 
@@ -645,7 +684,7 @@ export class IntegrationService {
         const clientInformation = this._integrationManager.mergeExternalInstanceDetails(
           getIntegration,
           await this._integrationManager.requireClientInformation(
-            integration,
+            getIntegration.providerIdentifier,
             getIntegration.organizationId,
             getIntegration.providerConfigId
           ).catch(() => undefined)
@@ -669,7 +708,7 @@ export class IntegrationService {
         return loadAnalytics;
       } catch (e) {
         if (e instanceof RefreshToken) {
-          return this.checkAnalytics(org, integration, date, true);
+          return this.checkAnalytics(org, integration, date, true, true);
         }
         this._logger.warn(
           `checkAnalytics failed for integration ${integration}: ${
@@ -689,6 +728,15 @@ export class IntegrationService {
       org,
       integrationId
     );
+  }
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
   }
 
   async processInternalPlug(
@@ -720,7 +768,8 @@ export class IntegrationService {
 
     const getAllInternalPlugs = (
       await this._integrationManager.getInternalPlugs(
-        getIntegration.providerIdentifier
+        getIntegration.providerIdentifier,
+        data.orgId
       )
     ).internalPlugs.find((p: any) => p.identifier === data.plugName);
 
@@ -742,12 +791,14 @@ export class IntegrationService {
       data.orgId
     );
 
-    // @ts-ignore
-    await getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
-      getIntegration,
-      originalIntegration,
-      data.post,
-      data.information
+    await this._runWithChannelEgress(getIntegration, () =>
+      // @ts-ignore
+      getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
+        getIntegration,
+        originalIntegration,
+        data.post,
+        data.information
+      )
     );
 
     return;
@@ -780,14 +831,18 @@ export class IntegrationService {
       getPlugById.integration.organizationId
     );
 
-    // @ts-ignore
-    const process = await integration[getPlugById.plugFunction](
+    const process = await this._runWithChannelEgress(
       getPlugById.integration,
-      data.postId,
-      JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
-        all[current.name] = current.value;
-        return all;
-      }, {})
+      () =>
+        // @ts-ignore
+        integration[getPlugById.plugFunction](
+          getPlugById.integration,
+          data.postId,
+          JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
+            all[current.name] = current.value;
+            return all;
+          }, {})
+        )
     );
 
     if (process) {

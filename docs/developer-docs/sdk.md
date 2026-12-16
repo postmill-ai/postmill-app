@@ -71,7 +71,7 @@ post(posts: CreatePostDto): Promise<unknown>
 ```
 
 - **Endpoint**: `POST /public/v1/posts`
-- **Body**: `CreatePostDto` (`type`, `date`, `shortLink`, `tags`, `posts`, optional `campaignId`/`brandId`, etc.)
+- **Body**: `CreatePostDto` (`type`, `date` (optional when `type` is `'draft'`), `shortLink`, `tags`, `posts`, optional `campaignId`/`brandId`, etc.)
 - **Returns**: Created post data
 
 #### `postList(filters)`
@@ -150,7 +150,7 @@ deletePost(id: string): Promise<Response>
 ## Package details
 
 - **Package name**: `@postmill-ai/postmill-sdk`
-- **Version**: 2.0.1
+- **Version**: 2.0.2
 - **License**: AGPL-3.0
 - **Build**: Uses `tsup` for bundling.
 - **Dependencies**: none at runtime (types are local to `apps/sdk/src/types.ts`)

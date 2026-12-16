@@ -4,12 +4,14 @@ import type { Organization } from '@prisma/client';
 const getIntegrationListResponse = vi.fn();
 const invalidateIntegrationListCache = vi.fn();
 const getAllIntegrations = vi.fn();
+const getInternalPlugs = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: class {
     getIntegrationListResponse = getIntegrationListResponse;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
     getAllIntegrations = getAllIntegrations;
+    getInternalPlugs = getInternalPlugs;
   },
 }));
 
@@ -63,6 +65,15 @@ describe('IntegrationsController — delegation (A-19)', () => {
 
     expect(res).toEqual({ social: [], article: [] });
     expect(getAllIntegrations).toHaveBeenCalledWith('org-1');
+  });
+
+  it('passes the organization when listing internal plugs', async () => {
+    getInternalPlugs.mockResolvedValue({ internalPlugs: [] });
+
+    const res = await controller.getInternalPlugs('x', org);
+
+    expect(res).toEqual({ internalPlugs: [] });
+    expect(getInternalPlugs).toHaveBeenCalledWith('x', 'org-1');
   });
 
   it('delegates list invalidation to IntegrationManager.invalidateIntegrationListCache', async () => {

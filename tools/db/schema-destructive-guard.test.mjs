@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -74,12 +75,177 @@ test('does not split clauses on commas inside string defaults', () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('ALTER COLUMN SET NOT NULL does not count as ADD COLUMN NOT NULL', () => {
-  const sql = 'ALTER TABLE "X" ADD COLUMN "a" TEXT, ALTER COLUMN "b" SET NOT NULL;';
+test('blocks ADD COLUMN NOT NULL when the added column itself is named "default"', () => {
+  // Prisma emits this for a required field named `default`. The quoted
+  // identifier must not be mistaken for the DEFAULT keyword.
+  const result = runGuard('ALTER TABLE "A" ADD COLUMN "default" BOOLEAN NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"default" BOOLEAN NOT NULL/);
+});
+
+test('ignores DEFAULT text inside a string literal or CHECK constraint', () => {
+  const sql = `ALTER TABLE "A" ADD COLUMN "b" TEXT NOT NULL CHECK ("b" <> 'default');`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('ignores DEFAULT text inside line and block comments', () => {
+  const sql =
+    'ALTER TABLE "A" ADD COLUMN "b" TEXT NOT NULL -- no DEFAULT here\n' +
+    ';\n' +
+    'ALTER TABLE "C" ADD COLUMN "d" TEXT NOT NULL /* DEFAULT */;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
+test('an E-string escape does not hide a later NOT NULL column', () => {
+  // Regression for the splitTopLevel quote state: the backslash-escaped quote
+  // used to leave the parser inside a string, swallowing the second clause.
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT E'it\\'s', ADD COLUMN "b" TEXT NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 1, result.stderr);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('a dollar-quoted body does not hide a later NOT NULL column', () => {
+  const sql =
+    `ALTER TABLE "X" ADD COLUMN "a" TEXT DEFAULT $$it's$$, ADD COLUMN "b" TEXT NOT NULL;\n` +
+    `ALTER TABLE "Y" ADD COLUMN "c" TEXT DEFAULT $tag$it's$tag$;\n` +
+    'ALTER TABLE "Z" ADD COLUMN "d" TEXT NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+  assert.match(result.stderr, /"d" TEXT NOT NULL/);
+});
+
+test('a real DEFAULT followed by a dollar-quoted literal still passes', () => {
+  const sql = `ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL DEFAULT $$it's$$;`;
 
   const result = runGuard(sql);
 
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks ADD COLUMN NOT NULL inside a DO block or function body', () => {
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN "a" TEXT NOT NULL; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE "Y" ADD COLUMN "b" TEXT NOT NULL; END $fn$ LANGUAGE plpgsql;\n` +
+    `DO $$ BEGIN ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL DEFAULT 'it''s'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"a" TEXT NOT NULL/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+});
+
+test('still blocks NOT NULL changes run from a string literal', () => {
+  const sql =
+    `DO 'BEGIN ALTER TABLE "A" ADD COLUMN "a" TEXT NOT NULL; END';\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "B" ADD COLUMN "b" TEXT NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'ALTER TABLE "C" ALTER COLUMN "c" SET NOT NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "D" ADD COLUMN "d" TEXT NOT NULL DEFAULT ''x'''; END $$;\n` +
+    `ALTER TABLE "E" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "f" TEXT CHECK ("f" <> 'default');`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[(ADD COLUMN NOT NULL \(no DEFAULT\)|ALTER COLUMN SET NOT NULL)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+  assert.match(result.stderr, /"a" TEXT NOT NULL/);
+  assert.match(result.stderr, /"b" TEXT NOT NULL/);
+  assert.match(result.stderr, /"c" SET NOT NULL/);
+});
+
+test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
+  // The dollar-quoted body is literal code: its inner `''` must stay a SQL
+  // escape, not be decoded before the body is scanned.
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL DEFAULT 'it''s', ADD COLUMN "d" TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "Y" ADD COLUMN "e" TEXT NOT NULL DEFAULT 'it''s'; ALTER TABLE "Y" ADD COLUMN "f" TEXT NOT NULL; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+  assert.match(result.stderr, /"d" TEXT NOT NULL/);
+  assert.match(result.stderr, /"f" TEXT NOT NULL/);
+});
+
+test('blocks ALTER COLUMN SET NOT NULL independently of ADD COLUMN', () => {
+  // Regression for KAN-1324: a nullable-to-required change fails at apply time
+  // when existing rows contain NULL, even when the same ALTER TABLE also contains
+  // a safe nullable ADD COLUMN.
+  const sql = 'ALTER TABLE "X" ADD COLUMN "a" TEXT, ALTER COLUMN "b" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"b" SET NOT NULL/);
+  assert.doesNotMatch(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('blocks a standalone ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "Post" ALTER COLUMN "integrationId" SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"integrationId" SET NOT NULL/);
+});
+
+test('reports every ALTER COLUMN SET NOT NULL clause', () => {
+  const sql = `ALTER TABLE "X" ALTER COLUMN "a" SET NOT NULL,
+ALTER COLUMN "b" SET NOT NULL;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
+test('allows ALTER COLUMN DROP NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not flag NOT NULL in CREATE TABLE', () => {
+  const result = runGuard('CREATE TABLE "X" ("id" TEXT NOT NULL);');
+
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides ALTER COLUMN SET NOT NULL', () => {
+  const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" SET NOT NULL;', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
 });
 
 test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
@@ -93,6 +259,589 @@ test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
   assert.match(result.stderr, /DROP TABLE/);
   assert.match(result.stderr, /DROP COLUMN/);
   assert.match(result.stderr, /DROP CONSTRAINT/);
+});
+
+test('ignores DROP keywords in SQL comments', () => {
+  const sql =
+    '-- DROP TABLE is only a comment\n' +
+    '/* DROP COLUMN "gone"; DROP TABLE "gone" */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in nested block comments', () => {
+  const sql =
+    '/* outer /* inner */ DROP TABLE "Gone"; */\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "DROP COLUMN" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('ignores DROP keywords in escaped string literals and quoted identifiers', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'it\'\'s a DROP TABLE\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "weird""DROP CONSTRAINT" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks real DROP statements next to comments and quoted content', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'keep\'; -- DROP TABLE "not-real"\n' +
+    '/* note */ DROP TABLE "Gone";\n' +
+    'ALTER TABLE "X" DROP COLUMN "gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('reports the real DROP line after a comment line', () => {
+  const sql = '-- DROP TABLE "fake";\nDROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('quotes and comment markers inside a dollar-quoted body do not hide a later DROP', () => {
+  const sql =
+    'COMMENT ON TABLE "X" IS $$it\'s -- /* $$;\n' +
+    'DROP TABLE "Gone";\n' +
+    'COMMENT ON TABLE "Y" IS $tag$it\'s$tag$; ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "Z" ALTER COLUMN "a" SET DEFAULT \'b\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+});
+
+test('still blocks a DROP inside a DO block body', () => {
+  const result = runGuard('DO $$ BEGIN DROP TABLE "Gone"; END $$;');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('a backslash-escaped quote in an E string does not hide a later DROP', () => {
+  const sql =
+    'ALTER TABLE "X" ALTER COLUMN "l" SET DEFAULT E\'it\\\'s DROP TABLE\';\n' +
+    'DROP TABLE "Gone";\n' +
+    'ALTER TABLE "Y" ALTER COLUMN "m" SET DEFAULT \'q\';';
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 1\)/);
+});
+
+test('still blocks a DROP in a single-quoted DO or function body', () => {
+  const sql =
+    `DO 'BEGIN DROP TABLE "A"; END';\n` +
+    `DO LANGUAGE plpgsql E'BEGIN EXECUTE \\'DROP TABLE "B"\\'; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS 'BEGIN ALTER TABLE "C" DROP COLUMN "c"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "D" ALTER COLUMN "d" SET DEFAULT 'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\(line 4\)/);
+});
+
+test('still blocks a DROP in a U& Unicode string code body', () => {
+  const sql =
+    `DO U&'BEGIN DROP TABLE "A"; END';\n` +
+    `CREATE FUNCTION f() RETURNS void AS U&'BEGIN ALTER TABLE "B" DROP COLUMN "b"; END' LANGUAGE plpgsql;\n` +
+    `ALTER TABLE "C" ALTER COLUMN "c" SET DEFAULT U&'DROP TABLE';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 3\)/);
+});
+
+test('detects DROP TABLE when the keywords span lines', () => {
+  const result = runGuard('DROP\nTABLE "Gone";');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('detects DROP COLUMN and DROP CONSTRAINT split across lines', () => {
+  const sql =
+    'ALTER TABLE "X" DROP\nCOLUMN "gone";\n' + 'ALTER TABLE "X" DROP\nCONSTRAINT "x_pkey";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP CONSTRAINT\] \(line 3\)/);
+});
+
+test('a DROP keyword in a comment does not span lines into a finding', () => {
+  const sql = '-- DROP\nTABLE "fake";\nALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags column operations without the optional COLUMN keyword', () => {
+  // PostgreSQL allows ALTER TABLE operations to omit COLUMN, so hand-written
+  // migrations using these spellings must still be guarded.
+  const sql =
+    'ALTER TABLE "X" DROP "gone";\n' +
+    'ALTER TABLE "X" DROP IF EXISTS "gone";\n' +
+    'ALTER TABLE "X" ADD "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /"required" TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /"existing" SET NOT NULL/);
+});
+
+test('still flags the explicit COLUMN forms', () => {
+  const sql =
+    'ALTER TABLE "X" DROP COLUMN "gone";\n' +
+    'ALTER TABLE "X" ADD COLUMN "required" TEXT NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER COLUMN "existing" SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('does not treat other DROP/ADD/ALTER operations as column changes', () => {
+  // Only a missing COLUMN keyword should widen the patterns; non-column
+  // operations must keep behaving exactly as before.
+  const sql =
+    'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER "b" DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK ("a" > 0);\n' +
+    'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
+    'ALTER INDEX "x_idx" RENAME TO "y_idx";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('a bare DROP or a spaced ADD CONSTRAINT outside a column change is not flagged', () => {
+  const sql =
+    'ALTER TABLE "X"\n  ADD\n  CONSTRAINT "c" CHECK ("a" IS NOT NULL);\n' +
+    'ALTER TABLE "X" ADD /* why */ CONSTRAINT "d" CHECK ("b" IS NOT NULL);\n' +
+    'DROP ROUTINE f;\n' +
+    'DROP TEXT SEARCH CONFIGURATION c;\n' +
+    "DO $$ BEGIN\n  -- drop stale rows first\n  RAISE NOTICE 'drop shadow';\nEND $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags an enum-typed bare ADD and a bare DROP at the end of the input', () => {
+  const result = runGuard('ALTER TABLE "X" ADD "e" "MyEnum" NOT NULL;\nALTER TABLE "X" DROP "y"');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /"e" "MyEnum" NOT NULL/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+});
+
+test('flags hand-written column, table and constraint renames', () => {
+  // Regression for KAN-1607: Prisma spells a rename as DROP + ADD, but raw SQL
+  // can rename in place; migrate deploy then loses the old object.
+  const sql =
+    'ALTER TABLE "X" RENAME COLUMN "a" TO "b";\n' +
+    'ALTER TABLE "Y" RENAME TO "Z";\n' +
+    'ALTER TABLE "T" RENAME CONSTRAINT "old" TO "new";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+});
+
+test('flags a column rename without the optional COLUMN keyword', () => {
+  const result = runGuard('ALTER TABLE "X" RENAME "a" TO "b";');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /RENAME "a" TO "b"/);
+});
+
+test('flags keyword-named and non-ASCII columns in the optional COLUMN form', () => {
+  // The optional-COLUMN fallback must accept any identifier, including unquoted
+  // PostgreSQL keywords used as column names and non-ASCII letters.
+  const sql =
+    'ALTER TABLE "X" RENAME type TO "t";\n' +
+    'ALTER TABLE "X" RENAME value TO "v";\n' +
+    'ALTER TABLE "X" RENAME index TO "i";\n' +
+    'ALTER TABLE "X" RENAME user TO "u";\n' +
+    'ALTER TABLE "X" RENAME table TO "t";\n' +
+    'ALTER TABLE "X" RENAME café TO "c";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME COLUMN\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not treat a table named rename as a rename action', () => {
+  const sql =
+    'ALTER TABLE rename OWNER TO app;\n' +
+    'ALTER TABLE IF EXISTS rename OWNER TO app;\n' +
+    'ALTER TABLE ONLY rename OWNER TO app;\n' +
+    'ALTER TABLE public.rename OWNER TO app;\n' +
+    'ALTER TABLE "rename" OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags a column or table actually named rename exactly once', () => {
+  const sql =
+    'ALTER TABLE x RENAME COLUMN rename TO y;\n' + 'ALTER TABLE rename RENAME TO z;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+});
+
+test('flags renames in commented or punctuated code bodies', () => {
+  // Comments and quoted-identifier punctuation inside a DO block, function body
+  // or EXECUTE string must not hide the executable rename statement.
+  const sql =
+    'DO $$ BEGIN ALTER TABLE x /* note */ RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE "my-table" RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME TO y; -- trailing ;\nEND $$;\n' +
+    "DO 'BEGIN ALTER TABLE x /* note */ RENAME TO y; END';\n" +
+    'DO $$ BEGIN EXECUTE \'ALTER TABLE "my-table" RENAME TO y\'; END $$;\n' +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE x /* note */ RENAME TO y; END $fn$ LANGUAGE plpgsql;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not flag commented or string-literal rename text inside a code body', () => {
+  // A comment or a non-executed literal inside a DO block or function body is
+  // data; only the code around it and EXECUTE arguments run at migration time.
+  const sql =
+    'DO $$ BEGIN /* ALTER TABLE x RENAME TO y; */ END $$;\n' +
+    'DO $$ BEGIN -- ALTER TABLE x RENAME TO y;\nEND $$;\n' +
+    "DO $$ BEGIN RAISE NOTICE 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO 'BEGIN /* ALTER TABLE x RENAME TO y; */ END';\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN /* ALTER TABLE x RENAME TO y; */ END $fn$ LANGUAGE plpgsql;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags renames built by a dynamic EXECUTE expression', () => {
+  // The command string may be wrapped in format(...) or parentheses, or built
+  // from concatenated and dollar-quoted literals; all of them run at migration
+  // time and must be scanned as SQL.
+  const sql =
+    "DO $$ BEGIN EXECUTE format('ALTER TABLE x RENAME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE format($fmt$ALTER TABLE x RENAME TO y$fmt$); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  const findings = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
+test('flags renames whose table name comes from a function call or subquery', () => {
+  // A function call or scalar subquery supplies the relation name at run time.
+  // Its arguments are values, so the call must flatten to one identifier token
+  // instead of leaving the argument literal where the relation head is parsed.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || format('%I', t) || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || lower('X') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (SELECT 'x') || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || format('ALTER TABLE ' || '%I' || ' RENAME TO y', t); END $$;\n" +
+    // Controls: a plain variable and a concatenated literal already yielded a
+    // single relation token and must keep working.
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || t || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || 'x' || ' RENAME TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 9, result.stderr);
+});
+
+test('does not flag EXECUTE parameters, INTO targets or RAISE messages', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE format('SELECT %I', 't') USING 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE format('SELECT %I', 't') INTO rec; END $$;\n" +
+    "DO $$ BEGIN RAISE NOTICE format('ALTER TABLE x RENAME TO y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('reports an E-string body escape on its original line', () => {
+  // `\n` in an E-string decodes to a newline without moving the source line, so
+  // a one-line body must still report line 1 and quote the statement text. The
+  // function AS E'...' form has the same mapping.
+  const sql =
+    "DO E'BEGIN\\nALTER TABLE x RENAME TO y; END';\n" +
+    "CREATE FUNCTION f() RETURNS void AS E'BEGIN\\nALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /\[RENAME TABLE\] \(line 1\): DO E'BEGIN\\nALTER TABLE x RENAME TO y; END';/
+  );
+  assert.match(
+    result.stderr,
+    /\[RENAME TABLE\] \(line 2\): CREATE FUNCTION f\(\) RETURNS void AS E'BEGIN\\nALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;/
+  );
+});
+
+test('maps an E-string body finding to the original multi-line source', () => {
+  const sql = "DO E'BEGIN\n  ALTER TABLE x RENAME TO y;\nEND';";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\): ALTER TABLE x RENAME TO y;/);
+});
+
+test('detects rename keywords split across lines', () => {
+  const sql =
+    'ALTER TABLE "X" RENAME\nCOLUMN "a" TO "b";\n' +
+    'ALTER TABLE "Y"\n  RENAME\n  TO "Z";\n' +
+    'ALTER TABLE "T" RENAME\nCONSTRAINT "old" TO "new";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 6\)/);
+});
+
+test('ignores RENAME keywords in comments and string literals', () => {
+  const sql =
+    '-- ALTER TABLE "X" RENAME COLUMN "a" TO "b"\n' +
+    '/* ALTER TABLE "Y" RENAME TO "Z" */\n' +
+    'ALTER TABLE "X" ALTER COLUMN "label" SET DEFAULT \'RENAME TO\';\n' +
+    'COMMENT ON TABLE "X" IS $$RENAME COLUMN "a" TO "b"$$;\n' +
+    'ALTER TABLE "X" ADD COLUMN "note" TEXT DEFAULT \'RENAME CONSTRAINT\';\n' +
+    'ALTER TABLE "X" ADD COLUMN "safe" TEXT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not flag renames of objects that keep table data', () => {
+  // ALTER INDEX / ALTER TYPE RENAME VALUE are not table/column/constraint
+  // renames; only ALTER TABLE in-place renames are destructive.
+  const sql =
+    'ALTER INDEX "x_idx" RENAME TO "y_idx";\n' +
+    `ALTER TYPE "SubscriptionTier" RENAME VALUE 'STANDARD' TO 'STARTER';\n` +
+    'ALTER TABLE "X" RENAME ATTRIBUTE "a" TO "b";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not treat a column named rename as a rename action', () => {
+  const result = runGuard(
+    'ALTER TABLE "X" ADD COLUMN rename TEXT;\n' + 'ALTER TABLE "X" ADD COLUMN "rename" TEXT;'
+  );
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still blocks renames run from a DO block or string code body', () => {
+  const sql =
+    'DO $$ BEGIN ALTER TABLE "X" RENAME COLUMN "a" TO "b"; END $$;\n' +
+    'DO \'BEGIN ALTER TABLE "Y" RENAME TO "Z"; END\';\n' +
+    'DO $$ BEGIN EXECUTE \'ALTER TABLE "T" RENAME CONSTRAINT "old" TO "new"\'; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides rename findings', () => {
+  const result = runGuard('ALTER TABLE "X" RENAME COLUMN "a" TO "b";', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
+});
+
+test('flags unquoted keyword-named columns in bare DROP operations', () => {
+  // These are unreserved words: PostgreSQL accepts them as column names, so
+  // `ALTER TABLE "T" DROP type` is a column drop, not a `DROP TYPE` statement.
+  for (const name of [
+    'type',
+    'value',
+    'identity',
+    'role',
+    'language',
+    'event',
+    'access',
+    'server',
+    'policy',
+    'rule',
+    'domain',
+    'schema',
+  ]) {
+    const result = runGuard(`ALTER TABLE "T" DROP ${name};`);
+    assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/, name);
+  }
+});
+
+test('flags unquoted keyword-named columns in bare ADD and ALTER operations', () => {
+  const sql =
+    'ALTER TABLE "T" ADD type TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD value TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ADD identity TEXT NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER type SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER value SET NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER identity SET NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 3, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 3, result.stderr);
+});
+
+test('matches bare column operations case-insensitively', () => {
+  const result = runGuard('alter table "T" drop type, add value TEXT NOT NULL, alter identity SET NOT NULL;');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+});
+
+test('standalone object statements and ALTER COLUMN DROP subactions stay clean', () => {
+  const sql =
+    'DROP TYPE "T";\n' +
+    'DROP ROLE r;\n' +
+    'DROP POLICY p ON "T";\n' +
+    'DROP LANGUAGE l;\n' +
+    "ALTER TYPE \"T\" ADD VALUE 'x';\n" +
+    'ALTER TYPE "T" ADD ATTRIBUTE a TEXT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP DEFAULT;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP EXPRESSION;\n' +
+    'ALTER TABLE "T" ALTER COLUMN "c" DROP IDENTITY;\n' +
+    'ALTER TABLE "T" ALTER COLUMN unquoted DROP NOT NULL;\n' +
+    'ALTER TABLE "T" ALTER unquoted DROP DEFAULT;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('optional COLUMN support does not change results for committed migrations', () => {
+  const migrationsRoot = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../libraries/nestjs-libraries/src/database/prisma/migrations'
+  );
+  const migrationFiles = readdirSync(migrationsRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(migrationsRoot, entry.name, 'migration.sql'))
+    .filter((file) => existsSync(file));
+
+  const flagged = [];
+  for (const file of migrationFiles) {
+    const result = spawnSync(process.execPath, [guard, '--file', file], {
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_DESTRUCTIVE_SCHEMA: '' },
+    });
+    if (result.status !== 0) flagged.push(basename(dirname(file)));
+  }
+
+  // These historical migrations are intentionally destructive and were applied
+  // with the override. Every other committed migration must stay clean.
+  assert.deepEqual(flagged.sort(), [
+    '20260701000000_drop_exising_plug_data',
+    '20260830180000_no_legacy_v1',
+    '20260915000000_drop_customer',
+    '20261021000000_design_version_creator_setnull',
+  ]);
 });
 
 test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides findings', () => {

@@ -94,7 +94,10 @@ export class AnalyticsDetailService {
     const def = getMetricDef(metric);
     const fromDate = dayjs(from).startOf('day').toDate();
     const toDate = dayjs(to).endOf('day').toDate();
-    let dbIntegrations = await this.getIntegrations(org.id, integrationIds);
+    let dbIntegrations =
+      scoped && !integrationIds.length
+        ? []
+        : await this.getIntegrations(org.id, integrationIds);
     let ids = dbIntegrations.map((i) => i.id);
     // R1.6: the explicit channel filter captured BEFORE `ids` is reassigned to
     // the campaign's derived channel set, so the previous window is filtered by
@@ -384,7 +387,10 @@ export class AnalyticsDetailService {
     const scoped = campaignIds.length > 0;
     const dateStart = dayjs(date).startOf('day').toDate();
     const dateEnd = dayjs(date).endOf('day').toDate();
-    let dbIntegrations = await this.getIntegrations(org.id, integrationIds);
+    let dbIntegrations =
+      scoped && !integrationIds.length
+        ? []
+        : await this.getIntegrations(org.id, integrationIds);
     let ids = dbIntegrations.map((i) => i.id);
 
     const explicitFilter = ids.length ? [...ids] : undefined;
@@ -441,8 +447,9 @@ export class AnalyticsDetailService {
         channelTotals[row.integrationId] =
           (channelTotals[row.integrationId] || 0) + c;
       }
-    } else if (scoped) {
-      // Percent metric: average the day's levels, never sum/difference.
+    } else if (def.format === 'percent') {
+      // Percent metrics average, never sum/difference — both campaign levels
+      // and unscoped channel dailies (two channels at 50% and 70% = 60%).
       totalValue = valueRows.length
         ? valueRows.reduce((a, b) => a + b.value, 0) / valueRows.length
         : 0;
@@ -497,6 +504,7 @@ export class AnalyticsDetailService {
     return {
       date,
       metric,
+      format: def.format,
       value: totalValue,
       byChannel,
       posts,

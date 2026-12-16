@@ -1,6 +1,14 @@
 'use client';
 
-import React, { FC, Fragment, KeyboardEvent, ReactNode, useEffect, useRef } from 'react';
+import React, {
+  FC,
+  Fragment,
+  KeyboardEvent,
+  ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from 'react';
 import Link from 'next/link';
 import clsx from 'clsx';
 import { KebabMenu, KebabMenuItem } from '@postmill-ai/frontend/components/ui/kebab-menu';
@@ -164,6 +172,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     ? 'hidden @max-[1025px]:flex'
     : 'hidden mobile:flex';
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocusKey = useRef<string | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const tabbableKey = items.some((item) => item.key === activeKey)
     ? activeKey
@@ -190,9 +199,17 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
 
     event.preventDefault();
     const next = items[nextIndex];
+    pendingFocusKey.current = next.key;
     select(next);
     tabRefs.current.get(next.key)?.focus();
   };
+
+  useLayoutEffect(() => {
+    const key = pendingFocusKey.current;
+    if (!key) return;
+    pendingFocusKey.current = null;
+    if (key === activeKey) tabRefs.current.get(key)?.focus();
+  }, [activeKey]);
 
   useEffect(() => {
     if (!activeKey) return;

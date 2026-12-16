@@ -1,5 +1,11 @@
 import React, { useEffect } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModalManager, useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { ChannelGlobalPlugs } from './channel.global.plugs';
@@ -7,10 +13,15 @@ import { ChannelGlobalPlugs } from './channel.global.plugs';
 const mocks = vi.hoisted(() => ({
   aiActive: false,
   copilotTextarea: vi.fn(() => <div data-testid="copilot-textarea" />),
+  fetch: vi.fn(),
 }));
 
 vi.mock('@copilotkit/react-textarea', () => ({
   CopilotTextarea: mocks.copilotTextarea,
+}));
+
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mocks.fetch,
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
@@ -69,11 +80,14 @@ const CloseModalsOnUnmount = () => {
 describe('ChannelGlobalPlugs editor', () => {
   beforeEach(() => {
     mocks.aiActive = false;
+    mocks.fetch.mockReset();
+    mocks.fetch.mockResolvedValue({ ok: true });
   });
 
   afterEach(() => {
     cleanup();
     mocks.copilotTextarea.mockClear();
+    mocks.fetch.mockReset();
   });
 
   it('uses a normal editor without requiring a CopilotKit provider', async () => {
@@ -95,6 +109,23 @@ describe('ChannelGlobalPlugs editor', () => {
     expect((field as HTMLTextAreaElement).value).toBe('Follow-up post');
   });
 
+  it('names the plug switch after the plug and opens setup from the keyboard', async () => {
+    render(
+      <ModalManager>
+        <CloseModalsOnUnmount />
+        <ChannelGlobalPlugs
+          integration={{ id: 'threads-1', identifier: 'threads', name: 'Threads' }}
+        />
+      </ModalManager>
+    );
+
+    const toggle = screen.getByRole('switch', { name: 'Auto plug post' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.keyDown(toggle, { key: ' ' });
+    expect(await screen.findByPlaceholderText('Post to plug')).toBeTruthy();
+  });
+
   it('keeps the Copilot editor when AI is active', async () => {
     mocks.aiActive = true;
     render(
@@ -110,5 +141,49 @@ describe('ChannelGlobalPlugs editor', () => {
 
     expect(await screen.findByTestId('copilot-textarea')).toBeTruthy();
     expect(mocks.copilotTextarea).toHaveBeenCalled();
+  });
+
+  it('saves the validated plug message when AI is off', async () => {
+    render(
+      <ModalManager>
+        <CloseModalsOnUnmount />
+        <ChannelGlobalPlugs
+          integration={{ id: 'threads-1', identifier: 'threads', name: 'Threads' }}
+        />
+      </ModalManager>
+    );
+
+    fireEvent.click(screen.getByText('Auto plug post'));
+    const field = await screen.findByPlaceholderText('Post to plug');
+    fireEvent.change(field, { target: { value: 'Follow-up post' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(1));
+    const [url, init] = mocks.fetch.mock.calls[0];
+    expect(url).toBe('/integrations/threads-1/plugs');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      func: 'autoPlugPost',
+      fields: [{ name: 'post', value: 'Follow-up post' }],
+    });
+  });
+
+  it('does not save a message that fails the plug validation', async () => {
+    render(
+      <ModalManager>
+        <CloseModalsOnUnmount />
+        <ChannelGlobalPlugs
+          integration={{ id: 'threads-1', identifier: 'threads', name: 'Threads' }}
+        />
+      </ModalManager>
+    );
+
+    fireEvent.click(screen.getByText('Auto plug post'));
+    const field = await screen.findByPlaceholderText('Post to plug');
+    fireEvent.change(field, { target: { value: 'ab' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+
+    expect(await screen.findByText('Invalid value')).toBeTruthy();
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 });

@@ -44,6 +44,9 @@ export class PostsRepository {
     const unreadMap = new Map<string, number>();
 
     if (postIds.length > 0) {
+      // Compare against when the comment was first stored (`createdAt`), not the
+      // platform timestamp: comments posted before the post was marked read but
+      // synced afterwards must still show as unread.
       const unreadRows = await this._socialComment.$queryRaw<
         Array<{ post_id: string; unread: number }>
       >`
@@ -57,7 +60,7 @@ export class PostsRepository {
           sc."postId" IN (${Prisma.join(postIds)})
           AND sc."deletedAt" IS NULL
           AND sc."isOwn" = false
-          AND (pcr."lastReadAt" IS NULL OR sc."platformCreatedAt" > pcr."lastReadAt")
+          AND (pcr."lastReadAt" IS NULL OR sc."createdAt" > pcr."lastReadAt")
         GROUP BY sc."postId"
       `;
 
@@ -183,7 +186,12 @@ export class PostsRepository {
     });
   }
 
-  async getPosts(orgId: string, query: GetPostsDto, userId?: string) {
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    userId?: string,
+    options: { complete?: boolean } = {},
+  ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     // 4.3b: clamp the window server-side to ~92 days. A caller-supplied multi-year
@@ -235,8 +243,12 @@ export class PostsRepository {
         deletedAt: null,
         parentPostId: null,
       },
-      // 4.3b: bound the base row set feeding the interval expansion.
-      take: 1000,
+      // The public API paginates after expansion and therefore needs the full
+      // window; retain the internal calendar's bounded base query.
+      orderBy: options.complete
+        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
+        : undefined,
+      take: options.complete ? undefined : 1000,
       select: {
         id: true,
         content: true,
@@ -279,26 +291,48 @@ export class PostsRepository {
     });
 
     const posts = list.reduce((all, post) => {
-      if (!post.intervalInDays) {
+      if (post.intervalInDays == null) {
         return [...all, post];
       }
 
+      if (!Number.isInteger(post.intervalInDays) || post.intervalInDays <= 0) {
+        const publishDate = dayjs.utc(post.publishDate);
+        return publishDate.isSameOrAfter(startDate) && !publishDate.isAfter(endDate)
+          ? [...all, post]
+          : all;
+      }
+
       const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
+      const firstDate = dayjs.utc(post.publishDate);
+      const daysToStart = dayjs.utc(startDate).diff(firstDate, 'day', true);
+      const firstOffset = Math.max(
+        0,
+        Math.ceil(daysToStart / post.intervalInDays)
+      );
+      let startingDate = firstDate.add(
+        firstOffset * post.intervalInDays,
+        'days'
+      );
       while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
+        addMorePosts.push({
+          ...post,
+          publishDate: startingDate.toDate(),
+          actualDate: post.publishDate,
+        });
 
         startingDate = startingDate.add(post.intervalInDays, 'days');
       }
 
       return [...all, ...addMorePosts];
     }, [] as any[]);
+
+    if (options.complete) {
+      posts.sort(
+        (a, b) =>
+          dayjs.utc(a.publishDate).valueOf() - dayjs.utc(b.publishDate).valueOf() ||
+          a.id.localeCompare(b.id),
+      );
+    }
 
     if (userId) {
       await this._enrichWithUnreadComments(posts, userId);
@@ -327,8 +361,8 @@ export class PostsRepository {
     });
   }
 
-  getUndatedDrafts(orgId: string) {
-    return this._post.model.post.findMany({
+  async getUndatedDrafts(orgId: string) {
+    const drafts = await this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         state: State.DRAFT,
@@ -344,9 +378,11 @@ export class PostsRepository {
         publishDate: true,
         state: true,
         group: true,
+        intervalInDays: true,
         campaignId: true,
         approvalStatus: true,
         creationMethod: true,
+        image: true,
         tags: { select: { tag: true } },
         integration: {
           select: {
@@ -359,6 +395,11 @@ export class PostsRepository {
         },
       },
     });
+
+    return drafts.map(({ image, ...draft }) => ({
+      ...draft,
+      mediaType: this._computeMediaType(image),
+    }));
   }
 
   // Lean media preview for the calendar cards: first media item's path plus the
@@ -448,9 +489,10 @@ export class PostsRepository {
             },
           };
 
-    // Published and draft lists include past rows, so show the newest first.
+    // Only the scheduled view is upcoming; draft, published and all-states
+    // lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' || stateFilter === 'draft' ? 'desc' : 'asc';
+      stateFilter === 'scheduled' ? 'asc' : 'desc';
 
     const where = {
       AND: [
@@ -463,11 +505,11 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Drafts and published posts remain visible after their date passes;
-      // queued and combined views stay upcoming. Ordering handles the rest.
-      ...(['published', 'draft'].includes(stateFilter)
-        ? {}
-        : { publishDate: { gte: dayjs.utc().toDate() } }),
+      // Only scheduled work is upcoming. Drafts, published posts and the
+      // all-states view remain visible after their date passes.
+      ...(stateFilter === 'scheduled'
+        ? { publishDate: { gte: dayjs.utc().toDate() } }
+        : {}),
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
       intervalInDays: null as number | null,
@@ -786,6 +828,7 @@ export class PostsRepository {
         id: true,
         publishDate: true,
         intervalInDays: true,
+        integrationId: true,
         integration: {
           select: { providerIdentifier: true, providerVersion: true },
         },
@@ -835,6 +878,45 @@ export class PostsRepository {
       data: { state: 'PUBLISHING' },
     });
     return count;
+  }
+
+  async claimForRepeat(
+    id: string,
+    orgId: string,
+    repeatGeneration: number,
+    occurrenceDate: Date
+  ): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        repeatGeneration,
+        deletedAt: null,
+        OR: [
+          { lastRepeatOccurrence: null },
+          { lastRepeatOccurrence: { lt: occurrenceDate } },
+        ],
+      },
+      data: { lastRepeatOccurrence: occurrenceDate },
+    });
+    return count;
+  }
+
+  startRepeatGeneration(id: string, orgId: string) {
+    return this._post.model.post.update({
+      where: {
+        id,
+        organizationId: orgId,
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+      },
+      data: { repeatGeneration: { increment: 1 }, lastRepeatOccurrence: null },
+      select: { repeatGeneration: true },
+    });
   }
 
   // KAN-442: live claim re-read for resume redispatch. A post due right at
@@ -889,6 +971,19 @@ export class PostsRepository {
       result = result.replace(regex2, `$1[REDACTED]`);
     }
     return result;
+  }
+
+  async changePostStatus(id: string, state: State, orgId: string) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        state: { in: [State.DRAFT, State.QUEUE, State.ERROR] },
+        deletedAt: null,
+      },
+      data: { state },
+    });
+    return count;
   }
 
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {
@@ -950,7 +1045,7 @@ export class PostsRepository {
         state: 'PUBLISHED',
         pausedAt: { not: null },
       },
-      data: { publishDate: dayjs(date).toDate(), pausedAt: null },
+      data: { publishDate: dayjs.utc(date).toDate(), pausedAt: null },
     });
   }
 
@@ -1058,6 +1153,20 @@ export class PostsRepository {
     });
   }
 
+  countExistingPostsByIds(orgId: string, ids: string[]) {
+    if (!ids.length) {
+      return 0;
+    }
+    return this._post.model.post.count({
+      where: {
+        id: { in: ids },
+        organizationId: orgId,
+        deletedAt: null,
+        state: { in: ['QUEUE', 'PUBLISHED'] },
+      },
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {
@@ -1146,17 +1255,23 @@ export class PostsRepository {
     return !!post;
   }
 
-  async createOrUpdatePost(
+  private async _upsertPostValues(
+    db: {
+      post: any;
+      tagsPosts: any;
+      tags: any;
+    },
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,
     date: string | undefined,
     body: PostBody,
     tags: { value: string; label: string }[],
     creationMethod: CreationMethod,
-    inter?: number,
-    campaignId?: string,
-    brandId?: string,
-    createdById?: string,
+    inter: number | undefined,
+    campaignId: string | undefined,
+    brandId: string | undefined,
+    createdById: string | undefined,
+    group: string,
   ) {
     const posts: Prisma.PostGetPayload<{
       select: {
@@ -1171,7 +1286,6 @@ export class PostsRepository {
         };
       };
     }>[] = [];
-    const uuid = uuidv4();
 
     for (const value of body.value) {
       const updateData = (type: 'create' | 'update') => ({
@@ -1205,7 +1319,7 @@ export class PostsRepository {
           : {}),
         content: value.content,
         delay: value.delay || 0,
-        group: uuid,
+        group,
         intervalInDays: inter ? +inter : null,
 
         ...(type === 'create' ? { creationMethod } : {}),
@@ -1227,7 +1341,7 @@ export class PostsRepository {
       });
 
       posts.push(
-        await this._post.model.post.upsert({
+        await db.post.upsert({
           where: {
             // 0.1: org-scope the upsert key (extendedWhereUnique). A client-supplied
             // `value.id` belonging to another org fails this where and falls through to
@@ -1236,10 +1350,20 @@ export class PostsRepository {
             id: value.id || uuidv4(),
             organizationId: orgId,
           },
-          create: { ...updateData('create'), ...(campaignId ? { campaign: { connect: { id: campaignId } } } : {}), ...(brandId ? { brand: { connect: { id: brandId } } } : {}) },
+          create: {
+            ...updateData('create'),
+            ...(campaignId
+              ? { campaign: { connect: { id: campaignId, organizationId: orgId } } }
+              : {}),
+            ...(brandId
+              ? { brand: { connect: { id: brandId, organizationId: orgId } } }
+              : {}),
+          },
           update: {
             ...updateData('update'),
-
+            // A resubmitted id may still be soft-deleted by an older, buggy
+            // per-channel group save. Editing it must bring the row back.
+            deletedAt: null,
           },
           select: {
             id: true,
@@ -1256,7 +1380,7 @@ export class PostsRepository {
       );
 
       if (posts.length === 1) {
-        await this._tagsPosts.model.tagsPosts.deleteMany({
+        await db.tagsPosts.deleteMany({
           where: {
             post: {
               id: posts[0].id,
@@ -1266,7 +1390,7 @@ export class PostsRepository {
         });
 
         if (tags.length) {
-          const tagsList = await this._tags.model.tags.findMany({
+          const tagsList = await db.tags.findMany({
             where: {
               orgId: orgId,
               deletedAt: null,
@@ -1277,7 +1401,7 @@ export class PostsRepository {
           });
 
           if (tagsList.length) {
-            await this._post.model.post.update({
+            await db.post.update({
               where: {
                 id: posts[posts.length - 1].id,
                 organizationId: orgId,
@@ -1297,40 +1421,156 @@ export class PostsRepository {
       }
     }
 
-    const previousPost = body.group
-      ? (
-          await this._post.model.post.findFirst({
-            where: {
-              group: body.group,
-              // 0.2: org-scope the group cleanup so a guessed foreign group uuid
-              // can't leak a foreign post id or soft-delete another org's thread.
-              organizationId: orgId,
-              deletedAt: null,
-              parentPostId: null,
-            },
-            select: {
-              id: true,
-            },
-          })
-        )?.id!
-      : undefined;
+    return posts;
+  }
 
-    if (body.group) {
-      await this._post.model.post.updateMany({
+  private async _reconcileGroup(
+    db: { post: any },
+    orgId: string,
+    group: string,
+  ) {
+    const previousPost = (
+      await db.post.findFirst({
         where: {
-          group: body.group,
-          // 0.2: org-scope the group cleanup (see above).
+          group,
+          // 0.2: org-scope the group cleanup so a guessed foreign group uuid
+          // can't leak a foreign post id or soft-delete another org's thread.
           organizationId: orgId,
           deletedAt: null,
-        },
-        data: {
           parentPostId: null,
-          deletedAt: new Date(),
         },
-      });
-    }
+        select: {
+          id: true,
+        },
+      })
+    )?.id;
+
+    await db.post.updateMany({
+      where: {
+        group,
+        // 0.2: org-scope the group cleanup (see above).
+        organizationId: orgId,
+        deletedAt: null,
+      },
+      data: {
+        parentPostId: null,
+        deletedAt: new Date(),
+      },
+    });
+
+    return previousPost;
+  }
+
+  async createOrUpdatePost(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    body: PostBody,
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const posts = await this._upsertPostValues(
+      {
+        post: this._post.model.post,
+        tagsPosts: this._tagsPosts?.model?.tagsPosts,
+        tags: this._tags?.model?.tags,
+      },
+      state,
+      orgId,
+      date,
+      body,
+      tags,
+      creationMethod,
+      inter,
+      campaignId,
+      brandId,
+      createdById,
+      uuidv4()
+    );
+
+    const previousPost = body.group
+      ? await this._reconcileGroup(
+          { post: this._post.model.post },
+          orgId,
+          body.group
+        )
+      : undefined;
 
     return { previousPost, posts };
+  }
+
+  /**
+   * Persist every channel body of one edited group together.
+   *
+   * `createOrUpdatePost` mints a fresh group per body and reconciles the old
+   * group after each one. When a group edit arrives as one body per channel,
+   * the first body's reconcile soft-deletes the rows the later bodies are
+   * about to update. Upsert all bodies into one shared group first, then
+   * reconcile the old group exactly once.
+   */
+  async createOrUpdatePostGroup(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const oldGroup = bodies.find((body) => body.group)?.group;
+    const group = uuidv4();
+
+    return this._transaction.model.$transaction(async (tx) => {
+      const results: Prisma.PostGetPayload<{
+        select: {
+          id: true;
+          state: true;
+          integration: {
+            select: {
+              id: true;
+              providerIdentifier: true;
+              providerVersion: true;
+            };
+          };
+        };
+      }>[][] = [];
+
+      for (const body of bodies) {
+        results.push(
+          await this._upsertPostValues(
+            {
+              post: tx.post,
+              tagsPosts: tx.tagsPosts,
+              tags: tx.tags,
+            },
+            state,
+            orgId,
+            date,
+            body,
+            tags,
+            creationMethod,
+            inter,
+            campaignId,
+            brandId,
+            createdById,
+            group
+          )
+        );
+      }
+
+      const previousPost = oldGroup
+        ? await this._reconcileGroup({ post: tx.post }, orgId, oldGroup)
+        : undefined;
+
+      return { previousPost, posts: results.flat(), results };
+    });
   }
 
   async getPostById(id: string, org: string) {
@@ -1754,19 +1994,38 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Campaign drafts created before the approval flow — or tagged into a campaign
+   * without one — carry no stored approval status. The campaign UI and the
+   * scheduling gate already treat those as pending, so the dashboard must too;
+   * a plain (non-campaign) draft has no approval flow and stays excluded.
+   */
+  private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
+    return {
+      organizationId: orgId,
+      state: State.DRAFT,
+      deletedAt: null,
+      parentPostId: null,
+      AND: [
+        {
+          OR: [
+            { integrationId: null },
+            { integration: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          OR: [
+            { approvalStatus: 'pending' },
+            { approvalStatus: null, campaignId: { not: null } },
+          ],
+        },
+      ],
+    };
+  }
+
   getPendingApprovalPosts(orgId: string, limit: number) {
     return this._post.model.post.findMany({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: {
@@ -1794,17 +2053,7 @@ export class PostsRepository {
 
   getPendingApprovalPostCount(orgId: string) {
     return this._post.model.post.count({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        OR: [
-          { integrationId: null },
-          { integration: { deletedAt: null, organizationId: orgId } },
-        ],
-      },
+      where: this._pendingApprovalWhere(orgId),
     });
   }
 
@@ -1849,8 +2098,15 @@ export class PostsRepository {
     });
   }
 
-  getCampaignDrafts(campaignId: string, orgId: string) {
-    return this._post.model.post.findMany({
+  async getCampaignDrafts(campaignId: string, orgId: string) {
+    const include = {
+      integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
+    };
+    // Roots are the drafts attached to the campaign. Follow-ups must be loaded
+    // by thread `group`, not by `campaignId`: editing a campaign draft from the
+    // calendar or attaching a draft via `setPostCampaign` stores the campaign
+    // on the root row only, so child rows can have `campaignId: null`.
+    const roots = await this._post.model.post.findMany({
       where: {
         campaignId,
         organizationId: orgId,
@@ -1863,10 +2119,21 @@ export class PostsRepository {
         ],
       },
       orderBy: { publishDate: 'asc' },
-      include: {
-        integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
-      },
+      include,
     });
+    if (!roots.length) return roots;
+
+    const followUps = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: { not: null },
+        group: { in: [...new Set(roots.map((root) => root.group))] },
+      },
+      orderBy: { createdAt: 'asc' },
+      include,
+    });
+    return [...roots, ...followUps];
   }
 
   getCampaignPosts(campaignId: string, orgId: string) {

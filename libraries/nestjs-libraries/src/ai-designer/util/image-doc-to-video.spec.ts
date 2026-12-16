@@ -518,6 +518,24 @@ describe('entrance staggering and element porting', () => {
     expect(track.clips[0].transitionIn).toEqual({ type: 'fade', durationMs: 300 });
   });
 
+  it('carries vertical text orientation onto the ported text clips', () => {
+    const vo = imageOutputToVideo(
+      makeOutput({
+        children: [
+          el('vertical', 'text', { text: 'AB', textOrientation: 'vertical' }),
+          el('horizontal', 'text', { text: 'AB', textOrientation: 'horizontal' }),
+          el('default', 'text', { text: 'AB' }),
+        ],
+      })
+    );
+    const track = vo.tracks.find((t) => t.type === 'text')!;
+    expect(track.clips.map((clip) => clip.textOrientation)).toEqual([
+      'vertical',
+      'horizontal',
+      undefined,
+    ]);
+  });
+
   it('caps the stagger so a late clip keeps on-screen time', () => {
     const children = Array.from({ length: 40 }, (_, i) =>
       el(`t${i}`, 'text', { text: `line ${i}` })
@@ -737,6 +755,35 @@ describe('Edit as Video content preservation', () => {
     expect(clips[2].fileId).toBe('fallback');
     expect(clips[3].textStroke).toEqual({ color: '#000000', width: 2 });
     expect(StrictVideoOutputSchema.safeParse(output).success).toBe(true);
+  });
+
+  it('preserves vertical text as an editable vertical video clip', () => {
+    const output = imageOutputToVideo(
+      makeOutput({
+        children: [layer('vertical', 'text', {
+          text: 'Vertical', textOrientation: 'vertical',
+        })],
+      }),
+      { preserveContent: true, pageDurationMs: 5000 },
+    );
+
+    expect(output.tracks[0].type).toBe('text');
+    expect(output.tracks[0].clips[0]).toMatchObject({
+      text: 'Vertical', textOrientation: 'vertical',
+    });
+    expect(StrictVideoOutputSchema.safeParse(output).success).toBe(true);
+  });
+
+  it('requires a raster fallback only for active auto-fit text', () => {
+    const autoFit = layer('auto-fit', 'text', { text: 'Fit me', autoFit: true });
+    expect(preservedVideoElementUnsupportedReason(autoFit)).toBe('auto-fit text');
+    expect(() => imageOutputToVideo(makeOutput({ children: [autoFit] }), {
+      preserveContent: true,
+      pageDurationMs: 5000,
+    })).toThrow(/requires raster fallback: auto-fit text/);
+
+    const fixedSize = layer('fixed-size', 'text', { text: 'Fixed', autoFit: false });
+    expect(preservedVideoElementUnsupportedReason(fixedSize)).toBeNull();
   });
 
   it('keeps zero and missing stroke widths explicit without inventing an outline', () => {

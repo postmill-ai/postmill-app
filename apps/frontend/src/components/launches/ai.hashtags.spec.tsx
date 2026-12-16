@@ -325,6 +325,7 @@ describe('AiHashtags', () => {
     ['new-network', 'new-network', 'New Network'],
     ['mastodon', 'mastodon', 'Mastodon'],
     ['global', 'instagram', 'Instagram'],
+    ['x', 'twitter', 'X'],
   ])('maps the %s platform to %s', async (platform, expected, label) => {
     mocks.aiActive = true;
     mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ hashtags: [] }) });

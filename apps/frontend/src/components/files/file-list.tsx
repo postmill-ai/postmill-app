@@ -278,6 +278,7 @@ export const FileList: FC<{
       data={files}
       leadingRows={folderRows}
       rowProps={(file: FileItem) => ({
+        'data-file-id': file.id,
         ...(onFileMenu
           ? {
               onContextMenu: (e: React.MouseEvent) => onFileMenu(e, file),

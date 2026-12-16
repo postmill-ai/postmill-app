@@ -321,6 +321,7 @@ export const StorageTab: React.FC<{ activeSubTab?: SubTab }> = ({
       return {
         ...p,
         versionStatus: catalogEntry?.status ?? 'active',
+        sunsetAt: catalogEntry?.sunsetAt,
         featured: featuredById.has(kernelId),
         featuredSortOrder: featuredById.get(kernelId) ?? 0,
       };

@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   Post,
   Put,
@@ -23,7 +24,7 @@ import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.p
 import { ValidatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/validate.posts.dto';
 import { BulkCreatePostsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/bulk.create.posts.dto';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
@@ -40,6 +41,7 @@ import { SetPostColorDto } from '@postmill-ai/nestjs-libraries/dtos/posts/set.po
 import { ShortlinkActiveDto } from '@postmill-ai/nestjs-libraries/dtos/posts/shortlink-active.dto';
 import { UpdateReleaseIdDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-release-id.dto';
 import { ChangePostDateDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change-post-date.dto';
+import { ChangePostStatusDto } from '@postmill-ai/nestjs-libraries/dtos/posts/change.post.status.dto';
 import { UpdatePostTagsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update.post.tags.dto';
 import { FindSlotDto } from '@postmill-ai/nestjs-libraries/dtos/posts/find-slot.dto';
 import { UpdatePostMetadataDto } from '@postmill-ai/nestjs-libraries/dtos/posts/update-post-metadata.dto';
@@ -137,6 +139,7 @@ export class PostsController {
   }
 
   @Get('/:id/comments')
+  @RequirePermission('comments', 'read')
   async getComments(
     @GetOrgFromRequest() org: Organization,
     @Param('id', ParseCuidPipe) id: string
@@ -336,18 +339,36 @@ export class PostsController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: ValidatePostsDto
   ) {
-    return this._postsService.validatePosts(org.id, body?.posts || []);
+    return this._postsService.validatePosts(org.id, body?.posts || [], body?.type);
   }
 
   @Post('/')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the first create\'s result is replayed for 24h instead of creating another post group.',
+  })
   async createPost(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
-    @Body() body: CreatePostDto
+    @Body() body: CreatePostDto,
+    @Headers('x-idempotency-key') idempotencyKey?: string
   ) {
-    return this._postsService.validateAndCreatePost(org.id, body, 'WEB', false, user.id);
+    // Optional idempotency: a retry after an ambiguous client-side timeout
+    // re-sends the same key and gets the first create's result instead of a
+    // second post group (and a duplicate "post now" publish). Header-based so
+    // there is no DTO/whitelist change; absent key → unchanged behaviour.
+    return this._postsService.validateAndCreatePost(
+      org.id,
+      body,
+      'WEB',
+      false,
+      user.id,
+      idempotencyKey
+    );
   }
 
   @Post('/generator/draft')
@@ -486,6 +507,20 @@ export class PostsController {
       body.date,
       body.action ?? 'schedule'
     );
+  }
+
+  // In-app status changes (post details) stay on the session-authenticated
+  // surface. The public route is gated by the API entitlement, which Starter
+  // orgs do not have, so the UI must never depend on it.
+  @Put('/:id/status')
+  @RequirePermission('posts', 'update')
+  @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
+  changePostStatus(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: ChangePostStatusDto
+  ) {
+    return this._postsService.changePostStatus(org.id, id, body.status);
   }
 
   @Post('/preflight')

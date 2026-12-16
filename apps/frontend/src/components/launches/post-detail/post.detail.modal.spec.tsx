@@ -4,18 +4,46 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import timezonePlugin from 'dayjs/plugin/timezone';
 
 dayjs.extend(utc);
+dayjs.extend(timezonePlugin);
 
 vi.mock('@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils', () => ({
   isUSCitizen: () => false,
 }));
 
-vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
-  newDayjs: (...args: any[]) => dayjs(...args),
-  getTimezone: () => 'UTC',
-  getTimezoneAbbr: () => 'UTC',
-  getTimezoneLabel: () => 'UTC',
+const mockZone = vi.hoisted(() => ({ current: null as string | null }));
+
+vi.mock('@postmill-ai/frontend/components/layout/set.timezone', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@postmill-ai/frontend/components/layout/set.timezone')
+    >();
+  return {
+    ...actual,
+    newDayjs: (value?: any, timezone?: string) => {
+      const zone = mockZone.current ?? timezone;
+      if (zone) {
+        return actual.newDayjs(value, zone);
+      }
+      const d = dayjs(value);
+      (d as any).local = () => d;
+      return d;
+    },
+    getTimezone: () => mockZone.current ?? 'UTC',
+    getTimezoneAbbr: (_d?: any, tz?: string) => tz || 'UTC',
+    getTimezoneLabel: () => 'UTC',
+  };
+});
+
+const mockDatePickerProps = vi.hoisted(() => ({ current: null as any }));
+
+vi.mock('@postmill-ai/frontend/components/launches/helpers/date.picker', () => ({
+  DatePicker: (props: any) => {
+    mockDatePickerProps.current = props;
+    return <div data-testid="draft-date-picker" />;
+  },
 }));
 
 const mockFetchFn = vi.fn().mockResolvedValue({ ok: true });
@@ -158,11 +186,16 @@ vi.mock(
 );
 
 vi.mock('./comment.thread', () => ({
-  CommentThread: () => <div data-testid="comment-thread">CommentThread</div>,
+  CommentThread: ({ postContent }: any) => (
+    <div data-testid="comment-thread" data-post-content={postContent || ''}>
+      CommentThread
+    </div>
+  ),
 }));
 
 import useSWR from 'swr';
 import { PostDetailModal } from './post.detail.modal';
+import { CalendarContext } from '@postmill-ai/frontend/components/launches/calendar.context';
 
 const mockUseSWR = vi.mocked(useSWR);
 
@@ -227,6 +260,39 @@ function baseAnalyticsData() {
       likes: [{ date: '2024-01-01', value: 50 }],
     },
   };
+}
+
+function commentsUpdatePermissions() {
+  return {
+    role: 'editor',
+    permissions: ['comments:update'],
+    isSuperAdmin: false,
+  };
+}
+
+function groupedPublishedChannels() {
+  const first = {
+    ...basePostData().posts[0],
+    integration: {
+      id: 'int-1',
+      providerIdentifier: 'x',
+      name: 'X Channel',
+      picture: '/x.png',
+    },
+  };
+  const second = {
+    ...basePostData().posts[0],
+    id: 'post-9',
+    content: 'Channel B content',
+    releaseId: 'rel-2',
+    integration: {
+      id: 'int-2',
+      providerIdentifier: 'linkedin',
+      name: 'LinkedIn Page',
+      picture: '/li.png',
+    },
+  };
+  return { group: 'group-1', posts: [first, second] };
 }
 
 // Key-based routing (not call-order) so interactive re-renders (tab switches)
@@ -342,6 +408,7 @@ function stubData({
 describe('PostDetailModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockDatePickerProps.current = null;
     mockFetchFn.mockResolvedValue({ ok: true });
     mockMutateFn.mockResolvedValue(undefined);
   });
@@ -397,6 +464,16 @@ describe('PostDetailModal', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
     expect(screen.getAllByText('Twitter').length).toBeGreaterThan(0);
+  });
+
+  it('shows the explicitly passed brand zone outside the calendar provider', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(
+      <PostDetailModal postId="post-1" timezone="America/New_York" />
+    );
+
+    expect(screen.getByText('Jan 15, 2024 07:00')).toBeTruthy();
+    expect(screen.getByText('{{time}} your time')).toBeTruthy();
   });
 
   it('renders post content through the preview pane', () => {
@@ -534,6 +611,35 @@ describe('PostDetailModal', () => {
     }
   });
 
+  it('renders one valid release link per destination for a comma-joined releaseURL', () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          releaseURL:
+            'https://www.reddit.com/r/selfhosted/comments/aaa/post/,https://www.reddit.com/r/webdev/comments/bbb/post/',
+          releaseId: 't3_aaa,t3_bbb',
+          integration: {
+            id: 'int-1',
+            name: 'Reddit',
+            providerIdentifier: 'reddit',
+          },
+        },
+      ],
+    });
+    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+
+    const selfhosted = screen.getByRole('link', { name: 'r/selfhosted' });
+    const webdev = screen.getByRole('link', { name: 'r/webdev' });
+    expect(selfhosted.getAttribute('href')).toBe(
+      'https://www.reddit.com/r/selfhosted/comments/aaa/post/'
+    );
+    expect(webdev.getAttribute('href')).toBe(
+      'https://www.reddit.com/r/webdev/comments/bbb/post/'
+    );
+  });
+
   it('does not show "View on {{platform}}" when releaseURL is "missing"', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], releaseURL: 'missing' }],
@@ -598,6 +704,38 @@ describe('PostDetailModal', () => {
     expect(onDuplicate).toHaveBeenCalledTimes(1);
   });
 
+  it('hides the published metadata editor without posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.queryByTestId('post-metadata-editor')).toBeNull();
+    expect(screen.getByTestId('post-notes')).toBeTruthy();
+    expect(screen.getByText('Post ID')).toBeTruthy();
+  });
+
+  it('shows the published metadata editor with posts:update permission', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'editor',
+        permissions: ['posts:update'],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.getByTestId('post-metadata-editor')).toBeTruthy();
+  });
+
   it('removes full editing and uses Postmill-only removal wording for published posts', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(
@@ -634,6 +772,31 @@ describe('PostDetailModal', () => {
     expect(mockReconnectChannel).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'int-1', refreshNeeded: true })
     );
+  });
+
+  it('hides Retry after permissions resolve without posts:update', () => {
+    const data = basePostData({
+      posts: [
+        {
+          ...basePostData().posts[0],
+          state: 'ERROR',
+          error: 'Publishing failed',
+        },
+      ],
+    });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    expect(screen.getByText('Publishing failed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 
   it('renders KPI strip with metric labels and totals', () => {
@@ -727,6 +890,14 @@ describe('PostDetailModal', () => {
     expect(screen.getByTestId('comment-thread')).toBeTruthy();
   });
 
+  it('gives CommentThread the post body for AI reply drafts', () => {
+    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    render(<PostDetailModal postId="post-1" />);
+    expect(
+      screen.getByTestId('comment-thread').getAttribute('data-post-content'),
+    ).toBe('Hello world');
+  });
+
   // Published posts never see the "not yet published" empty state — the thread
   // itself reports unsupported/empty channels.
   it('renders CommentThread for PUBLISHED even when releaseId is "missing"', () => {
@@ -810,6 +981,66 @@ describe('PostDetailModal', () => {
     expect(screen.queryByText('Channel A content')).toBeNull();
   });
 
+  it('marks each selected published channel read once', async () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      groupData: groupedPublishedChannels(),
+      permissionsData: commentsUpdatePermissions(),
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    await waitFor(() =>
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/post-1/social-comments/read',
+        { method: 'POST' },
+      ),
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
+
+    await waitFor(() =>
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/post-9/social-comments/read',
+        { method: 'POST' },
+      ),
+    );
+    expect(mockFetchFn).toHaveBeenCalledWith(
+      '/posts/post-9/social-comments/unread-count',
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /X Channel/ }));
+    expect(
+      mockFetchFn.mock.calls.filter(
+        ([url, options]) =>
+          url === '/posts/post-1/social-comments/read' &&
+          options?.method === 'POST',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not probe or mark channels read without comments:update', () => {
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      groupData: groupedPublishedChannels(),
+      permissionsData: {
+        role: 'viewer',
+        permissions: [],
+        isSuperAdmin: false,
+      },
+    });
+    render(<PostDetailModal postId="post-1" />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /LinkedIn Page/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /X Channel/ }));
+
+    expect(
+      mockFetchFn.mock.calls.filter(([url]) =>
+        url.includes('/social-comments/'),
+      ),
+    ).toEqual([]);
+  });
+
   it('shows no channel tabs for single-channel groups', () => {
     stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
     render(<PostDetailModal postId="post-1" />);
@@ -819,7 +1050,11 @@ describe('PostDetailModal', () => {
   // 4.6e — mark-read now probes the unread count first, then POSTs read. The
   // POST is deferred behind the awaited probe, so it is not synchronous on mount.
   it('probes unread-count then POSTs mark-read on mount for a published post', async () => {
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
@@ -841,7 +1076,11 @@ describe('PostDetailModal', () => {
         json: async () => ({ unreadCount: 3 }),
       })
       .mockResolvedValueOnce({ ok: true });
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() => expect(mockMutateFn).toHaveBeenCalled());
   });
@@ -853,7 +1092,11 @@ describe('PostDetailModal', () => {
         json: async () => ({ unreadCount: 0 }),
       })
       .mockResolvedValueOnce({ ok: true });
-    stubData({ postData: basePostData(), analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: basePostData(),
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     await waitFor(() =>
       expect(mockFetchFn).toHaveBeenCalledWith(
@@ -869,7 +1112,11 @@ describe('PostDetailModal', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], state: 'DRAFT' }],
     });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
@@ -881,7 +1128,11 @@ describe('PostDetailModal', () => {
     const data = basePostData({
       posts: [{ ...basePostData().posts[0], releaseId: 'missing' }],
     });
-    stubData({ postData: data, analyticsData: baseAnalyticsData() });
+    stubData({
+      postData: data,
+      analyticsData: baseAnalyticsData(),
+      permissionsData: commentsUpdatePermissions(),
+    });
     render(<PostDetailModal postId="post-1" />);
     expect(mockFetchFn).not.toHaveBeenCalledWith(
       '/posts/post-1/social-comments/read',
@@ -1053,17 +1304,55 @@ describe('PostDetailModal', () => {
       ).toBe(false);
     });
 
-    it('schedules through the existing status endpoint and closes on success', async () => {
+    it('edits the selected channel instead of the originally opened post', () => {
+      const onEdit = vi.fn();
+      stubData({
+        postData: draftPostData(),
+        groupData: {
+          group: 'group-1',
+          posts: [
+            draftPostData().posts[0],
+            {
+              ...draftPostData().posts[0],
+              id: 'post-9',
+              content: 'Second channel draft',
+              integration: {
+                id: 'int-9',
+                name: 'Second Bakery',
+                providerIdentifier: 'instagram',
+              },
+            },
+          ],
+        },
+      });
+      render(<PostDetailModal postId="post-1" onEdit={onEdit} />);
+
+      fireEvent.click(screen.getByRole('tab', { name: /Second Bakery/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Edit draft' }));
+
+      expect(onEdit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'post-9',
+          integration: expect.objectContaining({ id: 'int-9' }),
+        }),
+      );
+    });
+
+    it('schedules through the internal session status endpoint and closes on success', async () => {
       stubData({ postData: draftPostData() });
       render(<PostDetailModal postId="post-1" />);
       fireEvent.click(screen.getByTestId('schedule-draft'));
       await waitFor(() => expect(mockCloseCurrentFn).toHaveBeenCalled());
       expect(mockFetchFn).toHaveBeenCalledWith(
-        '/public/v1/posts/post-1/status',
+        '/posts/post-1/status',
         {
           method: 'PUT',
           body: JSON.stringify({ status: 'schedule' }),
         },
+      );
+      expect(mockFetchFn).not.toHaveBeenCalledWith(
+        '/public/v1/posts/post-1/status',
+        expect.anything(),
       );
       expect(mockToastShowFn).toHaveBeenCalledWith(
         'Draft scheduled',
@@ -1085,6 +1374,27 @@ describe('PostDetailModal', () => {
         ),
       );
       expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('treats a campaign draft without an approval status as pending', () => {
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              campaignId: 'camp-1',
+              approvalStatus: null,
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      expect(screen.getByText('Pending approval')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Reject' })).toBeTruthy();
+      expect(
+        (screen.getByTestId('schedule-draft') as HTMLButtonElement).disabled,
+      ).toBe(true);
     });
 
     it('requires campaign approval before scheduling', () => {
@@ -1229,6 +1539,124 @@ describe('PostDetailModal', () => {
         '/public/v1/posts/post-1/status',
         expect.anything(),
       );
+    });
+
+    it('keeps a draft suggested time at the same wall hour across spring-forward', async () => {
+      mockZone.current = 'America/New_York';
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-03-07T13:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: {
+            heatmap: [],
+            bestSlots: [{ day: 1, hour: 9, avgEngagement: 12 }],
+          },
+        });
+        render(<PostDetailModal postId="post-1" />);
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        const suggestions = screen.getByText('Suggested times').parentElement!;
+        fireEvent.click(suggestions.querySelector('button')!);
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-03-09T13:00:00',
+              action: 'update',
+            }),
+          }),
+        );
+      } finally {
+        vi.useRealTimers();
+        mockZone.current = null;
+      }
+    });
+
+    it('uses the calendar zone for the draft picker, display, and suggested-time submission', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-12T12:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: { bestSlots: [{ day: 5, hour: 9 }] },
+        });
+        render(
+          <CalendarContext.Provider
+            value={{
+              timezone: 'America/New_York',
+              userTimezone: 'UTC',
+            } as any}
+          >
+            <PostDetailModal postId="post-1" />
+          </CalendarContext.Provider>
+        );
+
+        expect(mockDatePickerProps.current.timezone).toBe('America/New_York');
+        expect(mockDatePickerProps.current.date.format('HH:mm')).toBe('07:00');
+        expect(screen.getByText('Jan 15, 2024 07:00')).toBeTruthy();
+        expect(screen.getByText('America/New_York')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        expect(
+          swrKeys().some(
+            (key) =>
+              typeof key === 'string' &&
+              key.startsWith('/public/v1/analytics/best-time') &&
+              key.includes('tz=America%2FNew_York')
+          )
+        ).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: 'Jun 12, 2026 09:00' }));
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-06-12T13:00:00',
+              action: 'update',
+            }),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('uses the timezone prop when it renders outside CalendarContext', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-12T12:00:00.000Z'));
+      try {
+        stubData({
+          postData: draftPostData(),
+          bestTimeData: { bestSlots: [{ day: 5, hour: 9 }] },
+        });
+        render(
+          <PostDetailModal postId="post-1" timezone="America/New_York" />
+        );
+
+        expect(mockDatePickerProps.current.timezone).toBe('America/New_York');
+        expect(screen.getByText('America/New_York')).toBeTruthy();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Best time' }));
+        expect(
+          swrKeys().some(
+            (key) =>
+              typeof key === 'string' &&
+              key.startsWith('/public/v1/analytics/best-time') &&
+              key.includes('tz=America%2FNew_York')
+          )
+        ).toBe(true);
+        fireEvent.click(screen.getByRole('button', { name: 'Jun 12, 2026 09:00' }));
+        await waitFor(() =>
+          expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/date', {
+            method: 'PUT',
+            body: JSON.stringify({
+              date: '2026-06-12T13:00:00',
+              action: 'update',
+            }),
+          })
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('shows best-time empty and failure states', () => {

@@ -17,12 +17,14 @@ const placeholders = (value: string) =>
   [...value.matchAll(/{{([^}]+)}}/g)].map((match) => match[1]).sort();
 
 const translatedKeys = [
+  'no_channel',
   'channels_needing_details',
   'n_selected_count',
   'customize_for_platform',
   'platform_details',
   'select_all',
   'using_same_text_as_all_channels',
+  'apply_channel_changes_before_saving',
 ];
 
 const pluralCases = [
@@ -116,7 +118,12 @@ describe('composer channel localization', () => {
       ]) {
         expect(catalog[key], `${locale} ${key}`).toBeTruthy();
       }
-      for (const key of ['all_channels', 'more_channels', 'post_channels']) {
+      for (const key of [
+        'all_channels',
+        'more_channels',
+        'post_channels',
+        'no_channel',
+      ]) {
         expect(
           source.match(new RegExp(`^  "${key}":`, 'gm')),
           `${locale} ${key} occurs once`,

@@ -15,8 +15,8 @@ import {
 } from './raster-layers';
 import { DEFAULT_TOOL_ID, getTool, railGroupOfTool, railMemoryKey } from './tools';
 import type { SelectionMask } from './selection-mask';
-import { DESIGNER_DOC_VERSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
-import { splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
+import { DESIGNER_DOC_VERSION, MAX_DIMENSION, MAX_OUTPUTS, MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
+import { splitSourceForClip, splitSpeedCurveForClip } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import {
   pageChildren,
   withPageChildren,
@@ -25,6 +25,7 @@ import {
   removePageAt,
   duplicatePageAt,
   movePage,
+  cloneElementsForDuplication,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   duplicateImageOutput,
@@ -39,13 +40,11 @@ import { withLoopAnimationVersion, withMotionPathVersion, withTextStrokeVersion 
 import { rescaleMotionPathTimes, splitMotionPath } from '@postmill-ai/nestjs-libraries/media/designer-doc/motion-path';
 import {
   smartReflow,
-  computeContainerBoxes,
-  computeGroupBoxes,
-  computeTextStackBoxes,
   reflowBackground,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
-import { restoreMissingPrimaryElements, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
+import { restoreMissingPrimaryElements, resizeImageOutput, seedCopy, seedChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/seed-copy';
 import { canSplitClipAt } from './timeline-split';
+import { clampFreezeAtMs } from './clip-freeze';
 import { TEXT_ANIMATION_PRESETS, buildTextAnimationUpdate, matchTextAnimationPreset } from './text-animation-presets';
 import {
   applyLinked,
@@ -57,13 +56,14 @@ import {
 import {
   hasFrozenOutputMutation,
   isOutputFrozen,
+  structurallyEqual,
   withOutputFrozen,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, groupBounds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -138,6 +138,30 @@ export { migrateDoc };
  *  drag-below-creates-track gesture, landing on occupied tracks) would
  *  otherwise grow the doc and the render graph without limit. */
 export const MAX_TRACKS = 40;
+
+/**
+ * The single clip-write guard.
+ *
+ * Every surface that mutates a clip — inspector controls, the keyframe lane,
+ * the paint tools, smart-filter bakes — funnels through this resolution, so
+ * "the track is locked" cannot drift between gestures, history and autosave.
+ * Null means the write must be refused: no doc change, no history entry, no
+ * upload. A frozen output and a missing clip are refused for the same reason.
+ */
+export const resolveClipWriteTarget = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  trackId: string,
+  clipId: string
+): { output: VideoOutput; track: VideoTrack; clip: VideoClip } | null => {
+  const output = doc.outputs[outputIndex] as VideoOutput | undefined;
+  if (!output || doc.mode !== 'video' || isOutputFrozen(output)) return null;
+  const track = output.tracks.find((candidate) => candidate.id === trackId);
+  if (!track || track.locked) return null;
+  const clip = track.clips.find((candidate) => candidate.id === clipId);
+  if (!clip) return null;
+  return { output, track, clip };
+};
 export {
   pageChildren,
   pageCount,
@@ -215,6 +239,7 @@ export interface DesignerState {
   designFolder: { id: string; name: string } | null;
   isUserNamed: boolean;
   isDirty: boolean; isSaving: boolean; lastSaved: Date | null;
+  designUpdatedAt: string | null;
   /** Editor-only projection state; preview patches never enter `doc` or history. */
   previewRevision: number;
   isPreviewing: boolean;
@@ -411,6 +436,7 @@ export interface DesignerActions {
     preset: { formatId: string; name: string; width: number; height: number },
     opts?: { linkContent?: boolean; sourceIndex?: number }
   ) => boolean;
+  addOutputFromGroup: (groupId: string) => boolean;
   duplicateOutput: (index: number, opts?: { linkContent?: boolean }) => boolean;
   removeOutput: (index: number) => void;
   resizeOutput: (index: number, width: number, height: number, formatId?: string, name?: string) => void;
@@ -463,7 +489,8 @@ export interface DesignerActions {
   undo: () => void; redo: () => void; pushHistory: (label?: string) => void;
   /** Jump straight to a history entry, as Photoshop's History panel does. */
   jumpToHistory: (index: number) => void;
-  markSaved: () => void; setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
+  markSaved: (updatedAt?: string) => void; setDesignUpdatedAt: (updatedAt: string | null) => void;
+  setSaving: (saving: boolean) => void; setSaveFailed: (failed: boolean) => void;
   setSaveRetryPaused: (paused: boolean) => void;
   reset: (width?: number, height?: number) => void;
   loadDesign: (
@@ -504,6 +531,13 @@ export interface DesignerActions {
   // same discipline `updateElementsSilent` gives element sliders.
   // Returns whether the write landed.
   updateClipSilent: (outputIndex: number, trackId: string, clipId: string, updates: Partial<VideoClip>) => boolean;
+  /**
+   * The shared lock check: whether a clip accepts writes right now (video
+   * document, unfrozen output, unlocked track, clip exists). Surfaces use it
+   * to refuse a gesture before it starts and to skip the history commit that
+   * would otherwise leave an empty undo entry.
+   */
+  canWriteClip: (outputIndex: number, trackId: string, clipId: string) => boolean;
   setVideoDuration: (outputIndex: number, durationMs: number) => void;
   splitClip: (outputIndex: number, trackId: string, clipId: string, atMs: number) => void;
   setMode: (mode: 'image' | 'video') => void;
@@ -628,10 +662,10 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const uniqueOutputName = (
   outputs: DesignerDoc['outputs'],
-  requestedName: string,
+  requestedName: string | undefined,
   excludeIndex = -1
 ) => {
-  const base = requestedName.trim().slice(0, 200);
+  const base = (requestedName ?? '').trim().slice(0, 200);
   if (!base) return '';
   const taken = new Set(
     outputs.filter((_, index) => index !== excludeIndex).map((output) => output.name)
@@ -642,6 +676,29 @@ const uniqueOutputName = (
     const candidate = `${base.slice(0, 200 - tail.length)}${tail}`;
     if (!taken.has(candidate)) return candidate;
   }
+};
+
+/**
+ * Keep only the clip selection that still exists in `doc.outputs[outputIndex]`.
+ * The primary survives while its clip does; otherwise the last surviving ref is
+ * promoted, the same rule `removeClips` uses.
+ */
+const reconcileClipSelection = (
+  doc: DesignerDoc,
+  outputIndex: number,
+  selectedClip: DesignerState['selectedClip'],
+  selectedClips: DesignerState['selectedClips'],
+): Pick<DesignerState, 'selectedClip' | 'selectedClips'> => {
+  const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
+  const exists = (ref: { trackId: string; clipId: string }) =>
+    !!vo?.tracks?.some((t) => t.id === ref.trackId && t.clips.some((c) => c.id === ref.clipId));
+  const kept = selectedClips.filter(exists);
+  const primary = selectedClip?.outputIndex === outputIndex && exists(selectedClip)
+    ? selectedClip
+    : kept.length
+      ? { outputIndex, ...kept[kept.length - 1] }
+      : null;
+  return { selectedClip: primary, selectedClips: kept };
 };
 
 export const createDesignerStore = (
@@ -763,7 +820,7 @@ export const createDesignerStore = (
       designName: defaultDesignName(initialDoc.outputs[0]?.name || ''),
       designFolder: null,
       isUserNamed: false,
-      isDirty: false, isSaving: false, lastSaved: null,
+      isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null,
       previewRevision: 0,
       isPreviewing: false,
       previewPatches: null,
@@ -811,7 +868,12 @@ export const createDesignerStore = (
       },
       replaceDocTrusted: (doc) => {
         const nextDoc = migrateDoc(doc);
-        rawSet({ doc: nextDoc, isDirty: true });
+        const { currentOutput, selectedClip, selectedClips } = get();
+        rawSet({
+          doc: nextDoc,
+          isDirty: true,
+          ...reconcileClipSelection(nextDoc, currentOutput, selectedClip, selectedClips),
+        });
         reconcileBuffersWithDoc(nextDoc);
       },
       adoptPersistedDoc: (sentDoc, persistedDoc) => {
@@ -1340,7 +1402,11 @@ export const createDesignerStore = (
       duplicateElements: (ids) => {
         if (isVideoMode() || isOutputFrozen(activeImage())) return;
         const children = activePageChildren();
+        // One remap per selection: copies of elements that shared a reflow group
+        // must share one NEW group, not get a separate group per element.
+        const groupRemap: Record<string, string> = {};
         const selectedIds: string[] = [];
+        const copiedIds = new Map<string, string>();
         const copies = [...new Set(ids)].flatMap((id) => {
           const el = children.find((e) => e.id === id);
           if (!el) return [];
@@ -1349,7 +1415,7 @@ export const createDesignerStore = (
           const subtree = el.type === 'group' ? descendantIds(children, id) : [];
           const sourceIds = [id, ...subtree];
           const idMap = new Map(sourceIds.map((sid) => [sid, genId()]));
-          const groupRemap: Record<string, string> = {};
+          idMap.forEach((copyId, sourceId) => copiedIds.set(sourceId, copyId));
           selectedIds.push(idMap.get(id) as string);
 
           return children
@@ -1375,7 +1441,10 @@ export const createDesignerStore = (
                 y: c.y + 20,
               };
             });
-        });
+        }).map((copy) => copy.productSceneProductId
+          ? { ...copy, productSceneProductId: copiedIds.get(copy.productSceneProductId) }
+          : copy
+        );
         if (!copies.length) return;
 
         mutate({
@@ -1468,6 +1537,9 @@ export const createDesignerStore = (
               id: idMap.get(sourceElement.id)!,
               originId: genId(),
               parentId: el.parentId ? idMap.get(el.parentId) ?? el.parentId : el.parentId,
+              // Re-point a background at the pasted product, dropping the link
+              // when the product isn't part of the paste, like duplicate.
+              ...(el.productSceneProductId ? { productSceneProductId: idMap.get(el.productSceneProductId) } : {}),
             };
           });
         } else {
@@ -1812,7 +1884,13 @@ export const createDesignerStore = (
         const { doc } = get();
         if (index < 0 || index >= doc.outputs.length) return;
         // Pages belong to an output; switching outputs always lands on page 1.
-        mutate({ currentOutput: index, currentPage: 0, selectedIds: [] });
+        mutate({
+          currentOutput: index,
+          currentPage: 0,
+          selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
+        });
       },
 
       setCurrentPage: (pageNumber) => {
@@ -1887,7 +1965,7 @@ export const createDesignerStore = (
         // Page 1's name slot is the output's own name — it already has a
         // rename flow (output-tabs), so only extras are renamed here.
         if (pageNumber <= 0 || !out.pages?.[pageNumber - 1]) return;
-        const trimmed = name.trim();
+        const trimmed = name.trim().slice(0, 200);
         const outs = [...doc.outputs];
         outs[currentOutput] = {
           ...out,
@@ -2013,15 +2091,60 @@ export const createDesignerStore = (
         return true;
       },
 
+      addOutputFromGroup: (groupId) => {
+        const { doc, currentOutput, currentPage } = get();
+        if (doc.outputs.length >= MAX_OUTPUTS || isVideoMode()) return false;
+        const source = doc.outputs[currentOutput] as DesignerOutput | undefined;
+        if (!source || !('children' in source)) return false;
+        const sourceChildren = pageChildren(source, currentPage);
+        const group = sourceChildren.find((element) => element.id === groupId && element.type === 'group');
+        const bounds = group ? groupBounds(sourceChildren, groupId) : null;
+        if (!group || !bounds || bounds.width > MAX_DIMENSION || bounds.height > MAX_DIMENSION) return false;
+        const ids = new Set([groupId, ...descendantIds(sourceChildren, groupId)]);
+        const children = cloneElementsForDuplication(
+          sourceChildren.filter((element) => ids.has(element.id)).map((element) => ({
+            ...element,
+            x: element.x - bounds.x,
+            y: element.y - bounds.y,
+          })),
+          'remove'
+        );
+        const preset = {
+          formatId: 'custom',
+          name: uniqueOutputName(doc.outputs, 'Artboard'),
+          width: bounds.width,
+          height: bounds.height,
+        };
+        const output: DesignerOutput = {
+          id: genId(),
+          ...preset,
+          background: source.background,
+          bg: reflowBackground(source.bg, preset),
+          contentLinkGroup: genId(),
+          typeBudget: source.typeBudget,
+          children,
+        };
+        const accepted = mutate({
+          doc: { ...doc, outputs: [...doc.outputs, output] },
+          currentOutput: doc.outputs.length,
+          currentPage: 0,
+          selectedIds: [],
+          isDirty: true,
+        });
+        if (!accepted) return false;
+        get().pushHistory('add_format');
+        return true;
+      },
+
       duplicateOutput: (index, opts) => {
         const { doc } = get();
         const source = doc.outputs[index];
         if (!source || doc.outputs.length >= MAX_OUTPUTS) return false;
         const linkContent = opts?.linkContent ?? true;
-        let name = source.name;
-        for (let suffix = 2; doc.outputs.some((out) => out.name === name); suffix++) {
-          name = `${source.name} ${suffix}`;
-        }
+        // Legacy documents may omit an output name; fall back to the preset
+        // label so the copy still gets a non-empty, unique name.
+        const requestedName = source.name?.trim() || matchPreset(source.width, source.height).name;
+        const name = uniqueOutputName(doc.outputs, requestedName);
         if ('tracks' in source) {
           const cloned = duplicateVideoOutput(source, name, linkContent);
           if (!cloned) return false;
@@ -2086,12 +2209,16 @@ export const createDesignerStore = (
         const { doc, currentOutput } = get();
         if (doc.outputs.length <= 1 || isOutputFrozen(doc.outputs[index])) return;
         const outs = doc.outputs.filter((_, i) => i !== index);
-        const nextOutput = Math.max(0, Math.min(currentOutput, outs.length - 1));
+        const nextOutput = index < currentOutput
+          ? currentOutput - 1
+          : Math.min(currentOutput, outs.length - 1);
         mutate({
           doc: { ...doc, outputs: outs },
           currentOutput: nextOutput,
           currentPage: clampPage({ ...doc, outputs: outs } as DesignerDoc, nextOutput, get().currentPage),
           selectedIds: [],
+          selectedClip: null,
+          selectedClips: [],
           isDirty: true,
         });
         get().pushHistory('remove_format');
@@ -2127,39 +2254,7 @@ export const createDesignerStore = (
         }
         if (isVideoMode()) return;
         const imgOut = out as DesignerOutput;
-        const resized: DesignerOutput = { ...imgOut, width, height, formatId: formatId ?? imgOut.formatId, name: resolvedName ?? imgOut.name };
-        const groupBoxes = computeGroupBoxes(imgOut.children, imgOut);
-        const stackBoxes = computeTextStackBoxes(imgOut.children, imgOut);
-        const containerBoxes = computeContainerBoxes(imgOut.children);
-        resized.children = imgOut.children.map((el) =>
-          seedCopy(
-            el,
-            imgOut,
-            resized,
-            el.originId || el.id,
-            stackBoxes.get(el) ?? (el.groupId ? groupBoxes.get(el.groupId) : undefined),
-            containerBoxes.get(el)
-          )
-        );
-        // Pages 2+ carry elements in the OLD canvas coordinates — reflow them
-        // too, or a resize leaves every extra page laid out for the old size.
-        resized.pages = imgOut.pages?.map((page) => {
-          const pageBoxes = computeGroupBoxes(page.children, imgOut);
-          const pageStacks = computeTextStackBoxes(page.children, imgOut);
-          const pageContainers = computeContainerBoxes(page.children);
-          return {
-            ...page,
-            children: page.children.map((el) =>
-              seedCopy(
-                el,
-                imgOut,
-                resized,
-                el.originId || el.id,
-                pageStacks.get(el) ?? (el.groupId ? pageBoxes.get(el.groupId) : undefined),
-                pageContainers.get(el)
-              )),
-          };
-        });
+        const resized = resizeImageOutput(imgOut, width, height, formatId, resolvedName);
         const outs = [...doc.outputs]; outs[index] = resized;
         mutate({ doc: { ...doc, outputs: outs }, isDirty: true });
         get().pushHistory();
@@ -2246,7 +2341,7 @@ export const createDesignerStore = (
           if (!out) return {};
           const guides = out.guides || { x: [], y: [] };
           out.guides = { ...guides, [axis]: [...guides[axis], position] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       moveGuide: (axis, index, position) =>
@@ -2262,7 +2357,7 @@ export const createDesignerStore = (
                 ? guides[axis].filter((_: number, i: number) => i !== index)
                 : guides[axis].map((g: number, i: number) => (i === index ? position : g)),
           };
-          return { doc };
+          return { doc, isDirty: true };
         }),
 
       clearGuides: () =>
@@ -2271,7 +2366,7 @@ export const createDesignerStore = (
           const out = doc.outputs[state.currentOutput] as any;
           if (!out) return {};
           out.guides = { x: [], y: [] };
-          return { doc };
+          return { doc, isDirty: true };
         }),
       requestFit: () => mutate({ fitNonce: get().fitNonce + 1 }),
       setActiveTool: (toolId) => {
@@ -2321,6 +2416,28 @@ export const createDesignerStore = (
         const { doc, history, historyLabels, historyIndex, savedHistoryIndex, isDirty } = get();
         // Documents are immutable snapshots: every store edit replaces the
         // affected doc/output/element objects, so unchanged branches are shared.
+        //
+        // A continuous control can end a gesture back at the value the cursor
+        // already holds — a stop dragged away and released at its original
+        // offset, or the already-active gradient type clicked again. The write
+        // itself is accepted (it is a real document object with identical
+        // values), but the snapshot matches `history[historyIndex]`, so pushing
+        // it would leave an Undo that changes nothing. Shared branches keep this
+        // comparison proportional to what the gesture replaced, not to the
+        // document, and it never serializes (history stays reference-based).
+        //
+        // Adopt the live doc as the cursor snapshot in place instead of
+        // returning silently: `doc === history[historyIndex]` is the invariant
+        // `markSaved` and the remove-format Undo rely on, and the values are
+        // already identical. This keeps the history ARRAY identity (paid async
+        // result guards depend on it) and adds no entry.
+        if (structurallyEqual(history[historyIndex], doc)) {
+          if (history[historyIndex] !== doc) {
+            history[historyIndex] = doc;
+            set({ history });
+          }
+          return;
+        }
         const newHistory = history.slice(0, historyIndex + 1);
         const newLabels = historyLabels.slice(0, historyIndex + 1);
         newHistory.push(doc);
@@ -2341,7 +2458,10 @@ export const createDesignerStore = (
       },
 
       jumpToHistory: (index) => {
-        const { history, historyIndex, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          history, historyIndex, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (index < 0 || index >= history.length || index === historyIndex) return;
         get().clearElementPreview();
         const nextDoc = history[index];
@@ -2350,6 +2470,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: index,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: index !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2361,7 +2482,10 @@ export const createDesignerStore = (
       },
 
       undo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex <= 0) return;
         get().clearElementPreview();
         const newIndex = historyIndex - 1;
@@ -2371,6 +2495,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2379,7 +2504,10 @@ export const createDesignerStore = (
       },
 
       redo: () => {
-        const { historyIndex, history, savedHistoryIndex, currentOutput, currentPage } = get();
+        const {
+          historyIndex, history, savedHistoryIndex, currentOutput, currentPage,
+          selectedClip, selectedClips,
+        } = get();
         if (historyIndex >= history.length - 1) return;
         get().clearElementPreview();
         const newIndex = historyIndex + 1;
@@ -2389,6 +2517,7 @@ export const createDesignerStore = (
           doc: nextDoc,
           historyIndex: newIndex,
           selectedIds: [],
+          ...reconcileClipSelection(nextDoc, clampedOutput, selectedClip, selectedClips),
           isDirty: newIndex !== savedHistoryIndex,
           currentOutput: clampedOutput,
           currentPage: clampPage(nextDoc, clampedOutput, currentPage),
@@ -2396,17 +2525,22 @@ export const createDesignerStore = (
         reconcileBuffersWithDoc(nextDoc);
       },
 
-      markSaved: () => {
+      markSaved: (updatedAt) => {
         const { doc, history, historyIndex } = get();
         set({
           isDirty: false,
           isSaving: false,
           saveFailed: false,
           saveRetryPaused: false,
-          lastSaved: new Date(),
+          lastSaved: updatedAt ? new Date(updatedAt) : new Date(),
+          designUpdatedAt: updatedAt ?? get().designUpdatedAt,
           savedHistoryIndex: history[historyIndex] === doc ? historyIndex : -1,
         });
       },
+      setDesignUpdatedAt: (updatedAt) => set({
+        designUpdatedAt: updatedAt,
+        lastSaved: updatedAt ? new Date(updatedAt) : null,
+      }),
       setSaving: (saving) => set({ isSaving: saving }),
       setSaveFailed: (failed) => set({ saveFailed: failed }),
       setSaveRetryPaused: (paused) => set({ saveRetryPaused: paused }),
@@ -2424,7 +2558,7 @@ export const createDesignerStore = (
           history: [newDoc], historyLabels: ['new'], historyIndex: 0, savedHistoryIndex: 0,
           designId: null, designSession: get().designSession + 1, designTemplateId: null, templateId: null,
           batchId: null, batchName: null,
-          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, saveFailed: false, saveRetryPaused: false,
+          designName: defaultDesignName(newDoc.outputs[0]?.name || ''), designFolder: null, isUserNamed: false, isDirty: false, isSaving: false, lastSaved: null, designUpdatedAt: null, saveFailed: false, saveRetryPaused: false,
           editFormatOnly: false,
           brandEnforcement: false,
           brandAdminOverride: false,
@@ -2453,6 +2587,7 @@ export const createDesignerStore = (
           designFolder: metadata?.folder || null,
           isUserNamed: metadata?.isUserNamed ?? false,
           lastSaved: metadata?.updatedAt ? new Date(metadata.updatedAt) : null,
+          designUpdatedAt: metadata?.updatedAt ?? null,
           selectedIds: [], currentOutput: 0, currentPage: 0,
           // The zoom and viewport belonged to whatever was open before. Reset
           // them and ask for a fit: leaving a stale zoom on screen for a frame
@@ -2513,6 +2648,7 @@ export const createDesignerStore = (
         const trackIndex = vo.tracks.findIndex((track) => track.id === target.trackId);
         if (trackIndex < 0 || vo.tracks.length >= MAX_TRACKS) return false;
         const track = vo.tracks[trackIndex];
+        if (track.locked) return false;
         const clipIndex = track.clips.findIndex((clip) => clip.id === target.clipId);
         if (clipIndex < 0) return false;
         const subjectId = subject.id || genId();
@@ -2590,7 +2726,14 @@ export const createDesignerStore = (
           // Same-type only — canDropClipOnTrack lives in clip-geometry.ts and
           // is inlined here to keep the store free of a module cycle.
           if (from.type !== to.type) return false;
-          if (m.startMs < 0 || m.endMs <= m.startMs || m.endMs > vo.durationMs) return false;
+          const freezeAtMs = Math.max(0, clip.freezeAtMs ?? 0);
+          if (
+            m.startMs < 0 ||
+            m.endMs <= m.startMs ||
+            m.endMs + freezeAtMs > vo.durationMs
+          ) {
+            return false;
+          }
           pending.push({ clip, from, to, startMs: m.startMs, endMs: m.endMs });
         }
 
@@ -2714,15 +2857,20 @@ export const createDesignerStore = (
         }
       },
 
+      canWriteClip: (outputIndex, trackId, clipId) =>
+        !!resolveClipWriteTarget(get().doc, outputIndex, trackId, clipId),
+
       // Returns whether the write landed — a rejected update (unknown clip,
-      // degenerate timing) must not become an empty undo step.
+      // locked track, degenerate timing) must not become an empty undo step.
       updateClipSilent: (outputIndex, trackId, clipId, updates) => {
         const { doc, editFormatOnly, linkedUpdateFlash } = get();
-        const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return false;
-        const track = vo.tracks.find((t) => t.id === trackId);
-        const clip = track?.clips.find((c) => c.id === clipId);
-        if (!clip) return false;
+        // A locked track protects its clips from every mutation path, not just
+        // the timeline drag/trim gesture. The Inspector keeps rendering values
+        // but its writes funnel through here, so reject them without touching
+        // the doc (and therefore without history or autosave).
+        const target = resolveClipWriteTarget(doc, outputIndex, trackId, clipId);
+        if (!target) return false;
+        const { output: vo, track, clip } = target;
         let patched = updates.src !== undefined && updates.qr === undefined
           ? { ...updates, qr: undefined }
           : updates;
@@ -2731,9 +2879,36 @@ export const createDesignerStore = (
         // (filters, scale, position…), or the whole inspector goes dead.
         // In-range edits clamp rather than reject, so a drag past the end
         // lands at the boundary instead of doing nothing.
-        if (updates.startMs !== undefined || updates.endMs !== undefined) {
-          const nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
-          const nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+        const timingEdited = updates.startMs !== undefined || updates.endMs !== undefined;
+        const freezeEdited = Object.prototype.hasOwnProperty.call(updates, 'freezeAtMs');
+        if (timingEdited) {
+          // A freeze written in the same update is the value the timing must
+          // reserve room for; otherwise the clip's current freeze still applies.
+          // An explicit `freezeAtMs: undefined` clears it before the base end is
+          // clamped, so clearing a freeze can also extend the clip in one edit.
+          const freezeAtMs = freezeEdited
+            ? Math.max(0, updates.freezeAtMs ?? 0)
+            : Math.max(0, clip.freezeAtMs ?? 0);
+          // The freeze tail is visible content: the BASE end must leave room
+          // for it inside the composition. A move that would overflow is
+          // shifted back as a whole (keeping its duration); an edge trim is
+          // clamped at the last base position the tail still fits.
+          const maxBaseEnd = vo.durationMs - freezeAtMs;
+          let nextStart = Math.max(0, Math.min(vo.durationMs, updates.startMs ?? clip.startMs));
+          let nextEnd = Math.max(0, Math.min(vo.durationMs, updates.endMs ?? clip.endMs));
+          if (nextEnd > maxBaseEnd) {
+            const movesBaseInterval =
+              updates.startMs !== undefined &&
+              updates.endMs !== undefined &&
+              updates.endMs - updates.startMs === clip.endMs - clip.startMs;
+            if (movesBaseInterval) {
+              const baseDuration = clip.endMs - clip.startMs;
+              nextStart = Math.max(0, Math.min(nextStart, maxBaseEnd - baseDuration));
+              nextEnd = Math.min(nextStart + baseDuration, maxBaseEnd);
+            } else {
+              nextEnd = maxBaseEnd;
+            }
+          }
           // A zero/negative-length clip is the one timing state still rejected.
           if (nextEnd <= nextStart) return false;
           // Both ends are written back clamped: editing the timing of a clip
@@ -2781,6 +2956,22 @@ export const createDesignerStore = (
               };
             }
           }
+        }
+        // Clamp only when the update writes the freeze field. Timeline drags
+        // edit start/end on every pointer move and resolve collisions at the
+        // drop, so re-clamping an existing freeze per tick would shrink and
+        // lose it mid-drag — a later position could not restore it.
+        if (freezeEdited) {
+          const boundedFreezeAtMs = clampFreezeAtMs(
+            Math.max(0, updates.freezeAtMs ?? 0),
+            { id: clip.id, endMs: patched.endMs ?? clip.endMs },
+            track.clips,
+            vo.durationMs
+          );
+          patched = {
+            ...patched,
+            freezeAtMs: boundedFreezeAtMs > 0 ? boundedFreezeAtMs : undefined,
+          };
         }
         // Linked-by-default across video variants: content/style updates
         // propagate to same-originId clips on the other outputs; geometry and
@@ -2836,11 +3027,11 @@ export const createDesignerStore = (
             if (idx < 0) return t;
             const original = t.clips[idx];
             const splitPoint = atMs;
-            // A ramped clip splits its CURVE at the cut: each side keeps the
-            // points for the source window it plays, re-based to its own
-            // start, with trim-in fixed so the source stays continuous (see
-            // splitSpeedCurveForClip — it also handles the reverse mirror).
-            // Without a curve the legacy trim advance applies unchanged.
+            // A ramped clip also splits its CURVE at the cut: each side keeps
+            // the points for the source window it plays, re-based to its own
+            // start. Both ramped and constant-speed clips split their trim-in
+            // through the same forward/reverse source mapping.
+            const sourceSplit = splitSourceForClip(original, splitPoint - original.startMs);
             const curveSplit = splitSpeedCurveForClip(original, splitPoint - original.startMs);
             const motionSplit = splitMotionPath(
               original.motionPath,
@@ -2851,21 +3042,22 @@ export const createDesignerStore = (
               ...original,
               id: genId(),
               endMs: splitPoint,
+              // The freeze tail hangs off the clip's end, so it belongs to the
+              // SECOND half only. Copying it onto the first half would extend
+              // its effective end past the cut and overlap the two halves with
+              // a duplicated hold (one authored hold becomes two).
+              freezeAtMs: undefined,
               motionPath: motionSplit.first,
-              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve, trimInMs: curveSplit.first.trimInMs } : {}),
+              trimInMs: sourceSplit.first.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
             };
-            // The second half must advance its source trim-in so it continues from
-            // where the first half ended, otherwise it replays the source from 0
-            // (sourceTimeForPlayhead adds trimInMs). Applies even when the original
-            // had no trimIn.
             const second: VideoClip = {
               ...original,
               id: genId(),
               startMs: splitPoint,
               motionPath: motionSplit.second,
-              ...(curveSplit
-                ? { speedCurve: curveSplit.second.speedCurve, trimInMs: curveSplit.second.trimInMs }
-                : { trimInMs: (original.trimInMs ?? 0) + (splitPoint - original.startMs) }),
+              trimInMs: sourceSplit.second.trimInMs,
+              ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
             };
             resultingClipId = second.id;
             const clips = [...t.clips];
@@ -3055,12 +3247,16 @@ export const createDesignerStore = (
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
         if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const track = vo.tracks.find((t) => t.id === trackId);
+        if (!track) return;
         const trimmed = name.trim();
+        const nextName = trimmed || undefined;
+        if ((track.name ?? undefined) === nextName) return;
         const updated: VideoOutput = {
           ...vo,
           // Clearing the name stores undefined (not '') so the label falls back
           // to the track type and the field stays absent from the saved doc.
-          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: trimmed || undefined } : t),
+          tracks: vo.tracks.map((t) => t.id === trackId ? { ...t, name: nextName } : t),
         };
         const outs = [...doc.outputs];
         outs[outputIndex] = updated;
@@ -3130,10 +3326,14 @@ export const createDesignerStore = (
       renameMarker: (outputIndex, markerId, name) => {
         const { doc } = get();
         const vo = doc.outputs[outputIndex] as VideoOutput | undefined;
-        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo) || !vo.markers?.some((m) => m.id === markerId)) return;
+        if (!vo || doc.mode !== 'video' || isOutputFrozen(vo)) return;
+        const marker = vo.markers?.find((m) => m.id === markerId);
+        if (!marker) return;
         const trimmed = name.trim();
-        const markers = vo.markers.map((m) =>
-          m.id === markerId ? { ...m, name: trimmed || undefined } : m
+        const nextName = trimmed || undefined;
+        if ((marker.name ?? undefined) === nextName) return;
+        const markers = (vo.markers ?? []).map((m) =>
+          m.id === markerId ? { ...m, name: nextName } : m
         );
         const outs = [...doc.outputs];
         outs[outputIndex] = { ...vo, markers };

@@ -27,7 +27,10 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
@@ -475,6 +478,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       await Promise.all(
         postDetails.flatMap((p) =>
           p?.media?.flatMap(async (m) => {
+            // The query string is not part of the filename: a `clip.mp4?x=1`
+            // URL must be sniffed (and uploaded) as a video.
+            const mediaPath = m.path ? stripUrlQuery(m.path) : '';
             return {
               id: await this.runInConcurrent(
                 async () =>
@@ -482,7 +488,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                     hasExtension(m.path, 'mp4')
                       ? Buffer.from(await readOrFetch(m.path))
                       : await sharp(await readOrFetch(m.path), {
-                          animated: lookup(m.path) === 'image/gif',
+                          animated: lookup(mediaPath) === 'image/gif',
                         })
                           .resize({
                             width: 1000,
@@ -490,7 +496,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                           .gif()
                           .toBuffer(),
                     {
-                      media_type: (lookup(m.path) || '') as any,
+                      media_type: (lookup(mediaPath) || '') as any,
                     }
                   ),
                 true
@@ -1059,11 +1065,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',

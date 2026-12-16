@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { DayDetailPanel } from './day.detail.panel';
 import { DayDetailResponse } from '../utils';
 
@@ -69,6 +69,27 @@ describe('DayDetailPanel', () => {
     expect(screen.getByText('5,000')).toBeTruthy();
   });
 
+  it('renders percent values with one decimal and a % sign', () => {
+    const data: DayDetailResponse = {
+      ...fullData,
+      metric: 'upvote_ratio',
+      format: 'percent',
+      value: 0.7,
+      byChannel: [
+        {
+          integrationId: 'i1',
+          name: 'Twitter',
+          identifier: '@twitter',
+          picture: '/tw.png',
+          value: 0.9,
+        },
+      ],
+    };
+    render(<DayDetailPanel {...baseProps} data={data} />);
+    expect(screen.getByText('0.7%')).toBeTruthy();
+    expect(screen.getByText('0.9%')).toBeTruthy();
+  });
+
   it('shows byChannel breakdown', () => {
     render(<DayDetailPanel {...baseProps} data={fullData} />);
     expect(screen.getByText('By Channel')).toBeTruthy();
@@ -93,5 +114,20 @@ describe('DayDetailPanel', () => {
     const data: DayDetailResponse = { ...fullData, posts: [] };
     render(<DayDetailPanel {...baseProps} data={data} />);
     expect(screen.queryByText('Posts on this day')).toBeNull();
+  });
+
+  it('shows a retryable error instead of disappearing on failure', () => {
+    const onRetry = vi.fn();
+    render(
+      <DayDetailPanel
+        {...baseProps}
+        data={undefined}
+        error={new Error('boom')}
+        onRetry={onRetry}
+      />
+    );
+    expect(screen.getByText('Failed to fetch day drill')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

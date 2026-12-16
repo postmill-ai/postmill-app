@@ -25,8 +25,12 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 import type { StockMediaSelection } from './stock.types';
 import { mediaItemFromFileSelection, mediaItemFromStockSelection } from './designer/stock-media-drag';
 import { recordFilesUsage } from '@postmill-ai/frontend/components/files/file-usage';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 export type MediaKind = 'image' | 'video' | 'audio';
+
+/** The stock browser an item came from. Content packs resolve downloads per capability. */
+export type StockSourceKind = 'photo' | 'vector' | 'video' | 'sticker' | 'icon' | 'audio';
 
 export interface MediaSelectorItem {
   source: 'stock' | 'file';
@@ -39,6 +43,10 @@ export interface MediaSelectorItem {
   thumbnail?: string;
   /** Stock-only metadata used when importing into /files. */
   stockSource?: string;
+  /** Provider asset id — content-pack imports mint a licensed download from it. */
+  id?: string;
+  /** Stock browser kind — selects the correct content-pack capability (photo/vector/icon/…). */
+  stockType?: StockSourceKind;
   attribution?: Record<string, unknown>;
   downloadLocation?: string | null;
 }
@@ -209,6 +217,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const uppyLocale = getMediaPickerUppyLocale(i18next.resolvedLanguage);
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
   const importStockMedia = useImportStockMedia();
   const titleId = useId();
   const tabs = useMemo(() => {
@@ -414,6 +424,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     type: MediaKind;
     name?: string;
     source?: string;
+    id?: string;
+    stockType?: StockSourceKind;
     attribution?: Record<string, unknown>;
     downloadLocation?: string | null;
   }) => {
@@ -426,6 +438,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       type: item.type,
       name: item.name,
       stockSource: item.source,
+      id: item.id,
+      stockType: item.stockType,
       attribution: item.attribution,
       downloadLocation: item.downloadLocation,
     });
@@ -565,41 +579,43 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
           )}
           {activeTab === 'My Files' && (
             <div className="flex flex-col gap-3">
-              <div className="media-picker-uploader rounded-lg border border-dashed border-newColColor bg-newBgColorInner overflow-hidden">
-                <Dashboard
-                  uppy={uppy}
-                  id={`media-picker-uploader-${titleId}`}
-                  width="100%"
-                  height={260}
-                  showProgressDetails
-                  hideUploadButton
-                  hidePauseResumeButton
-                  proudlyDisplayPoweredByUppy={false}
-                  note={myFilesFolderId
-                    ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
-                    : t('uploading_to_all_files', 'Uploading to All Files')}
-                  locale={{
-                    ...uppyLocale,
-                    strings: {
-                      ...uppyLocale.strings,
-                      dashboardTitle: t('upload_media', 'Upload media'),
-                      dropPasteFiles: t(
-                        'drop_files_browse',
-                        'Drop files here or %{browseFiles}'
-                      ),
-                      browseFiles: t('browse_files', 'browse files'),
-                      dropHint: t('drop_files_here', 'Drop your files here'),
-                      addMoreFiles: t('add_more_files', 'Add more files'),
-                      addMore: t('add_more', 'Add more'),
-                      removeFile: t('remove_file', 'Remove file'),
-                      retryUpload: t('retry_upload', 'Retry upload'),
-                      cancelUpload: t('cancel_upload', 'Cancel upload'),
-                      uploadComplete: t('upload_complete', 'Upload complete'),
-                      error: t('error', 'Error'),
-                    },
-                  }}
-                />
-              </div>
+              {canCreateMedia && (
+                <div className="media-picker-uploader rounded-lg border border-dashed border-newColColor bg-newBgColorInner overflow-hidden">
+                  <Dashboard
+                    uppy={uppy}
+                    id={`media-picker-uploader-${titleId}`}
+                    width="100%"
+                    height={260}
+                    showProgressDetails
+                    hideUploadButton
+                    hidePauseResumeButton
+                    proudlyDisplayPoweredByUppy={false}
+                    note={myFilesFolderId
+                      ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
+                      : t('uploading_to_all_files', 'Uploading to All Files')}
+                    locale={{
+                      ...uppyLocale,
+                      strings: {
+                        ...uppyLocale.strings,
+                        dashboardTitle: t('upload_media', 'Upload media'),
+                        dropPasteFiles: t(
+                          'drop_files_browse',
+                          'Drop files here or %{browseFiles}'
+                        ),
+                        browseFiles: t('browse_files', 'browse files'),
+                        dropHint: t('drop_files_here', 'Drop your files here'),
+                        addMoreFiles: t('add_more_files', 'Add more files'),
+                        addMore: t('add_more', 'Add more'),
+                        removeFile: t('remove_file', 'Remove file'),
+                        retryUpload: t('retry_upload', 'Retry upload'),
+                        cancelUpload: t('cancel_upload', 'Cancel upload'),
+                        uploadComplete: t('upload_complete', 'Upload complete'),
+                        error: t('error', 'Error'),
+                      },
+                    }}
+                  />
+                </div>
+              )}
               {Object.values(processingVideos).length > 0 && (
                 <div className="flex flex-col gap-2" aria-live="polite">
                   {Object.values(processingVideos).map((file) => (

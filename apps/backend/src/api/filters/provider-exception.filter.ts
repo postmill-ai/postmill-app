@@ -17,8 +17,10 @@ import {
   ProviderVersionRetiredError,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  redactError,
 } from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
+import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 
 // Where the org fixes a provider's key / plan, by kernel domain.
 const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
@@ -29,12 +31,25 @@ const SETTINGS_URL_BY_DOMAIN: Record<string, string> = {
   storage: '/settings/storage',
 };
 
-// Kinds the org's own account explains (key, plan, request) — the user's
-// provider said no, so Sentry stays quiet. Outages / unclassified failures are
-// worth a warning-level breadcrumb per provider.
-const SENTRY_WARN_KINDS = new Set(['unavailable', 'timeout', 'unknown']);
+// A provider's access token expired or was revoked. The org has to reconnect
+// the channel; this is account state, not an app bug. Never 401: the frontend
+// treats 401 as the Postmill session logout, not "reconnect this channel".
+const REFRESH_TOKEN_FALLBACK_MESSAGE =
+  "The connected channel's authorization expired. Reconnect the channel, then try again.";
+
+function sanitizeRefreshTokenMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return REFRESH_TOKEN_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
 
 @Catch(
+  RefreshTokenError,
   ProviderUpstreamError,
   ProviderVersionRetiredError,
   ProviderVersionDeprecatedForWriteError,
@@ -56,6 +71,11 @@ export class ProviderExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof ProviderUpstreamError) {
       this._upstream(exception, response);
+      return;
+    }
+
+    if (exception instanceof RefreshTokenError) {
+      this._refreshToken(exception, response);
       return;
     }
 
@@ -91,6 +111,18 @@ export class ProviderExceptionFilter implements ExceptionFilter {
     response.status(status).json(body);
   }
 
+  // The connected channel's token no longer works (revoked, or expired without
+  // a refresh). 400 with a reconnect message so the user knows what to do; the
+  // raw provider body/request are never echoed, and the Sentry backstop must
+  // not see this account-state failure as an unhandled 500.
+  private _refreshToken(exception: RefreshTokenError, response: Response) {
+    response.status(HttpStatus.BAD_REQUEST).json({
+      statusCode: HttpStatus.BAD_REQUEST,
+      error: 'RefreshTokenError',
+      message: sanitizeRefreshTokenMessage(exception.message),
+    });
+  }
+
   // An upstream provider (the org's OpenAI / Google / Runway … account) said
   // no. 502 Bad Gateway: honest about where it failed, and a status the
   // frontend's global handlers leave alone (401 → logout, 402 → Postmill
@@ -103,11 +135,18 @@ export class ProviderExceptionFilter implements ExceptionFilter {
         `${upstreamStatus ? ` HTTP ${upstreamStatus}` : ''}` +
         `${ctx.operation ? ` (${ctx.operation})` : ''}: ${exception.detail}`,
     );
-    if (SENTRY_WARN_KINDS.has(kind)) {
+    // Third-party outages and breaker-open states are not application errors:
+    // they are operational signal, tracked by the provider health service and
+    // the warning above. Reporting them creates Sentry issues that reopen on
+    // every outage and need no code change to close. Keep them out of Sentry.
+    // An unclassified 4xx is different: the provider rejected the request
+    // Postmill built (wrong method, retired endpoint, oversized header), so
+    // report it as our bug.
+    if (kind === 'unknown' && upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 500) {
       Sentry.captureMessage(message, {
         level: 'warning',
         tags: { provider: ctx.providerId, domain: ctx.domain, kind },
-        fingerprint: ['provider-upstream', ctx.domain, ctx.providerId, kind],
+        fingerprint: ['provider-upstream', ctx.domain, ctx.providerId, kind, String(upstreamStatus)],
       });
     }
     response.status(HttpStatus.BAD_GATEWAY).json({

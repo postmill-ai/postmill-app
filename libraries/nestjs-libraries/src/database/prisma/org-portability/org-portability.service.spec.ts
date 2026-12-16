@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
 } from './org-portability.types';
@@ -83,6 +93,7 @@ const makeService = () => {
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    spoolPaths: vi.fn(async () => []),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -177,6 +188,45 @@ describe('OrgPortabilityService export', () => {
     expect((await service.consumeDownload(token)).id).toBe(job.id);
     await expect(service.consumeDownload(token)).rejects.toThrow('expired or already used');
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('builds the File domain and asset inventory from one files snapshot', async () => {
+    const { service, repository, adapter, job } = makeService();
+    const snapshot = [{
+      id: 'file-snapshot',
+      organizationId: 'org-1',
+      type: 'image',
+      path: 'https://cdn.example.test/snapshot.png',
+      fileSize: 11,
+      folderId: null,
+      metadata: { mime: 'image/png' },
+    }];
+    repository.files.mockResolvedValue(snapshot);
+    repository.modelBatch.mockImplementation(async (model: string) => {
+      if (model === 'file') {
+        return [...snapshot, {
+          id: 'file-uploaded-later',
+          organizationId: 'org-1',
+          type: 'image',
+          path: 'https://cdn.example.test/later.png',
+          fileSize: 11,
+          folderId: null,
+          metadata: { mime: 'image/png' },
+        }];
+      }
+      return [];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    const fileDomain = strFromU8(entries['domains/File.ndjson']).trim().split('\n').map((line) => JSON.parse(line));
+    expect(fileDomain.map((row) => row.id)).toEqual(['file-snapshot']);
+    expect(manifest.counts.File).toBe(1);
+    expect(Object.keys(manifest.assets)).toEqual(['file-snapshot']);
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(repository.modelBatch.mock.calls.filter(([model]) => model === 'file')).toHaveLength(0);
   });
 
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {
@@ -277,6 +327,28 @@ describe('OrgPortabilityService export', () => {
     expect(existsSync(job.spoolPath)).toBe(false);
   });
 
+  it('sweeps old unreferenced spool files but keeps referenced and fresh ones', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    const spoolDir = process.env.ORG_PORTABILITY_SPOOL_DIR!;
+    const orphan = path.join(spoolDir, 'orphaned-job.zip');
+    const fresh = path.join(spoolDir, 'fresh-orphan.zip');
+    writeFileSync(orphan, 'orphan', { mode: 0o600 });
+    writeFileSync(fresh, 'fresh', { mode: 0o600 });
+    const stale = new Date(
+      Date.now() - (ORG_PORTABILITY_JOB_TTL_HOURS + 1) * 3_600_000,
+    );
+    utimesSync(orphan, stale, stale);
+    utimesSync(job.spoolPath, stale, stale);
+    repository.spoolPaths.mockResolvedValue([{ spoolPath: job.spoolPath }]);
+
+    await expect(service.purgeExpired()).resolves.toBe(0);
+
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(job.spoolPath)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
   it('removes partial output and records a sanitized failure', async () => {
     const { service, repository, adapter, job } = makeService();
     adapter.readFileStream.mockRejectedValue(new Error('Cannot read https://cdn.example.test/asset?signature=secret'));
@@ -320,5 +392,17 @@ describe('OrgPortabilityService export', () => {
       if (previous === undefined) delete process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES;
       else process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES = previous;
     }
+  });
+
+  it('lists only export jobs on the organization export surface', async () => {
+    const { service, repository, job } = makeService();
+    repository.listOwnedJobs.mockResolvedValueOnce([
+      job,
+      { ...job, id: 'import-1', kind: 'import', status: 'completed', spoolPath: null },
+    ]);
+
+    const jobs = await service.listJobs('org-1', 'owner-1');
+
+    expect(jobs.map((listed: any) => listed.id)).toEqual(['job-1']);
   });
 });

@@ -3,6 +3,7 @@
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import React, { FC, useCallback, useMemo } from 'react';
+import { resolveWeb3Nonce } from '@postmill-ai/frontend/components/launches/helpers/web3-nonce';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { Input } from '@postmill-ai/react/form/input';
@@ -20,6 +21,24 @@ import clsx from 'clsx';
 import Image from 'next/image';
 import copy from 'copy-to-clipboard';
 import { capitalize } from 'lodash';
+
+// `IntegrationsController.init` converts provider/credential-set failures into
+// HTTP 200 `{ err: true }`, so a resolved fetch is NOT success. Only a 2xx
+// response carrying a state `url` may be navigated to; anything else would send
+// the callback page `state=undefined` and throw the user out of the flow
+// instead of showing the failure on the form they were on.
+const readChannelInitiationUrl = async (
+  response: Response
+): Promise<string | undefined> => {
+  if (!response.ok) {
+    return undefined;
+  }
+  const data = await response.json().catch(() => ({}));
+  return !data?.err && typeof data?.url === 'string' && data.url
+    ? data.url
+    : undefined;
+};
+
 export const useAddProvider = (
   update?: () => void,
   invite?: boolean,
@@ -164,12 +183,13 @@ export const CustomVariables: FC<{
   }>;
   close?: () => void;
   identifier: string;
+  integrationId?: string;
   gotoUrl(url: string): void;
   onboarding?: boolean;
   config?: string;
   campaign?: string;
 }> = (props) => {
-  const { close, gotoUrl, identifier, variables, onboarding, config, campaign } = props;
+  const { close, gotoUrl, identifier, integrationId, variables, onboarding, config, campaign } = props;
   const fetch = useFetch();
   const modals = useModals();
   const toaster = useToaster();
@@ -208,33 +228,44 @@ export const CustomVariables: FC<{
   });
   const submit = useCallback(
     async (data: FieldValues) => {
+      const query = [
+        onboarding ? 'onboarding=true' : '',
+        config ? `config=${config}` : '',
+        campaign ? `campaign=${campaign}` : '',
+        integrationId
+          ? `refresh=${encodeURIComponent(integrationId)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('&');
+      let url: string | undefined;
       try {
-        const query = [
-          onboarding ? 'onboarding=true' : '',
-          config ? `config=${config}` : '',
-          campaign ? `campaign=${campaign}` : '',
-        ]
-          .filter(Boolean)
-          .join('&');
-        const { url } = await (
-          await fetch(
-            `/integrations/social/${identifier}${query ? `?${query}` : ''}`
-          )
-        ).json();
-        modals.closeAll();
-        gotoUrl(
-          `/integrations/social/${identifier}?state=${url}&code=${btoa(
-            JSON.stringify(data)
-          )}${onboarding ? '&onboarding=true' : ''}`
+        const response = await fetch(
+          `/integrations/social/${identifier}${query ? `?${query}` : ''}`
         );
+        url = await readChannelInitiationUrl(response);
       } catch {
+        url = undefined;
+      }
+      if (!url) {
         toaster.show(
           t('failed_to_connect_to_provider', 'Failed to connect to provider'),
           'warning'
         );
+        return;
       }
+      modals.closeAll();
+      gotoUrl(
+        `/integrations/social/${identifier}?state=${url}&code=${btoa(
+          JSON.stringify(data)
+        )}${onboarding ? '&onboarding=true' : ''}${
+          integrationId
+            ? `&refresh=${encodeURIComponent(integrationId)}`
+            : ''
+        }`
+      );
     },
-    [variables, onboarding, config, campaign, gotoUrl, identifier, fetch, modals, toaster]
+    [variables, onboarding, config, campaign, integrationId, gotoUrl, identifier, fetch, modals, toaster]
   );
 
   return (
@@ -537,11 +568,23 @@ export const AddProviderComponent: FC<{
             return;
           }
           const { component: Web3Providers } = found;
-          let url: string;
+          let nonce: string;
           try {
             const response = await fetch(socialUrl());
-            const data = await response.json();
-            url = data.url;
+            const data = await response.json().catch(() => ({}));
+            const start = resolveWeb3Nonce(response, data);
+            if (!start.ok || !start.nonce) {
+              toaster.show(
+                start.message ||
+                  t(
+                    'failed_to_connect_to_provider',
+                    'Failed to connect to provider'
+                  ),
+                'warning'
+              );
+              return;
+            }
+            nonce = start.nonce;
           } catch {
             toaster.show(
               t('failed_to_connect_to_provider', 'Failed to connect to provider'),
@@ -568,7 +611,7 @@ export const AddProviderComponent: FC<{
                       onboarding ? '&onboarding=true' : ''
                     }`;
                   }}
-                  nonce={url}
+                  nonce={nonce}
                 />
               </div>
             ),
@@ -735,12 +778,14 @@ export const AddProviderComponent: FC<{
               );
               return;
             }
-            let url: string;
+            let url: string | undefined;
             try {
               const response = await fetch(socialUrl());
-              const data = await response.json();
-              url = data.url;
+              url = await readChannelInitiationUrl(response);
             } catch {
+              url = undefined;
+            }
+            if (!url) {
               toaster.show(
                 t('failed_to_connect_to_provider', 'Failed to connect to provider'),
                 'warning'

@@ -118,11 +118,19 @@ export class CampaignsService {
   }
 
   private _validateDateOrder(startDate?: Date | null, endDate?: Date | null) {
-    if (
-      startDate &&
-      endDate &&
-      new Date(endDate).getTime() <= new Date(startDate).getTime()
-    ) {
+    if (!startDate || !endDate) return;
+
+    const startDay = Date.UTC(
+      startDate.getUTCFullYear(),
+      startDate.getUTCMonth(),
+      startDate.getUTCDate(),
+    );
+    const endDay = Date.UTC(
+      endDate.getUTCFullYear(),
+      endDate.getUTCMonth(),
+      endDate.getUTCDate(),
+    );
+    if (endDay < startDay) {
       throw new BadRequestException('endDate must be after startDate');
     }
   }
@@ -174,7 +182,17 @@ export class CampaignsService {
         data.brandId,
       );
     }
-    this._validateDateOrder(data.startDate, data.endDate);
+    const changesDates = data.startDate !== undefined || data.endDate !== undefined;
+    const campaign = changesDates
+      ? await this._campaignsRepository.findById(id, organizationId)
+      : null;
+    if (changesDates && !campaign) {
+      throw new NotFoundException('Campaign not found');
+    }
+    this._validateDateOrder(
+      data.startDate === undefined ? campaign?.startDate : data.startDate,
+      data.endDate === undefined ? campaign?.endDate : data.endDate,
+    );
     return this._campaignsRepository.update(id, organizationId, { ...data, goals });
   }
 
@@ -327,7 +345,9 @@ export class CampaignsService {
         : [];
       const integrationIds = [
         ...new Set([
-          ...campaignPosts.map((post) => post.integrationId),
+          ...campaignPosts
+            .map((post) => post.integrationId)
+            .filter((id): id is string => typeof id === 'string'),
           ...taggedItems
             .filter((item) => item.entityType === 'INTEGRATION')
             .map((item) => item.entityId),
@@ -432,6 +452,21 @@ export class CampaignsService {
     // to and (b) explicitly-tagged INTEGRATION items. Deduped by integration id; the
     // dedicated Channels section renders this (the tagged-items panel no longer shows
     // channels). postCount comes from the already-loaded posts (no extra query).
+    //
+    // Resolve the full tagged set rather than the 10-item itemPanels slice: the
+    // Channels panel caps its own display, but the follower goal must see every
+    // tagged channel so it agrees with the summary widget and report.
+    const allTaggedItems = await this._campaignItems.listByCampaign(id, organizationId);
+    const taggedChannelIds = allTaggedItems
+      .filter((item) => item.entityType === 'INTEGRATION')
+      .map((item) => item.entityId);
+    const resolvedTaggedChannels = taggedChannelIds.length
+      ? await this._campaignItemResolver.resolveBatch(
+          organizationId,
+          'INTEGRATION',
+          taggedChannelIds
+        )
+      : new Map<string, { id: string; name: string; icon?: string; subtitle?: string }>();
     const channelMap = new Map<
       string,
       { id: string; name: string; picture: string | null; providerIdentifier: string; postCount: number }
@@ -452,7 +487,7 @@ export class CampaignsService {
         });
       }
     }
-    for (const tagged of itemPanels['channel'] || []) {
+    for (const tagged of resolvedTaggedChannels.values()) {
       if (!channelMap.has(tagged.id)) {
         channelMap.set(tagged.id, {
           id: tagged.id,

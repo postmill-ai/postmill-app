@@ -1,7 +1,10 @@
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { CampaignEntityType, State } from '@prisma/client';
+import { CampaignEntityType, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 @Injectable()
 export class CampaignsRepository {
@@ -72,7 +75,13 @@ export class CampaignsRepository {
     project?: string;
     tags?: any;
   }) {
-    return this._prisma.campaign.create({ data });
+    return this._prisma.campaign.create({
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   update(
@@ -95,7 +104,14 @@ export class CampaignsRepository {
       tags?: any;
     },
   ) {
-    return this._prisma.campaign.update({ where: { id, organizationId }, data });
+    return this._prisma.campaign.update({
+      where: { id, organizationId },
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
   countCreatedBy(organizationId: string, userId: string) {
@@ -261,12 +277,15 @@ export class CampaignsRepository {
   }
 
   findActiveCampaigns(organizationId: string, limit: number) {
-    const now = dayjs.utc().toDate();
+    // Campaign end dates are stored as midnight UTC of the last day, so keep
+    // campaigns active through that whole day instead of dropping them at 00:00.
+    const startOfToday = dayjs.utc().startOf('day').toDate();
     return this._prisma.campaign.findMany({
       where: {
         organizationId,
         deletedAt: null,
-        OR: [{ endDate: null }, { endDate: { gte: now } }],
+        archived: false,
+        OR: [{ endDate: null }, { endDate: { gte: startOfToday } }],
       },
       orderBy: { createdAt: 'desc' },
       take: limit,
