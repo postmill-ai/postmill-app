@@ -697,12 +697,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   webhook, public share/report links and Meta data-deletion codes) from `request.url`,
   `event.transaction`, transaction `contexts.trace.data` (`url`, `url.full`, `url.path`,
   `http.url`, `http.target`, `http.route`), span descriptions and span data, breadcrumb
-  URLs and messages, plus any Postmill token prefix in a path; every embedded URL in
-  exception values, `event.message`, `logentry`, request URLs, header values, `extra`
-  strings, breadcrumbs, replay frames, span data and trace-context data is reduced to
-  scheme + host, and Sentry's split outgoing-fetch `http.query`/`http.fragment`/
-  `url.query`/`url.fragment` fields are dropped, so signed query credentials, userinfo,
-  path and fragment tokens never reach Sentry (KAN-1200);
+  URLs and messages, plus any Postmill token prefix in a path; structured URL fields
+  (`request.url`, the `referer` header, breadcrumb URLs, Replay navigation/breadcrumb
+  URLs, span/trace URL fields and `http.url` log attributes) keep the path and safe query
+  parameters while credential query values (including `X-Amz-*`/`X-Goog-*` signed URL
+  params), userinfo and credential path segments are redacted; every embedded URL in
+  free-form text (exception values, `event.message`, `logentry`, `extra` strings and
+  breadcrumb messages) is reduced to scheme + host, and Sentry's split outgoing-fetch
+  `http.query`/`http.fragment`/`url.query`/`url.fragment` fields are dropped, so signed
+  query credentials, userinfo, path and fragment tokens never reach Sentry (KAN-1200,
+  KAN-2210);
   handshake request bodies are narrower: `code`/`state` are scrubbed only when the
   event route is an OAuth handshake or the account activation submission
   (`/integrations/social*`, `/integrations/(public/)provider/*/connect`,

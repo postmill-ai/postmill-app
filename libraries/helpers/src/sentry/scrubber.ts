@@ -91,7 +91,12 @@ function scrubValue(value: unknown): unknown {
 
 const isSensitiveQueryParam = (param: string): boolean => {
   const normalized = param.toLowerCase();
-  return SENSITIVE_QUERY_PARAMS.has(normalized) || isSensitiveField(normalized);
+  return (
+    SENSITIVE_QUERY_PARAMS.has(normalized) ||
+    isSensitiveField(normalized) ||
+    normalized.startsWith('x-amz-') ||
+    normalized.startsWith('x-goog-')
+  );
 };
 
 const safeDecode = (value: string): string => {
@@ -178,10 +183,13 @@ function scrubQueryParams(value: unknown): unknown {
 
 export function scrubUrl(rawUrl: string): string {
   if (typeof rawUrl !== 'string') return rawUrl;
-  const url = rawUrl.replace(TOKEN_PATH, `$1${REDACTED}`);
+  const url = rawUrl
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/|\/\/)[^/?#]*@/i, '$1')
+    .replace(TOKEN_PATH, `$1${REDACTED}`);
   const hashIndex = url.indexOf('#');
   const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
-  const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
+  const hash =
+    hashIndex === -1 ? '' : '#' + scrubQueryString(url.slice(hashIndex + 1));
   const queryIndex = beforeHash.indexOf('?');
   const path = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
   const query =
@@ -192,11 +200,23 @@ export function scrubUrl(rawUrl: string): string {
   return scrubPath(path) + query + hash;
 }
 
-function scrubText(value: string): string {
-  const scrubbed = value
+// Structured URL fields (request.url, breadcrumb/span URLs, referer, log
+// attributes) keep their path and safe parameters while credential query
+// values, userinfo and credential path segments are redacted. Free-form text
+// still uses the stricter origin-only reduction below (KAN-1200).
+function scrubStructuredUrl(value: string): string {
+  return scrubTextPreservingUrls(scrubUrl(value));
+}
+
+function scrubTextPreservingUrls(value: string): string {
+  return value
     .replace(SECRET_TOKEN, REDACTED)
     .replace(INLINE_SECRET, `$1${REDACTED}`)
     .replace(ABSOLUTE_URL, (url) => scrubUrl(url));
+}
+
+function scrubText(value: string): string {
+  const scrubbed = scrubTextPreservingUrls(value);
   // Reduce every embedded URL (including JSON-escaped ones) to scheme + host
   // so signed query credentials, userinfo, path and fragment tokens never reach
   // telemetry (KAN-1200).
@@ -207,10 +227,11 @@ function scrubText(value: string): string {
 // can rewrite. URLs arrive as the navigation/resource span `description` and
 // `name`, as breadcrumb `data.url` / `data.from` / `data.to` / `data.previous`,
 // and in messages/console arguments. Scrub every string: `scrubUrl` redacts
-// credential query values (including relative paths) and `scrubText` catches
-// inline `pm_live_`/`pos_` tokens and `token=…` pairs in free-form text.
+// credential query values (including relative paths) while keeping safe path
+// and query context, and inline `pm_live_`/`pos_` tokens and `token=…` pairs
+// are masked in free-form text.
 function scrubReplayValue(value: unknown): unknown {
-  if (typeof value === 'string') return scrubText(scrubUrl(value));
+  if (typeof value === 'string') return scrubTextPreservingUrls(scrubUrl(value));
   if (Array.isArray(value)) return value.map((entry) => scrubReplayValue(entry));
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
@@ -242,23 +263,49 @@ const SPAN_URL_FIELDS = new Set([
   'http.route',
 ]);
 
+const URL_FIELD_KEYS = new Set([
+  'url',
+  'url.full',
+  'url.path',
+  'http.url',
+  'http.target',
+  'http.route',
+  'from',
+  'to',
+  'previous',
+  'route',
+]);
+
 /**
  * Scrub a telemetry data bag that may hold Sentry's split URL fields. Sentry's
  * outgoing-fetch instrumentation keeps the raw query and fragment in
  * `http.query` / `http.fragment` (breadcrumbs) and `url.query` / `url.fragment`
  * (spans) as bare `?…` strings, so whole-URL redaction never sees them. Drop
  * those fields outright: the URL host and status codes are the useful context,
- * and a query string can only carry credentials.
+ * and a query string can only carry credentials. Structured URL fields keep
+ * their path and safe query parameters with credential values redacted.
  */
 function scrubUrlFields(data: any): any {
-  const scrubbed = scrubRequestBody(data);
-  if (!scrubbed || typeof scrubbed !== 'object' || Array.isArray(scrubbed)) {
-    return scrubbed;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return scrubRequestBody(data);
   }
-  delete scrubbed['http.query'];
-  delete scrubbed['http.fragment'];
-  delete scrubbed['url.query'];
-  delete scrubbed['url.fragment'];
+  const scrubbed: Record<string, any> = {};
+  for (const [key, val] of Object.entries(data)) {
+    const normalized = key.toLowerCase();
+    if (
+      normalized === 'http.query' ||
+      normalized === 'http.fragment' ||
+      normalized === 'url.query' ||
+      normalized === 'url.fragment'
+    ) {
+      continue;
+    }
+    if (URL_FIELD_KEYS.has(normalized) && typeof val === 'string') {
+      scrubbed[key] = scrubStructuredUrl(val);
+    } else {
+      scrubbed[key] = scrubRequestBody(val);
+    }
+  }
   return scrubbed;
 }
 
@@ -284,7 +331,7 @@ function scrubHeaders(headers?: Record<string, string>): Record<string, string> 
       scrubbed[key] = REDACTED;
     } else if (key.toLowerCase() === 'referer' && typeof val === 'string') {
       // A callback page sends its own `?code=…&state=…` URL as the Referer.
-      scrubbed[key] = scrubUrl(scrubValue(val) as string);
+      scrubbed[key] = scrubStructuredUrl(val);
     } else if (typeof val === 'string') {
       scrubbed[key] = scrubValue(val) as string;
     } else {
@@ -324,7 +371,7 @@ function scrubRequestData(data: any): any {
   const scrubbed = { ...data };
   const scrubHandshakeBody = isHandshakeBodyRequest(scrubbed);
   if (typeof scrubbed.url === 'string') {
-    scrubbed.url = scrubUrl(scrubValue(scrubbed.url) as string);
+    scrubbed.url = scrubStructuredUrl(scrubbed.url);
   }
   if (typeof scrubbed.path === 'string') scrubbed.path = scrubPath(scrubbed.path);
   if (scrubbed.query_string !== undefined) {
@@ -367,11 +414,25 @@ function scrubRequestBody(body: any, scrubHandshakeBody = false): any {
   return scrubbed;
 }
 
+function scrubUrlAttributeValue(value: unknown): unknown {
+  if (typeof value === 'string') return scrubStructuredUrl(value);
+  if (Array.isArray(value)) return value.map(scrubUrlAttributeValue);
+  if (value && typeof value === 'object') {
+    const object = value as Record<string, unknown>;
+    if ('value' in object && ('type' in object || 'unit' in object)) {
+      return { ...object, value: scrubUrlAttributeValue(object.value) };
+    }
+  }
+  return scrubAttributeValue(value);
+}
+
 function scrubLogAttributes(attributes: Record<string, unknown>): Record<string, unknown> {
   const scrubbed: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(attributes)) {
     if (isSensitiveField(key) || SENSITIVE_LOG_ATTRIBUTES.has(key.toLowerCase())) {
       scrubbed[key] = redactAttribute(val);
+    } else if (URL_FIELD_KEYS.has(key.toLowerCase())) {
+      scrubbed[key] = scrubUrlAttributeValue(val);
     } else {
       scrubbed[key] = scrubAttributeValue(val);
     }

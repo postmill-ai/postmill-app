@@ -107,7 +107,9 @@ describe('credential headers and extra keys', () => {
       })
     );
 
-    expect(event.request.headers.referer).toBe('https://app.example.test');
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts sensitive extra keys case-insensitively, including nested values', () => {
@@ -150,7 +152,9 @@ describe('request URL and query strings', () => {
       },
     });
 
-    expect(event.request.url).toBe('https://app.example.test');
+    expect(event.request.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]&signature=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts sensitive keys in a string query_string', () => {
@@ -215,7 +219,9 @@ describe('request URL and query strings', () => {
       },
     });
 
-    expect(event.request.url).toBe('https://app.example.test');
+    expect(event.request.url).toBe(
+      'https://app.example.test/callback?client%5Fsecret=[REDACTED]&keep=visible'
+    );
   });
 });
 
@@ -230,14 +236,16 @@ describe('credential path segments', () => {
     expect(event.request.url).toBe(expected);
   });
 
-  it('reduces an absolute URL with a key path to scheme and host', () => {
+  it('redacts an absolute URL key path while keeping safe query and fragment', () => {
     const event = scrubEvent({
       request: {
         url: 'https://app.example.test/mcp/SECRETKEY123?keep=visible#section',
       },
     });
 
-    expect(event.request.url).toBe('https://app.example.test');
+    expect(event.request.url).toBe(
+      'https://app.example.test/mcp/[REDACTED]?keep=visible#section'
+    );
   });
 
   it.each([
@@ -355,7 +363,9 @@ describe('scrubBreadcrumb', () => {
 
     expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
     expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
-    expect(breadcrumb.data.url).toBe('https://app.example.test');
+    expect(breadcrumb.data.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]'
+    );
     expect(breadcrumb.data.from).toContain('[REDACTED]');
     expect(breadcrumb.data.to).toContain('[REDACTED]');
     expect(breadcrumb.message).not.toContain('message-code');
@@ -376,7 +386,9 @@ describe('scrubBreadcrumb', () => {
       });
 
       expect(breadcrumb.data['http.query']).toBeUndefined();
-      expect(breadcrumb.data.url).toBe('https://graph.facebook.com');
+      expect(breadcrumb.data.url).toBe(
+        'https://graph.facebook.com/v20.0/oauth/access_token'
+      );
       expect(breadcrumb.data.status_code).toBe(200);
       expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
       expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
@@ -469,7 +481,9 @@ describe('KAN-1200 signed asset URLs', () => {
 
     expect(result.message).toBe('GET https://cdn.example.com failed');
     expect(result.logentry.message).toBe('signed https://cdn.example.com');
-    expect(result.request.url).toBe('https://api.example.com');
+    expect(result.request.url).toBe(
+      'https://api.example.com/media/render-asset/job/file?token=[REDACTED]'
+    );
     expect(result.request.cookies).toBe('[REDACTED]');
     expect(result.user).toEqual({ email: '[REDACTED]', username: '[REDACTED]' });
     expect(result.extra.source).toBe('https://cdn.example.com');
@@ -504,7 +518,7 @@ describe('KAN-1200 signed asset URLs', () => {
       },
     });
 
-    expect(result.data.url).toBe('https://cdn.example.com');
+    expect(result.data.url).toBe('https://cdn.example.com/bucket/clip.mp4');
     expect(result.data['http.query']).toBeUndefined();
     expect(result.data['http.fragment']).toBeUndefined();
     expect(result.data.status_code).toBe(403);
@@ -540,11 +554,15 @@ describe('KAN-1200 signed asset URLs', () => {
       },
     });
 
-    expect(result.spans[0].data['url.full']).toBe('https://cdn.example.com');
+    expect(result.spans[0].data['url.full']).toBe(
+      'https://cdn.example.com/bucket/clip.mp4'
+    );
     expect(result.spans[0].data['url.query']).toBeUndefined();
     expect(result.spans[0].data['http.query']).toBeUndefined();
     expect(result.spans[0].data['http.response.status_code']).toBe(403);
-    expect(result.contexts.trace.data['url.full']).toBe('https://cdn.example.com');
+    expect(result.contexts.trace.data['url.full']).toBe(
+      'https://cdn.example.com/bucket/clip.mp4?X-Amz-Signature=[REDACTED]'
+    );
     expect(JSON.stringify(result)).not.toContain('deadbeefsig');
   });
 
@@ -557,7 +575,9 @@ describe('KAN-1200 signed asset URLs', () => {
     expect(result.message).toHaveLength(500);
     expect(result.message).toContain('https://cdn.example.com');
     expect(result.message).not.toContain('secret');
-    expect(result.data.url).toBe('https://cdn.example.com');
+    expect(result.data.url).toBe(
+      'https://cdn.example.com/b?X-Amz-Signature=[REDACTED]'
+    );
   });
 
   it('redacts embedded URLs in slash-leading values', () => {
@@ -593,7 +613,9 @@ describe('scrubLog', () => {
     expect(log.message).not.toContain('log-state');
     expect(log.message).toContain('[REDACTED]');
     expect(log.attributes.token).toBe('[REDACTED]');
-    expect(log.attributes['http.url']).toBe('https://app.example.test');
+    expect(log.attributes['http.url']).toBe(
+      'https://app.example.test/callback?code=[REDACTED]&keep=visible'
+    );
     expect(log.attributes['user.email']).toBe('[REDACTED]');
     expect(log.attributes.nested['X-Api-Key']).toBe('[REDACTED]');
     expect(log.attributes.nested.visible).toBe('kept');
