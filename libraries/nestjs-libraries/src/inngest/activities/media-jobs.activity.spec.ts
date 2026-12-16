@@ -307,7 +307,7 @@ describe('MediaJobsActivity', () => {
   it('leaves an export that completed after the sweep sampled it alone', async () => {
     // The pending read saw `processing`; by the time the stuck loop runs the
     // runner has finished. The conditional claim loses and nothing is rewritten.
-    const { activity, aiSettings } = makeActivity({
+    const { activity, aiSettings, designExport } = makeActivity({
       pending: [
         {
           id: 'x1',
@@ -327,6 +327,7 @@ describe('MediaJobsActivity', () => {
       'org-1', 'x1', ['processing'], 'failed', expect.anything()
     );
     expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+    expect(designExport.notifyExportFailed).not.toHaveBeenCalled();
     expect(result.failed).toBe(0);
   });
 
