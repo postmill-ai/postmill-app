@@ -373,11 +373,13 @@ export class AuthController {
   @Post('/activate')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async activate(
+    @Req() req: Request,
     @Body() body: ActivateUserDto,
     @Res({ passthrough: false }) response: Response,
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    assertTrustedAuthOrigin(req);
     const activate = await this._authService.activate(
       body.code,
       body.password,
@@ -454,6 +456,7 @@ export class AuthController {
     @UserAgent() userAgent: string
   ) {
     assertInviteOrigin(req);
+    assertTrustedAuthOrigin(req);
     // Read the browser binding before clearing it. Only the attempt this
     // callback belongs to may consume the cookie: clearing a different
     // attempt's cookie would cancel a second sign-in started in another tab,
