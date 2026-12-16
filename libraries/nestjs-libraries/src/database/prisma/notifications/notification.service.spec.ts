@@ -789,6 +789,32 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublishOutcomeUnknown', () => {
+    it('sends a neutral verification notice with no failure wording', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'X',
+        'post-1',
+        'Publish outcome unknown: verify the channel.'
+      );
+
+      expect(notifySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'org-1',
+          category: 'post_failed',
+          title: 'Post publish status needs verification',
+        })
+      );
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('unknown');
+      expect(options.message).toContain('Verify the channel');
+      expect(options.title).not.toMatch(/failure|could not be published/i);
+      expect(options.message).not.toMatch(/failure|could not be published/i);
+    });
+  });
+
   describe('notifyPostPublished', () => {
     it('links the first of several destinations and lists every URL', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

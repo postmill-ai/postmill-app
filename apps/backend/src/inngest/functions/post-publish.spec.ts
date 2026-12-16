@@ -144,6 +144,7 @@ const makeActivity = (over: any = {}) => {
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
     claimForRepeat: vi.fn(async () => 1),
+    markPublishAttempt: vi.fn(async () => 1),
     isOrganizationPaused: vi.fn(async () => false),
     postSocial: vi.fn(async () => [
       { postId: 'PLATFORM123', releaseURL: 'http://x/1' },
@@ -224,6 +225,31 @@ describe('runPostPublish handler', () => {
     await handler({ step: makeStep(), event: runEvent() });
 
     expect(activity.postSocial).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-948 — stamps the publish attempt inside post-social before the provider call', async () => {
+    const order: string[] = [];
+    const activity = makeActivity({
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push('post');
+        return [{ postId: 'PLATFORM123', releaseURL: 'http://x/1' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(step.run).toHaveBeenCalledWith('post-social', expect.any(Function));
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      'post-1',
+      'org-1'
+    );
+    expect(order).toEqual(['attempt', 'post']);
   });
 
   it('persists provider-returned settings with the publish result', async () => {
@@ -793,7 +819,7 @@ describe('runPostPublish handler', () => {
     const step = makeStep();
 
     // A rethrown StepError would be final and leave the row PUBLISHING for the
-    // stale-claim recovery to republish, so the write is retried in a new step.
+    // stale-claim recovery to flag ERROR, so the write is retried in a new step.
     await expect(handler({ step, event: runEvent() })).resolves.toBeUndefined();
 
     expect(step.run).toHaveBeenCalledWith('record-published', expect.any(Function));
