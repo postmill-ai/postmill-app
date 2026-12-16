@@ -1,3 +1,4 @@
+import { brand } from '@postmill-ai/helpers/brand';
 import { internalFetch } from '@postmill-ai/helpers/utils/internal.fetch';
 import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.content';
 export const dynamic = 'force-dynamic';
@@ -16,7 +17,7 @@ import { CreationMethodBadge } from '@postmill-ai/frontend/components/launches/c
 
 dayjs.extend(utc);
 export const metadata: Metadata = {
-  title: `Postmill Preview`,
+  title: `${brand.name} Preview`,
   description: '',
 };
 export default async function Auth(

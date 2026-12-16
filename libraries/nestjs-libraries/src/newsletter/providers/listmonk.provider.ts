@@ -1,3 +1,4 @@
+import { brand } from '@postmill-ai/helpers/brand';
 import { NewsletterInterface } from '@postmill-ai/nestjs-libraries/newsletter/newsletter.interface';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 
@@ -37,7 +38,7 @@ export class ListmonkProvider implements NewsletterInterface {
       const welcomeEmail = {
         subscriber_id: id,
         template_id: +process.env.LISTMONK_WELCOME_TEMPLATE_ID,
-        subject: 'Welcome to Postmill 🚀',
+        subject: `Welcome to ${brand.name} 🚀`,
       };
 
       await safeFetch(`${process.env.LISTMONK_DOMAIN}/api/tx`, {

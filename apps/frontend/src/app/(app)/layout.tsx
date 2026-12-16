@@ -1,3 +1,5 @@
+import { brand } from '@postmill-ai/helpers/brand';
+import { BrandLinks } from '@postmill-ai/frontend/app/brand-links';
 import { SentryComponent } from '@postmill-ai/frontend/components/layout/sentry.component';
 
 export const dynamic = 'force-dynamic';
@@ -42,7 +44,7 @@ import { ChunkErrorRecovery } from '@postmill-ai/frontend/components/layout/chun
 // that already carry the brand don't become "… · Postmill".
 export const metadata = {
   title: {
-    default: 'Postmill',
+    default: brand.name,
   },
 };
 
@@ -50,22 +52,17 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
   const language = cookieStore.get(cookieName)?.value || fallbackLng;
   const mode = cookieStore.get('mode')?.value || 'dark';
-  // Plausible tracking has its own switch now (NEXT_PUBLIC_PLAUSIBLE_DOMAIN) —
-  // it was gated on the billing switch, so analytics went dark on any
-  // deployment with billing off. Legacy fallback keeps the old behavior.
   const paymentsVars = paymentsVariables();
-  const plausibleDomain =
-    process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN ||
-    (paymentsVars.billingEnabled ? 'postmill.ai' : '');
+  const plausibleDomain = process.env.NEXT_PUBLIC_PLAUSIBLE_DOMAIN || '';
   const Plausible = plausibleDomain ? PlausibleProvider : Fragment;
   return (
     <html lang="en">
       <head>
-        <link rel="icon" href="/favicon.ico" sizes="any" />
-        {!!process.env.DATAFAST_WEBSITE_ID && (
+        <link rel="icon" href={brand.icon} sizes="any" />
+        {!!process.env.DATAFAST_WEBSITE_ID && !brand.origin.endsWith(".invalid") && (
           <Script
             data-website-id={process.env.DATAFAST_WEBSITE_ID}
-            data-domain="postmill.ai"
+            data-domain={new URL(brand.origin).hostname}
             src="https://datafa.st/js/script.js"
             strategy="afterInteractive"
           />
@@ -90,7 +87,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           uploadDirectory={process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY!}
           mainUrl={process.env.MAIN_URL || ''}
           mcpUrl={process.env.MCP_URL}
-          dub={paymentsVars.billingEnabled}
+          dub={false}
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
@@ -133,6 +130,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             </Plausible>
           </SentryComponent>
         </VariableContextComponent>
+        <BrandLinks />
       </body>
     </html>
   );

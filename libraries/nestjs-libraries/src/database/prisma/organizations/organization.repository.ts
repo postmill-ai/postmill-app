@@ -48,7 +48,7 @@ export class OrganizationRepository {
                 activated: true,
                 email: email
                   ? email.split('@').join(`+${saasName}@`)
-                  : `${saasName}+` + makeId(10) + '@postmill.ai',
+                  : `${saasName}+` + makeId(10) + '@example.invalid',
                 providerName: 'LOCAL',
                 password: AuthService.hashPassword(makeId(500)),
                 profile: {

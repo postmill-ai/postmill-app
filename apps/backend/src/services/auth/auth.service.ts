@@ -1,3 +1,4 @@
+import { brand } from '@postmill-ai/helpers/brand';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Provider, User, UserOrganization } from '@prisma/client';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
@@ -82,12 +83,12 @@ export class AuthService {
     try {
       await this._notificationService.sendEmail(
         email,
-        'Welcome to Postmill',
+        `Welcome to ${brand.name}`,
         `<p>Welcome aboard — your account is ready.</p>
-         <p>New here? The <a href="https://docs.postmill.ai/user-guide/">User Guide</a> walks you through connecting channels, scheduling your first posts, and using the AI agent.</p>
-         <p>Found a bug? <a href="https://github.com/postmill-ai/postmill-app/issues">Open an issue on GitHub</a>.</p>
-         <p>Questions? Contact <a href="mailto:support@postmill.ai">support@postmill.ai</a> or just reply to this email.</p>`,
-        'support@postmill.ai'
+         <p>New here? The <a href="${brand.docs}/user-guide/">User Guide</a> walks you through connecting channels, scheduling your first posts, and using the AI agent.</p>
+         <p>Found a bug? <a href="mailto:${brand.support}">Email support</a>.</p>
+         <p>Questions? Contact <a href="mailto:${brand.support}">${brand.support}</a> or just reply to this email.</p>`,
+        brand.support
       );
     } catch (err) {
       Logger.warn(
@@ -110,7 +111,7 @@ export class AuthService {
     try {
       await this._notificationService.sendEmail(
         to,
-        `New Postmill signup: ${opts.email}`,
+        `New ${brand.name} signup: ${opts.email}`,
         `<ul>
            <li><strong>Email:</strong> ${opts.email}</li>
            <li><strong>Provider:</strong> ${opts.provider}</li>

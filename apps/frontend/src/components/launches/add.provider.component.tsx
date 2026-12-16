@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import React, { FC, useCallback, useMemo } from 'react';
@@ -278,7 +279,7 @@ const ExtensionNotFound: FC = () => {
           className="flex-1"
           onClick={() => {
             window.open(
-              'https://chromewebstore.google.com/detail/postmill/cidhffagahknaeodkplfbcpfeielnkjl?hl=en',
+              brand.extension,
               '_blank'
             );
             modals.closeCurrent();

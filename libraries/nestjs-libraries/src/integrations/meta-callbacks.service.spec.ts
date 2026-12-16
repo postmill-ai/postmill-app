@@ -216,7 +216,7 @@ describe('MetaCallbacksService', () => {
       const result = await service.requestDeletion('facebook', 'fbuser-1');
       expect(usersRepository.getUserByProvider).toHaveBeenCalledWith('fbuser-1', 'FACEBOOK');
       expect(result.status.notes?.[0]).toContain('Facebook Login');
-      expect(result.status.notes?.[0]).toContain('support@postmill.ai');
+      expect(result.status.notes?.[0]).toContain('support@example.invalid');
     });
 
     it('does not look for SSO accounts for non-Facebook families', async () => {

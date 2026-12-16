@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -183,7 +184,7 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
   const polledSubmission = useSellDesignSubmission(baseSubmission, isActionableSubmission(baseSubmission));
   const submission = polledSubmission.data || baseSubmission;
   const replaceSubmission = polledSubmission.replace;
-  const storeOrigin = statusData?.storeOrigin || submission?.storeOrigin || 'https://templates.postmill.ai';
+  const storeOrigin = statusData?.storeOrigin || submission?.storeOrigin || brand.marketplace;
   const canManage = !permissions.isResolved || permissions.hasPermission('organization', 'update');
   const waitingForUser = !!submission && (['awaiting_credits', 'uncertain'].includes(submission.status) || submission.errorCode === 'pairing_repair_required');
 

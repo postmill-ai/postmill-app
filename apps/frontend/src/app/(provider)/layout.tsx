@@ -1,7 +1,9 @@
+import { brand } from '@postmill-ai/helpers/brand';
+import { BrandLinks } from '@postmill-ai/frontend/app/brand-links';
 import { MantineWrapper } from '@postmill-ai/react/helpers/mantine.wrapper';
 
 export const dynamic = 'force-dynamic';
-export const metadata = { title: { default: 'Postmill', template: '%s' } };
+export const metadata = { title: { default: brand.name, template: '%s' } };
 import '../tailwind.css';
 import '../global.scss';
 import 'react-tooltip/dist/react-tooltip.css';
@@ -20,7 +22,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <head>
-        <link rel="icon" href="/favicon.ico" sizes="any" />
+        <link rel="icon" href={brand.icon} sizes="any" />
       </head>
       <body
         className={clsx(jakartaSans.className, 'dark text-primary bg-primary!')}
@@ -66,6 +68,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             </LayoutContext>
           </MantineWrapper>
         </VariableContextComponent>
+        <BrandLinks />
       </body>
     </html>
   );

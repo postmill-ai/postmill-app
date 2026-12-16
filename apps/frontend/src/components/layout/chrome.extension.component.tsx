@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 export const ChromeExtensionComponent = () => {
   const { billingEnabled } = useVariables();
@@ -8,7 +9,7 @@ export const ChromeExtensionComponent = () => {
   }
   return (
     <a
-      href="https://chromewebstore.google.com/detail/postmill/cidhffagahknaeodkplfbcpfeielnkjl"
+      href={brand.extension}
       target="_blank"
       className="hover:text-newTextColor"
     >

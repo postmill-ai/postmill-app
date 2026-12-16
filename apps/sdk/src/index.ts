@@ -30,7 +30,7 @@ function delay(ms: number): Promise<void> {
 export default class Postmill {
   constructor(
     private _apiKey: string,
-    private _path = 'https://api.postmill.ai'
+    private _path = 'https://api.example.invalid'
   ) {}
 
   private _request(

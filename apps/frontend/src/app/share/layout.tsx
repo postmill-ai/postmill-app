@@ -1,5 +1,7 @@
+import { brand } from '@postmill-ai/helpers/brand';
+import { BrandLinks } from '@postmill-ai/frontend/app/brand-links';
 export const dynamic = 'force-dynamic';
-export const metadata = { title: { default: 'Postmill', template: '%s' } };
+export const metadata = { title: { default: brand.name, template: '%s' } };
 import '../tailwind.css';
 import '../global.scss';
 import { ReactNode } from 'react';
@@ -21,7 +23,7 @@ export default async function ShareLayout({
   return (
     <html lang="en">
       <head>
-        <link rel="icon" href="/favicon.ico" sizes="any" />
+        <link rel="icon" href={brand.icon} sizes="any" />
       </head>
       <body
         className={clsx(
@@ -45,7 +47,7 @@ export default async function ShareLayout({
           uploadDirectory={process.env.NEXT_PUBLIC_UPLOAD_STATIC_DIRECTORY!}
           mainUrl={process.env.MAIN_URL || ''}
           mcpUrl={process.env.MCP_URL}
-          dub={paymentsVars.billingEnabled}
+          dub={false}
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
@@ -65,6 +67,7 @@ export default async function ShareLayout({
             {children}
           </FetchWrapperComponent>
         </VariableContextComponent>
+        <BrandLinks />
       </body>
     </html>
   );

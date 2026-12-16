@@ -1,3 +1,4 @@
+import { brand } from '@postmill-ai/helpers/brand';
 import React from 'react';
 
 // Single source of truth for the Settings left-rail items. Mirrors the pattern used by
@@ -125,6 +126,7 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
   },
   {
     key: 'template-store',
+    gate: () => Boolean(brand.marketplace),
     href: '/settings/templates',
     labelKey: 'template_store',
     labelDefault: 'Template Store',

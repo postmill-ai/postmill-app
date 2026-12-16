@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { FormProvider, SubmitHandler, useForm } from 'react-hook-form';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import Link from 'next/link';
@@ -333,7 +334,7 @@ export function RegisterAfter({
                 )}
                 &nbsp;
                 <a
-                  href={`https://postmill.ai/terms`}
+                  href={brand.terms}
                   className="underline hover:font-bold"
                   rel="nofollow"
                 >
@@ -342,7 +343,7 @@ export function RegisterAfter({
                 &nbsp;
                 {t('and', 'and')}&nbsp;
                 <a
-                  href={`https://postmill.ai/privacy`}
+                  href={brand.privacy}
                   rel="nofollow"
                   className="underline hover:font-bold"
                 >

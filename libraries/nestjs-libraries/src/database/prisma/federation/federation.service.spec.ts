@@ -174,21 +174,17 @@ describe('FederationService (Postmill ID)', () => {
       );
     });
 
-    // Every other test in this file sets FEDERATION_TRUSTED_REDIRECT_URIS in
-    // beforeEach, so the baked-in default — the value production actually runs
-    // on, since the variable is optional — was covered by nothing at all. It has
-    // to agree character for character with the store's own callbackUrl().
     describe('with no FEDERATION_TRUSTED_REDIRECT_URIS set', () => {
       beforeEach(() => {
         delete process.env.FEDERATION_TRUSTED_REDIRECT_URIS;
       });
 
-      it('falls back to the template store callback, per-provider path included', () => {
+      it('rejects the upstream store until explicitly configured', () => {
         const uri = 'https://templates.postmill.ai/auth/callback/postmill';
 
-        expect(service.validateAuthorizeRequest(uri)).toEqual({
-          redirectUri: uri,
-        });
+        expect(() => service.validateAuthorizeRequest(uri)).toThrowError(
+          expect.objectContaining({ status: 400 })
+        );
       });
 
       it('rejects the bare /auth/callback path — matching is exact, not prefix', () => {

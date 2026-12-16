@@ -1,7 +1,7 @@
 # Progress
 
 - [x] 01 Baseline and inventory — DONE
-- [ ] 02 Brand and ownership — TODO
+- [x] 02 Brand and ownership — DONE (local acceptance checks)
 - [ ] 03 Tenant boundaries — TODO
 - [ ] 04 Free plan and fail-closed billing — TODO
 - [ ] 05 Paid AI enforcement — TODO
@@ -23,6 +23,12 @@
 - pnpm install --frozen-lockfile --ignore-scripts hit the workspace inode limit at @slack/web-api 7.19.0. pnpm run test could not find vitest. Removed partial installation. pnpm --filter @postmill-ai/helpers install --config.node-linker=isolated --frozen-lockfile --ignore-scripts followed by pnpm --filter @postmill-ai/helpers test passed 81 tests in 10 files. Remaining suites unverified in libraries/{providers,nestjs-libraries} and apps/{backend,frontend,commands,sdk,extension}. Re-run on a larger filesystem before release.
 - node creatorkit/inventory.mjs > creatorkit/inventory.md produced the baseline. node --test creatorkit/*.test.mjs passed 19 tests including repeatability, tracked application diff comparison and independent git grep checks. git diff --check and git diff --cached --check passed. Inspected untracked files. No database used.
 - Review the static guard map for indirect dispatch. Self-host fallback and AI spend exposure remain open. Phase 02 covers branding, ownership and source access after review.
+
+### 02 Brand and ownership
+
+- Based on 1774846. Updated public settings in libraries/helpers/src/brand.ts, .env.example and Dockerfile. Applied the configuration in apps/frontend/src/{app,components}, apps/backend/src/services/auth, libraries/react-shared-libraries/src/translation and libraries/nestjs-libraries/src/{database,integrations,newsletter}. Updated apps/extension manifests and icons, apps/sdk/src defaults and tests. Added tools/check-brand.mjs, creatorkit/brand.test.mjs and creatorkit/RELEASE.md.
+- pnpm 10.34.4 with isolated linker and filtered SDK/helpers install. pnpm --filter ./libraries/helpers --filter ./apps/sdk test passed 81 helper and 15 SDK tests. node --test creatorkit/*.test.mjs passed 25 tests. TypeScript parser checked 52 changed TS/TSX files. git diff --cached --check passed. node tools/check-brand.mjs rejected placeholder settings as expected.
+- Signup, share and email destination tests include static checks. Full frontend and backend tests, type checking, Docker build, clean browser extension pairing and live policy/source verification remain unverified. No production credentials used. Release remains blocked on operator configuration. Next phase is tenant boundaries.
 
 ## External approvals pending
 

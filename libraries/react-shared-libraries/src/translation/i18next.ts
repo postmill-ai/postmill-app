@@ -1,3 +1,4 @@
+import { brandCopy } from '@postmill-ai/helpers/brand';
 import i18next from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 import resourcesToBackend from 'i18next-resources-to-backend';
@@ -10,7 +11,11 @@ i18next
   .use(LanguageDetector)
   .use(
     resourcesToBackend((language: any, namespace: any) => {
-      return import(`./locales/${language}/${namespace}.json`);
+      return import(`./locales/${language}/${namespace}.json`).then(({ default: entries }) =>
+        Object.fromEntries(Object.entries(entries).map(([key, value]) =>
+          [key, typeof value === 'string' ? brandCopy(value) : value]
+        ))
+      );
     })
   )
   .init({

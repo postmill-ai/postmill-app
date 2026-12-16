@@ -25,15 +25,6 @@ const FEDERATION_DEFAULT_SCOPES: readonly FederationScope[] = ['profile', 'email
 
 export type FederationScope = (typeof FEDERATION_SCOPES)[number];
 
-// The template store builds this from its own `callbackUrl()` helper, which
-// gives every login provider its own path — the convention this instance also
-// documents for its inbound providers (docs/operations-guide/oauth-sso.md).
-// Matching is exact full-string, so this value and the store's must agree
-// character for character or every authorize fails with invalid_request.
-const DEFAULT_TRUSTED_REDIRECT_URIS = [
-  'https://templates.postmill.ai/auth/callback/postmill',
-];
-
 interface IdentityKeys {
   kid: string;
   publicJwk: { kty: string; n: string; e: string };
@@ -93,7 +84,7 @@ export class FederationService {
       .split(',')
       .map((u) => u.trim())
       .filter(Boolean);
-    return fromEnv.length ? fromEnv : DEFAULT_TRUSTED_REDIRECT_URIS;
+    return fromEnv;
   }
 
   private async getOrCreateIdentity(): Promise<IdentityKeys> {
