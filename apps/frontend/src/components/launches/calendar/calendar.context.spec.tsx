@@ -522,6 +522,61 @@ describe('CalendarWeekProvider optimistic date overrides', () => {
   });
 });
 
+describe('CalendarWeekProvider campaign cache', () => {
+  const CampaignProbe = () => {
+    const { campaigns } = useCalendar();
+    return (
+      <div data-testid="campaign-options">
+        {campaigns.map((campaign) => campaign.id).join(',')}
+      </div>
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fetchMock.mockImplementation(async (path: string) => {
+      if (path === '/posts/drafts/undated') return response(true, []);
+      if (path.startsWith('/posts?')) {
+        return response(true, { p: [], comments: [] });
+      }
+      if (path === '/posts/tags') return response(true, { tags: [] });
+      if (path === '/campaigns' || path.startsWith('/campaigns?')) {
+        return response(true, []);
+      }
+      if (path === '/sets') return response(true, []);
+      if (path === '/signatures/default') return response(true, null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+  });
+
+  it('treats a cached non-array /campaigns envelope as an empty campaign list', async () => {
+    render(
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          fallback: {
+            '/campaigns': {
+              statusCode: 402,
+              error: 'Payment Required',
+              message: 'You have reached your monthly posts limit',
+            },
+          },
+          revalidateOnMount: false,
+          dedupingInterval: 0,
+          shouldRetryOnError: false,
+        }}
+      >
+        <CalendarWeekProvider integrations={[]}>
+          <CampaignProbe />
+        </CalendarWeekProvider>
+      </SWRConfig>
+    );
+
+    expect(await screen.findByTestId('campaign-options')).toBeTruthy();
+    expect(screen.getByTestId('campaign-options').textContent).toBe('');
+  });
+});
+
 describe('CalendarWeekProvider approval filter', () => {
   const ApprovalFilterProbe = () => {
     const { posts, setApprovalFilter } = useCalendar();
