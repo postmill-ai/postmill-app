@@ -295,3 +295,13 @@ describe('DashboardHeader report downloads', () => {
     expect(mockShow).not.toHaveBeenCalledWith('Report downloaded', 'success');
   });
 });
+
+describe('DashboardHeader navigation', () => {
+  it('labels the campaign inbox action Inbox and keeps it pointed at /replies', () => {
+    renderHeader();
+    const inbox = menuItems.find((item) => item.label === 'Inbox');
+
+    expect(inbox?.href).toBe('/replies?campaignId=c1');
+    expect(menuItems.some((item) => item.label === 'Replies')).toBe(false);
+  });
+});

@@ -221,6 +221,14 @@ export class MediaJobsActivity {
       this.logger.warn(`Stale-landing reclaim failed: ${(err as Error).message}`);
     }
 
+    // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. The
+    // primary is already `completed`, so the pending/processing pass below never sees them.
+    try {
+      await this._lifecycle.resumePendingExtraArtifactBatches();
+    } catch (err) {
+      this.logger.warn(`Extra-artifact batch resume failed: ${(err as Error).message}`);
+    }
+
     try {
       const pending = await this._aiSettings.getPendingMediaJobs(100);
       const localJobs: typeof pending = [];

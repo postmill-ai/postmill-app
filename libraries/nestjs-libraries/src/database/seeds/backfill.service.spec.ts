@@ -1554,6 +1554,7 @@ describe('BackfillService — TIFF media rows', () => {
     metadata: Record<string, unknown> | null;
     organizationId: string;
     folderId: string | null;
+    storageProviderId: string | null;
     fileSize: number;
   };
 
@@ -1565,6 +1566,7 @@ describe('BackfillService — TIFF media rows', () => {
     metadata: null,
     organizationId: 'org-1',
     folderId: null,
+    storageProviderId: null,
     fileSize: 0,
     ...overrides,
   });
@@ -1603,11 +1605,18 @@ describe('BackfillService — TIFF media rows', () => {
         removed.push(path);
       }),
     };
+    const resolveAdapterForFile = vi.fn(async () => ({
+      adapter,
+      configId: 'r2-1',
+    }));
+    const resolveAdapterForFolder = vi.fn(async () => adapter);
     return {
-      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      storage: { resolveAdapterForFile, resolveAdapterForFolder },
       adapter,
       written,
       removed,
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
     };
   };
 
@@ -1634,6 +1643,7 @@ describe('BackfillService — TIFF media rows', () => {
         metadata: row.metadata,
         organizationId: row.organizationId,
         folderId: row.folderId,
+        storageProviderId: row.storageProviderId,
         fileSize: row.fileSize,
       }));
     });
@@ -1747,12 +1757,43 @@ describe('BackfillService — TIFF media rows', () => {
       },
       organizationId: 'org-1',
       folderId: null,
+      storageProviderId: null,
       fileSize: written[0].buffer.length,
       storageIdentityKeys: expect.any(Array),
     });
     expect(removed).toEqual(['/uploads/scan.tif']);
     expect(objects.has('/uploads/scan.tif')).toBe(false);
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('resolves the adapter from File.storageProviderId when the row is unfiled', async () => {
+    const tiff = await makeTiff();
+    const objects = new Map([['https://cdn.example.com/org-1/scan.tif', tiff]]);
+    const { storage, resolveAdapterForFile, resolveAdapterForFolder } =
+      makeStorage(objects);
+    const { tx } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: 'https://cdn.example.com/org-1/scan.tif',
+        type: 'document',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+    ]);
+
+    await (
+      new BackfillService({} as never, undefined, undefined, storage as never) as any
+    ).backfillTiffMediaTypes(tx);
+
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'file-1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
   });
 
   it('matches .tiff, upper-case extensions and query strings on remote paths', async () => {
@@ -2032,6 +2073,7 @@ describe('BackfillService — inline TIFF design assets', () => {
     metadata: Record<string, unknown> | null;
     organizationId: string;
     folderId: string | null;
+    storageProviderId: string | null;
     fileSize: number;
   };
   type DocRow = { id: string; doc: Record<string, unknown> };
@@ -2049,6 +2091,7 @@ describe('BackfillService — inline TIFF design assets', () => {
     },
     organizationId: 'org-1',
     folderId: null,
+    storageProviderId: null,
     fileSize: 0,
     ...overrides,
   });
@@ -2087,11 +2130,18 @@ describe('BackfillService — inline TIFF design assets', () => {
         removed.push(path);
       }),
     };
+    const resolveAdapterForFile = vi.fn(async () => ({
+      adapter,
+      configId: 'r2-1',
+    }));
+    const resolveAdapterForFolder = vi.fn(async () => adapter);
     return {
-      storage: { resolveAdapterForFolder: vi.fn(async () => adapter) },
+      storage: { resolveAdapterForFile, resolveAdapterForFolder },
       adapter,
       written,
       removed,
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
     };
   };
 
@@ -2224,6 +2274,43 @@ describe('BackfillService — inline TIFF design assets', () => {
       children: [{ id: 'element-1', src, fileId }],
       pages: [{ children: [{ id: 'element-2', src, fileId }] }],
     }],
+  });
+
+  it('resolves the adapter from File.storageProviderId when an inline asset is unfiled', async () => {
+    const tiff = await makeTiff();
+    const oldPath = 'https://cdn.example.com/org-1/design-asset.tif';
+    const objects = new Map([[oldPath, tiff]]);
+    const { storage, resolveAdapterForFile, resolveAdapterForFolder } =
+      makeStorage(objects);
+    const { db } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          folderId: null,
+          storageProviderId: 'r2-1',
+        }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath) }],
+        designVersion: [],
+        designTemplate: [],
+      }
+    );
+
+    await (
+      new BackfillService({} as never, undefined, undefined, storage as never) as any
+    ).backfillInlineTiffAssets(db);
+
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'file-1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
   });
 
   it('converts a stored inline TIFF to PNG and repoints design references', async () => {

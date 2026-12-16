@@ -368,6 +368,10 @@ export class MediaController {
     @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
   ) {
+    // The generated image is saved to platform/root storage (saveUrlToFile
+    // writes through the platform base and no folder), so it is always a
+    // hosted write. Refuse a capped org before the provider is billed.
+    await this._storageService.assertHostedStorageHeadroom(org.id, null);
     // `_generateImageUrl` is the billing boundary: once it resolves, the org
     // has paid for an image and every later failure must leave a durable
     // record for the requester instead of only a transient error.

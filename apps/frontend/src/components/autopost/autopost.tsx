@@ -159,10 +159,13 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
       // into an empty catch when the 402 dialog had already spent the body).
       if (!res.ok) {
         setValid('');
-        toast.show(
-          await readErrorMessage(res, t('error_occurred', 'An error occurred. Please try again.')),
-          'warning'
-        );
+        // A 429 already gets the shared localized notice from LayoutContext.afterRequest.
+        if (res.status !== 429) {
+          toast.show(
+            await readErrorMessage(res, t('error_occurred', 'An error occurred. Please try again.')),
+            'warning'
+          );
+        }
         return;
       }
       const { success, url: newUrl } = await res.json();
@@ -306,12 +309,15 @@ export const Autopost: FC = () => {
       // A refused delete (RBAC 403, 500) used to toast "Autopost rule deleted"
       // while the rule stayed in the list. Only claim success on a 2xx.
       if (!res.ok) {
-        const body = await res.json().catch(() => ({} as any));
-        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-        toaster.show(
-          message || t('autopost_delete_failed', 'Could not delete the autopost rule'),
-          'warning'
-        );
+        // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
+        if (res.status !== 429) {
+          const body = await res.json().catch(() => ({} as any));
+          const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+          toaster.show(
+            message || t('autopost_delete_failed', 'Could not delete the autopost rule'),
+            'warning'
+          );
+        }
         return;
       }
       await mutate();
@@ -327,12 +333,15 @@ export const Autopost: FC = () => {
     // The slider is driven by the refetched row, so a refused toggle snapped
     // back with no explanation. Refetch either way and surface the refusal.
     if (!res.ok) {
-      const body = await res.json().catch(() => ({} as any));
-      const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-      toaster.show(
-        message || t('autopost_toggle_failed', 'Could not change the autopost rule'),
-        'warning'
-      );
+      // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
+      if (res.status !== 429) {
+        const body = await res.json().catch(() => ({} as any));
+        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+        toaster.show(
+          message || t('autopost_toggle_failed', 'Could not change the autopost rule'),
+          'warning'
+        );
+      }
     }
     await mutate();
   }, [fetch, mutate, toaster, t]);
