@@ -3,14 +3,16 @@
 import React, { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
-import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import {
+  useUppyUploader,
+  type UploadedFile,
+} from '@postmill-ai/frontend/components/files/new.uploader';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
-/** The slice of a saved file row the uploader hands back on completion. */
-export type UploadedFile = { id?: string; folderId?: string | null };
+export type { UploadedFile };
 
 export const FileUploader: FC<{
   folderId: string | null;
@@ -30,7 +32,7 @@ export const FileUploader: FC<{
     folderId,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async (files) => {
-      onUploadComplete((files ?? []) as UploadedFile[]);
+      onUploadComplete(files ?? []);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),
