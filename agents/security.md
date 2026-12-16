@@ -731,6 +731,17 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   Public display names never fall back to email: they use `name: null`; campaign surfaces render
   `team_member_fallback` and the inbox handled-by label renders `comment_inbox.a_teammate`.
 
+## Last enabled Owner invariant
+
+- Every path that can remove an Owner — primary role assignment, the legacy role route,
+  member removal, and account self-deletion — takes a transaction-scoped PostgreSQL advisory
+  lock keyed by organization, then re-reads the enabled-Owner count and mutates in the same
+  transaction. Why: a standalone count followed by a separate update/delete lets two
+  concurrent requests each observe two Owners and remove both, stranding the organization.
+  Enforcement: `database/prisma/owner-membership.guard.ts` used by
+  `RolesRepository.assignRoleToMember`, `OrganizationRepository.changeTeamMemberRole`,
+  `OrganizationRepository.deleteTeamMember`, and `DeletionService.deleteUser`.
+
 ## Brand Kits and Knowledge isolation
 
 - Brand reads require `brands:read`; brand, font, template, and Knowledge mutations require the
@@ -885,6 +896,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - [ ] JWT verification still pins `['HS256']`; new tokens are CSPRNG-generated.
 - [ ] New authenticated controllers are in `authenticatedController` (CSRF-covered).
 - [ ] Cookie-authenticated routes outside `authenticatedController` have their own CSRF/same-site check (e.g. `POST /auth/refresh` → `AuthRefreshMiddleware`).
+- [ ] New owner-destructive membership writes use the transaction-scoped owner lock and guard.
 - [ ] New DTO fields declared with validators (global pipe rejects unknown fields).
 - [ ] New routes considered against `API_LIMIT` 600/h global throttle; sensitive ones got tighter `@Throttle`.
 - [ ] No `NOT_SECURED` behavior assumed beyond dev; prod hardening untouched.
