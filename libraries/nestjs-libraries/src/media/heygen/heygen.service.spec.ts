@@ -66,15 +66,25 @@ function makeService() {
   const storage = {
     getLocalAdapterForOrg: vi.fn().mockResolvedValue(storageAdapter),
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: storageAdapter, configId: null }),
+  };
+  const aiSettings = {
+    updateMediaJob: vi.fn().mockResolvedValue(undefined),
+  };
+  const budget = {
+    checkBudget: vi.fn().mockResolvedValue({ allowed: true, reservationId: 'res-heygen' }),
+    recordSpend: vi.fn().mockResolvedValue(undefined),
+    releaseReservation: vi.fn().mockResolvedValue(undefined),
   };
   const service = new HeyGenService(
     orgMediaProviderSettings as never,
     lifecycle as never,
-    {} as never,
+    aiSettings as never,
     storage as never,
     fileService as never,
+    budget as never,
   );
-  return { service, lifecycle, fileService, storageAdapter };
+  return { service, lifecycle, fileService, storageAdapter, aiSettings, budget };
 }
 
 describe('HeyGenService', () => {
@@ -343,6 +353,7 @@ describe('HeyGenService', () => {
       folderId: 'folder-1',
     })).resolves.toEqual({
       jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+      refusedLanguages: [],
     });
 
     expect(mockSafeFetch).toHaveBeenCalledTimes(2);
@@ -357,6 +368,57 @@ describe('HeyGenService', () => {
     expect(lifecycle.attachProviderJob).toHaveBeenNthCalledWith(2, 'job-2', 'translate:tr-fr', 'org-1');
   });
 
+  it('redacts the source URL before persisting translation job inputJson', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+    const signedUrl =
+      'https://signed-user:signed-pass@cdn.example.com:8443/private/video.mp4?X-Amz-Signature=secret-signature&X-Amz-Credential=secret-credential#secret-fragment';
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      url: signedUrl,
+      languages: ['Spanish'],
+      folderId: 'folder-1',
+    })).resolves.toEqual({ jobs: [{ language: 'Spanish', jobId: 'job-1' }], refusedLanguages: [] });
+
+    const inputJson = lifecycle.createPendingJob.mock.calls[0][0].inputJson as string;
+    expect(JSON.parse(inputJson)).toEqual({ source: 'https://cdn.example.com:8443', language: 'Spanish' });
+    expect(inputJson).not.toContain('signed-user');
+    expect(inputJson).not.toContain('signed-pass');
+    expect(inputJson).not.toContain('/private/video.mp4');
+    expect(inputJson).not.toContain('secret-signature');
+    expect(inputJson).not.toContain('secret-credential');
+    expect(inputJson).not.toContain('secret-fragment');
+    // HeyGen itself still receives the full URL so it can fetch the source.
+    expect(JSON.parse(mockSafeFetch.mock.calls[0][1].body).video.url).toBe(signedUrl);
+  });
+
+  it('redacts resolved file source URLs in translation job inputJson', async () => {
+    const { service, lifecycle } = makeService();
+    mockSafeFetch.mockImplementation((_url, init) => {
+      const language = JSON.parse(init.body).output_languages[0];
+      return Promise.resolve(json({ data: { video_translation_ids: [language === 'Spanish' ? 'tr-es' : 'tr-fr'] } }));
+    });
+
+    await expect(service.translateVideo('org-1', 'user-1', {
+      fileId: 'video-1',
+      languages: ['Spanish', 'French'],
+    })).resolves.toEqual({
+      jobs: [{ language: 'Spanish', jobId: 'job-1' }, { language: 'French', jobId: 'job-2' }],
+      refusedLanguages: [],
+    });
+
+    expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(lifecycle.createPendingJob.mock.calls[0][0].inputJson)).toEqual({
+      source: 'https://cdn.postmill.example',
+      language: 'Spanish',
+    });
+    expect(JSON.parse(lifecycle.createPendingJob.mock.calls[1][0].inputJson)).toEqual({
+      source: 'https://cdn.postmill.example',
+      language: 'French',
+    });
+    expect(lifecycle.createPendingJob.mock.calls[0][0].inputJson).not.toContain('/source.mp4');
+  });
+
   it('retains successful translation jobs when another language fails to start', async () => {
     const { service, lifecycle } = makeService();
     mockSafeFetch
@@ -366,8 +428,263 @@ describe('HeyGenService', () => {
     await expect(service.translateVideo('org-1', 'user-1', {
       url: 'https://cdn.postmill.example/source.mp4',
       languages: ['Spanish', 'French'],
-    })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }] });
+    })).resolves.toEqual({ jobs: [{ language: 'French', jobId: 'job-2' }], refusedLanguages: [] });
     expect(lifecycle.failJob).toHaveBeenCalledTimes(1);
     expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-2', 'translate:tr-fr', 'org-1');
+  });
+
+  describe('paid-run budget admission and spend (KAN-1635)', () => {
+    it('refuses an avatar video before creating a job when the org cap is exhausted', async () => {
+      const { service, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).rejects.toMatchObject({
+        name: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+        scope: 'media',
+        organizationId: 'org-1',
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+        reservationUsd: 0.5,
+      });
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('charges the avatar estimate only after the provider accepts the run', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+        reservationUsd: 0.5,
+      });
+      expect(budget.recordSpend).toHaveBeenCalledWith({
+        id: 'media-charge-job-1',
+        scope: 'media',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'heygen',
+        model: 'heygen',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.5,
+        reservationId: 'res-heygen',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.5,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-heygen');
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
+    });
+
+    it('does not charge a rejected avatar submission and releases the lease', async () => {
+      const { service, lifecycle, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ error: { message: 'invalid scene' } }, 400));
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).rejects.toThrow('HeyGen video generation failed');
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        expect.stringContaining('HeyGen video generation failed'),
+        { notify: false },
+      );
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-heygen');
+    });
+
+    it('reverses an accepted avatar run that fails to attach through the lifecycle refund path', async () => {
+      const { service, lifecycle, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+      lifecycle.attachProviderJob.mockRejectedValue(new Error('attach failed'));
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).rejects.toThrow('attach failed');
+
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.5 }),
+      );
+      // No reverseSpend:false — the lifecycle refunds the job-keyed charge.
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        'attach failed',
+        { notify: false },
+      );
+    });
+
+    it('refuses a talking photo before the provider asset upload', async () => {
+      const { service, lifecycle, storageAdapter, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(service.createTalkingPhotoVideo('org-1', 'user-1', {
+        fileId: 'photo-1',
+        voiceId: 'voice-1',
+        inputText: 'Hello',
+      })).rejects.toMatchObject({ name: 'BudgetExceeded', message: 'org_budget_exceeded' });
+
+      expect(storageAdapter.readFile).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('refuses voiceover before the provider call when the org cap is exhausted', async () => {
+      const { service, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(service.textToSpeech('org-1', 'user-1', {
+        voiceId: 'voice-1',
+        text: 'Hello',
+      })).rejects.toMatchObject({ name: 'BudgetExceeded', message: 'org_budget_exceeded' });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+        reservationUsd: 0.1,
+      });
+      expect(mockSubmitHeyGenTts).not.toHaveBeenCalled();
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('charges the voiceover estimate after the provider returns audio', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+
+      await service.textToSpeech('org-1', 'user-1', {
+        voiceId: 'voice-1',
+        text: 'Hello',
+      });
+
+      expect(budget.recordSpend).toHaveBeenCalledWith({
+        id: 'media-charge-job-1',
+        scope: 'media',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        provider: 'heygen',
+        model: 'heygen',
+        inputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0.1,
+        reservationId: 'res-heygen',
+      });
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.1,
+      });
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-heygen');
+    });
+
+    it('does not charge a failed voiceover call and releases the lease', async () => {
+      const { service, lifecycle, budget } = makeService();
+      mockSubmitHeyGenTts.mockRejectedValue(new Error('speech upstream down'));
+
+      await expect(service.textToSpeech('org-1', 'user-1', {
+        voiceId: 'voice-1',
+        text: 'Hello',
+      })).rejects.toThrow('speech upstream down');
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        'speech upstream down',
+        { notify: false },
+      );
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-heygen');
+    });
+
+    it('keeps the voiceover charge when storage fails after HeyGen delivered audio', async () => {
+      const { service, lifecycle, budget } = makeService();
+      lifecycle.completeJob.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.textToSpeech('org-1', 'user-1', {
+        voiceId: 'voice-1',
+        text: 'Hello',
+      })).rejects.toThrow('storage down');
+
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.1 }),
+      );
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        'storage down',
+        { notify: false, reverseSpend: false },
+      );
+    });
+
+    it('refuses translation before any provider call when the org cap is exhausted', async () => {
+      const { service, lifecycle, budget } = makeService();
+      budget.checkBudget.mockResolvedValue({ allowed: false, reason: 'org_budget_exceeded' });
+
+      await expect(service.translateVideo('org-1', 'user-1', {
+        url: 'https://cdn.postmill.example/source.mp4',
+        languages: ['Spanish', 'French'],
+      })).rejects.toMatchObject({ name: 'BudgetExceeded', message: 'org_budget_exceeded' });
+
+      expect(budget.checkBudget).toHaveBeenCalledWith('media', 'org-1', 'heygen', {
+        reservationUsd: 0.5,
+      });
+      expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
+      expect(mockSafeFetch).not.toHaveBeenCalled();
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+    });
+
+    it('keeps translations accepted before the cap is reached and reports the refused language', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+      budget.checkBudget
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'res-es' })
+        .mockResolvedValueOnce({ allowed: false, reason: 'org_budget_exceeded' });
+      mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+
+      await expect(service.translateVideo('org-1', 'user-1', {
+        url: 'https://cdn.postmill.example/source.mp4',
+        languages: ['Spanish', 'French'],
+      })).resolves.toEqual({
+        jobs: [{ language: 'Spanish', jobId: 'job-1' }],
+        refusedLanguages: ['French'],
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledTimes(2);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+      // Only the language HeyGen accepted is charged and priced on its job.
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(budget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1', costUsd: 0.5, reservationId: 'res-es' }),
+      );
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', {
+        costUsd: 0.5,
+      });
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'translate:tr-es', 'org-1');
+      expect(budget.releaseReservation).toHaveBeenCalledTimes(1);
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-es');
+    });
+
+    it('reports every remaining language as refused when the cap stops a multi-language batch', async () => {
+      const { service, budget } = makeService();
+      budget.checkBudget
+        .mockResolvedValueOnce({ allowed: true, reservationId: 'res-es' })
+        .mockResolvedValueOnce({ allowed: false, reason: 'org_budget_exceeded' });
+      mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+
+      await expect(service.translateVideo('org-1', 'user-1', {
+        url: 'https://cdn.postmill.example/source.mp4',
+        languages: ['Spanish', 'French', 'German'],
+      })).resolves.toEqual({
+        jobs: [{ language: 'Spanish', jobId: 'job-1' }],
+        refusedLanguages: ['French', 'German'],
+      });
+
+      expect(budget.checkBudget).toHaveBeenCalledTimes(2);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+    });
   });
 });

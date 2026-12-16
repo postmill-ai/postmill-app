@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useLaunchStore } from './store';
-import { designAttachmentKey, designSelectionKey } from './design-format-matching';
+import {
+  applyDesignFormatMatches,
+  designAttachmentKey,
+  designSelectionKey,
+} from './design-format-matching';
 
 const integration = (id: string) =>
   ({ id, name: `Channel ${id}`, identifier: 'twitter' } as any);
@@ -154,6 +158,20 @@ describe('useLaunchStore', () => {
     });
   });
 
+  describe('reset', () => {
+    // Regression (KAN-748): `repeater` was absent from initialState, so
+    // `reset()` preserved the previous post's repeat interval and a new post
+    // could be created as repeating without the user choosing it.
+    it('clears the previous post repeat interval', () => {
+      useLaunchStore.getState().setRepeater(7);
+      expect(useLaunchStore.getState().repeater).toBe(7);
+
+      useLaunchStore.getState().reset();
+
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    });
+  });
+
   describe('thread item identity (client key, ids stay pinned to slots)', () => {
     const seed = () =>
       useLaunchStore.getState().setGlobalValue([
@@ -259,6 +277,112 @@ describe('useLaunchStore', () => {
       ).toBe(false);
     });
   });
+
+  describe('composer lock ownership', () => {
+    it('keeps the lock while another owner still holds it', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-b');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-a', 'uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+      expect(store.getState().hasPendingOperations()).toBe(true);
+
+      store.getState().releaseLock('uploader-b');
+      expect(store.getState().locked).toBe(false);
+      expect(store.getState().lockedBy).toEqual([]);
+      expect(store.getState().hasPendingOperations()).toBe(false);
+    });
+
+    it('ignores a release from an owner whose lock was already reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().reset();
+      store.getState().acquireLock('uploader-b');
+
+      // A stale uploader A settling after the composer reset must not unlock B.
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(true);
+      expect(store.getState().lockedBy).toEqual(['uploader-b']);
+    });
+
+    it('is idempotent when the same owner acquires twice', () => {
+      const store = useLaunchStore;
+
+      store.getState().acquireLock('uploader-a');
+      store.getState().acquireLock('uploader-a');
+      expect(store.getState().lockedBy).toEqual(['uploader-a']);
+
+      store.getState().releaseLock('uploader-a');
+      expect(store.getState().locked).toBe(false);
+    });
+  });
+
+  describe('append media reports whether it was delivered', () => {
+    const media = [{ id: 'media-1', path: '/media-1.png' }];
+
+    it('returns true and appends when the global post still exists', () => {
+      const store = useLaunchStore;
+      store.getState().setGlobalValue([
+        { id: 'post-1', key: 'post-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+
+      expect(
+        store.getState().appendGlobalValueMedia('post-key-1', media)
+      ).toBe(true);
+      expect(store.getState().global[0].media).toEqual(media);
+    });
+
+    it('returns false instead of silently dropping media after a reset', () => {
+      const store = useLaunchStore;
+      store.getState().setGlobalValue([
+        { id: 'post-1', key: 'post-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+      store.getState().reset();
+
+      expect(
+        store.getState().appendGlobalValueMedia('post-key-1', media)
+      ).toBe(false);
+      expect(store.getState().global).toEqual([]);
+    });
+
+    it('returns true only for an existing channel post', () => {
+      const store = useLaunchStore;
+      const int = integration('a');
+      store.getState().setAllIntegrations([int]);
+      store.getState().addInternalValue(0, int.id, [
+        { id: 'post-1', key: 'int-key-1', content: 'A', delay: 0, media: [] },
+      ]);
+
+      expect(
+        store.getState().appendInternalValueMedia(int.id, 'int-key-1', media)
+      ).toBe(true);
+      expect(
+        store.getState().appendInternalValueMedia(int.id, 'missing-key', media)
+      ).toBe(false);
+      expect(
+        store.getState().appendInternalValueMedia('missing', 'int-key-1', media)
+      ).toBe(false);
+    });
+  });
+
+  describe('submissionPending', () => {
+    it('marks the payload as frozen and clears on reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().setSubmissionPending(true);
+      expect(store.getState().submissionPending).toBe(true);
+
+      store.getState().reset();
+      expect(store.getState().submissionPending).toBe(false);
+    });
+  });
 });
 
 
@@ -275,6 +399,10 @@ describe('useLaunchStore Designer assignments', () => {
       {
         outputId: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630,
         provider: 'facebook', category: 'social', file: { id: 'file-fb', path: '/fb.png' },
+      },
+      {
+        outputId: 'story', formatId: 'ig-story', name: 'Story', width: 1080, height: 1920,
+        provider: 'instagram', category: 'story', file: { id: 'file-story', path: '/story.png' },
       },
     ],
   } as const;
@@ -329,5 +457,112 @@ describe('useLaunchStore Designer assignments', () => {
 
     expect(useLaunchStore.getState().designManualSelections).toEqual({});
     expect(useLaunchStore.getState().channelPostTypes).toEqual({});
+  });
+
+  it('carries catalogs and manual choices with their media when thread items reorder', () => {
+    const store = useLaunchStore;
+    store.getState().setGlobalValue([
+      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+    ]);
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    store.getState().setDesignAttachment(attachmentKey, catalog as any);
+    store.getState().setDesignManualSelection(attachmentKey, 'ig-channel', 'story');
+
+    store.getState().changeOrderGlobal(0, 'down');
+
+    const movedAttachmentKey = designAttachmentKey('value-2', 'file-ig');
+    expect(store.getState().global[0].media[0].id).toBe('plain');
+    expect(store.getState().global[1].media[0].id).toBe('file-ig');
+    expect(store.getState().designAttachments[movedAttachmentKey]).toEqual(catalog);
+    expect(store.getState().designAttachments[attachmentKey]).toBeUndefined();
+    expect(store.getState().designManualSelections[
+      designSelectionKey(movedAttachmentKey, 'ig-channel')
+    ]).toBe('story');
+    expect(store.getState().designManualSelections[
+      designSelectionKey(attachmentKey, 'ig-channel')
+    ]).toBeUndefined();
+
+    const submission = applyDesignFormatMatches(
+      store.getState().global,
+      store.getState().designAttachments,
+      'ig-channel',
+      'instagram',
+      'post',
+      store.getState().designManualSelections,
+    );
+    expect(submission[1].media[0]).toMatchObject({
+      id: 'file-story',
+      designFormat: { outputId: 'story', manual: true },
+    });
+  });
+
+  it('carries catalogs and manual choices with surviving media when an earlier thread item is deleted', () => {
+    const store = useLaunchStore;
+    store.getState().setGlobalValue([
+      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-3', content: 'Third', delay: 0, media: [{ id: 'other', path: '/other.png' }] },
+    ]);
+    const attachmentKey = designAttachmentKey('value-2', 'file-ig');
+    store.getState().setDesignAttachment(attachmentKey, catalog as any);
+    store.getState().setDesignManualSelection(attachmentKey, 'ig-channel', 'story');
+
+    store.getState().deleteGlobalValue(0);
+
+    const movedAttachmentKey = designAttachmentKey('value-1', 'file-ig');
+    expect(store.getState().global.map((value) => value.id)).toEqual(['value-1', 'value-2']);
+    expect(store.getState().designAttachments[movedAttachmentKey]).toEqual(catalog);
+    expect(store.getState().designAttachments[attachmentKey]).toBeUndefined();
+    expect(store.getState().designManualSelections[
+      designSelectionKey(movedAttachmentKey, 'ig-channel')
+    ]).toBe('story');
+
+    const submission = applyDesignFormatMatches(
+      store.getState().global,
+      store.getState().designAttachments,
+      'ig-channel',
+      'instagram',
+      'post',
+      store.getState().designManualSelections,
+    );
+    expect(submission[0].media[0]).toMatchObject({
+      id: 'file-story',
+      designFormat: { outputId: 'story', manual: true },
+    });
+  });
+
+  it('drops a deleted thread item\'s catalogs and manual choices', () => {
+    const store = useLaunchStore;
+    store.getState().setGlobalValue([
+      { id: 'value-1', content: 'First', delay: 0, media: [{ id: 'file-ig', path: '/ig.png' }] },
+      { id: 'value-2', content: 'Second', delay: 0, media: [{ id: 'plain', path: '/plain.png' }] },
+    ]);
+    const attachmentKey = designAttachmentKey('value-1', 'file-ig');
+    store.getState().setDesignAttachment(attachmentKey, catalog as any);
+    store.getState().setDesignManualSelection(attachmentKey, 'ig-channel', 'story');
+
+    store.getState().deleteGlobalValue(0);
+
+    expect(store.getState().designAttachments).toEqual({});
+    expect(store.getState().designManualSelections).toEqual({});
+  });
+});
+
+
+describe('deleteGlobalValue (4.5g documented id-reuse)', () => {
+  it('keeps ids pinned to slot position while content shifts up', () => {
+    const store = useLaunchStore;
+    store.getState().setGlobalValue([
+      { id: 'id-1', content: 'A', delay: 0, media: [] },
+      { id: 'id-2', content: 'B', delay: 0, media: [] },
+      { id: 'id-3', content: 'C', delay: 0, media: [] },
+    ]);
+
+    store.getState().deleteGlobalValue(1);
+
+    const global = store.getState().global;
+    expect(global.map((g) => g.id)).toEqual(['id-1', 'id-2']);
+    expect(global.map((g) => g.content)).toEqual(['A', 'C']);
   });
 });

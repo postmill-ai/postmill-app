@@ -9,7 +9,7 @@
 | Model | Purpose | Key Relationships |
 |---|---|---|
 | `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to), nullable org-wide AI budget columns, and nullable `ragEnabled` (NULL inherits the platform Knowledge setting), and nullable `pausedAt` / `pausedById` for the emergency pause of all scheduled posts | FK to `Subscription`, `User` (nullable `pausedById`, `onDelete: SetNull`); has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
-| `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
+| `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, `emailVerified` (explicit proof: activation-link click or provider assertion — never `activated`), last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
 | `UserProfile` | 1:1 profile split off from `User` — name, lastName, bio, `avatarUrl` (provider/Gravatar), `pictureId` (uploaded), IANA `timezone`, `preferredLanguage` (persisted UI language, set via `POST /user/preferred-language`), notification prefs | FK → `User` (unique, cascade), `File` (picture) |
 | `Session` | Login session backing refresh-token rotation — `tokenHash` (sha256 of the refresh token, rotated on every use), `previousTokenHash` (last rotated-out hash; reusing it revokes the session), userAgent/ip, `expiresAt`, `revokedAt` | FK → `User` (cascade) |
 | `UserOrganization` | Many-to-many join between users and orgs. `roleId` → `AppRole` is the role pointer. | FK → `Organization`, `User`, `AppRole` (nullable `roleId`) |
@@ -29,7 +29,7 @@
 | `Sets` | Named, reusable post templates (serialized composer payload) | FK → `Organization` |
 | `Signatures` | Per-org post signatures — content, channel scope (`channels[]`), auto-add, usage count, optional logo/sticker | FK → `Organization`, FK → `File` (`pictureId`) |
 | `Notifications` | Per-org notification feed entries | FK → `Organization` |
-| `NotificationRead` | Per-user read state for notification feed entries | FK → `Notifications`, `User` |
+| `NotificationRead` | Per-recipient delivery, read and dismissal state for notification feed entries | FK → `Notifications`, `User` |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
 | `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |
@@ -191,7 +191,8 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
-| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` |
+| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` (cascade) |
+| `RedeemedLifetimeCode` | Permanent tombstone of every lifetime code ever redeemed; has no organization link, so it survives org deletion | Unique on `code` |
 
 ---
 
@@ -231,7 +232,7 @@ All 6 models are managed by the Mastra framework. They are **not** accessed thro
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
-| `AuditLog` | DB-backed audit log for credential and storage mutations | FK → `Organization` |
+| `AuditLog` | DB-backed audit log for credential, storage, and organization-lifecycle mutations. Organization deletion writes an `organization.delete` tombstone inside the deletion transaction after the org row is gone; the nullable `organizationId` is null on that row and the erased org id is retained in `entityId`/`details` | Nullable FK → `Organization` (cascade) |
 | `EmailLog` | Email send-log metadata (no body). Lifecycle: queued → sent → delivered/bounced/complained/opened/clicked. Nullable `campaignId` tags one-time owner email campaigns (the `announcement:open-beta-end` command) so each recipient is sent at most once | Unique on `(campaignId, toAddress)`; indexed on `(provider, providerMessageId)`, `sentAt`, `status`, `(campaignId, status)` |
 | `MigrationLedger` | Internal migration bookkeeping | Unique on `key` |
 | `InngestFunctionRun` | Latest run timing/status per Inngest cron function for `/health` | Unique on `functionId` |

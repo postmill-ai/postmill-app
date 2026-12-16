@@ -62,4 +62,14 @@ describe('OrgMediaProviderSettingsRepository', () => {
       data: { isActive: true, enabled: true },
     });
   });
+
+  it('clearStorageBindings clears the storage provider and root folder for the org only', async () => {
+    mediaProviderConfig.updateMany.mockResolvedValue({ count: 2 });
+    const result = await repository.clearStorageBindings('org1', 'r2-1');
+    expect(result).toEqual({ count: 2 });
+    expect(mediaProviderConfig.updateMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org1', storageProviderId: 'r2-1' },
+      data: { storageProviderId: null, storageRootFolderId: null },
+    });
+  });
 });

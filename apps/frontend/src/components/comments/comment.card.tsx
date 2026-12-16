@@ -52,6 +52,7 @@ export interface InboxComment {
       name: string;
       providerIdentifier: string;
       picture?: string;
+      commentsRefreshNeeded?: boolean;
     };
   };
 }
@@ -207,15 +208,30 @@ export const CommentCard: FC<CommentCardProps> = ({
         method: 'POST',
         body: JSON.stringify({ like: next }),
       });
-      if (!res.ok) throw new Error('like failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        throw new Error(
+          body?.code === 'legacy_linkedin_comment_id'
+            ? 'legacy_linkedin_comment_id'
+            : 'like_failed'
+        );
+      }
       const json = await res.json().catch(() => null);
       if (json && typeof json.likeCount === 'number') setLikeCount(json.likeCount);
-    } catch {
+    } catch (err) {
       // Revert the optimistic update, then surface the failure — providers
       // rethrow reaction errors, so a silent revert leaves users guessing.
       setLiked(!next);
       setLikeCount((c) => Math.max(0, c + (next ? -1 : 1)));
-      showToast(t('like_failed', "Couldn't update like — please try again"), 'warning');
+      showToast(
+        err instanceof Error && err.message === 'legacy_linkedin_comment_id'
+          ? t(
+              'like_failed_legacy_linkedin_comment_id',
+              "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead."
+            )
+          : t('like_failed', "Couldn't update like — please try again"),
+        'warning'
+      );
     }
   }, [fetch, postId, comment.id, liked, showToast, t]);
 
@@ -304,9 +320,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         {currentStatus === 'handled' && comment.handledAt && (
           <p className="text-[11px] text-newTableText mb-[8px]">
             {t('comment_inbox.handled_by', 'Handled by')}{' '}
-            {comment.handledBy?.profile?.name ||
-              comment.handledBy?.email ||
-              t('comment_inbox.a_teammate', 'a teammate')}{' '}
+            {comment.handledBy?.profile?.name || t('comment_inbox.a_teammate', 'a teammate')}{' '}
             · {dayjsForLanguage(comment.handledAt, i18next.resolvedLanguage).fromNow()}
           </p>
         )}
@@ -336,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && comment.canLike !== false && postId && (
+          {enableLike && comment.canLike === true && postId && (
             <button
               type="button"
               onClick={toggleLike}
@@ -350,7 +364,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && comment.canReply !== false && postId && (
+          {enableReply && comment.canReply !== false && postId && !integration?.commentsRefreshNeeded && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -382,6 +396,15 @@ export const CommentCard: FC<CommentCardProps> = ({
             {t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
           </span>
         </div>
+
+        {integration?.commentsRefreshNeeded && (
+          <p className="mt-[8px] text-[11px] text-priorityMedium">
+            {t(
+              'comment_inbox.channel_reconnect_required',
+              'Reconnect this channel to resume comment sync and replies. Publishing keeps working.'
+            )}
+          </p>
+        )}
 
         {assigning && teamMembers && (
           <div className="mt-[8px]">

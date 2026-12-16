@@ -33,7 +33,7 @@ conformance-required; everything else is optional and declared via `CommsAdapter
 | Provider | Outbound | Inbound | Quirks |
 |---|---|---|---|
 | slack | `conversations.open` + `chat.postMessage` | Events API webhook (HMAC `v0:{ts}:{body}` vs `x-slack-signature`, 5-min skew guard); `url_verification` → `ackResponse`; channel `app_mention` → `isDirectMessage: false` + `replyToMessageId` | Needs scopes `chat:write`, `im:write`, `im:history`, `app_mentions:read` + events `message.im`/`app_mention`; outbound mrkdwn is escaped (`&`, `<`, `>`) so `<!channel>`/`<@U…>` cannot be injected |
-| telegram | Bot API `sendMessage` via `ctx.fetch` (**never** `node-telegram-bot-api` — it bypasses safeFetch) | Webhook; `X-Telegram-Bot-Api-Secret-Token` equality; `registerWebhook` = `setWebhook` with an internally-generated `webhookSecret` stored inside the encrypted credentials | Uses a **dedicated chat bot** (`TELEGRAM_COMMS_TOKEN`) — never the posting bot, whose channel connect/comment sync needs `getUpdates` |
+| telegram | Bot API `sendMessage` via `ctx.fetch` (**never** `node-telegram-bot-api` — it bypasses safeFetch) | Webhook; `X-Telegram-Bot-Api-Secret-Token` equality; `registerWebhook` = `setWebhook` with an internally-generated `webhookSecret` stored inside the encrypted credentials | Uses a **dedicated chat bot** (`TELEGRAM_COMMS_TOKEN`) — never the posting bot, whose channel connect/comment sync needs `getUpdates`. Inbound accepts only `chat.type === 'private'`; group/supergroup/channel updates are ignored, so no group chat can claim a connect code or become a link. `sendDirectMessage` refuses non-positive ids, so links claimed in a group before this guard deliver nothing until the user re-links from a DM |
 | discord | DM channel (`/users/@me/channels`) + channel message; outbound text escapes markdown link syntax (`[label](url)` → literal) so user/post content cannot mask a link destination, and escaped text over 2,000 characters is split into multiple messages | Interactions endpoint (ed25519); PING → `ackResponse {"type":1}`; the `/postmill` slash command → message **with a type-4 ephemeral `ackResponse`** (interactions demand a response body in 3s; the real reply arrives as a DM); `provision()` upserts the command via POST (never PUT — PUT replaces the app's whole command set) | |
 | matrix | direct room (created `is_direct` on first send, then reused via `externalChannelId`) | **No webhook** — `pollInbound(cursor)` = `/sync` long-poll driven by the `comms-matrix-sync` Inngest cron; **null cursor = priming sync** (store `next_batch`, drop events — never replay history) | Drop own-user events (`/whoami`) |
 | line | `POST /v2/bot/message/push` (1:1 — **not** the social adapter's broadcast) | Webhook; `X-Line-Signature` base64 HMAC of the raw body | User must friend the bot first |
@@ -123,16 +123,32 @@ credentials collapsed under Advanced; absent ⇒ flat manual mode. Matrix has no
 - **Inngest** (`apps/backend/src/inngest/functions/comms-inbound.ts`, `comms-matrix-sync.ts`):
   `comms-inbound` (concurrency 1 per config) runs `CommsInboundService.process` — connect-code
   claim (+ in-app "account linked" notification to the user), silent-ignore for unknown
-  senders, or an agent turn. `comms-matrix-sync` is a minutely cron fanning out
-  `comms/matrix.sync-one` per enabled matrix config (concurrency 1 per config protects the
-  cursor).
-- **Agent turn** (`CommsAgentActivity`, mirrors `agent-digest.activity.ts`): budget + AI-config
-  pre-checks (each degrades to a short DM), then `mastra.getAgent('postmill').generate` with
+  senders, or an agent turn. A linked sender whose user is no longer an active member of the
+  org (membership removed or disabled, or the account not activated;
+  `CommsLinkRepository.isOrgMember`) gets a fixed "access no longer active" DM instead: no
+  agent turn runs and a parked action is not executed. The link row is a chat identity, not an
+  authorization grant, so this is re-checked on every message. `comms-matrix-sync` is a minutely
+  cron fanning out `comms/matrix.sync-one` per enabled matrix config (concurrency 1 per config
+  protects the cursor).
+- **Agent turn** (`CommsAgentActivity`, mirrors `agent-digest.activity.ts`): membership, budget
+  and AI-config pre-checks (each degrades to a short DM), then
+  `mastra.getAgent('postmill').generate` with
   `memory: {resource: orgId, thread: 'comms:{linkId}:{channelKey}'}` (deterministic → multi-turn,
-  visible under `/agents/[id]`), RequestContext `user = the real linked user`,
-  `access.mode = 'comms'` (recognized read+write in `chat/tools/tool.helpers.ts`), bounded by
-  `COMMS_AGENT_TIMEOUT_MS` / `COMMS_AGENT_MAX_STEPS`. Errors collapse into an apology DM —
-  internals never reach the chat app.
+  visible under `/agents/[id]`), RequestContext `user = the real linked user`, and
+  `access.mode = 'comms'` plus the **effective permissions resolved from that user's current
+  org role every turn** (a demoted/removed member immediately loses tools; no snapshot is
+  stored on the link). Each tool enforces its REST-equivalent resource/action through
+  `requireToolPermission` / `tool-permissions.ts`; the confirmation gate re-checks before
+  parking and the tool re-checks on the confirmed run, so YES cannot override a denial.
+  Bounded by `COMMS_AGENT_TIMEOUT_MS` / `COMMS_AGENT_MAX_STEPS`. Errors collapse into an
+  apology DM — internals never reach the chat app. The YES-gate outcome is the exception: a
+  confirmed action has already run, so if the chat app rejects the outcome message a persistent
+  in-app `agent` notification records success/failure and the thread memory notes the miss
+  (never a silent success, or the user retries a post or paid job that already executed). That
+  receipt is transactional: it calls `notify` with `override: true`, `inAppTargetUserId` set to
+  the linked user, and only the in-app bucket, so the default-off `agent` category cannot
+  silence it and the row is not visible to other members; it records the notice as delivered in
+  thread memory only when `notify` reports the row was actually stored.
 - **Notifications**: `notify()` (notification.service.ts) collects the active-member comms
   bucket and calls `CommsDeliveryService.sendToUsers` — gated per link row's `categories`
   (`override` bypasses, so broadcasts reach every linked user); failures are logged redacted

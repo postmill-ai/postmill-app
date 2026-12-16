@@ -6,6 +6,7 @@ import {
   DeletePostDetails,
   PostDetails,
   PostResponse,
+  RefreshToken,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId } from '@postmill-ai/provider-kernel';
@@ -14,13 +15,27 @@ import { safeFetch, SocialAbstract, runSocialDelete } from '@postmill-ai/provide
 import { createHash, randomBytes } from 'crypto';
 import mime from 'mime-types';
 import { Integration } from '@prisma/client';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 
 import { metadata as providerMetadata } from './metadata';
 
 // VK API error codes that are transient. Nothing has been published yet when
 // these arrive, so the job may retry instead of failing permanently.
 const VK_RATE_LIMIT_ERROR_CODES = new Set([6, 9]);
+
+// VK token/authorization failures. Retrying the same token cannot succeed, but
+// the user can reconnect the channel with a fresh one.
+const VK_AUTH_ERROR_CODES = new Set([
+  5, // User authorization failed
+  27, // Group authorization failed
+  28, // Application authorization failed
+  1114, // Anonymous token has expired
+  1116, // Anonymous token is invalid
+  1117, // Access token has expired
+]);
 
 export class VkProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // VK has moderate API limits
@@ -252,8 +267,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
 
   /**
    * VK reports API failures as HTTP 200 with `{error:{error_code,error_msg}}`.
-   * Rate-limit codes are retriable (nothing was published yet); every other
-   * error is permanent, because retrying it would only repeat the same failure.
+   * Token/authorization failures raise a refresh error so the channel is
+   * flagged for reconnect; rate-limit codes stay retriable (nothing was
+   * published yet); every other error is permanent, because retrying it would
+   * only repeat the same failure.
    */
   private throwVkError(payload: any, operation: string): void {
     const error = payload?.error;
@@ -261,9 +278,18 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       return;
     }
 
+    const code = Number(error.error_code);
     const reason = error.error_msg || `error ${error.error_code ?? 'unknown'}`;
     const message = `VK rejected the ${operation}: ${reason}`;
-    if (VK_RATE_LIMIT_ERROR_CODES.has(Number(error.error_code))) {
+    if (VK_AUTH_ERROR_CODES.has(code)) {
+      throw new RefreshToken(
+        this.identifier,
+        JSON.stringify(error),
+        '{}',
+        message
+      );
+    }
+    if (VK_RATE_LIMIT_ERROR_CODES.has(code)) {
       throw new Error(message);
     }
     throw new BadBody(
@@ -315,7 +341,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         }
         const arrayBuffer = await mediaResponse.arrayBuffer();
 
-        const slash = media.path.split('/').at(-1);
+        // Read the filename from the URL path, not the whole string: a query
+        // string would otherwise become part of the upload name and MIME
+        // lookup.
+        const slash = stripUrlQuery(media.path).split('/').at(-1);
 
         const blob = new Blob([arrayBuffer], {
           type: mime.lookup(slash!) || 'application/octet-stream',

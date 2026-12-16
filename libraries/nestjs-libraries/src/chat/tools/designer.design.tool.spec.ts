@@ -4,6 +4,7 @@ import { HttpException } from '@nestjs/common';
 import { DesignerDesignTool } from './designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
+import { FULL_PERMISSIONS } from './__tests__/tool-test.harness';
 
 const makeImageDoc = () => ({
   mode: 'image' as const,
@@ -52,12 +53,19 @@ const makeVideoDoc = () => ({
   ],
 });
 
+function withTestPermissions(access: Record<string, any>) {
+  if (access?.mode === 'user' || access?.mode === 'comms') {
+    return { permissions: FULL_PERMISSIONS, ...access };
+  }
+  return access;
+}
+
 const makeContext = (access: Record<string, any> = { mode: 'user' }) => ({
   requestContext: {
     get: (key: string) => {
       if (key === 'organization') return JSON.stringify({ id: 'org-1' });
       if (key === 'user') return JSON.stringify({ id: 'user-1' });
-      if (key === 'access') return JSON.stringify(access);
+      if (key === 'access') return JSON.stringify(withTestPermissions(access));
       return undefined;
     },
   },
@@ -76,8 +84,10 @@ describe('DesignerDesignTool', () => {
     renderPage: ReturnType<typeof vi.fn>;
   };
   let storageService: {
+    assertWithinQuota: ReturnType<typeof vi.fn>;
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
   };
+  let writeBuffer: ReturnType<typeof vi.fn>;
   let fileService: {
     saveFile: ReturnType<typeof vi.fn>;
   };
@@ -95,10 +105,10 @@ describe('DesignerDesignTool', () => {
     designRenderService = {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
     };
+    writeBuffer = vi.fn().mockResolvedValue('http://localhost/uploads/preview.png');
     storageService = {
-      getLocalAdapterForOrg: vi.fn().mockResolvedValue({
-        writeBuffer: vi.fn().mockResolvedValue('http://localhost/uploads/preview.png'),
-      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
     };
     fileService = {
       saveFile: vi.fn().mockResolvedValue({
@@ -349,7 +359,7 @@ describe('DesignerDesignTool', () => {
         requestContext: {
           get: (key: string) => {
             if (key === 'organization') return JSON.stringify({ id: 'org-1' });
-            if (key === 'access') return JSON.stringify({ mode: 'user' });
+            if (key === 'access') return JSON.stringify({ mode: 'user', permissions: FULL_PERMISSIONS });
             return undefined;
           },
         },
@@ -378,6 +388,20 @@ describe('DesignerDesignTool', () => {
     );
 
     expect(res.error).toMatch(/mcp:posts:write scope required/);
+    expect(designService.createDesign).not.toHaveBeenCalled();
+  });
+
+  it('returns a quota error without writing or saving when storage is over quota', async () => {
+    storageService.assertWithinQuota.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached', 402)
+    );
+
+    const t = tool.run();
+    const res = await t.execute({ name: 'Too big', doc: makeImageDoc() } as any, makeContext() as any);
+
+    expect(res).toEqual({ error: 'Hosted storage limit reached', code: 402 });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
     expect(designService.createDesign).not.toHaveBeenCalled();
   });
 });

@@ -122,7 +122,12 @@ import {
   nearestSnap,
   movingNodesForSnap,
 } from './canvas-snap';
-import { isEffectivelyHidden, isEffectivelyLocked, selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  effectivelyLockedIds,
+  isEffectivelyHidden,
+  isEffectivelyLocked,
+  selectionLeafIds,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
 import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
@@ -286,6 +291,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const showGrid = store((s: any) => s.showGrid);
   const gridSize = store((s: any) => s.gridSize);
   const snapToGrid = store((s: any) => s.snapToGrid);
+  // Ends the image filter guard even when Konva never delivers the per-node
+  // transformend (the Transformer detaches its nodes before emitting it).
+  const gestureDepth = store((s: any) => s.gestureDepth);
   const docGuides = ((store((s: any) => s.doc.outputs[s.currentOutput]) as
     | DesignerOutput
     | undefined)?.guides || { x: [], y: [] }) as { x: number[]; y: number[] };
@@ -572,8 +580,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       ? { width: cropTarget.naturalWidth, height: cropTarget.naturalHeight }
       : getImageNaturalSize(cropTarget.src)
     : null;
+  // Crop writes geometry just like a drag or resize, so it must honor the
+  // inherited lock too. Video clips keep using their own track lock, matching
+  // release behavior.
+  const cropLocked = !!cropTarget && (isVideo
+    ? !!cropTarget.locked
+    : isEffectivelyLocked((pageOutput as DesignerOutput | undefined)?.children || [], cropTarget));
   const cropEnabled = !!cropTarget && !!cropNatural && cropNatural.width > 0 && cropNatural.height > 0 &&
-    !cropTarget.locked && !cropTarget.hidden && !outputFrozen;
+    !cropLocked && !cropTarget.hidden && !outputFrozen;
   const cropRatio = store((s) => String(s.toolOptions['crop']?.ratio ?? 'free'));
   const cropSessionKey = cropTarget
     ? `${currentOutput}:${currentPage}:${isVideo ? selectedClip?.trackId : 'element'}:${cropTarget.id}:${cropRatio}`
@@ -618,6 +632,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           (c) => c.id === selectedIds[0] && c.type === 'path'
         )
       : undefined;
+  // Lock is inherited, so a path inside a locked group is read-only here even
+  // when its own `locked` flag is false. Keep the target resolved so the user
+  // gets the lock message rather than the misleading "Select a path first".
+  const penEditLocked =
+    !!penEditTarget &&
+    isEffectivelyLocked(
+      (pageOutput as DesignerOutput | undefined)?.children || [],
+      penEditTarget
+    );
 
   const mousePosRef = useRef({ x: 0, y: 0 });
   const awarenessThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -906,9 +929,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           .filter((ref) => !videoOutput?.tracks.find((track) => track.id === ref.trackId)?.locked)
           .map((ref) => ref.clipId)
       : selectedIds;
+    const activeChildren = (pageOutput as DesignerOutput | undefined)?.children || [];
     const nodeIds = isVideo
       ? ids
-      : selectionLeafIds((pageOutput as DesignerOutput | undefined)?.children || [], ids);
+      : (() => {
+          // Lock is inherited. A selected group expands to its leaves, but a
+          // leaf inside a locked group must not get transform handles — the
+          // Layers panel already shows it as locked, and resizing here would
+          // write geometry the lock is supposed to protect.
+          const lockedIds = effectivelyLockedIds(activeChildren);
+          return selectionLeafIds(activeChildren, ids).filter((id) => !lockedIds.has(id));
+        })();
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
@@ -1061,15 +1092,25 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             );
             return;
           }
+          if (penEditLocked) {
+            toaster.show(
+              t('designer_layer_locked', 'Layer is locked'),
+              'warning'
+            );
+            return;
+          }
           const local = { x: pos.x - target.x, y: pos.y - target.y };
           if (effectiveTool === 'pen-add-anchor') {
-            updateElement(target.id, refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local)));
-            pushHistory();
+            const accepted = updateElement(
+              target.id,
+              refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local))
+            );
+            if (accepted) pushHistory();
             return;
           }
           const idx = findNodeAt(target.nodes || [], local, hitRadius);
           if (idx >= 0) {
-            updateElement(
+            const accepted = updateElement(
               target.id,
               refitPathElement(
                 target,
@@ -1078,7 +1119,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   : convertAnchorAt(target.nodes || [], idx, !!target.closed)
               )
             );
-            pushHistory();
+            if (accepted) pushHistory();
           }
           return;
         }
@@ -1184,6 +1225,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       setSelectedIds,
       store,
       penEditTarget,
+      penEditLocked,
       selectedIds,
       addElement,
       updateElement,
@@ -1599,6 +1641,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         (store.getState().doc.outputs[store.getState().currentOutput] as
           | DesignerOutput
           | undefined)?.children || [];
+      // Same inherited-lock rule as the Transformer binding. The handles are
+      // already filtered, but a stale gesture or a programmatic transform end
+      // must still not bake geometry for a locked layer.
+      const lockedIds = effectivelyLockedIds(
+        (pageOutput as DesignerOutput | undefined)?.children || children
+      );
 
       const patches: { id: string; patch: ReturnType<typeof buildResizePatch> }[] = [];
       if (transformOriginalsRef.current.size === 0) {
@@ -1610,7 +1658,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       }
       nodes.forEach((node) => {
         const id = node.id();
-        if (!id) return;
+        if (!id || lockedIds.has(id)) return;
         const el = children.find((c) => c.id === id);
         if (!el) return;
         // Konva's `Line` overrides `width()` to return the bbox of its POINTS,
@@ -1647,7 +1695,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       });
       return patches;
     },
-    [store]
+    [store, pageOutput]
   );
 
   const handleTransform = useCallback(
@@ -2525,6 +2573,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             symbols={doc.symbols}
             editingTextId={editingTextId}
             geometryNonce={geometryNonce}
+            gestureDepth={gestureDepth}
             // Re-cache the adjustment scopes once the bg image arrives — see
             // `backdropKey` on ElementsProps.
             backdropKey={bgImage ? 'bg-loaded' : 'bg-pending'}
@@ -2779,12 +2828,16 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             </>
           )}
 
-          {/* Direct Selection: expose the selected path's anchors for dragging. */}
+          {/* Direct Selection: expose the selected path's anchors for dragging.
+              A locked path (own lock or a locked parent group) keeps its
+              anchors visible for inspection, but they refuse to drag and say
+              why instead of silently editing geometry. */}
           {effectiveTool === 'direct-select' && penEditTarget && (
             <>
               {(penEditTarget.nodes || []).map((n, i) => (
                 <Rect
                   key={`node-${i}`}
+                  name="path-anchor"
                   x={penEditTarget.x + n.x - 4 / zoom}
                   y={penEditTarget.y + n.y - 4 / zoom}
                   width={8 / zoom}
@@ -2792,8 +2845,23 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   fill="#ffffff"
                   stroke="#2B5CD3"
                   strokeWidth={1 / zoom}
-                  draggable={true}
+                  draggable={!penEditLocked}
+                  onMouseDown={() => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                    }
+                  }}
                   onDragEnd={(e) => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                      return;
+                    }
                     const node = e.target;
                     const nodes = (penEditTarget.nodes || []).slice();
                     const dx = node.x() + 4 / zoom - (penEditTarget.x + nodes[i].x);
@@ -2809,8 +2877,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         ? { outX: (nodes[i].outX as number) + dx, outY: (nodes[i].outY as number) + dy }
                         : {}),
                     };
-                    updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory('edit_path');
+                    if (updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes))) {
+                      pushHistory('edit_path');
+                    }
                   }}
                 />
               ))}

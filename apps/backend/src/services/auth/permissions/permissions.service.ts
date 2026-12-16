@@ -1,11 +1,11 @@
 import { Ability, AbilityBuilder, AbilityClass } from '@casl/ability';
 import { Injectable } from '@nestjs/common';
-import {
-  pricing,
-  SELF_HOST_PLAN,
-} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import {
+  mergeEffectiveLimits,
+  resolvePlanOptions,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { getBillingMonthStart } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import dayjs from 'dayjs';
@@ -13,7 +13,6 @@ import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/w
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { BrandsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/brands/brands.repository';
 import { WatchlistRepository } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.repository';
-import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { StorageProviderType } from '@prisma/client';
 import { AiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.repository';
@@ -22,21 +21,7 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 export type AppAbility = Ability<[AuthorizationActions, Sections]>;
 
-const BYTES_PER_GB = 1024 * 1024 * 1024;
 
-function getBillingMonthStart(createdAt: Date): dayjs.Dayjs {
-  const start = dayjs(createdAt);
-  const now = dayjs();
-  let current = start;
-  while (current.isBefore(now, 'month') || current.isBefore(now, 'day')) {
-    const next = current.add(1, 'month');
-    if (next.isAfter(now)) {
-      break;
-    }
-    current = next;
-  }
-  return current;
-}
 
 @Injectable()
 export class PermissionsService {
@@ -48,7 +33,6 @@ export class PermissionsService {
     private _organizationService: OrganizationService,
     private _brandsRepository: BrandsRepository,
     private _watchlistRepository: WatchlistRepository,
-    private _fileRepository: FileRepository,
     private _storageService: StorageService,
     // layering: sanctioned leaf-read — the F4 video-export gate counts in-flight
     // AIMediaJob rows. AiSettingsRepository takes only PrismaRepository delegates
@@ -61,26 +45,9 @@ export class PermissionsService {
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(orgId);
 
-    // Dunning grace (F5): a grace window that has lapsed downgrades the org to
-    // baseline. Recovery clears the marker first (PaymentsService.applyEvent), so a stale
-    // timestamp from a since-recovered subscription can never wrongly downgrade.
-    const graceLapsed =
-      !!subscription?.gracePeriodEnd &&
-      dayjs(subscription.gracePeriodEnd).isBefore(dayjs());
-    const effectiveSubscription = graceLapsed ? null : subscription;
-
-    const tier =
-      effectiveSubscription?.subscriptionTier ||
-      (!billingEnabled() ? SELF_HOST_PLAN : 'STARTER');
-
-    const { channel, ...all } = pricing[tier] ?? pricing['STARTER'];
-    return {
-      subscription: effectiveSubscription,
-      options: {
-        ...all,
-        channel: effectiveSubscription ? -10 : channel,
-      },
-    };
+    // Tier + dunning grace live in the shared resolver so batch quota checks
+    // (e.g. bulk create) and this guard can never disagree on the baseline.
+    return resolvePlanOptions(subscription, billingEnabled());
   }
 
   async getEffectiveLimits(orgId: string) {
@@ -164,10 +131,7 @@ export class PermissionsService {
       });
     }
 
-    const { subscription, options, byoStorageActive } =
-      await this.getEffectiveLimits(orgId);
-
-    const teamPromise = this._organizationService.getTeam(orgId);
+    const { subscription, options } = await this.getEffectiveLimits(orgId);
 
     for (const [action, section] of requestedPermission) {
       // check for the amount of channels
@@ -234,7 +198,14 @@ export class PermissionsService {
       }
 
       if (section === Sections.TEAM_MEMBERS) {
-        const team = await teamPromise;
+        // Seat capacity only gates operations that ADD an enabled membership.
+        // Reads, role management, and removals must stay available at and above
+        // the cap; otherwise an owner cannot reduce seat usage to restore access.
+        if (action !== AuthorizationActions.Create) {
+          can(action, section);
+          continue;
+        }
+        const team = await this._organizationService.getTeam(orgId);
         // Count only ENABLED seats — a disabled member (e.g. one pruned on downgrade) must
         // not consume the cap, or an entitled active invite would be wrongly blocked.
         const totalMembers =
@@ -322,15 +293,14 @@ export class PermissionsService {
       }
 
       if (section === Sections.STORAGE) {
-        // F2: the BYO mount waives the hosted meter only when the plan entitles
-        // the org to bring its own storage — otherwise fall through to bytes.
-        if (byoStorageActive && options.byo_storage) {
-          can(action, section);
-          continue;
-        }
-        const usedBytes = await this._fileRepository.getStorageBytes(orgId);
-        const capBytes = (options.storage_gb as number) * BYTES_PER_GB;
-        if (usedBytes < capBytes) {
+        // Storage is a plan capability, not a per-request byte gate here: the
+        // guard runs before the folder/body is parsed (multipart uploads), so
+        // it cannot tell a BYO destination from a platform/root one. The
+        // destination-aware hosted cap is enforced where that resolution is
+        // available — StorageService.assertWithinQuota /
+        // assertWithinProviderQuota — so mounting a BYO bucket can never waive
+        // the cap for a platform write.
+        if (options.storage_gb > 0 || options.byo_storage) {
           can(action, section);
           continue;
         }
