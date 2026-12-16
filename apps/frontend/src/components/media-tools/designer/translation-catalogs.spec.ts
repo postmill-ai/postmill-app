@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { actionLabelKey, type DesignerAction } from './actions';
+import { renderHook } from '@testing-library/react';
+import {
+  actionLabelKey,
+  useDesignerActions,
+  type DesignerAction,
+  type DesignerActionCtx,
+} from './actions';
+import { createDesignerStore } from './designer.store';
 
 const localeRoot = path.resolve(
   __dirname,
@@ -237,6 +244,311 @@ describe('Designer review label catalogs (KAN-21 follow-up)', () => {
       for (const key of OBSOLETE_REVIEW_KEYS) {
         expect(catalog[key], `${locale} obsolete ${key}`).toBeUndefined();
       }
+    }
+  });
+});
+
+const ACTION_LABEL_KEYS = [
+  'designer_action_clip_filter_blur_blur',
+  'designer_action_clip_filter_brightness_brightness',
+  'designer_action_clip_filter_contrast_contrast',
+  'designer_action_clip_filter_grayscale_grayscale',
+  'designer_action_clip_filter_saturate_saturate',
+  'designer_action_clip_filter_sepia_sepia',
+  'designer_action_distribute_h_centers_horizontal_centers',
+  'designer_action_distribute_h_gaps_horizontal_spacing',
+  'designer_action_distribute_v_centers_vertical_centers',
+  'designer_action_distribute_v_gaps_vertical_spacing',
+  'designer_action_export_postmill_export_pdesign',
+  'designer_action_export_postmill_exporting_pdesign',
+  'designer_action_fill_fill',
+  'designer_action_filter_add_noise_add_noise',
+  'designer_action_filter_blur_blur',
+  'designer_action_filter_blur_more_blur_more',
+  'designer_action_filter_box_blur_box_blur',
+  'designer_action_filter_color_halftone_color_halftone',
+  'designer_action_filter_crystallize_crystallize',
+  'designer_action_filter_de_interlace_de_interlace',
+  'designer_action_filter_despeckle_despeckle',
+  'designer_action_filter_diffuse_diffuse',
+  'designer_action_filter_displace_displace',
+  'designer_action_filter_dust_and_scratches_dust_scratches',
+  'designer_action_filter_emboss_emboss',
+  'designer_action_filter_extrude_extrude',
+  'designer_action_filter_facet_facet',
+  'designer_action_filter_find_edges_find_edges',
+  'designer_action_filter_flatten_flatten_filters',
+  'designer_action_filter_fragment_fragment',
+  'designer_action_filter_gaussian_blur_gaussian_blur',
+  'designer_action_filter_last_last_filter',
+  'designer_action_filter_lens_blur_lens_blur',
+  'designer_action_filter_median_median',
+  'designer_action_filter_mezzotint_mezzotint',
+  'designer_action_filter_mosaic_mosaic',
+  'designer_action_filter_motion_blur_motion_blur',
+  'designer_action_filter_ntsc_colors_ntsc_colors',
+  'designer_action_filter_oil_paint_oil_paint',
+  'designer_action_filter_pinch_pinch',
+  'designer_action_filter_pointillize_pointillize',
+  'designer_action_filter_polar_coordinates_polar_coordinates',
+  'designer_action_filter_radial_blur_radial_blur',
+  'designer_action_filter_reduce_noise_reduce_noise',
+  'designer_action_filter_ripple_ripple',
+  'designer_action_filter_select_layer_hint_select_a_layer_to_apply_filters',
+  'designer_action_filter_shape_blur_shape_blur',
+  'designer_action_filter_sharpen_edges_sharpen_edges',
+  'designer_action_filter_sharpen_more_sharpen_more',
+  'designer_action_filter_sharpen_sharpen',
+  'designer_action_filter_shear_shear',
+  'designer_action_filter_smart_blur_smart_blur',
+  'designer_action_filter_smart_sharpen_smart_sharpen',
+  'designer_action_filter_solarize_solarize',
+  'designer_action_filter_spherize_spherize',
+  'designer_action_filter_surface_blur_surface_blur',
+  'designer_action_filter_tiles_tiles',
+  'designer_action_filter_trace_contour_trace_contour',
+  'designer_action_filter_twirl_twirl',
+  'designer_action_filter_unsharp_mask_unsharp_mask',
+  'designer_action_filter_wave_wave',
+  'designer_action_filter_wind_wind',
+  'designer_action_filter_zigzag_zigzag',
+  'designer_action_gen_audio_music_music',
+  'designer_action_gen_audio_voiceover_voiceover',
+  'designer_action_gen_video_generate_video',
+  'designer_action_group_group_clips',
+  'designer_action_group_group_layers',
+  'designer_action_help_docs_designer_documentation',
+  'designer_action_import_design_import_design_file',
+  'designer_action_insert_audio_audio',
+  'designer_action_insert_ellipse_ellipse',
+  'designer_action_insert_line_line',
+  'designer_action_insert_polygon_polygon',
+  'designer_action_insert_shape_rectangle',
+  'designer_action_insert_star_star',
+  'designer_action_insert_sticker_sticker',
+  'designer_action_insert_stock_icon_stock_icon',
+  'designer_action_insert_triangle_triangle',
+  'designer_action_insert_vector_vector',
+  'designer_action_insert_video_video',
+  'designer_action_layer_adj_black_white_black_white',
+  'designer_action_layer_adj_brightness_contrast_brightness_contrast',
+  'designer_action_layer_adj_channel_mixer_channel_mixer',
+  'designer_action_layer_adj_clarity_dehaze_clarity_and_dehaze',
+  'designer_action_layer_adj_color_balance_color_balance',
+  'designer_action_layer_adj_curves_curves',
+  'designer_action_layer_adj_exposure_exposure',
+  'designer_action_layer_adj_gradient_map_gradient_map',
+  'designer_action_layer_adj_hue_saturation_hue_saturation',
+  'designer_action_layer_adj_invert_invert',
+  'designer_action_layer_adj_levels_levels',
+  'designer_action_layer_adj_photo_filter_photo_filter',
+  'designer_action_layer_adj_posterize_posterize',
+  'designer_action_layer_adj_selective_color_selective_color',
+  'designer_action_layer_adj_threshold_threshold',
+  'designer_action_layer_adj_vibrance_color_and_vibrance',
+  'designer_action_layer_clip_create_clipping_mask',
+  'designer_action_layer_fill_gradient_gradient',
+  'designer_action_layer_fill_pattern_pattern',
+  'designer_action_layer_fill_solid_solid_color',
+  'designer_action_layer_hide_hide_layers',
+  'designer_action_layer_hide_show_layers',
+  'designer_action_layer_new_artboard_artboard',
+  'designer_action_layer_new_artboard_group_artboard_from_group',
+  'designer_action_layer_new_background_background_from_layer',
+  'designer_action_layer_new_group_from_group_from_layers',
+  'designer_action_layer_new_layer_layer',
+  'designer_action_layer_new_track_audio_audio_track',
+  'designer_action_layer_new_track_caption_caption_track',
+  'designer_action_layer_new_track_image_image_track',
+  'designer_action_layer_new_track_sticker_sticker_track',
+  'designer_action_layer_new_track_text_text_track',
+  'designer_action_layer_new_track_video_video_track',
+  'designer_action_layer_offset_path_offset_path',
+  'designer_action_layer_rename_rename_layer',
+  'designer_action_layer_round_corners_round_corners',
+  'designer_action_layer_style_bevel_emboss_bevel_and_emboss',
+  'designer_action_layer_style_blending_blending_options',
+  'designer_action_layer_style_clear_clear_layer_style',
+  'designer_action_layer_style_color_overlay_color_overlay',
+  'designer_action_layer_style_copy_copy_layer_style',
+  'designer_action_layer_style_drop_shadow_drop_shadow',
+  'designer_action_layer_style_extrusion_3d_extrusion',
+  'designer_action_layer_style_global_light_global_light',
+  'designer_action_layer_style_gradient_overlay_gradient_overlay',
+  'designer_action_layer_style_inner_glow_inner_glow',
+  'designer_action_layer_style_inner_shadow_inner_shadow',
+  'designer_action_layer_style_noise_noise',
+  'designer_action_layer_style_outer_glow_outer_glow',
+  'designer_action_layer_style_paste_paste_layer_style',
+  'designer_action_layer_style_pattern_overlay_pattern_overlay',
+  'designer_action_layer_style_satin_satin',
+  'designer_action_layer_style_stroke_stroke',
+  'designer_action_layer_style_toggle_toggle_layer_style',
+  'designer_action_lock_toggle_lock_layers',
+  'designer_action_lock_toggle_unlock_layers',
+  'designer_action_pathfinder_divide_divide',
+  'designer_action_pathfinder_exclude_exclude',
+  'designer_action_pathfinder_intersect_intersect',
+  'designer_action_pathfinder_outline_outline',
+  'designer_action_pathfinder_subtract_minus_front',
+  'designer_action_pathfinder_unite_unite',
+  'designer_action_record_voiceover_record_voiceover',
+  'designer_action_select_all_pixels_all',
+  'designer_action_select_inverse_inverse',
+  'designer_action_select_reselect_reselect',
+  'designer_action_slot_clear_clear_template_slot',
+  'designer_action_slot_color_mark_as_color_slot',
+  'designer_action_slot_image_mark_as_image_slot',
+  'designer_action_slot_text_mark_as_text_slot',
+  'designer_action_stroke_stroke',
+  'designer_action_symbol_create_create_symbol',
+  'designer_action_symbol_detach_detach_from_symbol',
+  'designer_action_symbol_edit_edit_symbol_definition',
+  'designer_action_text_to_outlines_convert_text_to_outlines',
+  'designer_action_ungroup_ungroup_clips',
+  'designer_action_ungroup_ungroup_layers',
+  'designer_action_view_clear_guides_clear_guides',
+  'designer_action_view_grid_grid',
+  'designer_action_view_pages_pages_carousel',
+  'designer_action_view_snap_grid_snap_to_grid',
+  'designer_action_view_touchpad_mode_touchpad_mode',
+  'designer_action_win_history_history',
+  'designer_action_win_template_template_fields',
+];
+
+/**
+ * KAN-1910: menu-bar.tsx and command-palette.tsx translate every command through
+ * t(actionLabelKey(action), label). The generated keys are invisible to a literal
+ * t() sweep, so this block locks them across all catalogs and fails when a new
+ * command ships without its translations.
+ */
+/** Genuine cognates / established loanwords that are spelled as in English. */
+const ACTION_LABEL_TWIN_EXCEPTIONS = new Set([
+  'de:designer_action_clip_filter_sepia_sepia',
+  'de:designer_action_filter_diffuse_diffuse',
+  'de:designer_action_filter_median_median',
+  'de:designer_action_filter_mezzotint_mezzotint',
+  'de:designer_action_filter_wind_wind',
+  'de:designer_action_gen_audio_voiceover_voiceover',
+  'de:designer_action_insert_audio_audio',
+  'de:designer_action_insert_ellipse_ellipse',
+  'de:designer_action_insert_polygon_polygon',
+  'de:designer_action_insert_sticker_sticker',
+  'de:designer_action_insert_video_video',
+  'de:designer_action_layer_style_satin_satin',
+  'es:designer_action_clip_filter_sepia_sepia',
+  'es:designer_action_insert_audio_audio',
+  'es:designer_action_insert_vector_vector',
+  'fr:designer_action_insert_audio_audio',
+  'fr:designer_action_insert_ellipse_ellipse',
+  'fr:designer_action_insert_shape_rectangle',
+  'fr:designer_action_insert_triangle_triangle',
+  'fr:designer_action_layer_style_satin_satin',
+  'id:designer_action_clip_filter_sepia_sepia',
+  'id:designer_action_filter_emboss_emboss',
+  'id:designer_action_filter_median_median',
+  'id:designer_action_filter_mezzotint_mezzotint',
+  'id:designer_action_filter_zigzag_zigzag',
+  'id:designer_action_insert_audio_audio',
+  'id:designer_action_insert_video_video',
+  'id:designer_action_layer_new_artboard_artboard',
+  'id:designer_action_layer_style_noise_noise',
+  'id:designer_action_layer_style_satin_satin',
+  'it:designer_action_insert_audio_audio',
+  'it:designer_action_insert_video_video',
+  'nl:designer_action_clip_filter_contrast_contrast',
+  'nl:designer_action_clip_filter_sepia_sepia',
+  'nl:designer_action_filter_facet_facet',
+  'nl:designer_action_filter_mezzotint_mezzotint',
+  'nl:designer_action_filter_wind_wind',
+  'nl:designer_action_insert_audio_audio',
+  'nl:designer_action_insert_sticker_sticker',
+  'nl:designer_action_insert_vector_vector',
+  'nl:designer_action_insert_video_video',
+  'pl:designer_action_clip_filter_sepia_sepia',
+  'pl:designer_action_layer_fill_gradient_gradient',
+  'tr:designer_action_filter_solarize_solarize',
+  'tr:designer_action_insert_video_video',
+  'vi:designer_action_insert_video_video',
+]);
+
+describe('Designer generated action label catalogs (KAN-1910)', () => {
+  it('carries every generated menu/palette label, translated, in every locale', () => {
+    expect(ACTION_LABEL_KEYS).toHaveLength(165);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of ACTION_LABEL_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        if (locale !== 'en' && !ACTION_LABEL_TWIN_EXCEPTIONS.has(`${locale}:${key}`)) {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+
+  it('keeps every state-dependent generated key cataloged in every locale', () => {
+    const store = createDesignerStore();
+    const actionCtx = (overrides: Partial<DesignerActionCtx> = {}) =>
+      ({
+        showSafeZones: false,
+        showRulers: false,
+        showPagesBar: false,
+        touchpadMode: false,
+        aiActive: true,
+        canShare: true,
+        collabEnabled: false,
+        inModal: false,
+        canEditPixels: () => false,
+        hasLastFilter: () => false,
+        lastFilterLabel: () => 'Last Filter',
+        hasSmartFilters: () => false,
+        pdesignExporting: false,
+        ...overrides,
+      } as unknown as DesignerActionCtx);
+    const generatedKeys = (ctx: DesignerActionCtx) => {
+      const { result } = renderHook(() => useDesignerActions(store, ctx));
+      return result.current.map(actionLabelKey);
+    };
+
+    // A selected, hidden, locked layer flips Layer ▸ Hide/Lock to their
+    // "Show Layers" / "Unlock Layers" branches.
+    store.getState().addElement({
+      id: 'hidden-locked-layer', type: 'shape', shape: 'rect', x: 0, y: 0, width: 10, height: 10,
+      rotation: 0, opacity: 1, locked: true, hidden: true,
+    });
+    store.getState().setSelectedIds(['hidden-locked-layer']);
+
+    // Video mode flips File ▸ Convert to "Convert to Image Mode", and an active
+    // collaboration session flips Tools ▸ Workspace to "Stop Sharing".
+    const videoStore = createDesignerStore();
+    videoStore.getState().setMode('video');
+    const generatedVideoKeys = (ctx: DesignerActionCtx) => {
+      const { result } = renderHook(() => useDesignerActions(videoStore, ctx));
+      return result.current.map(actionLabelKey);
+    };
+
+    const keys = new Set([
+      ...generatedKeys(actionCtx()),
+      ...generatedKeys(actionCtx({ pdesignExporting: true })),
+      ...generatedVideoKeys(actionCtx()),
+      ...generatedVideoKeys(actionCtx({ collabEnabled: true })),
+    ]);
+    expect(keys.size).toBeGreaterThan(0);
+    // These labels only exist in the states rendered above; assert they are
+    // exercised so the loop below cannot pass by skipping a branch.
+    expect(keys).toContain('designer_action_export_postmill_exporting_pdesign');
+    expect(keys).toContain('designer_action_layer_hide_show_layers');
+    expect(keys).toContain('designer_action_lock_toggle_unlock_layers');
+    expect(keys).toContain('designer_action_convert_mode_convert_to_image_mode');
+    expect(keys).toContain('designer_action_win_share_stop_sharing');
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      expect(
+        [...keys].filter((key) => !catalog[key]),
+        `${locale}: add the generated action label key to all 16 catalogs`
+      ).toEqual([]);
     }
   });
 });

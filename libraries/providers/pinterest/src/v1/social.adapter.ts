@@ -110,11 +110,13 @@ export class PinterestProvider
     if ((firstItem?.length ?? 0) > 5) {
       return 'You can only have up to 5 media items';
     }
-    if (isMp4 && firstItem?.length !== 2 && !isPicture) {
-      return 'If posting a video you have to also include a cover image as second media';
-    }
     if (isMp4 && (firstItem?.length ?? 0) > 2) {
       return 'If posting a video you can only have two media items';
+    }
+    // A video needs exactly one cover image next to it — this also rejects two
+    // videos, which previously passed and silently dropped the second one.
+    if (isMp4 && ((firstItem?.length ?? 0) !== 2 || !isPicture)) {
+      return 'If posting a video you have to also include a cover image as second media';
     }
 
     if (

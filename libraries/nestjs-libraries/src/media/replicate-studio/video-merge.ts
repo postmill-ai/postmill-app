@@ -4,6 +4,7 @@ import { writeFile, unlink, mkdtemp, rm, readFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import type { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 
 const execFileAsync = promisify(execFile);
@@ -37,6 +38,16 @@ const MAX_CLIPS = 6;
 const MAX_CLIP_SIZE = 500 * 1024 * 1024;
 const MAX_TOTAL_SIZE = 1024 * 1024 * 1024;
 
+/**
+ * A File row resolved to the object to read plus the folder that decides which
+ * storage adapter owns it. `folderId` is required (not optional) so callers
+ * cannot silently fall back to base storage again.
+ */
+export interface ResolvedClipFile {
+  path: string;
+  folderId: string | null;
+}
+
 const TRANSITION_MAP: Record<string, string> = {
   fade: 'fade',
   'xfade-wipe': 'wiperight',
@@ -51,12 +62,18 @@ async function resolveClipBuffer(
   index: number,
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
+  maxBytes: number,
+  tooLargeReason: string,
 ): Promise<Buffer> {
   if (clip.fileId) {
-    const filePath = await resolveFileId(clip.fileId);
-    const adapter = await storageService.resolveAdapterForFolder(null, orgId);
-    return adapter.readFile(filePath);
+    const file = await resolveFileId(clip.fileId);
+    // Walk the File's folder ancestry to its mount root: a clip stored in an
+    // organization-owned (mounted) provider must be read through that provider,
+    // not the platform base adapter. Base storage is only the fallback for files
+    // whose folder chain carries no storageProviderId.
+    const adapter = await storageService.resolveAdapterForFolder(file.folderId, orgId);
+    return adapter.readFile(file.path);
   }
 
   if (clip.url) {
@@ -66,7 +83,15 @@ async function resolveClipBuffer(
         `Failed to fetch clip ${index + 1}: ${response.status} ${response.statusText}`,
       );
     }
-    return Buffer.from(await response.arrayBuffer());
+    // Content-Length is advisory (absent on chunked responses, spoofable), so
+    // it is only an early-out. Read the body with a running byte cap that also
+    // accounts for the remaining total budget and abort mid-transfer instead
+    // of buffering an arbitrarily large clip and rejecting it afterwards.
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > maxBytes) {
+      throw new Error(tooLargeReason);
+    }
+    return readResponseCapped(response, maxBytes, tooLargeReason);
   }
 
   throw new Error(`Clip ${index + 1} must have either url or fileId`);
@@ -237,7 +262,7 @@ export async function mergeLocalFiles(
   for (let i = 0; i < tempFiles.length; i++) {
     if (!audioStreams[i]) {
       filterParts.push(
-        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}];`,
+        `anullsrc=r=48000:cl=stereo,atrim=end=${durations[i]},asetpts=PTS-STARTPTS[sil${i}]`,
       );
     }
   }
@@ -269,9 +294,9 @@ export async function mergeLocalFiles(
     const audOut = `[a${i}]`;
 
     filterParts.push(
-      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut};`,
+      `${lastVideo}[${i}:v]xfade=transition=${effect}:duration=${duration}:offset=${offset}${vidOut}`,
     );
-    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut};`);
+    filterParts.push(`${lastAudio}${audioInput(i)}acrossfade=d=${duration}${audOut}`);
 
     lastVideo = vidOut;
     lastAudio = audOut;
@@ -281,7 +306,10 @@ export async function mergeLocalFiles(
     '-y',
     ...ffmpegInputs,
     '-filter_complex',
-    filterParts.join(''),
+    // FFmpeg 5.1 (the production image) parses a trailing `;` as an empty
+    // filter and fails with "No such filter: ''". Separate the pieces instead
+    // of terminating each one.
+    filterParts.join(';'),
     // Filtergraph outputs are addressed by their bracketed labels; a bare
     // `-map v1` is an input stream specifier and ffmpeg fails with
     // "Stream map 'v1' matches no streams".
@@ -310,7 +338,7 @@ export async function resolveClipsToFiles(
   clips: Clip[],
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
   workDir: string,
 ): Promise<LocalMergeInput[]> {
   if (clips.length === 0) {
@@ -323,7 +351,24 @@ export async function resolveClipsToFiles(
   const out: LocalMergeInput[] = [];
   let totalSize = 0;
   for (let i = 0; i < clips.length; i++) {
-    const buffer = await resolveClipBuffer(clips[i], i, orgId, storageService, resolveFileId);
+    // Bound the download by the tighter of the per-clip cap and what is left
+    // of the total budget, so a stream is stopped mid-transfer rather than
+    // buffered and rejected afterwards.
+    const remainingTotal = MAX_TOTAL_SIZE - totalSize;
+    const limit = Math.min(MAX_CLIP_SIZE, remainingTotal);
+    const tooLargeReason =
+      remainingTotal < MAX_CLIP_SIZE
+        ? 'Total clip size exceeds 1 GB limit'
+        : `Clip ${i + 1} exceeds 500 MB limit`;
+    const buffer = await resolveClipBuffer(
+      clips[i],
+      i,
+      orgId,
+      storageService,
+      resolveFileId,
+      limit,
+      tooLargeReason,
+    );
     if (buffer.length > MAX_CLIP_SIZE) {
       throw new Error(`Clip ${i + 1} exceeds 500 MB limit`);
     }
@@ -347,7 +392,7 @@ export async function mergeClips(
   transitions: Transition[],
   orgId: string,
   storageService: StorageService,
-  resolveFileId: (fileId: string) => Promise<string>,
+  resolveFileId: (fileId: string) => Promise<ResolvedClipFile>,
 ): Promise<Buffer> {
   const tmpDir = await mkdtemp(join(tmpdir(), 'replicate-merge-'));
   try {

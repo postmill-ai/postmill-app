@@ -72,7 +72,9 @@ const makeGrant = (overrides: Record<string, unknown> = {}) => ({
     id: 'user-1',
     email: 'jane@acme.com',
     activated: true,
-    organizations: [{ organizationId: 'org-1', roleRef: { key: 'owner' } }],
+    organizations: [
+      { organizationId: 'org-1', disabled: false, roleRef: { key: 'owner' } },
+    ],
     profile: {
       name: 'Jane',
       lastName: 'Doe',
@@ -104,7 +106,7 @@ describe('FederationService (Postmill ID)', () => {
       }),
       upsertGrant: vi.fn().mockResolvedValue({}),
       findByCode: vi.fn(),
-      markCodeExchanged: vi.fn().mockResolvedValue({}),
+      markCodeExchanged: vi.fn().mockResolvedValue({ count: 1 }),
       findByAccessToken: vi.fn(),
       getGrantsForUser: vi.fn().mockResolvedValue([]),
       revoke: vi.fn().mockResolvedValue({}),
@@ -516,15 +518,47 @@ describe('FederationService (Postmill ID)', () => {
       expect(repository.markCodeExchanged).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        'a disabled membership',
+        { organizations: [{ organizationId: 'org-1', disabled: true }] },
+      ],
+      ['a removed membership', { organizations: [] }],
+      [
+        'an enabled membership only in another org',
+        { organizations: [{ organizationId: 'org-2', disabled: false }] },
+      ],
+      ['a deactivated user', { activated: false }],
+    ])(
+      'rejects a code whose granting user has %s (400) and signs nothing',
+      async (_name, userOverride) => {
+        repository.findByCode.mockResolvedValue(
+          makeGrant({ user: { ...makeGrant().user, ...userOverride } })
+        );
+
+        await expect(exchange()).rejects.toMatchObject({
+          status: 400,
+          response: { error: 'invalid_grant' },
+        });
+        expect(repository.markCodeExchanged).not.toHaveBeenCalled();
+        // Signing (and therefore the identity keypair) is never reached.
+        expect(repository.getIdentity).not.toHaveBeenCalled();
+      }
+    );
+
     it('returns a posf_ access token and a verifiable RS256 id_token with full claims', async () => {
       const result = await exchange();
 
       expect(result.access_token).toMatch(/^posf_/);
       expect(result.expires_in).toBe(3600);
-      expect(repository.markCodeExchanged).toHaveBeenCalledWith('grant-1', {
-        accessToken: sha256Lookup(result.access_token),
-        tokenExpiresAt: expect.any(Date),
-      });
+      expect(repository.markCodeExchanged).toHaveBeenCalledWith(
+        'grant-1',
+        sha256Lookup('the-code'),
+        {
+          accessToken: sha256Lookup(result.access_token),
+          tokenExpiresAt: expect.any(Date),
+        }
+      );
 
       const publicKey = crypto.createPublicKey(storedPrivateKeyPem);
       const claims = verify(result.id_token, publicKey, {
@@ -540,6 +574,17 @@ describe('FederationService (Postmill ID)', () => {
       expect(claims.email).toBe('jane@acme.com');
       expect(claims.email_verified).toBe(true);
       expect(claims.org).toEqual({ id: 'org-1', name: 'Acme', role: 'owner' });
+    });
+
+    it('rejects a concurrent loser without returning an access token', async () => {
+      // Both requests read the same grant; the conditional UPDATE only claims
+      // the row while the presented code hash is still present.
+      repository.markCodeExchanged.mockResolvedValue({ count: 0 });
+
+      await expect(exchange()).rejects.toMatchObject({
+        status: 400,
+        response: { error: 'invalid_grant' },
+      });
     });
 
     it('omits email and org claims when those scopes were not granted', async () => {
@@ -560,7 +605,7 @@ describe('FederationService (Postmill ID)', () => {
   });
 
   describe('getUserInfo', () => {
-    it('returns null for an unknown or expired token', async () => {
+    it('returns null for a rejected token', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
       await expect(service.getUserInfo('posf_nope')).resolves.toBeNull();
       expect(repository.findByAccessToken).toHaveBeenCalledWith(
@@ -674,7 +719,7 @@ describe('FederationService (Postmill ID)', () => {
       });
     });
 
-    it('401s an unknown or expired token (the repository fails closed on both)', async () => {
+    it('401s a rejected token without importing a design', async () => {
       repository.findByAccessToken.mockResolvedValue(null);
 
       await expect(service.installTemplate('posf_nope', file)).rejects.toMatchObject({

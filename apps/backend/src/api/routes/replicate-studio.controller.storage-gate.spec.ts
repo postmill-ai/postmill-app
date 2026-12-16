@@ -36,7 +36,8 @@ function makeController(storage: boolean) {
     {} as any,
     {} as any,
     {} as any,
-    permissions as any
+    permissions as any,
+    {} as any
   );
   return { controller, runner, permissions };
 }
