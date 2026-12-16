@@ -35,6 +35,9 @@ function hexToUint8Array(hex: string): Uint8Array {
   if (hex.startsWith('0x')) {
     hex = hex.slice(2);
   }
+  if (!/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('Invalid hex string. It must contain only hexadecimal characters.');
+  }
   if (hex.length % 2 !== 0) {
     throw new Error('Invalid hex string. It must have an even length.');
   }

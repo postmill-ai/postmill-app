@@ -194,6 +194,30 @@ describe('walletAuthModule', () => {
     ).resolves.toBe('');
   });
 
+  it('getToken rejects non-hex characters even when parseInt would parse the same byte', async () => {
+    // parseInt('5z', 16) === parseInt('05', 16), so a lenient hex decoder
+    // would accept a signature containing non-hex characters.
+    const hex = validPayload.signature;
+    const byteIndex = Array.from({ length: 64 }, (_, i) => i).find(
+      (i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16) < 16,
+    );
+    expect(byteIndex).toBeDefined();
+    const pairStart = byteIndex! * 2;
+    const malformedSignature =
+      hex.slice(0, pairStart) +
+      hex[pairStart + 1] +
+      'z' +
+      hex.slice(pairStart + 2);
+    const { adapter } = makeCapability();
+
+    expect(malformedSignature).not.toBe(hex);
+    await expect(
+      adapter.getToken(
+        encoded({ ...validPayload, signature: malformedSignature }),
+      ),
+    ).resolves.toBe('');
+  });
+
   it('getToken propagates a Redis store failure instead of treating it as an invalid caller', async () => {
     const { adapter, redis } = makeCapability();
     const failure = new Error('redis unavailable');
