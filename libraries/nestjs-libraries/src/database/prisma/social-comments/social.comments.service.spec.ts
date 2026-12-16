@@ -1236,6 +1236,131 @@ describe('SocialCommentsService — controller-moved logic', () => {
     });
   });
 
+  describe('soft-deleted target guards', () => {
+    const livePost = {
+      id: 'post-1',
+      releaseId: 'rel-1',
+      integration: {
+        id: 'integration-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'linkedin',
+        providerVersion: 'v1',
+        providerConfigId: null,
+        internalId: 'internal-1',
+        token: 'token',
+        tokenExpiration: null,
+      },
+    } as any;
+
+    beforeEach(() => {
+      repository.getCommentById = vi.fn().mockResolvedValue(null);
+      repository.updateCommentStatus = vi.fn();
+      repository.assignComment = vi.fn();
+      postsService.getPostById = vi.fn().mockResolvedValue(livePost);
+    });
+
+    it('replyToComment rejects a retained-out comment before dispatching', async () => {
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply'),
+      ).rejects.toThrow('Comment not found');
+    });
+
+    it('likeComment rejects a retained-out comment', async () => {
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Comment not found');
+    });
+
+    it('updateCommentStatus rejects a retained-out comment', async () => {
+      await expect(
+        service.updateCommentStatus('org-1', 'user-1', 'post-1', 'comment-1', 'handled'),
+      ).rejects.toThrow('Comment not found');
+      expect(repository.updateCommentStatus).not.toHaveBeenCalled();
+    });
+
+    it('assignComment rejects a retained-out comment', async () => {
+      await expect(
+        service.assignComment('org-1', 'user-1', 'post-1', 'comment-1', null),
+      ).rejects.toThrow('Comment not found');
+      expect(repository.assignComment).not.toHaveBeenCalled();
+    });
+
+    it('replyToPost rejects a soft-deleted post', async () => {
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.replyToPost('org-1', 'user-1', 'post-1', 'top-level comment'),
+      ).rejects.toThrow('Post not found or missing release ID');
+    });
+
+    it('replyToComment and likeComment reject a comment whose post is soft-deleted', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'pc1',
+      });
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply'),
+      ).rejects.toThrow('Post not found or missing release ID');
+      await expect(
+        service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true),
+      ).rejects.toThrow('Post not found or missing release ID');
+    });
+
+    it('status and assignment reject a comment whose post is soft-deleted', async () => {
+      repository.getCommentById.mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        platformCommentId: 'pc1',
+      });
+      postsService.getPostById.mockResolvedValue(null);
+
+      await expect(
+        service.updateCommentStatus('org-1', 'user-1', 'post-1', 'comment-1', 'handled'),
+      ).rejects.toThrow('Post not found');
+      await expect(
+        service.assignComment('org-1', 'user-1', 'post-1', 'comment-1', null),
+      ).rejects.toThrow('Post not found');
+    });
+
+    it('action-driven reply and like upserts do not opt in to restoring a pruned row', async () => {
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: 'new-comment',
+          parentPlatformCommentId: 'pc1',
+          author: { id: 'author-1', name: 'Author' },
+          content: 'reply',
+          createdAt: new Date().toISOString(),
+        }),
+        likeComment: vi.fn().mockResolvedValue({ liked: true, likeCount: 1 }),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi.fn().mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi.fn().mockResolvedValue(undefined);
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'integration-1',
+        platformCommentId: 'pc1',
+        authorId: 'author-1',
+        authorName: 'Author',
+        content: 'hello',
+        platformCreatedAt: new Date(),
+      });
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+
+      await service.replyToComment('org-1', 'user-1', 'post-1', 'comment-1', 'reply');
+      await service.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true);
+
+      expect(repository.upsertComment).toHaveBeenCalledTimes(2);
+      for (const call of repository.upsertComment.mock.calls) {
+        expect(call).toHaveLength(1);
+        expect(call[1]).toBeUndefined();
+      }
+    });
+  });
+
   describe('classifyPostComments', () => {
     let classifyRepo: any;
     let classifyService: SocialCommentsService;
@@ -1570,6 +1695,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'platform-new',
           content: 'New platform comment',
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -1652,7 +1778,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect.objectContaining({
           platformCommentId: 'reply-1',
           parentPlatformCommentId: 'parent-1',
-        })
+        }),
+        { restoreDeleted: true },
       );
     });
 
@@ -1865,6 +1992,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
       expect(syncRepository.upsertComment).toHaveBeenCalledWith(
         expect.objectContaining({ platformCommentId: 'new-comment' }),
+        { restoreDeleted: true },
       );
       expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
     });
@@ -2023,6 +2151,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'own-comment',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
       expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
@@ -2054,6 +2183,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'own-linkedin-comment',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -2076,6 +2206,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'external-comment',
           isOwn: undefined,
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -2116,6 +2247,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           authorId: 'bot-user',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
       expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
@@ -2147,6 +2279,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'discord-customer-comment',
           isOwn: undefined,
         }),
+        { restoreDeleted: true },
       );
       expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
         'org-1',
@@ -2185,6 +2318,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'guest-comment',
           isOwn: undefined,
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -2216,6 +2350,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'threads-own-comment',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -2247,6 +2382,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'reddit-own-comment',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
     });
 
@@ -2270,6 +2406,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'own-follow-up',
           isOwn: true,
         }),
+        { restoreDeleted: true },
       );
       expect(syncWebhooksService.dispatchEvent).not.toHaveBeenCalled();
     });
@@ -2293,6 +2430,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           platformCommentId: 'customer-comment',
           isOwn: undefined,
         }),
+        { restoreDeleted: true },
       );
       expect(syncWebhooksService.dispatchEvent).toHaveBeenCalledWith(
         'org-1',

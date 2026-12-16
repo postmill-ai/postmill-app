@@ -566,7 +566,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   (`requireToolPermission` in `chat/tools/tool.helpers.ts`) checks. `mcp:read` is always
   inside the ceiling; unset `allowedScopes` = no ceiling. Never turn `allowedScopes` back
   into a required set — that locks read-only `pos_` tokens and non-admin API keys out of
-  MCP entirely.
+  MCP entirely. The MCP entrypoints and the strategy read `mcpsettings` from
+  `AiSettingsManager` per request (never capture it at boot), so disabling MCP or
+  revoking a scope applies without a restart.
 - Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
   **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
   effective role permissions once per turn; every registered tool enforces the exact

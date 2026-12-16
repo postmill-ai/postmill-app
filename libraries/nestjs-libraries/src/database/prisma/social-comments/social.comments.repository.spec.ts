@@ -415,7 +415,12 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.getCommentById('c1', 'org1');
 
       expect(mockSocialComment.findFirst).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1', post: { deletedAt: null } },
+        where: {
+          id: 'c1',
+          organizationId: 'org1',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
       });
       expect(result).toEqual(comment);
     });
@@ -436,7 +441,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.updateCommentStatus('c1', 'org1', 'handled');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result.status).toBe('handled');
@@ -448,7 +453,7 @@ describe('SocialCommentsRepository', () => {
       await repository.updateCommentStatus('c1', 'org1', 'handled', 'u1');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: {
           status: 'handled',
           handledAt: expect.any(Date),
@@ -463,7 +468,7 @@ describe('SocialCommentsRepository', () => {
       await repository.updateCommentStatus('c1', 'org1', 'needs_reply', 'u1');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { status: 'needs_reply', handledAt: null, handledById: null },
       });
     });
@@ -484,7 +489,13 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.bulkMarkRead(['c1', 'c2', 'c3'], 'org1');
 
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['c1', 'c2', 'c3'] }, organizationId: 'org1', status: 'needs_reply' },
+        where: {
+          id: { in: ['c1', 'c2', 'c3'] },
+          organizationId: 'org1',
+          status: 'needs_reply',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
         data: { status: 'handled', handledAt: expect.any(Date) },
       });
       expect(result).toEqual({ count: 2 });
@@ -496,7 +507,13 @@ describe('SocialCommentsRepository', () => {
       await repository.bulkMarkRead(['c1'], 'org1', 'u1');
 
       expect(mockSocialComment.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['c1'] }, organizationId: 'org1', status: 'needs_reply' },
+        where: {
+          id: { in: ['c1'] },
+          organizationId: 'org1',
+          status: 'needs_reply',
+          deletedAt: null,
+          post: { deletedAt: null },
+        },
         data: { status: 'handled', handledAt: expect.any(Date), handledById: 'u1' },
       });
     });
@@ -527,7 +544,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.assignComment('c1', 'org1', 'u2');
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { assigneeId: 'u2' },
       });
       expect(result.assigneeId).toBe('u2');
@@ -539,7 +556,7 @@ describe('SocialCommentsRepository', () => {
       const result = await repository.assignComment('c1', 'org1', null);
 
       expect(mockSocialComment.update).toHaveBeenCalledWith({
-        where: { id: 'c1', organizationId: 'org1' },
+        where: { id: 'c1', organizationId: 'org1', deletedAt: null },
         data: { assigneeId: null },
       });
       expect(result.assigneeId).toBeNull();
@@ -605,10 +622,20 @@ describe('SocialCommentsRepository', () => {
           likedByMe: false,
           isOwn: true,
           raw: '{"key":"value"}',
-          deletedAt: null,
         },
       });
       expect(result).toEqual(created);
+    });
+
+    it('restores a soft-deleted comment only when an authoritative sync asks it to', async () => {
+      const synced = { id: 'existing-id', ...commentData };
+      mockSocialComment.upsert.mockResolvedValue(synced);
+
+      await repository.upsertComment(commentData, { restoreDeleted: true });
+
+      expect(mockSocialComment.upsert.mock.calls[0][0].update).toEqual(
+        expect.objectContaining({ deletedAt: null }),
+      );
     });
 
     it('corrects the stored platformCreatedAt when the provider returns a time', async () => {
@@ -695,7 +722,6 @@ describe('SocialCommentsRepository', () => {
           authorPicture: undefined,
           content: 'Hello',
           platformCreatedAt: new Date('2024-01-01'),
-          deletedAt: null,
         },
       });
     });
@@ -794,10 +820,10 @@ describe('SocialCommentsRepository', () => {
         platformCreatedAt: new Date('2024-01-01'),
         likeCount: 7,
         likedByMe: true,
-        deletedAt: null,
       });
       expect(call.update).not.toHaveProperty('replyCount');
       expect(call.update).not.toHaveProperty('isOwn');
+      expect(call.update).not.toHaveProperty('deletedAt');
       expect(call.update).not.toHaveProperty('parentPlatformCommentId');
     });
 
