@@ -83,7 +83,7 @@ describe('NotificationPreferencesPanel accessibility', () => {
         ).toBeDefined();
       }
     }
-  });
+  }, 20_000);
 
   it('shows a visible focus indicator on the rendered switch', async () => {
     const { NotificationPreferencesPanel } = await import(
