@@ -67,6 +67,7 @@ function makeController(storageService: StorageService) {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
   );
 }
 

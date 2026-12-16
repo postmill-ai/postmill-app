@@ -121,14 +121,27 @@ vi.mock('@postmill-ai/nestjs-libraries/media/video-thumbnail.service', () => ({
   },
 }));
 
+const mockNotifyMediaSaveFailed = vi.fn();
+
+vi.mock(
+  '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service',
+  () => ({
+    NotificationService: class {
+      notifyMediaSaveFailed = mockNotifyMediaSaveFailed;
+    },
+  })
+);
+
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { StockMediaService } from '@postmill-ai/nestjs-libraries/media/stock/stock-media.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { ContentPackDailyCapError } from '@postmill-ai/nestjs-libraries/media/stock/content-packs/content-pack.interface';
 
 const org = { id: 'org-1' } as any;
+const user = { id: 'user-1' } as any;
 
 function makeController() {
   return new FilesController(
@@ -137,6 +150,7 @@ function makeController() {
     new (StockMediaService as any)(),
     new (ProviderResolutionService as any)(),
     new (VideoThumbnailService as any)(),
+    new (NotificationService as any)(),
   );
 }
 
@@ -406,7 +420,7 @@ describe('FilesController', () => {
       mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4, configId: 's3-1' });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      const result = await controller.saveMedia(org, {
+      const result = await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/asset.png',
         folderId: 'folder-1',
@@ -427,6 +441,7 @@ describe('FilesController', () => {
         { storageConfigId: 's3-1' },
       );
       expect(result).toEqual({ id: 'file-1' });
+      expect(mockNotifyMediaSaveFailed).not.toHaveBeenCalled();
     });
 
     it('persists the canonical path returned by importFromPath for an alias request', async () => {
@@ -439,7 +454,7 @@ describe('FilesController', () => {
       });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      await controller.saveMedia(org, {
+      await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/org-1/./asset.png?cache=1',
       } as any);
@@ -456,7 +471,7 @@ describe('FilesController', () => {
 
     it('returns false when name is missing', async () => {
       const controller = makeController();
-      const result = await controller.saveMedia(org, { path: 'https://cdn.example.com/x.png' } as any);
+      const result = await controller.saveMedia(org, user, { path: 'https://cdn.example.com/x.png' } as any);
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
@@ -468,7 +483,7 @@ describe('FilesController', () => {
         mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
 
         await expect(
-          controller.saveMedia(org, {
+          controller.saveMedia(org, user, {
             name: 'asset.png',
             path: 'https://cdn.example.com/uploads/asset.png',
             folderId: 'folder-1',
@@ -487,7 +502,7 @@ describe('FilesController', () => {
         mockImportFromPath.mockRejectedValue(new HttpException('Storage object not found', 404));
 
         await expect(
-          controller.saveMedia(org, {
+          controller.saveMedia(org, user, {
             name: 'asset.png',
             path: 'https://cdn.example.com/uploads/asset.png',
           } as any),
@@ -508,7 +523,7 @@ describe('FilesController', () => {
         mockDiscardUntrackedStorageObject.mockRejectedValue(new Error('provider down'));
 
         await expect(
-          controller.saveMedia(org, {
+          controller.saveMedia(org, user, {
             name: 'asset.png',
             path: 'https://cdn.example.com/uploads/asset.png',
           } as any),
@@ -520,13 +535,93 @@ describe('FilesController', () => {
         mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
         mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-        await controller.saveMedia(org, {
+        await controller.saveMedia(org, user, {
           name: 'asset.png',
           path: 'https://cdn.example.com/uploads/asset.png',
         } as any);
 
         expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
       });
+    });
+
+    it('records a durable per-user notice naming the file and where it remains, then rethrows', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException('Storage object not found', 404),
+      );
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          originalName: 'asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 404 });
+
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        status: 404,
+        detail: 'Storage object not found',
+      });
+    });
+
+    it('records the refusal when the row save fails after the read succeeds', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+      mockSaveFile.mockRejectedValue(
+        new HttpException('Storage quota exceeded for this provider. Free up space or increase your quota.', 413),
+      );
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 413 });
+
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 413,
+          detail: expect.stringContaining('Storage quota exceeded'),
+        }),
+      );
+    });
+
+    it('reports when cleanup removed the retained object', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException('Invalid storage path', 400),
+      );
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://app.example.com/uploads/org-1/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 400 });
+
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({ removed: true }),
+      );
+    });
+
+    it('never lets a failed notification mask the original save error', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException('Invalid storage path', 400),
+      );
+      mockNotifyMediaSaveFailed.mockRejectedValueOnce(new Error('mail transport failed'));
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://evil.example.com/x.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 400 });
     });
 
     it('saves a cross-provider copy at its new path and cleans it up on failure', async () => {
@@ -541,7 +636,7 @@ describe('FilesController', () => {
       mockSaveFile.mockRejectedValue(new Error('row write failed'));
 
       await expect(
-        controller.saveMedia(org, {
+        controller.saveMedia(org, user, {
           name: 'asset.png',
           path: 'https://cdn.example.com/uploads/asset.png',
           folderId: 'folder-1',
@@ -1061,7 +1156,7 @@ describe('FilesController', () => {
       });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      const result = await controller.saveMedia(org, {
+      const result = await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/asset.png',
         folderId: 'folder-1',
@@ -1096,7 +1191,7 @@ describe('FilesController', () => {
       });
       mockSaveFile.mockResolvedValue({ id: 'file-1' });
 
-      const result = await controller.saveMedia(org, {
+      const result = await controller.saveMedia(org, user, {
         name: 'asset.png',
         path: 'https://cdn.example.com/uploads/asset.png',
         folderId: 'folder-1',

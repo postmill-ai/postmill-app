@@ -19,6 +19,7 @@ describe('FilesController ?highlight wiring', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
 
     await controller.getFiles({ id: 'org-1' } as any, {

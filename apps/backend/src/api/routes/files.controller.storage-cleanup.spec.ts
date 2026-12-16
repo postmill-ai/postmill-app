@@ -97,6 +97,7 @@ function makeController(fileRepo: FileRepository, storageService: any) {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
   );
 }
 
@@ -714,7 +715,7 @@ describe('FilesController — canonical persisted paths and legacy alias rows', 
     const { ctrl, model } = await setup(tmpDir, rows);
     const aliased = own.url.replace('/2026/01/15/export.png', '/./2026//01/15/export.png?cache=1');
 
-    const saved = await ctrl.saveMedia(org, {
+    const saved = await ctrl.saveMedia(org, { id: 'user-1' } as any, {
       name: 'export.png',
       path: aliased,
     } as any);

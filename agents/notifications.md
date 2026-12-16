@@ -82,7 +82,7 @@ notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyP
 (digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
 `notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
-`notifyAnalyticsAnomaly` (digest),
+`notifyMediaSaveFailed`, `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
 `notifyUploadComplete` (personal, `inAppTargetUserId` + `media` category, in-app only,
@@ -163,6 +163,16 @@ public API (`POST /public/v1/generate-video`): the middleware stamps the API-key
 the request and the route threads it through. Jobs with no initiating user (template previews,
 template-store submissions, system renders) skip the notice rather than falling back to an
 org-wide fan-out.
+
+`notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed? })` is the
+durable record for a refused `POST /files/save-media`. The assembly was already produced (and paid
+for) but no `File` row was written, so `FilesController` persists one in-app `media` row naming the
+file, the refusal reason, and where the object remains (or that cleanup removed it when
+`discardUntrackedStorageObject` succeeded) (link `/files`; email, push, and comms off;
+`targetUserIds` and `inAppTargetUserId` limited to the uploader). It runs in the controller's catch
+block after the best-effort cleanup, and a notification failure is logged rather than allowed to
+mask the original save error. The uploader additionally refuses to hand a non-2xx/error-envelope
+response to its host.
 
 ## The 10 categories — three lockstep places
 

@@ -1277,6 +1277,77 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMediaSaveFailed', () => {
+    it('writes one in-app media notice for the requester with the reason and remaining path', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        status: 404,
+        detail: 'Storage object not found',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'A finished upload was not added to Files',
+        message: expect.stringContaining('https://cdn.example.com/uploads/asset.png'),
+        link: '/files',
+        metadata: {
+          fileName: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          status: 404,
+          reason: 'save-media',
+        },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      expect(notifySpy.mock.calls[0][0].message).toContain('Storage object not found');
+    });
+
+    it('reports that cleanup removed the object when discard succeeded', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: '/uploads/org-1/asset.png',
+        status: 413,
+        detail: 'Storage quota exceeded',
+        removed: true,
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('was removed from storage');
+      expect(options.message).not.toContain('remains in storage');
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: '/uploads/org-1/asset.png',
+        status: 413,
+        reason: 'save-media',
+        removed: true,
+      });
+    });
+
+    it('falls back to a generic reason and org-wide fan-out without a user', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        fileName: '',
+        path: '/uploads/org-1/asset.png',
+      });
+
+      expect(notifySpy.mock.calls[0][0].targetUserIds).toBeUndefined();
+      expect(notifySpy.mock.calls[0][0].message).toContain('the save request was refused');
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
