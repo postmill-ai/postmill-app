@@ -232,6 +232,7 @@ afterEach(() => {
 
 describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
   it.each([
+    [400, 'bad request'],
     [402, 'Move to billing'],
     [404, 'storage read miss'],
     [406, 'trial dialog'],
