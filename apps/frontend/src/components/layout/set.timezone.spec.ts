@@ -104,6 +104,24 @@ describe('newDayjs', () => {
     }
   });
 
+  it('keeps Date inputs inside both occurrences of the repeated hour', () => {
+    // Calendar matching calls newDayjs(post.publishDate) with a Date, so the
+    // repeated-hour regression has to hold for Date inputs too. The host is a
+    // different US zone that also repeats 01:00 that night.
+    useZones('America/New_York', 'America/Los_Angeles');
+
+    for (const [iso, offset] of [
+      ['2026-11-01T08:30:00.000Z', '-07:00'],
+      ['2026-11-01T09:30:00.000Z', '-08:00'],
+    ]) {
+      const date = newDayjs(new Date(iso));
+
+      expect(date.toISOString()).toBe(iso);
+      expect(date.format('YYYY-MM-DDTHH:mm')).toBe('2026-11-01T01:30');
+      expect(date.format('Z')).toBe(offset);
+    }
+  });
+
   it('keeps the instant when the zones differ', () => {
     useZones('UTC', 'Asia/Manila');
 

@@ -38,7 +38,10 @@ let mockUser: any = {
   profile: { name: 'Test User' },
 };
 
-let mockPermissions = {
+let mockPermissions: {
+  isResolved: boolean;
+  hasPermission: (resource: string, action: string) => boolean;
+} = {
   isResolved: true,
   hasPermission: () => true,
 };
@@ -105,11 +108,22 @@ describe('UserAvatarMenu', () => {
     ).toBeDefined();
   });
 
-  it('hides Settings when the user lacks settings:read', () => {
+  it('shows Settings for an Editor that can manage channels', () => {
+    mockPermissions = {
+      isResolved: true,
+      hasPermission: (resource: string, action: string) =>
+        resource === 'channels' && action === 'manage',
+    };
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    expect(screen.getByText('Settings')).toBeDefined();
+  });
+
+  it('keeps Settings for members without org permissions (self-scoped Approved Apps)', () => {
     mockPermissions = { isResolved: true, hasPermission: () => false };
     render(<UserAvatarMenu />);
     fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
-    expect(screen.queryByText('Settings')).toBeNull();
+    expect(screen.getByText('Settings')).toBeDefined();
   });
 
   it('replays the current page tour from Help', async () => {
@@ -128,5 +142,21 @@ describe('UserAvatarMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
     expect(screen.queryByText("Replay this page's tour")).toBeNull();
     expect(screen.getByText('Documentation')).toBeDefined();
+  });
+
+  it('returns focus to the trigger when Escape closes the menu', () => {
+    render(<UserAvatarMenu />);
+    const trigger = screen.getByRole('button', { name: /account menu/i });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeDefined();
+
+    // Focus a row that unmounts on close; Escape must move focus back to the trigger.
+    const profile = screen.getByRole('menuitem', { name: 'Profile' });
+    profile.focus();
+    expect(document.activeElement).toBe(profile);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

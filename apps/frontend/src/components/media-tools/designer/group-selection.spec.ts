@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DesignerElement } from '../designer.store';
-import { selectedGroupOutlines } from './group-selection';
+import { selectedGroupOutlines, selectionGeometryTargets, selectionTargetGeometryPatches } from './group-selection';
 
 const element = (id: string, patch: Partial<DesignerElement> = {}): DesignerElement => ({
   id,
@@ -49,5 +49,22 @@ describe('selectedGroupOutlines', () => {
   it('omits empty groups, ungrouped layers, and empty selections', () => {
     expect(selectedGroupOutlines(children, ['empty-group', 'ungrouped', 'missing'])).toEqual([]);
     expect(selectedGroupOutlines(children, [])).toEqual([]);
+  });
+});
+
+
+describe('selectionGeometryTargets', () => {
+  it('uses derived group boxes and suppresses selected descendants', () => {
+    expect(selectionGeometryTargets(children, ['first', 'first-group', 'second-group'])).toEqual([
+      { id: 'first-group', type: 'group', x: 10, y: 20, width: 40, height: 30 },
+      { id: 'second-group', type: 'group', x: 100, y: 120, width: 50, height: 60 },
+    ]);
+  });
+
+  it('expands a group update into member patches without touching the container', () => {
+    const [target] = selectionGeometryTargets(children, ['first-group']);
+    expect(selectionTargetGeometryPatches(children, target, { x: 50 })).toEqual([
+      { id: 'first', updates: { x: 50, y: 20, width: 40, height: 30 } },
+    ]);
   });
 });

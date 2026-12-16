@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Upgrades apply migrations before serving traffic.** `docker/entrypoint.sh` now runs the committed
+  Prisma migrations (through `tools/db/migrate-deploy-safe.mjs`) before starting nginx, the backend or
+  the frontend, so a new image cannot answer requests against the previous schema. If a migration
+  fails, the container exits instead of serving. An unattended boot never auto-baselines an unknown
+  database with no migration history (`--no-baseline`); it exits for operator review instead.
+- **Runway studio duration:** Image → Video renders now send `duration` to Runway as the integer its 2024-11-06 schema requires. The Duration select's string (`'5'`/`'10'`) is normalized instead of overriding the numeric default through the input pass-through, and a fractional `durationSeconds` is rounded.
+
+### Removed
+
+- **Runway Gen-3 Alpha Turbo:** Runway retired `gen3a_turbo` for image-to-video on July 30, 2026, and requests using that model identifier fail. The Runway studio now offers Gen-4 Turbo only. A saved Gen-3 Alpha Turbo default is re-resolved automatically: it becomes Gen-4 Turbo when Runway remains the organization's auto-selected image-to-video provider, and otherwise the auto-selected provider's default applies.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added
@@ -53,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Overview shows current and previous ranges, comparison labels, metric definitions, a metric-driven trend chart, and labeled platform bars.
   - Insights sections are real, URL-backed tabs.
   - Alert rules are written as plain-language sentences, and alert notifications state the rule and the observed value.
-  - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**.
+  - Posts lists only published posts and includes earlier posts that have in-range snapshots, marked **Published earlier**. The list follows the selected time zone's day boundaries, and when Overview has activity but Posts has none, the empty state explains that Overview also counts posts made outside Postmill. The public Posts API accepts `tz` and flags earlier posts with `publishedEarlier`.
 - **Campaigns:** the campaign dashboard is reorganized into six tabs (Overview, Posts, Files, Team notes, Activity, Settings). It adds goal-first KPI cards with exact values, a single New post action, and **Share report** in the header. **New campaign** is a two-column form with plain wording and an optional brand, which pre-fills the client; campaign pages show and filter by brand. Campaigns offer eleven explained goal types (views, reach, likes, comments, shares, saves, link clicks, new followers, engagement rate, video views, and posts published), measured from post analytics, short-link clicks, follower growth, and published posts (#599).
 - **Home and navigation:** a customizable **Your channels** card shows connection states with Manage, Add channel, and Reconnect. In narrow windows, the bottom bar adds a central Create button and an Inbox tab with an unread count.
 - **Brand Studio:** brands are shown as visual cards with logo, color, and font fallbacks, setup cues, and asset counts. Card logos can be edited in place, and a **New brand** dialog creates brands.
@@ -61,7 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Twenty-three migrations:** `20261204172758_template_store_pairing`, `20261204182512_template_store_submissions`, `20261205174352_add_brand_hashtag_sets`, `20261206125000_allow_undated_channelless_drafts`, `20261206210341_add_organization_post_pause`, `20261206224037_add_campaign_brand`, `20261207022357_add_subscription_reminder_schedule`, `20261207022459_add_subscription_cancellation_feedback`, `20261207120001_post_paused_at_concurrent_idx`, `20261207123621_add_file_usage`, `20261207145957_add_design_folders`, `20261207161542_add_calendar_share`, `20261207164530_add_brand_timezone`, `20261207210000_add_imported_posts`, `20261207210001_post_integration_release_concurrent_idx`, `20261208040848_add_subscription_expiry_checked_at`, `20261208120001_add_design_user_named`, `20261208120001_file_org_last_used_concurrent_idx`, `20261208120002_design_folderId_concurrent_idx`, `20261208120002_file_org_usage_count_concurrent_idx`, `20261208125420_add_subscription_stale_stripe_checked_at`, `20261208222653_inbox_phase1`, and `20261208223000_inbox_handled_by_concurrent_idx`.
+- **Twenty-three migrations:** `20261204172758_template_store_pairing`, `20261204182512_template_store_submissions`, `20261205174352_add_brand_hashtag_sets`, `20261206125000_allow_undated_channelless_drafts`, `20261206210341_add_organization_post_pause`, `20261206224037_add_campaign_brand`, `20261207022357_add_subscription_reminder_schedule`, `20261207022459_add_subscription_cancellation_feedback`, `20261207120001_post_paused_at_concurrent_idx`, `20261207123621_add_file_usage`, `20261207145957_add_design_folders`, `20261207161542_add_calendar_share`, `20261207164530_add_brand_timezone`, `20261207210000_add_imported_posts`, `20261207210001_post_integration_release_concurrent_idx`, `20261208040848_add_subscription_expiry_checked_at`, `20261208120001_file_org_last_used_concurrent_idx`, `20261208120002_file_org_usage_count_concurrent_idx`, `20261208120003_add_design_user_named`, `20261208120004_design_folderId_concurrent_idx`, `20261208125420_add_subscription_stale_stripe_checked_at`, `20261208222653_inbox_phase1`, and `20261208223000_inbox_handled_by_concurrent_idx`.
   - Most add nullable or defaulted columns, indexes, foreign keys, enums or enum values (`CreationMethod` gains `IMPORT`), and new tables, without dropping or rewriting existing data. Existing designs are marked as user-named.
   - The six `*_concurrent_idx` migrations are single-statement `CREATE INDEX CONCURRENTLY` migrations, so those indexes on `Post`, `File`, `Design`, and `SocialComment` build without blocking writes. Run them in a low-traffic window.
   - `20261207210001_post_integration_release_concurrent_idx` adds a unique index on `Post (integrationId, releaseId)` for real platform release ids. It fails if existing posts already share a channel and release id, so run the duplicate pre-check in the v1.7.0 section of `docs/operations-guide/upgrading.md` first.
@@ -168,6 +181,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Tool shortcuts no longer switch to AI-only tools, such as Object Selection, when the organization has no active AI provider (#702).
   - The mobile Layers panel stays inside the viewport (#631).
 - **Channels and providers:**
+  - Runway Image → Video renders send the studio's 5/10-second duration as the integer its API requires instead of a JSON string.
   - Pinterest shows business/account names instead of generated IDs; existing channels repair on their next token refresh.
   - Dribbble team lookups settle on failure.
   - Social image dimension checks are cached.

@@ -6,6 +6,8 @@ import { useCalendar } from './context';
 import { convertTimeFormatBasedOnLocality } from './helpers';
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { wallTimeDate } from './hour-date';
 
 const formatTime = (date: dayjs.Dayjs) =>
   date.format(isUSCitizen() ? 'hh:mm A' : 'HH:mm');
@@ -13,13 +15,24 @@ const formatTime = (date: dayjs.Dayjs) =>
 export const TimeAxisLabel = ({
   dates,
   minutes,
+  instants,
 }: {
   dates: dayjs.Dayjs[];
   minutes: number;
+  // The exact instant each date column's row represents. A wall time is
+  // ambiguous in the repeated fall-back hour (and missing in a spring-forward
+  // one), so callers pass the row's own instant instead of letting the label
+  // re-resolve `minutes` from the clock. Optional for callers that only have a
+  // date, in which case the wall time is resolved here.
+  instants?: dayjs.ConfigType[];
 }) => {
   const t = useT();
   const { timezone, userTimezone } = useCalendar();
-  const primaryDate = dates[0].startOf('day').add(minutes, 'minute');
+  // The axis label is a wall time in the calendar zone. Adding minutes to
+  // midnight is instant arithmetic, so on a DST transition day every later
+  // label would be an hour off (and the repeated hour would show the wrong
+  // offset). Rebuild the wall time in the calendar zone instead.
+  const primaryDate = wallTimeDate(dates[0], minutes, timezone);
   const primary =
     minutes % 60 === 0
       ? convertTimeFormatBasedOnLocality(minutes / 60)
@@ -29,9 +42,12 @@ export const TimeAxisLabel = ({
     return <span>{primary}</span>;
   }
 
-  const secondary = dates.map((date) => {
-    const clientTime = date.startOf('day').add(minutes, 'minute');
-    const userTime = clientTime.tz(userTimezone);
+  const secondary = dates.map((date, index) => {
+    const rowInstant =
+      instants?.[index] ?? wallTimeDate(date, minutes, timezone);
+    // Convert the exact row instant through newDayjs rather than dayjs's tz()
+    // plugin, which reads/re-applies the runtime offset in the repeated hour.
+    const userTime = newDayjs(dayjs(rowInstant).valueOf(), userTimezone);
     return {
       label: formatTime(userTime),
       day: userTime.format('ddd'),

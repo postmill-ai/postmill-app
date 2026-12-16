@@ -20,15 +20,15 @@ export async function lockOwnerMembershipChanges(
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId}, 0))`;
 }
 
-/** System Owner role id, resolved inside the caller's transaction. */
-export async function getOwnerRoleIdInTransaction(
+/** All system Owner role ids, resolved inside the caller's transaction. */
+export async function getOwnerRoleIdsInTransaction(
   tx: Prisma.TransactionClient,
-): Promise<string | null> {
-  const role = await tx.appRole.findFirst({
+): Promise<string[]> {
+  const roles = await tx.appRole.findMany({
     where: { organizationId: null, key: 'owner', isSystem: true },
     select: { id: true },
   });
-  return role?.id ?? null;
+  return roles.map((role) => role.id);
 }
 
 /**
@@ -38,13 +38,12 @@ export async function getOwnerRoleIdInTransaction(
 export async function assertAnotherEnabledOwnerRemains(
   tx: Prisma.TransactionClient,
   organizationId: string,
-  ownerRoleId: string,
 ): Promise<void> {
   const owners = await tx.userOrganization.count({
     where: {
       organizationId,
-      roleId: ownerRoleId,
       disabled: false,
+      roleRef: { organizationId: null, key: 'owner', isSystem: true },
     },
   });
   if (owners <= 1) {

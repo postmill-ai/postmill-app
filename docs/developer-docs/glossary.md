@@ -38,7 +38,7 @@ The post scheduling interface at `/posts`. A grid/calendar view where users crea
 The Inngest `post-publish` function that executes post publishing. It handles: preflight validation, media upload, post creation per channel, optional first comment, and state management (draft → publishing → published / failed).
 
 **First Comment**
-An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent (records `firstCommentPostedAt` so retries cannot double-post). Gated on `providerCapabilities.firstComment`.
+An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent per occurrence (records `firstCommentPostedAt` and `firstCommentOccurrenceDate` so retries of the same occurrence cannot double-post, while a recurring post comments on every occurrence). Gated on `providerCapabilities.firstComment`.
 
 **Preflight**
 Pre-publish validation that checks content limits, media formats, poll option validity, provider capability constraints, and platform-specific requirements. Runs client-side in the composer and server-side in the workflow before any publish attempt.
@@ -73,7 +73,7 @@ A daily aggregated metric row per channel/provider. Collected by the Inngest `an
 A daily aggregated metric row per individual post. Contains views, likes, comments, shares, and other post-specific engagement data.
 
 **Rollup**
-Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week). Flow metrics are summed; stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
+Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week); only complete ISO weeks are compacted. Count flow metrics are summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) are averaged over the week's daily rows, and stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
 
 **Watchlist**
 Competitor account monitoring. `WatchedAccount` rows track public metrics for competitor accounts, collected during the same analytics sweep. Probe failures (403/unsupported) auto-disable the capability. Gated on `providerCapabilities.watchlist`.

@@ -55,7 +55,6 @@ export class BrandsService {
   }
 
   async createBrand(orgId: string, data: BrandProfileInput & { name: string }) {
-    const count = await this._repository.countBrands(orgId);
     const normalized = normalizeBrandProfilePatch(data);
     const slug = data.name
       .toLowerCase()
@@ -63,11 +62,12 @@ export class BrandsService {
       .replace(/[^a-z0-9-]/g, '')
       .replace(/-+/g, '-')
       .replace(/^-|-$/g, '');
+    // The repository decides isDefault while holding the per-org lock: a stale
+    // count read here is exactly what used to let two first creates both win.
     const brand = await this._repository.createBrand(orgId, {
       ...normalized,
       name: data.name,
       slug,
-      isDefault: count === 0,
     });
     return normalizeBrandProfile(brand);
   }
@@ -85,34 +85,25 @@ export class BrandsService {
   }
 
   async upsertDefaultBrand(orgId: string, data: BrandProfileInput) {
-    const existing = await this._repository.getDefaultBrand(orgId);
-    if (existing) return this.updateBrand(orgId, existing.id, data);
-    return this.createBrand(orgId, { ...data, name: 'Default Brand' });
+    // The compatibility upsert must keep the same saved-format allowance as
+    // updateBrand: a legacy format already on the default brand stays valid.
+    const existing = data.preferredFormats !== undefined
+      ? await this._repository.getDefaultBrand(orgId)
+      : null;
+    const brand = await this._repository.upsertDefaultBrand(
+      orgId,
+      normalizeBrandProfilePatch(data, normalizePreferredFormats(existing?.preferredFormats)),
+    );
+    return normalizeBrandProfile(brand);
   }
 
   async deleteBrand(orgId: string, brandId: string) {
-    const brand = await this._repository.getBrand(orgId, brandId);
-    if (!brand) return null;
-
-    const deleted = await this._repository.deleteBrand(orgId, brandId);
-    if (!deleted) return null;
-
-    if (brand.isDefault) {
-      const remaining = await this._repository.countBrands(orgId);
-      if (remaining > 0) {
-        const first = await this._repository.getFirstBrand(orgId);
-        if (first) {
-          await this._repository.setBrandAsDefault(orgId, first.id);
-        }
-      }
-    }
-
-    return deleted;
+    // Delete + promote-the-next-default happen in one locked transaction, so a
+    // failure cannot leave the org with brands but no default.
+    return this._repository.deleteBrand(orgId, brandId);
   }
 
   async setDefaultBrand(orgId: string, brandId: string) {
-    const brand = await this._repository.getBrand(orgId, brandId);
-    if (!brand) return null;
     const updated = await this._repository.setBrandAsDefault(orgId, brandId);
     return updated ? normalizeBrandProfile(updated) : null;
   }

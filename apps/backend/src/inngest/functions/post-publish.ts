@@ -13,6 +13,27 @@ import { capitalize, sortBy } from 'lodash';
 
 const MAX_RETRIES = 5;
 
+/**
+ * A provider response is only a success if it carries a platform post id.
+ * Without one we cannot build a release URL, and persisting PUBLISHED would
+ * tell the user a post went live when the platform never confirmed it (see
+ * KAN-1219 — Nostr returned an empty id when every relay rejected the event).
+ */
+const assertPlatformPostId = (
+  providerIdentifier: string,
+  result: { postId?: unknown } | undefined
+) => {
+  const postId =
+    result?.postId === undefined || result?.postId === null
+      ? ''
+      : String(result.postId).trim();
+  if (!postId) {
+    throw new Error(
+      `${providerIdentifier} reported a successful publish without a platform post id`
+    );
+  }
+};
+
 // Minimal runtime context for the metadata-only bridge used to derive task
 // queues. The bridge only exposes `identifier`/`maxConcurrentJob` getters here,
 // so a stub context is sufficient.
@@ -54,7 +75,7 @@ const taskQueueLimits = providerModules.reduce((acc, mod) => {
 }, new Map<string, number>());
 
 const runPostPublish = (postActivity: PostActivity) =>
-  async ({ step, event }: any) => {
+  async ({ step, event, logger = console }: any) => {
     const {
       postId,
       organizationId,
@@ -64,6 +85,7 @@ const runPostPublish = (postActivity: PostActivity) =>
       repeat = false,
       scheduledAt,
       occurrenceDate,
+      repeatGeneration,
     } = event.data;
     const startTime = new Date();
     const isPaused = (checkpoint: string) =>
@@ -144,17 +166,22 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
-    // 0.7 — atomic publish claim. Repeat-posts re-enter the postNow path on an
-    // already-PUBLISHED post, so they skip the QUEUE-requiring claim.
     const currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
-    if (!repeat) {
-      const claimed = await step.run('claim-publish', () =>
-        postActivity.claimForPublish(postId, organizationId)
-      );
-      if (!claimed) {
-        return;
-      }
+    const currentRepeatGeneration =
+      repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
+    const claimed = await step.run('claim-publish', () =>
+      repeat
+        ? postActivity.claimForRepeat(
+            postId,
+            organizationId,
+            currentRepeatGeneration,
+            new Date(currentOccurrenceDate)
+          )
+        : postActivity.claimForPublish(postId, organizationId)
+    );
+    if (!claimed) {
+      return;
     }
 
     const postsListBefore = await step.run('get-posts-list', () =>
@@ -226,6 +253,9 @@ const runPostPublish = (postActivity: PostActivity) =>
     postItems: for (let i = 0; i < postsList.length; i++) {
       const before = postsResults.length;
 
+      // Publish only. Once this succeeds the provider has accepted the post, so
+      // a later bookkeeping failure must never be reported as a publish failure
+      // (KAN-938). `update-post` and `notify-published` live outside this try.
       for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
         try {
           if (i === 0) {
@@ -269,32 +299,22 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults.push(...result);
           }
 
-          await step.run('update-post', () =>
-            postActivity.updatePost(
-              postsList[i].id,
-              postsResults[i].postId,
-              postsResults[i].releaseURL,
-              organizationId
-            )
+          assertPlatformPostId(
+            post.integration.providerIdentifier,
+            postsResults[i]
           );
-
-          if (i === 0) {
-            await step.run('notify-published', () =>
-              postActivity.notifyPostPublished(
-                post.integration.organizationId,
-                capitalize(post.integration.providerIdentifier),
-                postsResults[0].releaseURL,
-                post.id
-              )
-            );
-          }
-
           break;
         } catch (err) {
           if (
             err instanceof RefreshTokenError ||
             (err as any)?.name === 'RefreshTokenError'
           ) {
+            // RefreshTokenError is non-retriable, so this catch runs on the
+            // first provider rejection instead of after Inngest burns its
+            // retries on the same dead token. Attempt exactly one refresh: on
+            // success the post step re-runs with the rotated token; on failure
+            // RefreshIntegrationService flags the channel refreshNeeded and
+            // disconnects/notifies it, and the post is marked ERROR below.
             // 2.5 — return ONLY a non-secret signal from this step. The rotated
             // token is persisted to the DB by refreshTokenWithCause; the retried
             // post-social step re-reads it via _withDecryptedIntegration. The
@@ -313,16 +333,23 @@ const runPostPublish = (postActivity: PostActivity) =>
               };
             });
             if (!refresh.refreshed) {
+              const isRoot = i === 0;
               await step.run('mark-error-refresh-failed', () =>
                 postActivity.changeState(
-                  postsList[0].id,
+                  isRoot ? postsList[0].id : postsList[i].id,
                   'ERROR',
                   organizationId,
                   err,
-                  postsList
+                  isRoot ? postsList : [postsList[i]]
                 )
               );
-              return;
+
+              if (isRoot) {
+                return;
+              }
+
+              // The root is live: run the post-loop steps for it, as 2.3 does.
+              break postItems;
             }
             // 2.5 — do NOT copy the token into `post.integration` (that value
             // would ride into the next step's serialized state). The retried
@@ -368,6 +395,89 @@ const runPostPublish = (postActivity: PostActivity) =>
       if (postsResults.length === before) {
         return;
       }
+
+      // KAN-938 — the provider accepted the post; persist the live state and
+      // release id. This is NOT part of the publish try: if the write fails, the
+      // write is retried under a fresh step id below instead of flipping the
+      // live post to ERROR. The run must not fail here either: a failed run would
+      // leave the row PUBLISHING for the stale-claim recovery to republish.
+      try {
+        await step.run('update-post', () =>
+          postActivity.updatePost(
+            postsList[i].id,
+            postsResults[i].postId,
+            postsResults[i].releaseURL,
+            organizationId,
+            postsResults[i].settings
+          )
+        );
+      } catch (err) {
+        logger.error?.(
+          `Post ${post.id} was published but its release id could not be recorded; retrying: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        // A rethrown StepError is final in Inngest: the run would fail with the
+        // row left PUBLISHING, and resetStalePublishingToQueue would re-queue it
+        // for a second publish. Retry the write under a new step id instead
+        // (fresh retry budget; only reached on this path, so replay-safe).
+        await step.run('record-published', () =>
+          postActivity.updatePost(
+            postsList[i].id,
+            postsResults[i].postId,
+            postsResults[i].releaseURL,
+            organizationId,
+            postsResults[i].settings
+          )
+        );
+      }
+
+      if (i === 0) {
+        // KAN-938 — a published notification is a side effect, never a publish
+        // outcome. A failure here is logged and swallowed so the live post stays
+        // PUBLISHED and the user never receives a false "post failed".
+        try {
+          await step.run('notify-published', () =>
+            postActivity.notifyPostPublished(
+              post.integration.organizationId,
+              capitalize(post.integration.providerIdentifier),
+              postsResults[0].releaseURL,
+              post.id
+            )
+          );
+        } catch (err) {
+          logger.warn?.(
+            `Post ${post.id} was published but the published notification failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+    }
+
+    if (postsResults.length > 0 && postsResults.length === postsList.length) {
+      try {
+        await step.run('post-thread-finisher', () =>
+          postActivity.postThreadFinisher(
+            postsResults[0].postId,
+            postsResults.length === 1
+              ? undefined
+              : postsResults[postsResults.length - 1].postId,
+            post.integration,
+            postsList[0]
+          )
+        );
+      } catch (err) {
+        await step.run('notify-thread-finisher-failed', () =>
+          postActivity.notifyPostFailed(
+            post.organizationId,
+            post?.integration?.name ?? '',
+            post.id,
+            'comment',
+            (err as any)?.message
+          )
+        );
+      }
     }
 
     // First Comment (2F/4.4d) — crash-safe: post the comment in one step, then
@@ -379,14 +489,35 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
+    // Occurrence identity for the first-comment marker. Recurrences reuse the
+    // same root Post row (and therefore the same settings blob) for every
+    // occurrence, so a plain `firstCommentPostedAt` marker from occurrence N
+    // would suppress the comment on occurrence N+1. Repeat events carry the
+    // scheduled occurrence in `occurrenceDate`; a plain run (including a retry
+    // of a failed recurrence, which re-queues without `repeat`) uses the post's
+    // publish date. Normalise it so retries compare the same instant.
+    const firstCommentOccurrence = dayjs(currentOccurrenceDate).toISOString();
+
+    // Every run of a recurring post is scoped per occurrence — not just repeat
+    // events. `PostsService.retryPost` re-sends a plain `post/publish` with a
+    // fresh `publishDate`, so a retried occurrence must not be suppressed by
+    // the marker left by the previous one.
+    const perOccurrence = !!(repeat || post.intervalInDays);
+
     const firstCommentPosted = await step.run(
       'post-first-comment',
       async () => {
         const parsedSettings = JSON.parse(post.settings || '{}');
         const firstComment = parsedSettings?.firstComment;
-        const alreadyPosted =
-          parsedSettings?.firstCommentPostedAt ||
-          parsedSettings?.firstCommentId;
+        // Non-recurring posts keep the original "posted once per post row"
+        // behaviour. Recurrences are idempotent per occurrence: a marker from
+        // an earlier occurrence must not suppress this one, but a replay of
+        // this exact occurrence must not comment twice.
+        const alreadyPosted = perOccurrence
+          ? parsedSettings?.firstCommentOccurrenceDate ===
+            firstCommentOccurrence
+          : parsedSettings?.firstCommentPostedAt ||
+            parsedSettings?.firstCommentId;
 
         if (!firstComment || alreadyPosted || postsResults.length === 0) {
           return null;
@@ -440,6 +571,7 @@ const runPostPublish = (postActivity: PostActivity) =>
           firstCommentId: firstCommentPosted.firstCommentId,
           firstCommentReleaseURL: firstCommentPosted.firstCommentReleaseURL,
           firstCommentPostedAt: new Date().toISOString(),
+          firstCommentOccurrenceDate: firstCommentOccurrence,
         };
         await postActivity.updatePostSettings(
           postsList[0].id,
@@ -465,13 +597,18 @@ const runPostPublish = (postActivity: PostActivity) =>
       postActivity.globalPlugs(post.integration)
     );
 
-    const repeatPost = !post.intervalInDays
+    // Keep the repeat slot for any nonzero interval (including legacy negative
+    // values) so the plug list's step ids stay identical to v1.6.0/release.
+    // The send below is gated on a positive interval (KAN-635): a stored zero
+    // or negative value publishes once and stops, like null.
+    const intervalInDays = post.intervalInDays ?? 0;
+    const repeatPost = !intervalInDays
       ? []
       : [
           {
             type: 'repeat-post' as const,
             delay:
-              post.intervalInDays * 24 * 60 * 60 * 1000 -
+              intervalInDays * 24 * 60 * 60 * 1000 -
               (new Date().getTime() - startTime.getTime()),
           },
         ];
@@ -571,9 +708,9 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
       }
 
-      if (todo.type === 'repeat-post') {
+      if (todo.type === 'repeat-post' && intervalInDays > 0) {
         const nextOccurrence = dayjs(currentOccurrenceDate).add(
-          post.intervalInDays,
+          intervalInDays,
           'day'
         );
         const nextOccurrenceDate = nextOccurrence.toISOString();
@@ -585,9 +722,9 @@ const runPostPublish = (postActivity: PostActivity) =>
             organizationId,
             maxConcurrentJob,
             postNow: true,
-            // 0.7 — the post is already PUBLISHED here; skip the QUEUE-requiring claim.
             repeat: true,
             occurrenceDate: nextOccurrenceDate,
+            repeatGeneration: currentRepeatGeneration,
           },
           // Stable for this occurrence across executor retries, but distinct from
           // every earlier and later occurrence of the same recurring post.

@@ -9,7 +9,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
+import {
+  InviteJoinFailureReason,
+  OrganizationRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { OrgAiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.service';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
@@ -19,6 +22,8 @@ import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { Organization, ShortLinkPreference, User } from '@prisma/client';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
+
+export type { InviteJoinFailureReason };
 
 // The org attached to the request carries the caller's membership row
 // (see org.from.request decorator) — surface just the roleId we read here.
@@ -38,13 +43,15 @@ export class OrganizationService {
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     return this._organizationRepository.createOrgAndUser(
       { ...body, name: body.name, lastName: body.lastName },
       this._notificationsService.hasEmailProvider(),
       ip,
-      userAgent
+      userAgent,
+      options
     );
   }
 
@@ -61,6 +68,15 @@ export class OrganizationService {
       userAgent,
       invite,
     );
+  }
+
+  assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    return this._organizationRepository.assertInviteUsable(invite);
   }
 
   async getCount() {
@@ -85,6 +101,13 @@ export class OrganizationService {
     return this._organizationRepository.addUserToOrg(userId, id, orgId, role, roleId);
   }
 
+  getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    return this._organizationRepository.getInviteJoinFailureReason(id, orgId);
+  }
+
   getOrgById(id: string) {
     return this._organizationRepository.getOrgById(id);
   }
@@ -97,8 +120,34 @@ export class OrganizationService {
     return this._organizationRepository.pause(id, userId, pausedAt);
   }
 
-  resume(id: string) {
-    return this._organizationRepository.resume(id);
+  resume(id: string, pausedAt: Date) {
+    return this._organizationRepository.resume(id, pausedAt);
+  }
+
+  claimResumeDispatch(
+    id: string,
+    pausedAt: Date,
+    pendingAt: Date | null,
+    claimedAt: Date | null
+  ) {
+    return this._organizationRepository.claimResumeDispatch(
+      id,
+      pausedAt,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  completeResumeDispatch(id: string, pendingAt: Date, claimedAt: Date) {
+    return this._organizationRepository.completeResumeDispatch(
+      id,
+      pendingAt,
+      claimedAt
+    );
+  }
+
+  releaseResumeDispatch(id: string, claimedAt: Date) {
+    return this._organizationRepository.releaseResumeDispatch(id, claimedAt);
   }
 
   getUserOrg(id: string) {
@@ -118,11 +167,15 @@ export class OrganizationService {
   }
 
   async createTeamUser(orgId: string, actor: User, email: string, password: string, userRole: string, roleId?: string) {
+    const roleKey = userRole === 'ADMIN' ? 'admin' : 'member';
     if (roleId) {
       // F1: the creator may only assign a role within their own permissions.
       await this._rolesService.assertCanAssignRole(orgId, actor, roleId);
+    } else {
+      // Legacy role-string path: resolve USER/ADMIN to the seeded system role
+      // and apply the same ceiling, otherwise ADMIN skips the check entirely.
+      await this._rolesService.assertCanAssignRoleKey(orgId, actor, roleKey);
     }
-    const roleKey = userRole === 'ADMIN' ? 'admin' : 'member';
     return this._organizationRepository.createTeamUser(orgId, email, password, roleKey, roleId);
   }
 
@@ -139,6 +192,11 @@ export class OrganizationService {
       // F1: the roleId rides the signed invite JWT unchanged into addUserToOrg,
       // so the inviter's ceiling is enforced here, at signing time.
       await this._rolesService.assertCanAssignRole(orgId, actor, body.roleId);
+    } else {
+      // The legacy role string rides the same JWT; resolve it to the system
+      // template and enforce the identical ceiling before signing.
+      const roleKey = body.role === 'ADMIN' ? 'admin' : 'member';
+      await this._rolesService.assertCanAssignRoleKey(orgId, actor, roleKey);
     }
     const timeLimit = dayjs().add(1, 'hour').format('YYYY-MM-DD HH:mm:ss');
     const id = makeId(5);
@@ -164,8 +222,9 @@ export class OrganizationService {
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
     const userRole = findOrgToDelete.users?.[0]?.roleId;
-    const ownerRole = await this._organizationRepository.getOwnerRoleId();
-    const isOwner = (id: string | null | undefined) => id === ownerRole;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
     const myLevel = isOwner(myRole) ? 2 : myRole ? 1 : 0;
     const userLevel = isOwner(userRole) ? 2 : userRole ? 1 : 0;
 
@@ -202,8 +261,10 @@ export class OrganizationService {
     }
 
     const myRole = membership.users?.[0]?.roleId;
-    const ownerRole = await this._organizationRepository.getOwnerRoleId();
-    if (ownerRole && myRole === ownerRole) {
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
+    if (isOwner(myRole)) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
         throw new HttpException(
@@ -240,8 +301,9 @@ export class OrganizationService {
 
     const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
     const userRole = findOrg.users?.[0]?.roleId;
-    const ownerRole = await this._organizationRepository.getOwnerRoleId();
-    const isOwner = (id: string | null | undefined) => id === ownerRole;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
 
     if (roleId) {
       // F1: an explicit roleId goes through the permission-subset ceiling —
@@ -267,12 +329,22 @@ export class OrganizationService {
     }
 
     // F1: demoting the last enabled owner strands the org — unconditional.
-    const newRoleIsOwner = roleId ? roleId === ownerRole : false;
+    const newRoleIsOwner = roleId ? isOwner(roleId) : false;
     if (isOwner(userRole) && !newRoleIsOwner) {
       const owners = await this._rolesService.countOwners(org.id);
       if (owners <= 1) {
         throw new HttpException(
           'Cannot remove the last owner',
+          HttpStatus.FORBIDDEN
+        );
+      }
+
+      // Only an actual owner (or a superadmin) may change another owner's
+      // role. The pure legacy path already enforces this through its level
+      // guard; an explicit roleId must apply the same actor-versus-target rule.
+      if (roleId && !actor.isSuperAdmin && !isOwner(myRole)) {
+        throw new HttpException(
+          "Only an owner can change another owner's role",
           HttpStatus.FORBIDDEN
         );
       }

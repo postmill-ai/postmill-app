@@ -6,7 +6,10 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
+import type { RecoverableChannel } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
 import { CommentComposer } from './comment.composer';
 
 dayjs.extend(relativeTime);
@@ -39,6 +42,12 @@ interface CommentThreadProps {
   integrationId: string;
   releaseId: string;
   integrationName: string;
+  /** The post body, so AI reply drafts get the post and parent comment separately. */
+  postContent?: string;
+  /** Channel the replies are sent as; enables the reconnect prompt. */
+  channel?: RecoverableChannel | null;
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  reconnecting?: boolean;
 }
 
 type LikeOverride = { likedByMe: boolean; likeCount: number };
@@ -84,13 +93,20 @@ const CommentItem: FC<{
   likedByMe: boolean;
   likeCount: number;
   likePending: boolean;
+  canLike: boolean;
+  canReply: boolean;
   onLike: (comment: SocialComment, liked: boolean) => void;
   depth: number;
   postId: string;
   integrationName: string;
+  postContent?: string;
+  channel?: RecoverableChannel | null;
+  onReconnect?: (channel: RecoverableChannel) => void | Promise<void>;
+  reconnecting?: boolean;
   mutate: () => void;
-}> = ({ comment, likedByMe, likeCount, likePending, onLike, depth, postId, integrationName, mutate }) => {
+}> = ({ comment, likedByMe, likeCount, likePending, canLike, canReply, onLike, depth, postId, integrationName, postContent, channel, onReconnect, reconnecting, mutate }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const fetch = useFetch();
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -124,8 +140,8 @@ const CommentItem: FC<{
   }, [assignInput, postId, comment.id, fetch, mutate]);
 
   const timeAgo = useMemo(() => {
-    return dayjs(comment.platformCreatedAt).fromNow();
-  }, [comment.platformCreatedAt]);
+    return dayjsForLanguage(comment.platformCreatedAt, language).fromNow();
+  }, [comment.platformCreatedAt, language]);
 
   const sentimentLabel = comment.sentiment;
   const priorityLabel = comment.priority;
@@ -192,27 +208,31 @@ const CommentItem: FC<{
           {comment.content}
         </div>
         <div className="flex items-center gap-[12px] mt-[4px]">
-          <button
-            type="button"
-            aria-label={t('like_comment', 'Like')}
-            aria-pressed={likedByMe}
-            disabled={likePending}
-            onClick={() => onLike(comment, !likedByMe)}
-            className={`flex items-center gap-[3px] text-[11px] ${
-              likedByMe ? 'text-red-500' : 'text-newTableText'
-            } hover:text-dangerText transition-colors disabled:opacity-50`}
-          >
-            <HeartIcon filled={likedByMe} />
-            {likeCount > 0 && likeCount}
-          </button>
-          <button
-            type="button"
-            aria-label={t('reply_to_comment', 'Reply')}
-            onClick={() => setReplying(!replying)}
-            className="text-[11px] text-newTableText hover:text-textColor transition-colors"
-          >
-            {t('reply', 'Reply')}
-          </button>
+          {canLike && (
+            <button
+              type="button"
+              aria-label={t('like_comment', 'Like')}
+              aria-pressed={likedByMe}
+              disabled={likePending}
+              onClick={() => onLike(comment, !likedByMe)}
+              className={`flex items-center gap-[3px] text-[11px] ${
+                likedByMe ? 'text-red-500' : 'text-newTableText'
+              } hover:text-dangerText transition-colors disabled:opacity-50`}
+            >
+              <HeartIcon filled={likedByMe} />
+              {likeCount > 0 && likeCount}
+            </button>
+          )}
+          {canReply && (
+            <button
+              type="button"
+              aria-label={t('reply_to_comment', 'Reply')}
+              onClick={() => setReplying(!replying)}
+              className="text-[11px] text-newTableText hover:text-textColor transition-colors"
+            >
+              {t('reply', 'Reply')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAssigning(!assigning)}
@@ -240,13 +260,17 @@ const CommentItem: FC<{
             </button>
           </div>
         )}
-        {replying && (
+        {replying && canReply && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}
             onClose={() => setReplying(false)}
             integrationName={integrationName}
+            postContent={postContent}
             parentCommentText={comment.content}
+            channel={channel}
+            onReconnect={onReconnect}
+            reconnecting={reconnecting}
             onSubmitted={() => {
               setReplying(false);
               mutate();
@@ -263,10 +287,16 @@ export const CommentThread: FC<CommentThreadProps> = ({
   integrationId,
   releaseId,
   integrationName,
+  postContent,
+  channel,
+  onReconnect,
+  reconnecting,
 }) => {
   const t = useT();
   const { data, error, isLoading, mutate } = useSocialComments(postId);
   const fetch = useFetch();
+  const canLike = data?.canLike !== false;
+  const canReply = data?.canReply !== false;
 
   // Cursor pagination: page 1 comes from SWR; "load more" appends extra pages.
   const [extraPages, setExtraPages] = useState<{ comments: SocialComment[]; nextCursor?: string; nextCursorId?: string }[]>([]);
@@ -327,18 +357,34 @@ export const CommentThread: FC<CommentThreadProps> = ({
     if (!allComments.length) return { topLevel: [] as SocialComment[], childrenMap: {} as Record<string, SocialComment[]> };
     const topLevel: SocialComment[] = [];
     const childrenMap: Record<string, SocialComment[]> = {};
+    // Rendering starts from parentless rows and can only reach a reply through
+    // an already-rendered parent, so a reply whose parent is not part of the
+    // loaded pages would never appear. Comments are paged newest-first, and the
+    // parent can also have been pruned/deleted since it was synced. Some
+    // channels (e.g. Telegram, Slack, Bluesky) anchor every direct comment to
+    // the post's platform id, which is never a comment row at all.
+    //
+    // Treat those rows as top-level instead of dropping them; when a later page
+    // brings the real parent in, the row nests under it again on the next render.
+    const loadedPlatformCommentIds = new Set(allComments.map((c) => c.platformCommentId));
     for (const c of allComments) {
-      if (!c.parentPlatformCommentId) {
+      const parent = c.parentPlatformCommentId;
+      // Replies synced before KAN-805 store the post's own platform id as their
+      // parent. No comment row owns that id, so treating it as a real parent
+      // would hide them — render those direct replies at top level.
+      const parentIsPostAnchor = !!parent && !!releaseId && parent === releaseId;
+      const parentIsLoaded = !!parent && loadedPlatformCommentIds.has(parent);
+      if (!parent || parentIsPostAnchor || !parentIsLoaded) {
         topLevel.push(c);
       } else {
-        if (!childrenMap[c.parentPlatformCommentId]) {
-          childrenMap[c.parentPlatformCommentId] = [];
+        if (!childrenMap[parent]) {
+          childrenMap[parent] = [];
         }
-        childrenMap[c.parentPlatformCommentId].push(c);
+        childrenMap[parent].push(c);
       }
     }
     return { topLevel, childrenMap };
-  }, [allComments]);
+  }, [allComments, releaseId]);
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
@@ -382,7 +428,12 @@ export const CommentThread: FC<CommentThreadProps> = ({
         body: JSON.stringify({ like: liked }),
       });
       if (!res.ok) {
-        throw new Error('like_failed');
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        throw new Error(
+          body?.code === 'legacy_linkedin_comment_id'
+            ? 'legacy_linkedin_comment_id'
+            : 'like_failed'
+        );
       }
       let serverCount: number | undefined;
       try {
@@ -397,13 +448,20 @@ export const CommentThread: FC<CommentThreadProps> = ({
           [comment.id]: { likedByMe: liked, likeCount: serverCount as number },
         }));
       }
-    } catch {
+    } catch (err) {
       setLikeOverrides((prev) => {
         const next = { ...prev };
         delete next[comment.id];
         return next;
       });
-      setLikeError(t('like_failed', "Couldn't update like — please try again"));
+      setLikeError(
+        err instanceof Error && err.message === 'legacy_linkedin_comment_id'
+          ? t(
+              'like_failed_legacy_linkedin_comment_id',
+              "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead."
+            )
+          : t('like_failed', "Couldn't update like — please try again")
+      );
     } finally {
       setPendingLikes((prev) => {
         const next = { ...prev };
@@ -425,10 +483,16 @@ export const CommentThread: FC<CommentThreadProps> = ({
           likedByMe={override?.likedByMe ?? comment.likedByMe}
           likeCount={override?.likeCount ?? comment.likeCount}
           likePending={!!pendingLikes[comment.id]}
+          canLike={canLike}
+          canReply={canReply}
           onLike={handleLike}
           depth={depth}
           postId={postId}
           integrationName={integrationName}
+          postContent={postContent}
+          channel={channel}
+          onReconnect={onReconnect}
+          reconnecting={reconnecting}
           mutate={mutate}
         />
         {depth < 3 && children.map((child) => renderCommentTree(child, depth + 1))}

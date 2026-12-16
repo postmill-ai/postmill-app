@@ -1,44 +1,37 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(),
-  toast: vi.fn(),
-  deleteDialog: vi.fn(),
-  orgs: [] as Array<{ id: string; name: string }>,
+const { mockSwr, mockFetch, mockToast, mockDeleteDialog } = vi.hoisted(() => ({
+  mockSwr: vi.fn(),
+  mockFetch: vi.fn(),
+  mockToast: vi.fn(),
+  mockDeleteDialog: vi.fn(),
 }));
 
+vi.mock('swr', () => ({ default: mockSwr }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => mocks.fetch,
+  useFetch: () => mockFetch,
 }));
-
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ id: 'user-1', tier: { current: 'PRO' } }),
+  useUser: () => ({ tier: { current: 'PRO' } }),
 }));
-
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
 }));
-
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: mocks.toast }),
+  useToaster: () => ({ show: mockToast }),
 }));
-
 vi.mock('@postmill-ai/react/helpers/delete.dialog', () => ({
-  deleteDialog: mocks.deleteDialog,
-}));
-
-vi.mock('swr', () => ({
-  default: () => ({ isLoading: false, data: mocks.orgs }),
+  deleteDialog: mockDeleteDialog,
 }));
 
 import { OrganizationSelector } from './organization.selector';
 
-const openSwitcher = () =>
-  fireEvent.click(
-    screen.getByRole('button', { name: /select organization/i })
-  );
+const organizations = [
+  { id: 'org-1', name: 'Alpha Studio' },
+  { id: 'org-2', name: 'Beta Studio' },
+];
 
 const originalLocation = window.location;
 const stubLocation = () => {
@@ -51,13 +44,126 @@ const stubLocation = () => {
   return location;
 };
 
+afterEach(cleanup);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockSwr.mockReturnValue({ isLoading: false, data: organizations });
+});
+
+describe('OrganizationSelector', () => {
+  it('exposes an accessible trigger and lists every organization in a menu', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.click(trigger);
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Alpha Studio',
+      'Beta Studio',
+      'Leave organization',
+    ]);
+    expect(items[0].classList.contains('cursor-pointer')).toBe(true);
+  });
+
+  it('opens with the keyboard and supports roving navigation, Escape and focus restoration', () => {
+    render(<OrganizationSelector />);
+
+    const trigger = screen.getByRole('button', { name: 'Select organization' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[2]);
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(document.activeElement).toBe(items[2]);
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('switches organization when a choice is activated', () => {
+    // Never resolve: the component reloads the page after the request, which
+    // jsdom does not implement. Asserting the request is what matters here.
+    mockFetch.mockReturnValue(new Promise(() => {}));
+    render(<OrganizationSelector />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select organization' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Beta Studio' }));
+
+    expect(mockFetch).toHaveBeenCalledWith('/user/change-org', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'org-2' }),
+    });
+  });
+
+  it('still opens on pointer hover and closes when the pointer leaves', () => {
+    const { container } = render(<OrganizationSelector />);
+    const wrapper = container.firstElementChild as HTMLElement;
+
+    fireEvent.mouseEnter(wrapper);
+    expect(screen.getByRole('menu')).toBeDefined();
+
+    fireEvent.mouseLeave(wrapper);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('renders the always-visible mobile/billing list as keyboard-focusable buttons', () => {
+    const { container } = render(<OrganizationSelector asOpenSelect />);
+
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.classList.contains('text-[12px]')).toBe(true);
+
+    const group = screen.getByRole('group', { name: 'Select organization' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    const choices = within(group).getAllByRole('button');
+    expect(choices.map((choice) => choice.textContent)).toEqual([
+      'Alpha Studio',
+      'Beta Studio',
+      'Leave organization',
+    ]);
+    // Native buttons are sequential-focus stops; no negative tabIndex.
+    expect(choices[0].getAttribute('tabindex')).toBeNull();
+
+    choices[1].focus();
+    expect(document.activeElement).toBe(choices[1]);
+
+    mockFetch.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(choices[0]);
+    expect(mockFetch).toHaveBeenCalledWith('/user/change-org', {
+      method: 'POST',
+      body: JSON.stringify({ id: 'org-1' }),
+    });
+  });
+});
+
 describe('OrganizationSelector leave action', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     stubLocation();
-    mocks.orgs = [{ id: 'org-1', name: 'Current org' }];
-    mocks.deleteDialog.mockResolvedValue(true);
-    mocks.fetch.mockResolvedValue({
+    mockSwr.mockReturnValue({
+      isLoading: false,
+      data: [{ id: 'org-1', name: 'Current org' }],
+    });
+    mockDeleteDialog.mockResolvedValue(true);
+    mockFetch.mockResolvedValue({
       ok: true,
       json: async () => ({ nextOrgId: 'org-2' }),
     });
@@ -74,57 +180,58 @@ describe('OrganizationSelector leave action', () => {
   it('offers Leave organization even when the member belongs to one org', () => {
     render(<OrganizationSelector />);
 
-    openSwitcher();
+    fireEvent.click(
+      screen.getByRole('button', { name: /select organization/i })
+    );
 
     expect(
       screen.getByRole('menuitem', { name: /leave organization/i })
     ).toBeTruthy();
   });
 
-  it('exposes the desktop switcher as a keyboard-focusable menu button', () => {
+  it('reveals Leave organization from the keyboard for a single-org member', () => {
     render(<OrganizationSelector />);
 
     const trigger = screen.getByRole('button', {
       name: /select organization/i,
     });
-    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByRole('menu')).toBeNull();
-
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
 
-    expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    expect(
+    expect(document.activeElement).toBe(
       screen.getByRole('menuitem', { name: /leave organization/i })
-    ).toBeTruthy();
+    );
   });
 
   it('posts to the leave endpoint and lands on the next organization', async () => {
     const location = stubLocation();
     render(<OrganizationSelector />);
-    openSwitcher();
+    fireEvent.click(
+      screen.getByRole('button', { name: /select organization/i })
+    );
 
     fireEvent.click(
       screen.getByRole('menuitem', { name: /leave organization/i })
     );
 
     await waitFor(() =>
-      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/leave', {
+      expect(mockFetch).toHaveBeenCalledWith('/settings/team/leave', {
         method: 'POST',
       })
     );
-    expect(mocks.deleteDialog).toHaveBeenCalled();
+    expect(mockDeleteDialog).toHaveBeenCalled();
     await waitFor(() => expect(location.href).toBe('/dashboard'));
   });
 
   it('lands on no-workspace when there is no remaining organization', async () => {
     const location = stubLocation();
-    mocks.fetch.mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: async () => ({ nextOrgId: null }),
     });
     render(<OrganizationSelector />);
-    openSwitcher();
+    fireEvent.click(
+      screen.getByRole('button', { name: /select organization/i })
+    );
 
     fireEvent.click(
       screen.getByRole('menuitem', { name: /leave organization/i })
@@ -134,34 +241,38 @@ describe('OrganizationSelector leave action', () => {
   });
 
   it('does nothing when the confirmation is dismissed', async () => {
-    mocks.deleteDialog.mockResolvedValue(false);
+    mockDeleteDialog.mockResolvedValue(false);
     render(<OrganizationSelector />);
-    openSwitcher();
+    fireEvent.click(
+      screen.getByRole('button', { name: /select organization/i })
+    );
 
     fireEvent.click(
       screen.getByRole('menuitem', { name: /leave organization/i })
     );
 
-    await waitFor(() => expect(mocks.deleteDialog).toHaveBeenCalled());
-    expect(mocks.fetch).not.toHaveBeenCalledWith('/settings/team/leave', {
+    await waitFor(() => expect(mockDeleteDialog).toHaveBeenCalled());
+    expect(mockFetch).not.toHaveBeenCalledWith('/settings/team/leave', {
       method: 'POST',
     });
   });
 
   it('shows the server message when the last owner is refused', async () => {
-    mocks.fetch.mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       json: async () => ({ message: 'Cannot leave as the last owner' }),
     });
     render(<OrganizationSelector />);
-    openSwitcher();
+    fireEvent.click(
+      screen.getByRole('button', { name: /select organization/i })
+    );
 
     fireEvent.click(
       screen.getByRole('menuitem', { name: /leave organization/i })
     );
 
     await waitFor(() =>
-      expect(mocks.toast).toHaveBeenCalledWith(
+      expect(mockToast).toHaveBeenCalledWith(
         'Cannot leave as the last owner',
         'warning'
       )
@@ -169,7 +280,10 @@ describe('OrganizationSelector leave action', () => {
   });
 
   it('hides the Select organization heading for a single-org member', () => {
-    mocks.orgs = [{ id: 'org-1', name: 'Current org' }];
+    mockSwr.mockReturnValue({
+      isLoading: false,
+      data: [{ id: 'org-1', name: 'Current org' }],
+    });
     render(<OrganizationSelector asOpenSelect />);
 
     expect(screen.queryByText('Select organization')).toBeNull();
@@ -179,12 +293,18 @@ describe('OrganizationSelector leave action', () => {
   });
 
   it('shows the Select organization heading when there is another org', () => {
-    mocks.orgs = [
-      { id: 'org-1', name: 'Current org' },
-      { id: 'org-2', name: 'Other org' },
-    ];
+    mockSwr.mockReturnValue({
+      isLoading: false,
+      data: [
+        { id: 'org-1', name: 'Current org' },
+        { id: 'org-2', name: 'Other org' },
+      ],
+    });
     render(<OrganizationSelector asOpenSelect />);
 
     expect(screen.getByText('Select organization')).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /leave organization/i })
+    ).toBeTruthy();
   });
 });

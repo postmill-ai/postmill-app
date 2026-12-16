@@ -468,7 +468,7 @@ export const Hooks: FC = () => {
   return null;
 };
 
-const ConfirmCommentReplyCard: FC<{
+export const ConfirmCommentReplyCard: FC<{
   postId: string;
   commentId?: string;
   message: string;
@@ -495,7 +495,16 @@ const ConfirmCommentReplyCard: FC<{
       if (!res.ok) {
         // Extract the 422 GuardrailViolation reason from the JSON body, not statusText.
         throw new Error(
-          await errorMessageFromResponse(res, t('failed_to_send', 'Failed to send reply'))
+          await errorMessageFromResponse(
+            res,
+            t('failed_to_send', 'Failed to send reply'),
+            commentReplyErrorMessages(
+              t(
+                'comments_not_available_channel',
+                "Replies aren't available for this channel yet",
+              )
+            ),
+          )
         );
       }
       toaster.show(t('reply_sent', 'Reply sent'), 'success');
@@ -891,11 +900,16 @@ const ToolCallCard: FC<{
 const errorMessageFromResponse = async (
   res: Response,
   fallback: string,
+  codeMessages?: Record<string, string>,
 ): Promise<string> => {
   const text = await res.text().catch(() => '');
   if (!text) return fallback;
   try {
     const body = JSON.parse(text);
+    // A stable `code` lets the card show a translated message instead of the
+    // server's English text (e.g. an unsupported comment-reply channel).
+    const code = typeof body?.code === 'string' ? body.code : undefined;
+    if (code && codeMessages?.[code]) return codeMessages[code];
     const msg = body?.message ?? body?.error;
     if (Array.isArray(msg)) return msg.join(', ') || fallback;
     if (typeof msg === 'string' && msg) return msg;
@@ -904,6 +918,14 @@ const errorMessageFromResponse = async (
   }
   return text || fallback;
 };
+
+// Server error codes for the two comment-approval cards. Keep the code in sync
+// with COMMENT_REPLY_UNSUPPORTED_CODE in social.comments.service.ts.
+const commentReplyErrorMessages = (
+  unsupportedMessage: string,
+): Record<string, string> => ({
+  comment_reply_unsupported: unsupportedMessage,
+});
 
 // `crypto.randomUUID` only exists in a secure context (https or localhost); fall
 // back so the approve card never crashes on a plain-http dev origin. An idempotency
@@ -948,7 +970,16 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
         });
         if (!res.ok) {
           throw new Error(
-            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+            await errorMessageFromResponse(
+              res,
+              t('action_failed', 'Action failed'),
+              commentReplyErrorMessages(
+                t(
+                  'comments_not_available_channel',
+                  "Replies aren't available for this channel yet",
+                )
+              ),
+            )
           );
         }
         toaster.show(t('reply_sent', 'Reply sent'), 'success');

@@ -368,6 +368,7 @@ export const OutputTabs = React.memo(function OutputTabs({ store, onPagesContent
       title: t('designer_rename_format', 'Rename format'),
       label: t('designer_format_name', 'Format name'),
       initialValue: output.name,
+      maxLength: 200,
       approveLabel: t('save', 'Save'),
       cancelLabel: t('cancel', 'Cancel'),
     });

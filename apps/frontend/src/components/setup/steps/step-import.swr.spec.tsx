@@ -14,7 +14,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback || _key,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, role: 'owner', isSuperAdmin: false }),
+  usePermissions: () => ({ isResolved: true, role: 'owner', isSystem: true, isSuperAdmin: false }),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: mockReplace }),

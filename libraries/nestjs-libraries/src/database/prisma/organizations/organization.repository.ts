@@ -1,5 +1,5 @@
-import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType } from '@prisma/client';
+import { PrismaRepository, PrismaService, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { ShortLinkPreference, SubscriptionTier, Provider, StorageProviderType, Prisma } from '@prisma/client';
 import { BadRequestException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
@@ -7,13 +7,26 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import {
   assertAnotherEnabledOwnerRemains,
-  getOwnerRoleIdInTransaction,
+  getOwnerRoleIdsInTransaction,
   lockOwnerMembershipChanges,
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 
 // Terms-of-Service version recorded at account creation (I4 — consent tracking).
 // Bump when the ToS materially changes so re-acceptance can be detected.
 export const TOS_VERSION = '1.0';
+
+// Serialises the empty-instance bootstrap exception around DISABLE_REGISTRATION.
+// The transaction-scoped advisory lock is released on commit/rollback, so the
+// organization count and the first organization insert form one atomic step.
+const FIRST_REGISTRATION_LOCK_KEY = 'postmill:first-registration';
+
+// Why an existing user could not be added to the invited organization. Kept as
+// stable codes so the login API can return the reason and the UI can translate
+// it instead of guessing from a boolean.
+export type InviteJoinFailureReason =
+  | 'invitation_already_used'
+  | 'invitation_join_failed'
+  | 'workspace_plan_requires_upgrade';
 
 @Injectable()
 export class OrganizationRepository {
@@ -29,6 +42,7 @@ export class OrganizationRepository {
   async createMaxUser(id: string, name: string, saasName: string, email: string) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     return this._organization.model.organization.create({
       select: {
@@ -82,6 +96,21 @@ export class OrganizationRepository {
   getAllIds() {
     return this._organization.model.organization.findMany({
       select: { id: true },
+    });
+  }
+
+  async getCommentDigestLastNotifiedAt(id: string) {
+    const organization = await this._organization.model.organization.findUnique({
+      where: { id },
+      select: { commentDigestLastNotifiedAt: true },
+    });
+    return organization?.commentDigestLastNotifiedAt ?? null;
+  }
+
+  setCommentDigestLastNotifiedAt(id: string, notifiedAt: Date) {
+    return this._organization.model.organization.update({
+      where: { id },
+      data: { commentDigestLastNotifiedAt: notifiedAt },
     });
   }
 
@@ -227,6 +256,9 @@ export class OrganizationRepository {
         id: true,
         name: true,
         pausedAt: true,
+        resumeDispatchPausedAt: true,
+        resumeDispatchPendingAt: true,
+        resumeDispatchClaimedAt: true,
         pausedById: true,
         pausedBy: {
           select: {
@@ -245,10 +277,95 @@ export class OrganizationRepository {
     return count;
   }
 
-  async resume(id: string) {
+  async resume(id: string, pausedAt: Date) {
+    const transition = await this._transaction.model.$transaction(async (tx) => {
+      const current = await tx.organization.findUnique({
+        where: { id },
+        select: {
+          resumeDispatchPausedAt: true,
+          resumeDispatchClaimedAt: true,
+        },
+      });
+      const dispatchPausedAt = current?.resumeDispatchPausedAt ?? pausedAt;
+      const { count } = await tx.organization.updateMany({
+        where: { id, pausedAt },
+        data: {
+          pausedAt: null,
+          pausedById: null,
+          resumeDispatchPausedAt: dispatchPausedAt,
+          resumeDispatchPendingAt: null,
+        },
+      });
+      return {
+        count,
+        pausedAt: dispatchPausedAt,
+        claimedAt: current?.resumeDispatchClaimedAt ?? null,
+      };
+    });
+    if (!transition.count) {
+      return { ...transition, pendingAt: null };
+    }
+
+    const pendingAt = new Date();
     const { count } = await this._organization.model.organization.updateMany({
-      where: { id, pausedAt: { not: null } },
-      data: { pausedAt: null, pausedById: null },
+      where: {
+        id,
+        pausedAt: null,
+        resumeDispatchPausedAt: transition.pausedAt,
+        resumeDispatchPendingAt: null,
+      },
+      data: { resumeDispatchPendingAt: pendingAt },
+    });
+    return { ...transition, pendingAt: count ? pendingAt : null };
+  }
+
+  async claimResumeDispatch(
+    id: string,
+    pausedAt: Date,
+    pendingAt: Date | null,
+    claimedAt: Date | null
+  ) {
+    const claimAt = new Date();
+    const { count } = await this._organization.model.organization.updateMany({
+      where: {
+        id,
+        pausedAt: null,
+        resumeDispatchPausedAt: pausedAt,
+        resumeDispatchPendingAt: pendingAt,
+        resumeDispatchClaimedAt: claimedAt,
+      },
+      data: {
+        resumeDispatchPendingAt: pendingAt ?? claimAt,
+        resumeDispatchClaimedAt: claimAt,
+      },
+    });
+    return count ? claimAt : null;
+  }
+
+  async completeResumeDispatch(
+    id: string,
+    pendingAt: Date,
+    claimedAt: Date
+  ) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: {
+        id,
+        resumeDispatchPendingAt: pendingAt,
+        resumeDispatchClaimedAt: claimedAt,
+      },
+      data: {
+        resumeDispatchPausedAt: null,
+        resumeDispatchPendingAt: null,
+        resumeDispatchClaimedAt: null,
+      },
+    });
+    return count;
+  }
+
+  async releaseResumeDispatch(id: string, claimedAt: Date) {
+    const { count } = await this._organization.model.organization.updateMany({
+      where: { id, resumeDispatchClaimedAt: claimedAt },
+      data: { resumeDispatchClaimedAt: null },
     });
     return count;
   }
@@ -316,6 +433,23 @@ export class OrganizationRepository {
 
     try {
       return await this._transaction.model.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+        const inviteConsumed = await tx.user.findFirst({
+          where: { inviteId: id },
+          select: { id: true },
+        });
+        if (inviteConsumed) {
+          if (inviteConsumed.id !== userId) {
+            return false;
+          }
+          const membership = await tx.userOrganization.findUnique({
+            where: {
+              userId_organizationId: { userId, organizationId: orgId },
+            },
+          });
+          return membership ?? false;
+        }
+
         const existingMembership = await tx.userOrganization.findUnique({
           where: {
             userId_organizationId: { userId, organizationId: orgId },
@@ -360,6 +494,88 @@ export class OrganizationRepository {
     }
   }
 
+  // Shared by the write path and the read-only pre-check so an existing
+  // account and a new one get the same invite errors.
+  private async _assertInviteOpen(
+    db: Pick<Prisma.TransactionClient, 'user' | 'organization'>,
+    invite: { orgId: string; id: string },
+  ) {
+    const inviteConsumed = await db.user.findFirst({
+      where: { inviteId: invite.id },
+      select: { id: true },
+    });
+    if (inviteConsumed) {
+      throw new BadRequestException('Invitation has already been used');
+    }
+
+    const organization = await db.organization.findFirst({
+      where: { id: invite.orgId },
+      select: { subscription: true },
+    });
+    if (!organization) {
+      throw new BadRequestException('Organization not found');
+    }
+    if (
+      billingEnabled() &&
+      organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      throw new BadRequestException('The organization has no available seats');
+    }
+  }
+
+  // Read-only invite validation for an existing account at registration: it
+  // must surface the same errors `createInvitedUser` would, without joining or
+  // attaching the existing account to the org.
+  async assertInviteUsable(invite: {
+    orgId: string;
+    role: 'USER' | 'ADMIN';
+    id: string;
+    roleId?: string;
+  }) {
+    if (invite.roleId) {
+      await this._resolveOrgRole(invite.orgId, invite.roleId);
+    }
+    await this._assertInviteOpen(
+      {
+        user: this._user.model.user,
+        organization: this._organization.model.organization,
+      },
+      invite,
+    );
+  }
+
+  /**
+   * Explains why addUserToOrg returned false for this invite. Only called
+   * after a failed join, so the extra reads never sit on the success path.
+   */
+  async getInviteJoinFailureReason(
+    id: string,
+    orgId: string,
+  ): Promise<InviteJoinFailureReason | null> {
+    const inviteOwner = await this._user.model.user.findFirst({
+      where: { inviteId: id },
+      select: { id: true },
+    });
+
+    if (inviteOwner) {
+      return 'invitation_already_used';
+    }
+
+    const organization = await this._organization.model.organization.findFirst({
+      where: { id: orgId },
+      select: { subscription: true },
+    });
+
+    if (
+      billingEnabled() &&
+      organization?.subscription?.subscriptionTier === SubscriptionTier.STARTER
+    ) {
+      return 'workspace_plan_requires_upgrade';
+    }
+
+    return null;
+  }
+
   async createInvitedUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
@@ -374,27 +590,8 @@ export class OrganizationRepository {
         });
 
     return this._transaction.model.$transaction(async (tx) => {
-      const inviteConsumed = await tx.user.findFirst({
-        where: { inviteId: invite.id },
-        select: { id: true },
-      });
-      if (inviteConsumed) {
-        throw new BadRequestException('Invitation has already been used');
-      }
-
-      const organization = await tx.organization.findFirst({
-        where: { id: invite.orgId },
-        select: { subscription: true },
-      });
-      if (!organization) {
-        throw new BadRequestException('Organization not found');
-      }
-      if (
-        billingEnabled() &&
-        organization.subscription?.subscriptionTier === SubscriptionTier.STARTER
-      ) {
-        throw new BadRequestException('The organization has no available seats');
-      }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
+      await this._assertInviteOpen(tx, invite);
 
       const existingUser = await tx.user.findFirst({
         where: { email: body.email, providerName: body.provider },
@@ -441,62 +638,78 @@ export class OrganizationRepository {
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
     hasEmail: boolean,
     ip: string,
-    userAgent: string
+    userAgent: string,
+    options: { enforceBootstrapLimit?: boolean } = {}
   ) {
     const ownerRole = await this._appRole.model.appRole.findFirst({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return this._organization.model.organization.create({
-      data: {
-        name: body.company,
-        allowTrial: true,
-        isTrailing: true,
-        users: {
-          create: {
-            roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
-            user: {
-              create: {
-                activated: body.provider !== 'LOCAL' || !hasEmail,
-                email: body.email,
-                password: body.password
-                  ? AuthService.hashPassword(body.password)
-                  : '',
-                providerName: body.provider,
-                providerId: body.providerId || '',
-                ip,
-                agent: userAgent,
-                tosAcceptedAt: new Date(),
-                tosVersion: TOS_VERSION,
-                profile: {
-                  create: {
-                    name: body.name || null,
-                    lastName: body.lastName || null,
-                    preferredLanguage: body.preferredLanguage || null,
-                  },
+    const data = {
+      name: body.company,
+      allowTrial: true,
+      isTrailing: true,
+      users: {
+        create: {
+          roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,
+          user: {
+            create: {
+              activated: body.provider !== 'LOCAL' || !hasEmail,
+              email: body.email,
+              password: body.password
+                ? AuthService.hashPassword(body.password)
+                : '',
+              providerName: body.provider,
+              providerId: body.providerId || '',
+              ip,
+              agent: userAgent,
+              tosAcceptedAt: new Date(),
+              tosVersion: TOS_VERSION,
+              profile: {
+                create: {
+                  name: body.name || null,
+                  lastName: body.lastName || null,
+                  preferredLanguage: body.preferredLanguage || null,
                 },
               },
             },
           },
         },
-        storageProviders: {
-          create: {
-            type: StorageProviderType.LOCAL,
-            name: 'Local Storage',
-          },
+      },
+      storageProviders: {
+        create: {
+          type: StorageProviderType.LOCAL,
+          name: 'Local Storage',
         },
       },
-      select: {
-        id: true,
-        users: {
-          select: {
-            user: {
-              include: {
-                profile: true,
-              },
+    };
+    const select = {
+      id: true,
+      users: {
+        select: {
+          user: {
+            include: {
+              profile: true,
             },
           },
         },
       },
+    };
+    const create = (client: Pick<PrismaService, 'organization'>) =>
+      client.organization.create({ data, select });
+
+    if (!options.enforceBootstrapLimit) {
+      return create(this._organization.model);
+    }
+
+    return this._transaction.model.$transaction(async (tx) => {
+      // Wait for any concurrent bootstrap transaction to commit before counting:
+      // the second caller then sees the tenant created by the first and refuses.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${FIRST_REGISTRATION_LOCK_KEY}))::text`;
+      if ((await tx.organization.count()) > 0) {
+        throw new Error('Registration is disabled');
+      }
+      return create(tx);
     });
   }
 
@@ -537,9 +750,24 @@ export class OrganizationRepository {
           where: { organizationId: null, key: roleKey, isSystem: true },
         });
 
-    // A duplicate email used to surface as a bare Prisma P2002 → 500
-    // (POSTMILL-APP-X). Answer with an actionable 409 instead.
-    const existing = await this._user.model.user.findFirst({ where: { email } });
+    // Store the canonical form (trimmed + lowercase) so a typed case variant
+    // cannot create a second LOCAL account for the same mailbox. The lookup is
+    // case-insensitive too, because rows created before this normalization may
+    // still carry mixed-case addresses. Prisma renders `equals` with
+    // `mode: 'insensitive'` as `ILIKE`, so escape the LIKE metacharacters in
+    // the lookup value; otherwise `%`/`_` in a typed address become wildcards
+    // that probe other users' emails. The stored value stays unescaped. A
+    // duplicate used to surface as a bare Prisma P2002 → 500 (POSTMILL-APP-X);
+    // answer with an actionable 409.
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = await this._user.model.user.findFirst({
+      where: {
+        email: {
+          equals: normalizedEmail.replace(/[\\%_]/g, '\\$&'),
+          mode: 'insensitive',
+        },
+      },
+    });
     if (existing) {
       throw new HttpException(
         'A user with this email already exists — use "Invite member" to add them to this team',
@@ -551,7 +779,7 @@ export class OrganizationRepository {
     try {
       const user = await this._user.model.user.create({
         data: {
-          email,
+          email: normalizedEmail,
           password: AuthService.hashPassword(password),
           providerName: Provider.LOCAL,
           activated: true,
@@ -598,7 +826,6 @@ export class OrganizationRepository {
         user: {
           select: {
             id: true,
-            email: true,
             profile: {
               select: {
                 name: true,
@@ -642,6 +869,7 @@ export class OrganizationRepository {
             roleRef: {
               select: {
                 key: true,
+                isSystem: true,
               },
             },
           },
@@ -704,13 +932,13 @@ export class OrganizationRepository {
         throw new NotFoundException('User is not part of this organization');
       }
 
-      const ownerRoleId = await getOwnerRoleIdInTransaction(tx);
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
       if (
-        ownerRoleId &&
-        membership.roleId === ownerRoleId &&
+        membership.roleId &&
+        ownerRoleIds.includes(membership.roleId) &&
         !membership.disabled
       ) {
-        await assertAnotherEnabledOwnerRemains(tx, orgId, ownerRoleId);
+        await assertAnotherEnabledOwnerRemains(tx, orgId);
       }
 
       await tx.notificationDigestQueue.deleteMany({
@@ -769,22 +997,25 @@ export class OrganizationRepository {
     return role;
   }
 
-  async getOwnerRoleId() {
-    const role = await this._appRole.model.appRole.findFirst({
+  // Every system owner role id. Normal operation has one; reading all of them
+  // keeps pruning consistent even if duplicate owner roles predate the
+  // reconciliation migration, so an actual Owner is never disabled/pruned.
+  async getOwnerRoleIds(): Promise<string[]> {
+    const roles = await this._appRole.model.appRole.findMany({
       where: { organizationId: null, key: 'owner', isSystem: true },
+      select: { id: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    return role?.id || '';
+    return roles.map((role) => role.id);
   }
 
   async disableOrEnableNonSuperAdminUsers(orgId: string, disable: boolean) {
-    const ownerRole = await this._appRole.model.appRole.findFirst({
-      where: { organizationId: null, key: 'owner', isSystem: true },
-    });
+    const ownerRoleIds = await this.getOwnerRoleIds();
     return this._userOrg.model.userOrganization.updateMany({
       where: {
         organizationId: orgId,
         roleId: {
-          not: ownerRole?.id || '',
+          notIn: ownerRoleIds,
         },
       },
       data: {
@@ -798,15 +1029,12 @@ export class OrganizationRepository {
    * `keep` includes the owner, so keep=1 leaves only the owner enabled.
    */
   async disableExcessNonOwnerUsers(orgId: string, keep: number) {
-    const ownerRole = await this._appRole.model.appRole.findFirst({
-      where: { organizationId: null, key: 'owner', isSystem: true },
-    });
-    const ownerRoleId = ownerRole?.id || '';
+    const ownerRoleIds = await this.getOwnerRoleIds();
 
     const members = await this._userOrg.model.userOrganization.findMany({
       where: {
         organizationId: orgId,
-        roleId: { not: ownerRoleId },
+        roleId: { notIn: ownerRoleIds },
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true },

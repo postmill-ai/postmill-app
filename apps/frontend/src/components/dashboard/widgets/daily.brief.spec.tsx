@@ -6,6 +6,7 @@ import { DailyBrief } from './daily.brief';
 const push = vi.fn();
 const mockShow = vi.fn();
 const mockGenerate = vi.fn();
+const mockMutate = vi.fn();
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -33,6 +34,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
   EmptyState: ({ title }: { title?: string }) => <div>{title}</div>,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -105,19 +112,81 @@ describe('DailyBrief', () => {
     });
   });
 
-  it('shows 429 budget message when generate fails with 429', () => {
-    const err: any = new Error('Over budget');
+  it('shows a retryable error instead of Loading after an initial failure', () => {
+    mockBriefHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load brief'),
+      isLoading: false,
+      generate: mockGenerate,
+      mutate: mockMutate,
+    });
+
+    render(<DailyBrief open />);
+
+    expect(screen.queryByText('Loading…')).toBeNull();
+    expect(screen.getAllByText('Failed to load brief').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retryable error when the initial load is throttled with 429', () => {
+    const err: any = new Error('Too many requests');
     err.status = 429;
     mockBriefHook.mockReturnValue({
       data: undefined,
       error: err,
       isLoading: false,
       generate: mockGenerate,
+      mutate: mockMutate,
     });
 
     render(<DailyBrief open />);
 
-    expect(screen.getByText('AI budget exceeded. Briefs will resume after your budget resets.')).toBeTruthy();
+    expect(screen.queryByText('AI budget exceeded. Briefs will resume after your budget resets.')).toBeNull();
+    expect(screen.getAllByText('Failed to load brief').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the budget toast when generate fails with a budget 429', async () => {
+    const err: any = new Error('org_budget_exceeded');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { cached: false },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief />);
+    fireEvent.click(screen.getByText('Daily Brief'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith(
+        'AI budget exceeded. Upgrade or wait for reset.',
+        'warning'
+      );
+    });
+  });
+
+  it('shows the generic error when generate is throttled with 429', async () => {
+    const err: any = new Error('ThrottlerException: Too Many Requests');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { cached: false },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief />);
+    fireEvent.click(screen.getByText('Daily Brief'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith('Could not generate brief', 'warning');
+    });
   });
 
   it('redirects to AI setup on 503 error', async () => {
@@ -135,6 +204,73 @@ describe('DailyBrief', () => {
     fireEvent.click(screen.getByText('Daily Brief'));
 
     await waitFor(() => {
+      expect(push).toHaveBeenCalledWith('/settings/ai/llm-providers');
+    });
+  });
+
+  it.each(['org_budget_exceeded', 'provider_budget_exceeded'])(
+    'shows the translated budget message when Regenerate fails with %s',
+    async (reason) => {
+      const err: any = new Error(reason);
+      err.status = 429;
+      mockGenerate.mockRejectedValueOnce(err);
+      mockBriefHook.mockReturnValue({
+        data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+        error: undefined,
+        isLoading: false,
+        generate: mockGenerate,
+      });
+
+      render(<DailyBrief open />);
+      fireEvent.click(screen.getByText('Regenerate'));
+
+      await waitFor(() => {
+        expect(mockShow).toHaveBeenCalledWith(
+          'AI budget exceeded. Upgrade or wait for reset.',
+          'warning'
+        );
+      });
+    }
+  );
+
+  it('shows the generic error when Regenerate is throttled with 429', async () => {
+    const err: any = new Error('ThrottlerException: Too Many Requests');
+    err.status = 429;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief open />);
+    fireEvent.click(screen.getByText('Regenerate'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith('Could not regenerate brief', 'warning');
+    });
+  });
+
+  it('shows the translated settings message and redirects when Regenerate fails with 503', async () => {
+    const err: any = new Error('AI not configured');
+    err.status = 503;
+    mockGenerate.mockRejectedValueOnce(err);
+    mockBriefHook.mockReturnValue({
+      data: { brief: 'Cached brief', generatedAt: '2026-01-01T00:00:00Z' },
+      error: undefined,
+      isLoading: false,
+      generate: mockGenerate,
+    });
+
+    render(<DailyBrief open />);
+    fireEvent.click(screen.getByText('Regenerate'));
+
+    await waitFor(() => {
+      expect(mockShow).toHaveBeenCalledWith(
+        'AI is not configured. Redirecting to AI settings...',
+        'warning'
+      );
       expect(push).toHaveBeenCalledWith('/settings/ai/llm-providers');
     });
   });

@@ -16,7 +16,7 @@ type DeletionChannel = {
   releaseCount: number;
   supported: boolean;
   reason?: string;
-  reasonCode?: 'no_releases' | 'missing_release_id' | 'unsupported_provider';
+  reasonCode?: 'no_releases' | 'missing_release_id' | 'recurring_series' | 'unsupported_provider' | 'legacy_comment_id';
 };
 
 type DeletionPreview = {
@@ -155,7 +155,7 @@ export const DeletePostModal: FC<{
                     <div className="text-[14px] font-[600] break-words">{channel.channelName}</div>
                     <div className="text-[12px] text-newTableText">{channel.providerIdentifier}@{channel.providerVersion}</div>
                   </div>
-                  <div className={`text-[12px] font-[600] shrink-0 ${failedRelease ? 'text-dangerText' : channel.supported ? 'text-positive' : 'text-newTableText'}`}>
+                  <div className={`text-[12px] font-[600] shrink-0 ${failedRelease ? 'text-dangerText' : channel.supported ? 'text-(--positive)' : 'text-newTableText'}`}>
                     {'status' in channel
                       ? statusLabel(channel.status)
                       : channel.supported

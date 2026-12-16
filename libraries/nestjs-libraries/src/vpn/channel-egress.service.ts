@@ -4,6 +4,7 @@ import type { Dispatcher } from 'undici';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { OrgVpnConfigService } from '@postmill-ai/nestjs-libraries/vpn/org-vpn-config.service';
 import { VpnDispatcherService } from '@postmill-ai/nestjs-libraries/vpn/vpn-dispatcher.service';
+import { runWithVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 @Injectable()
 export class ChannelEgressService {
@@ -14,6 +15,14 @@ export class ChannelEgressService {
     private readonly _orgVpnConfigService: OrgVpnConfigService,
     private readonly _vpnDispatcherService: VpnDispatcherService
   ) {}
+
+  async run<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ): Promise<T> {
+    const dispatcher = await this.resolve(integration);
+    return runWithVpnDispatcher(dispatcher, operation);
+  }
 
   async resolve(integration: Integration): Promise<Dispatcher | undefined> {
     try {

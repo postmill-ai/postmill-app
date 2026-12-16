@@ -41,6 +41,25 @@ const summaryFixture = {
   teamMembers: 3,
 };
 
+const allAttentionKinds = [
+  'failed-posts',
+  'channel-health',
+  'pending-approvals',
+  'unread-comments',
+  'schedule-gaps',
+  'budget',
+  'failed-media-jobs',
+  'anomalies',
+];
+
+const manageOnlyPermissions = [
+  'posts:manage',
+  'comments:manage',
+  'billing:manage',
+  'media:manage',
+  'analytics:manage',
+];
+
 describe('DashboardController', () => {
   let dashboardService: {
     getSummary: ReturnType<typeof vi.fn>;
@@ -144,6 +163,77 @@ describe('DashboardController', () => {
     expect(dashboardService.getSummary).toHaveBeenCalledWith(org, user);
   });
 
+  it('returns the complete summary for manage permissions', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: ['posts:manage', 'comments:manage'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual(summaryFixture);
+  });
+
+  it('returns the complete summary for a super-admin without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+
+    const result = await controller.getSummary(org, {
+      ...user,
+      isSuperAdmin: true,
+    });
+
+    expect(result).toEqual(summaryFixture);
+  });
+
+  it('removes post data from the summary without posts:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['comments:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({
+      ...summaryFixture,
+      totalPosts: 0,
+      scheduledPosts: 0,
+      publishedNext7: 0,
+      drafts: 0,
+      upcomingPosts: [],
+      commentUnreadCount: 4,
+    });
+  });
+
+  it('removes the unread comment count without comments:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['posts:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({ ...summaryFixture, commentUnreadCount: 0 });
+  });
+
+  it('removes all governed data without posts:read or comments:read', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'custom',
+      permissions: ['analytics:read'],
+    });
+
+    const result = await controller.getSummary(org, user);
+
+    expect(result).toEqual({
+      ...summaryFixture,
+      totalPosts: 0,
+      scheduledPosts: 0,
+      publishedNext7: 0,
+      drafts: 0,
+      upcomingPosts: [],
+      commentUnreadCount: 0,
+    });
+  });
+
   it('returns usage numbers when billing is enabled', async () => {
     process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
     const result = await controller.getUsage(org);
@@ -182,6 +272,83 @@ describe('DashboardController', () => {
     );
   });
 
+  it('returns manage-only attention kinds and plan usage for an owner', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: manageOnlyPermissions,
+    });
+
+    await controller.getAttention(org, user);
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+      undefined,
+    );
+  });
+
+  it('returns all attention kinds and plan usage for a super-admin without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+
+    await controller.getAttention(org, { ...user, isSuperAdmin: true });
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.arrayContaining(allAttentionKinds),
+      expect.any(Object),
+      undefined,
+    );
+  });
+
+  it('GET /attention forwards the configured timezone from the client', async () => {
+    await controller.getAttention(org, user, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('prefers a valid query zone over the profile zone', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Pacific/Auckland');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('falls back to the profile zone when the query zone is invalid', async () => {
+    const profiledUser = {
+      ...user,
+      profile: { timezone: 'America/Los_Angeles' },
+    } as any;
+
+    await controller.getAttention(org, profiledUser, 'Not/AZone');
+
+    expect(dashboardService.getAttention).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      expect.any(Array),
+      expect.any(Object),
+      'America/Los_Angeles',
+    );
+  });
+
   it('GET /brief returns the cached brief response', async () => {
     briefService.getCachedBrief.mockResolvedValue({
       brief: 'Already cached',
@@ -190,8 +357,30 @@ describe('DashboardController', () => {
 
     const result = await controller.getBrief(org, user);
 
-    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user);
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      undefined,
+    );
     expect(result).toEqual({ brief: 'Already cached', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('GET /brief forwards the configured timezone from the client', async () => {
+    await controller.getBrief(org, user, 'Pacific/Auckland');
+
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      'Pacific/Auckland',
+    );
   });
 
   it('POST /brief delegates to brief service with permitted kinds and plan usage', async () => {
@@ -200,10 +389,88 @@ describe('DashboardController', () => {
     expect(briefService.generateBrief).toHaveBeenCalledWith(
       org,
       user,
-      expect.arrayContaining(['failed-posts', 'channel-health', 'pending-approvals', 'unread-comments', 'schedule-gaps', 'budget', 'failed-media-jobs', 'anomalies']),
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
       expect.any(Object),
+      undefined,
     );
     expect(result).toEqual({ brief: 'Brief text', generatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('POST /brief forwards the configured timezone from the client', async () => {
+    await controller.generateBrief(org, user, 'Pacific/Auckland');
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      expect.any(Object),
+      'Pacific/Auckland',
+    );
+  });
+
+  it('uses restricted access for cached and generated briefs without post or billing permissions', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'member',
+      permissions: ['analytics:read'],
+    });
+    const access = { permittedKinds: ['anomalies'], canReadPosts: false };
+
+    await controller.getBrief(org, user);
+    await controller.generateBrief(org, user);
+
+    expect(briefService.getCachedBrief).toHaveBeenCalledWith(org, user, access, undefined);
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      access,
+      undefined,
+      undefined,
+    );
+    expect(permissionsService.getPackageOptions).not.toHaveBeenCalled();
+  });
+
+  it('includes manage-only attention kinds and plan usage in an owner brief', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue({
+      role: 'owner',
+      permissions: manageOnlyPermissions,
+    });
+
+    await controller.generateBrief(org, user);
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      user,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      expect.any(Object),
+      undefined,
+    );
+  });
+
+  it('includes all attention kinds and plan usage in a super-admin brief without an org role', async () => {
+    rolesService.getEffectivePermissions.mockResolvedValue(null);
+    const superAdmin = { ...user, isSuperAdmin: true };
+
+    await controller.generateBrief(org, superAdmin);
+
+    expect(briefService.generateBrief).toHaveBeenCalledWith(
+      org,
+      superAdmin,
+      {
+        permittedKinds: expect.arrayContaining(allAttentionKinds),
+        canReadPosts: true,
+      },
+      expect.any(Object),
+      undefined,
+    );
   });
 
   describe('GET /schedule', () => {

@@ -114,6 +114,22 @@ describe('InsightsTab', () => {
     expect(onSectionChange).not.toHaveBeenCalled();
   });
 
+  it('only references a mounted tabpanel', () => {
+    render(<InsightsTab section="best-time" onSectionChange={vi.fn()} />);
+
+    for (const tab of screen.getAllByRole('tab')) {
+      const controls = tab.getAttribute('aria-controls');
+      if (controls) {
+        expect(document.getElementById(controls)).not.toBeNull();
+      }
+    }
+    expect(
+      screen
+        .getByRole('tab', { name: 'Recommendations' })
+        .getAttribute('aria-controls'),
+    ).toBeNull();
+  });
+
   it('selects a panel by click and unmounts the previous panel hook', () => {
     const onSectionChange = vi.fn();
     render(<ControlledInsights initialSection="best-time" onChange={onSectionChange} />);
@@ -171,14 +187,15 @@ describe('InsightsTab', () => {
     expect(mockMounts).not.toHaveBeenCalledWith('mount:health');
   });
 
-  it('stops on a panel error rather than skipping it', () => {
+  it('skips a panel error while discovering healthy content', () => {
     const onSectionChange = vi.fn();
     Object.assign(mockStatuses, { 'best-time': 'empty', recommendations: 'error' });
     render(<InsightsTab onSectionChange={onSectionChange} />);
 
-    expect(screen.getByTestId('recs')).toBeTruthy();
-    expect(onSectionChange).toHaveBeenCalledWith('recommendations');
-    expect(mockMounts).not.toHaveBeenCalledWith('mount:content');
+    expect(screen.queryByTestId('recs')).toBeNull();
+    expect(screen.getByTestId('content')).toBeTruthy();
+    expect(onSectionChange).toHaveBeenCalledWith('content');
+    expect(mockMounts).not.toHaveBeenCalledWith('mount:alerts');
   });
 
   it('falls back to Best time when every panel is empty', () => {

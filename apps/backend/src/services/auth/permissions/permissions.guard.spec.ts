@@ -59,10 +59,10 @@ describe('PoliciesGuard', () => {
   });
 
   it.each(['api-key', 'oauth'])(
-    'bypasses entitlement policies for public-API integrator auth (%s)',
+    'bypasses read-only entitlement policies for public-API integrator auth (%s)',
     async (authSource) => {
-      // Stamped by PublicAuthMiddleware — documented API-key parity carries no
-      // entitlement gate, even with @CheckPolicies metadata present.
+      // Stamped by PublicAuthMiddleware — the documented analytics read parity
+      // carries no entitlement gate for header credentials.
       (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
         [AuthorizationActions.Read, Sections.ADMIN],
       ]);
@@ -73,6 +73,82 @@ describe('PoliciesGuard', () => {
 
       expect(result).toBe(true);
       expect(permissionsService.check).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'enforces Create entitlement policies for public-API integrator auth (%s)',
+    async (authSource) => {
+      // KAN-1045: the analytics read parity must not waive POST /public/v1/posts
+      // (API plan entitlement + monthly post quota) for API-key/OAuth callers.
+      const policies: Array<[AuthorizationActions, Sections]> = [
+        [AuthorizationActions.Create, Sections.API],
+        [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
+      ];
+      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue(policies);
+      permissionsService.check.mockResolvedValue(buildAbility([]));
+
+      await expect(
+        guard.canActivate(
+          buildContext({
+            path: '/public/v1/posts',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+      ).rejects.toThrow(SubscriptionException);
+
+      expect(permissionsService.check).toHaveBeenCalledTimes(1);
+      expect(permissionsService.check.mock.calls[0][3]).toEqual(policies);
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'does not bypass a mix of read and Create policies for integrator auth (%s)',
+    async (authSource) => {
+      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+        [AuthorizationActions.Read, Sections.ADMIN],
+        [AuthorizationActions.Create, Sections.API],
+      ]);
+      permissionsService.check.mockResolvedValue(
+        buildAbility([[AuthorizationActions.Read, Sections.ADMIN]])
+      );
+
+      await expect(
+        guard.canActivate(
+          buildContext({
+            path: '/public/v1/posts',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+      ).rejects.toThrow(SubscriptionException);
+
+      expect(permissionsService.check).toHaveBeenCalled();
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'allows Create entitlement policies when the plan grants them (%s)',
+    async (authSource) => {
+      const policies: Array<[AuthorizationActions, Sections]> = [
+        [AuthorizationActions.Create, Sections.API],
+        [AuthorizationActions.Create, Sections.POSTS_PER_MONTH],
+      ];
+      (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue(policies);
+      permissionsService.check.mockResolvedValue(buildAbility(policies));
+
+      await expect(
+        guard.canActivate(
+          buildContext({
+            path: '/public/v1/posts',
+            authSource,
+            org: { id: 'o1', createdAt: new Date(), users: [] },
+          })
+        )
+      ).resolves.toBe(true);
+
+      expect(permissionsService.check).toHaveBeenCalledTimes(1);
     }
   );
 
@@ -139,6 +215,23 @@ describe('PoliciesGuard', () => {
 
     const checkCall = permissionsService.check.mock.calls[0];
     expect(checkCall[3]).toEqual([[AuthorizationActions.Read, Sections.ADMIN]]);
+  });
+
+  it('passes a video render idempotency key into the entitlement check', async () => {
+    (reflector.get as ReturnType<typeof vi.fn>).mockReturnValue([
+      [AuthorizationActions.Create, Sections.VIDEO_EXPORTS],
+    ]);
+    permissionsService.check.mockResolvedValue(
+      buildAbility([[AuthorizationActions.Create, Sections.VIDEO_EXPORTS]])
+    );
+
+    await guard.canActivate(buildContext({
+      path: '/media/designs/render-video',
+      body: { idempotencyKey: 'output-attempt-1' },
+      org: { id: 'o1', createdAt: new Date() },
+    }));
+
+    expect(permissionsService.check.mock.calls[0][5]).toBe('output-attempt-1');
   });
 
   it('does not throw ForbiddenException for a failed policy check', async () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR, { useSWRConfig } from 'swr';
@@ -114,13 +114,16 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<RagSearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
 
   const [backfilling, setBackfilling] = useState(false);
 
   useEffect(() => {
     if (status && !knowledgeEnabled) {
+      searchSeq.current += 1;
       setShowAddContent(false);
       setSearchResults(null);
+      setSearching(false);
     }
   }, [status, knowledgeEnabled]);
 
@@ -250,6 +253,8 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
       setSearchResults(null);
       await refreshKnowledge();
       toaster.show(t('knowledge_enabled', 'Knowledge enabled for this organization'), 'success');
+    } catch {
+      toaster.show(t('failed_to_enable_knowledge', 'Failed to enable Knowledge'), 'warning');
     } finally {
       setEnabling(false);
     }
@@ -302,6 +307,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
 
   const handleSearch = useCallback(async () => {
     if (!searchQuery.trim() || !knowledgeEnabled) return;
+    const requestId = ++searchSeq.current;
     setSearching(true);
     setSearchResults(null);
     try {
@@ -309,17 +315,21 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
         method: 'POST',
         body: JSON.stringify({ query: searchQuery.trim(), limit: 10, brandId }),
       });
+      if (requestId !== searchSeq.current) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (requestId !== searchSeq.current) return;
         toaster.show(err.message || t('search_failed', 'Search failed'), 'warning');
         return;
       }
       const data = await res.json();
+      if (requestId !== searchSeq.current) return;
       setSearchResults(data.results || []);
     } catch {
+      if (requestId !== searchSeq.current) return;
       toaster.show(t('search_failed', 'Search failed'), 'warning');
     } finally {
-      setSearching(false);
+      if (requestId === searchSeq.current) setSearching(false);
     }
   }, [brandId, searchQuery, knowledgeEnabled, fetch, toaster, t]);
 
@@ -406,7 +416,7 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
             </span>
             <span className="text-[14px] font-semibold">
               {knowledgeEnabled ? (
-                <span className="text-positive">{t('enabled', 'Enabled')}</span>
+                <span className="text-(--positive)">{t('enabled', 'Enabled')}</span>
               ) : (
                 <span className="text-newTableText">{t('disabled', 'Disabled')}</span>
               )}
@@ -761,11 +771,21 @@ export const KnowledgeBase = ({ brandId, legacy = false }: { brandId?: string; l
               <div className="flex flex-col gap-[8px]">
                 <input
                   type="file"
-                  accept=".txt,.pdf,.md,.csv"
+                  accept=".txt,.md,.csv"
                   className="bg-newBgColor border border-newTableBorder rounded-[8px] p-[8px] text-textColor text-[13px] file:mr-[12px] file:bg-btnPrimary file:text-white file:border-0 file:rounded-[4px] file:px-[12px] file:py-[6px] file:text-[13px] file:cursor-pointer cursor-pointer"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
+                    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+                    if (!['.txt', '.md', '.csv'].includes(ext)) {
+                      e.target.value = '';
+                      setAddContent('');
+                      toaster.show(t('file_type_not_allowed', 'File type "{{fileType}}" is not allowed. Allowed types: {{allowedTypes}}', {
+                        fileType: ext,
+                        allowedTypes: '.txt, .md, .csv',
+                      }), 'warning');
+                      return;
+                    }
                     const reader = new FileReader();
                     reader.onload = (ev) => {
                       setAddContent(ev.target?.result as string || '');

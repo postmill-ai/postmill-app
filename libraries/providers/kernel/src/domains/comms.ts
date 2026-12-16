@@ -17,13 +17,29 @@ export interface CommsInboundMessage {
    * 'ignore'    — bot echoes / unsupported event types; drop silently.
    */
   kind: 'message' | 'challenge' | 'ignore';
-  /** Sender identity: Slack user id, Telegram chat id, Discord user id, Matrix @user:hs, LINE user id. */
+  /** Sender identity: Slack user id, Telegram private-chat (user) id, Discord user id, Matrix @user:hs, LINE user id. */
   externalUserId?: string;
-  /** DM channel/room the message arrived in (Slack DM channel, Matrix room id, Discord channel id). */
+  /**
+   * Channel/room the message arrived in. For a DM this is the direct channel;
+   * for a channel @mention it is the shared channel. Callers must only persist
+   * this as the user's notification channel when `isDirectMessage` is true.
+   */
   externalChannelId?: string;
   text?: string;
   /** Provider-unique message id — used for idempotent processing. */
   messageId?: string;
+  /**
+   * True when the message came from a 1:1 conversation with the bot. Channel
+   * @mentions are false: they get a threaded reply but must not re-point the
+   * user's notification channel at a shared room.
+   */
+  isDirectMessage?: boolean;
+  /**
+   * Provider-native id to reply under when the inbound message should be
+   * answered in a thread (Slack `thread_ts`). Omitted when a plain DM reply
+   * in `externalChannelId` is correct.
+   */
+  replyToMessageId?: string;
   /**
    * Body the webhook controller must return verbatim for this event (Slack
    * challenge echo, Discord `{"type":1}` pong or `{"type":4,...}` command ack).
@@ -37,6 +53,8 @@ export interface CommsSendParams {
   externalUserId: string;
   /** Known DM channel/room id — lets the adapter skip re-opening the conversation. */
   externalChannelId?: string;
+  /** Provider-native id to reply under (e.g. Slack `thread_ts`) for a thread reply. */
+  replyToMessageId?: string;
   text: string;
   /** Optional deep link back into Postmill, appended per-app. */
   link?: string;
@@ -85,6 +103,12 @@ export interface CommsCapability {
   ): CommsInboundMessage[];
   /** Point the provider's webhook at `webhookUrl`, guarded by `secret` (e.g. Telegram setWebhook). */
   registerWebhook?(webhookUrl: string, secret: string): Promise<void>;
+  /**
+   * Detach a previously registered webhook, leaving the bot on polling
+   * (e.g. Telegram deleteWebhook). Used to self-heal a legacy comms row that
+   * was pointed at a posting-channel bot.
+   */
+  unregisterWebhook?(): Promise<void>;
   /** One-time provider-side setup beyond the webhook (e.g. Discord slash-command upsert). */
   provision?(): Promise<void>;
   /** Lightweight credential check (e.g. Slack auth.test, Telegram getMe). */

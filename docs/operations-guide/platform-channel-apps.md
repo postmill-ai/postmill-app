@@ -282,6 +282,11 @@ the message up from the bot's updates, links that chat to the tenant's channel,
 and — when the bot has admin rights with message-delete permission — deletes
 the `/connect` message and its own confirmation.
 
+> Chat apps (Settings → Comms) use a **different, dedicated bot** via
+> `TELEGRAM_COMMS_TOKEN`. A bot can serve either a webhook or `getUpdates`, not
+> both, so reusing this posting bot for comms would break channel connect and
+> comment sync. See [Platform Comms Apps → Telegram](./platform-comms-apps.md#telegram).
+
 ## LINE
 
 LINE is token-only (same pattern as Telegram): the platform's Messaging API
@@ -577,8 +582,9 @@ REDDIT_CLIENT_SECRET: '<your-client-secret>'
    App → From scratch**.
 2. Under **OAuth & Permissions**, add the redirect URL
    `https://<your-domain>/integrations/social/slack` and the bot token
-   scopes `channels:read`, `chat:write`, `users:read`, `groups:read`,
-   `channels:join`, `chat:write.customize`.
+   scopes `channels:read`, `channels:history`, `chat:write`, `users:read`,
+   `groups:read`, `groups:history`, `channels:join`, `chat:write.customize`.
+   Existing connections must be reconnected to grant the history scopes.
 3. Under **Basic Information**, copy the Client ID and Client Secret:
 
 ```yaml

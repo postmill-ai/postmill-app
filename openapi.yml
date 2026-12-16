@@ -354,10 +354,6 @@ paths:
       responses:
         "201":
           description: ""
-          content:
-            application/json:
-              schema:
-                type: object
       tags:
         - Auth
   /auth/oauth/{provider}/exists:
@@ -1385,6 +1381,26 @@ paths:
           description: ""
       tags:
         - Integrations
+  /integrations/social/{integration}/credentials:
+    post:
+      operationId: IntegrationsController_prepareChannelCredentials
+      parameters:
+        - name: integration
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PrepareChannelCredentialsDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Integrations
   /integrations/social/{integration}:
     get:
       operationId: IntegrationsController_getIntegrationUrl
@@ -1395,33 +1411,39 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: Optional id of an existing channel to reconnect. Omit it for a fresh connection.
           schema:
             type: string
         - name: externalUrl
-          required: true
+          required: false
           in: query
+          description: Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.
           schema:
             type: string
         - name: redirectUrl
-          required: true
+          required: false
           in: query
+          description: Optional return URL after the OAuth flow.
           schema:
             type: string
         - name: onboarding
-          required: true
+          required: false
           in: query
+          description: Set to "true" to start the connect flow from onboarding.
           schema:
             type: string
         - name: config
-          required: true
+          required: false
           in: query
+          description: Optional id of the channel credential set to connect with.
           schema:
             type: string
         - name: campaign
-          required: true
+          required: false
           in: query
+          description: Optional campaign id to scope the connect flow to.
           schema:
             type: string
       responses:
@@ -2397,6 +2419,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first draft result is replayed for 24h instead of creating another draft.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -2484,6 +2512,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - Campaigns
     delete:
@@ -3050,7 +3082,13 @@ paths:
         - Posts
     post:
       operationId: PostsController_createPost
-      parameters: []
+      parameters:
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the first create's result is replayed for 24h instead of creating another post group.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -3427,6 +3465,26 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ChangePostDateDto"
+      responses:
+        "200":
+          description: ""
+      tags:
+        - Posts
+  /posts/{id}/status:
+    put:
+      operationId: PostsController_changePostStatus
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePostStatusDto"
       responses:
         "200":
           description: ""
@@ -4464,6 +4522,12 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Files
   /files/{id}/usage:
@@ -4889,6 +4953,21 @@ paths:
     post:
       operationId: NotificationsController_markAllAsRead
       parameters: []
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
+  /notifications/designer-export-complete:
+    post:
+      operationId: NotificationsController_designerExportComplete
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesignerExportCompleteDto"
       responses:
         "201":
           description: ""
@@ -6124,6 +6203,12 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestStorageConnectionDto"
       responses:
         "201":
           description: ""
@@ -7553,7 +7638,12 @@ paths:
   /dashboard/attention:
     get:
       operationId: DashboardController_getAttention
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7566,7 +7656,12 @@ paths:
   /dashboard/brief:
     get:
       operationId: DashboardController_getBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -7578,7 +7673,12 @@ paths:
         - Dashboard
     post:
       operationId: DashboardController_generateBrief
-      parameters: []
+      parameters:
+        - name: timezone
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "201":
           description: ""
@@ -7595,6 +7695,12 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
       tags:
         - Brands
     post:
@@ -9971,6 +10077,18 @@ paths:
         - api-key: []
       tags:
         - Public API
+  /public/v1/find-slot:
+    get:
+      operationId: PublicIntegrationsController_findSlot
+      parameters: []
+      responses:
+        "200":
+          description: ""
+      security:
+        - bearer: []
+        - api-key: []
+      tags:
+        - Public API
   /public/v1/find-slot/{id}:
     get:
       operationId: PublicIntegrationsController_findSlotIntegration
@@ -10038,10 +10156,10 @@ paths:
     post:
       operationId: PublicIntegrationsController_createPost
       parameters:
-        - name: Idempotency-Key
+        - name: idempotency-key
+          required: false
           in: header
           description: Optional. Repeats with the same key within 24h replay the first response instead of creating a duplicate post.
-          required: false
           schema:
             type: string
       requestBody:
@@ -10132,8 +10250,9 @@ paths:
           schema:
             type: string
         - name: refresh
-          required: true
+          required: false
           in: query
+          description: "Optional id of an existing channel to reconnect. Omit it for a fresh connection: no reconnect state is created, and a fresh connection never runs the reconnect flow."
           schema:
             type: string
         - name: version
@@ -10394,6 +10513,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/campaign/{id}:
@@ -10418,6 +10540,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}:
@@ -10457,6 +10582,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/posts:
@@ -10563,6 +10691,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/post/{postId}:
@@ -10582,6 +10713,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/metric/{metric}:
@@ -10625,6 +10759,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/day:
@@ -10651,6 +10788,16 @@ paths:
           in: query
           schema:
             type: string
+        - name: from
+          required: false
+          in: query
+          schema:
+            type: string
+        - name: to
+          required: false
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: ""
@@ -10658,6 +10805,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/channel/{integrationId}/metric/{metric}:
@@ -10702,6 +10852,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/best-time:
@@ -10726,6 +10879,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/recommendations:
@@ -10740,6 +10896,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/health:
@@ -10755,6 +10914,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/refresh/{integrationId}:
@@ -10769,6 +10931,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/content-insights:
@@ -10778,6 +10943,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/narrate:
@@ -10812,6 +10980,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/export:
@@ -10858,6 +11029,9 @@ paths:
             application/json:
               schema:
                 type: string
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies:
@@ -10877,6 +11051,15 @@ paths:
       responses:
         "200":
           description: ""
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/anomalies/{id}/dismiss:
@@ -10891,6 +11074,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules:
@@ -10900,6 +11086,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -10914,6 +11103,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/alert-rules/{id}:
@@ -10934,6 +11126,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -10947,6 +11142,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/share:
@@ -10956,6 +11154,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -10970,6 +11171,9 @@ paths:
       responses:
         "201":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -10978,6 +11182,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist:
@@ -10993,6 +11200,9 @@ paths:
                 type: array
                 items:
                   type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     post:
@@ -11011,6 +11221,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}/series:
@@ -11040,6 +11253,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/watchlist/{id}:
@@ -11064,6 +11280,9 @@ paths:
             application/json:
               schema:
                 type: object
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
     delete:
@@ -11077,6 +11296,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks:
@@ -11096,6 +11318,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/v1/analytics/shortlinks/timeseries:
@@ -11115,6 +11340,9 @@ paths:
       responses:
         "200":
           description: ""
+      security:
+        - bearer: []
+        - api-key: []
       tags:
         - Analytics
   /public/campaign-report/{token}:
@@ -11318,10 +11546,12 @@ components:
       type: apiKey
       in: header
       name: Authorization
+      description: Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.
     bearer:
       scheme: bearer
       bearerFormat: Token
       type: http
+      description: "OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted."
   schemas:
     CreateOrgUserDto:
       type: object
@@ -11333,7 +11563,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11341,6 +11570,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11398,7 +11628,6 @@ components:
         provider:
           type: string
           enum:
-            - X
             - LOCAL
             - GITHUB
             - GOOGLE
@@ -11406,6 +11635,7 @@ components:
             - WALLET
             - GENERIC
             - FACEBOOK
+            - X
             - LINKEDIN
             - APPLE
         providerToken:
@@ -11457,8 +11687,6 @@ components:
       properties:
         refreshToken:
           type: string
-      required:
-        - refreshToken
     ConnectIntegrationDto:
       type: object
       properties:
@@ -11496,6 +11724,8 @@ components:
           type: string
         code:
           type: string
+        refresh_token:
+          type: string
         client_id:
           type: string
         client_secret:
@@ -11509,7 +11739,6 @@ components:
           type: string
       required:
         - grant_type
-        - code
         - client_id
         - client_secret
     TokenFederationDto:
@@ -11810,6 +12039,17 @@ components:
       required:
         - name
         - picture
+    PrepareChannelCredentialsDto:
+      type: object
+      properties:
+        state:
+          type: string
+          maxLength: 4096
+        credentials:
+          type: object
+      required:
+        - state
+        - credentials
     IntegrationValidateTimeDto:
       type: object
       properties:
@@ -12206,7 +12446,8 @@ components:
           description: Whether to shorten links in the content.
         inter:
           type: number
-          description: Repeat interval in days, if recurring.
+          minimum: 0
+          description: Repeat interval in whole days, if recurring. 0 means no repeat.
         date:
           type: string
           description: Publish date (ISO 8601). Optional only for drafts.
@@ -12543,6 +12784,17 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PostMetadataTagDto"
+    ChangePostStatusDto:
+      type: object
+      properties:
+        status:
+          enum:
+            - draft
+            - schedule
+          type: string
+          description: New status for the post.
+      required:
+        - status
     BulkCreatePostRowDto:
       type: object
       properties:
@@ -13336,7 +13588,16 @@ components:
       required:
         - provider
         - payload
-    ChannelTogglesDto:
+    DesignerExportCompleteDto:
+      type: object
+      properties:
+        count:
+          type: number
+          minimum: 1
+          maximum: 1000
+      required:
+        - count
+    PartialChannelTogglesDto:
       type: object
       properties:
         email:
@@ -13345,38 +13606,34 @@ components:
           type: boolean
         inApp:
           type: boolean
-      required:
-        - email
-        - push
-        - inApp
     NotificationPreferenceCategoriesDto:
       type: object
       properties:
         post_published:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         post_failed:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         channels:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         comments:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         budget:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         media:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         announcements:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         streak:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         agent:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         analytics:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
     UpdateNotificationPreferenceDto:
       type: object
       properties:
         masters:
-          $ref: "#/components/schemas/ChannelTogglesDto"
+          $ref: "#/components/schemas/PartialChannelTogglesDto"
         categories:
           $ref: "#/components/schemas/NotificationPreferenceCategoriesDto"
         digestFrequency:
@@ -13398,6 +13655,19 @@ components:
       required:
         - token
         - platform
+    ChannelTogglesDto:
+      type: object
+      properties:
+        email:
+          type: boolean
+        push:
+          type: boolean
+        inApp:
+          type: boolean
+      required:
+        - email
+        - push
+        - inApp
     BroadcastNotificationDto:
       type: object
       properties:
@@ -13405,6 +13675,12 @@ components:
           type: string
         message:
           type: string
+        type:
+          type: string
+          enum:
+            - info
+            - warning
+            - announcement
         targetUserIds:
           maxItems: 1000
           type: array
@@ -13764,6 +14040,26 @@ components:
     UpdateStorageConfigDto:
       type: object
       properties: {}
+    TestStorageConnectionDto:
+      type: object
+      properties:
+        credentials:
+          type: object
+          description: Values typed into the edit form. Blank/absent keys fall back to the stored credentials.
+          additionalProperties:
+            type: string
+        region:
+          type: string
+          description: Unsaved region override
+        bucket:
+          type: string
+          description: Unsaved bucket override
+        endpoint:
+          type: string
+          description: Unsaved endpoint override
+        publicUrl:
+          type: string
+          description: Unsaved public URL override
     MigrateStorageDto:
       type: object
       properties: {}
@@ -14138,6 +14434,8 @@ components:
           nullable: true
         isUserNamed:
           type: boolean
+        updatedAt:
+          type: string
     RegenPreviewsDto:
       type: object
       properties:
@@ -14321,6 +14619,10 @@ components:
           type: string
         sourceDesignName:
           type: string
+          maxLength: 200
+        idempotencyKey:
+          type: string
+          minLength: 1
           maxLength: 200
       required:
         - composition
@@ -14793,7 +15095,6 @@ components:
           minimum: 0
         data:
           type: string
-          format: base64
           minLength: 0
           maxLength: 12582912
       required:
@@ -14905,6 +15206,10 @@ components:
       type: object
       properties:
         type:
+          enum:
+            - text-to-video
+            - image-to-video
+            - video-to-video
           type: string
           description: Video generator identifier.
         output:
@@ -14912,24 +15217,13 @@ components:
             - vertical
             - horizontal
           type: string
-          description: Output orientation.
+          description: Required output orientation. Honoured only when the selected provider/model has an aspect/size parameter. Source/avatar-driven providers (D-ID, Tavus, Higgsfield, Stability image-to-video, Reel.Farm) follow the source frame; MiniMax has no aspect control; image-to-video on Kling, fal, Wan and Qwen as well as Replicate/ElevenLabs/fal models without aspect_ratio (or whose schema ignores it for a supplied image, such as Replicate Kling/Seedance image-to-video) cannot change the frame. In those cases the job response sets outputOrientationApplied=false.
         customParams:
           type: object
           description: Generator-specific parameters.
       required:
         - type
         - output
-    ChangePostStatusDto:
-      type: object
-      properties:
-        status:
-          enum:
-            - draft
-            - schedule
-          type: string
-          description: New status for the post.
-      required:
-        - status
     TriggerIntegrationToolDto:
       type: object
       properties:
@@ -14952,7 +15246,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes
@@ -14985,11 +15278,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:
@@ -15022,7 +15310,6 @@ components:
           type: string
           enum:
             - impressions
-            - unique_impressions
             - reach
             - engagement
             - likes
@@ -15055,11 +15342,6 @@ components:
             - reposts
             - post_impressions
             - total_likes
-            - reactions
-            - outbound_clicks
-            - favorites
-            - score
-            - upvote_ratio
         comparator:
           type: string
           enum:

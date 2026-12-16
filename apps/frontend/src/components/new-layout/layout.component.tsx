@@ -46,7 +46,10 @@ import { FirstBillingComponent } from '@postmill-ai/frontend/components/billing/
 import { TrialTracker } from '@postmill-ai/frontend/components/layout/gtm.component';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { BottomTabBar } from '@postmill-ai/frontend/components/new-layout/bottom-tab-bar';
-import { CreateMenuItems } from '@postmill-ai/frontend/components/new-layout/create-menu-items';
+import {
+  CreateMenuItems,
+  useCreateMenuGates,
+} from '@postmill-ai/frontend/components/new-layout/create-menu-items';
 import { usePreferredLanguageSync } from '@postmill-ai/frontend/components/layout/use-preferred-language-sync';
 import { GuidedTourProvider } from '@postmill-ai/frontend/components/guided-tour/provider';
 
@@ -277,9 +280,10 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
 // Header create control; its rows are shared with the narrow-window bottom Create sheet.
 const CreateMenu = () => {
   const t = useT();
-  const permissions = usePermissions();
+  const { canCreateAny } = useCreateMenuGates();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -295,7 +299,11 @@ const CreateMenu = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      // Escape unmounts the focused menu row, so put focus back on the trigger
+      // instead of letting it fall to <body> and losing the keyboard user's place.
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     if (open) {
       document.addEventListener('keydown', handleKeyDown);
@@ -303,16 +311,19 @@ const CreateMenu = () => {
     }
   }, [open]);
 
+  if (!canCreateAny) return null;
+
   return (
     <div className="relative" ref={ref}>
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setOpen(!open)}
         aria-expanded={open}
         aria-haspopup={true}
         aria-label={t('create_new', 'Create new')}
         title={t('create_new', 'Create new')}
-        className="flex items-center gap-[4px] h-[32px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover"
+        className="flex items-center gap-[4px] h-[32px] px-[8px] rounded-[8px] border border-newTableBorder hover:text-newTextColor hover:bg-boxHover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-btnPrimary"
       >
         <svg
           width="18"
@@ -347,10 +358,7 @@ const CreateMenu = () => {
           className="absolute right-0 top-[40px] w-[210px] bg-newBgColorInner border border-newTableBorder rounded-[8px] shadow-lg z-300 py-[4px]"
           role="menu"
         >
-          <CreateMenuItems
-            onSelect={() => setOpen(false)}
-            showChannel={permissions.isAdmin}
-          />
+          <CreateMenuItems onSelect={() => setOpen(false)} />
         </div>
       )}
     </div>

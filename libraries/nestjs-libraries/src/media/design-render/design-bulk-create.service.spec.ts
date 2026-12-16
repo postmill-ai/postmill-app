@@ -69,7 +69,7 @@ const makeService = () => {
   let fileNumber = 0;
   let renderNumber = 0;
   const job: any = {
-    id: 'job-1', organizationId: 'org-1', operation: DESIGN_BULK_CREATE_OPERATION,
+    id: 'job-1', organizationId: 'org-1', userId: 'user-1', operation: DESIGN_BULK_CREATE_OPERATION,
     status, inputJson: null,
   };
   const renderService = {
@@ -145,10 +145,12 @@ const makeService = () => {
     writeFileStream: vi.fn(async (path: string, mime: string) =>
       localAdapter.writeBuffer(await readDiskFile(path), mime)
     ),
+    removeFile: vi.fn(async () => undefined),
   };
   const storageService = {
     getLocalAdapterForOrg: vi.fn(async () => localAdapter),
     resolveAdapterForFolder: vi.fn(async () => ({ readFile })),
+    assertWithinQuota: vi.fn(async () => undefined),
   };
   const aiMediaService = {
     saveUrlToFile: vi.fn(async (_org: string, url: string) => {
@@ -177,15 +179,18 @@ const makeService = () => {
     { getCustomFonts: vi.fn(async () => []) } as any,
     renderService as any,
     { renderPreviewBuffer: vi.fn(async () => PNG_BYTES) } as any,
+    { notify: vi.fn(async () => undefined) } as any,
   );
+  const notificationService = { notify: vi.fn(async (_options: any) => undefined) };
   const service = new DesignBulkCreateService(
     renderService as any, lifecycle as any, aiSettings as any, designService as any,
     designerDocService as any, fileService as any, storageService as any, aiMediaService as any,
-    designExport,
+    designExport, notificationService as any,
   );
   return {
     service, renderService, lifecycle, aiSettings, designService, designerDocService,
     fileService, storageService, aiMediaService, writes, localAdapter, readFile, designExport,
+    notificationService,
   };
 };
 
@@ -1023,6 +1028,57 @@ describe('DesignBulkCreateService processing', () => {
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
   });
 
+  it('notifies the initiator with the batch outcome even after the dialog poll stopped', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Bulk Create finished',
+        message: expect.stringContaining('2 designs'),
+        link: '/files',
+        targetUserIds: ['user-1'],
+        channels: { email: false, push: false, inApp: true },
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
+      })
+    );
+  });
+
+  it('notifies the initiator when the batch fails', async () => {
+    const { service, designService, notificationService } = makeService();
+    designService.createDesign.mockRejectedValue(new Error('Invalid row'));
+    seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create failed',
+        message: expect.stringContaining('Invalid row'),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ exportOutcome: 'failed' }),
+      })
+    );
+  });
+
+  it('never fails a completed batch when the notification throws', async () => {
+    const { service, aiSettings, notificationService } = makeService();
+    notificationService.notify.mockRejectedValueOnce(new Error('notifications offline'));
+    seedPayload();
+
+    await expect(service.processBulkCreate('job-1')).resolves.toBeUndefined();
+
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'completed' })
+    );
+  });
+
   it('does not rerun a claimed or completed job', async () => {
     const { service, renderService } = makeService();
     seedPayload();
@@ -1035,11 +1091,121 @@ describe('DesignBulkCreateService processing', () => {
     expect(renderService.renderPage).not.toHaveBeenCalled();
   });
 
-  it('marks an expired payload failed', async () => {
-    const { service, aiSettings } = makeService();
+  it('marks an expired payload failed and notifies the initiator', async () => {
+    const { service, aiSettings, notificationService } = makeService();
     await service.processBulkCreate('job-1');
     expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', expect.objectContaining({
       status: 'failed', error: expect.stringMatching(/expired/),
     }));
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Bulk Create failed',
+        message: expect.stringContaining('payload expired'),
+        targetUserIds: ['user-1'],
+        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'failed' }),
+      })
+    );
+  });
+});
+
+// KAN-1701: the File-row save runs the hosted-quota gate after the bytes are
+// already in tenant storage. A refusal must remove the just-written object
+// instead of leaving an unmetered artifact with no Files row.
+describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
+  const quotaRefusal = () =>
+    new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.');
+
+  it('refuses a row buffer before writing when the hosted quota is exhausted', async () => {
+    const { service, storageService, localAdapter, fileService } = makeService();
+    storageService.assertWithinQuota.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveBuffer('org-1', {
+        name: 'row.png',
+        bytes: PNG_BYTES,
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    // No paid bytes land in the bucket at all.
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', PNG_BYTES.length);
+    expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
+    expect(localAdapter.removeFile).not.toHaveBeenCalled();
+    expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
+  });
+
+  it('removes the just-written persisted local image when its save is refused', async () => {
+    const { service, aiSettings, localAdapter, fileService } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValueOnce(quotaRefusal());
+    seedPayload([{ name: 'Only', image: '/uploads/org/uploaded.png' }]);
+
+    await service.processBulkCreate('job-1');
+
+    // The first save is the row image persisted from /uploads/, before any
+    // render or archive is produced; its object is discarded on refusal.
+    expect(fileService.saveGeneratedMedia.mock.calls[0][1].name).toBe('uploaded.png');
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith('org-1', 'job-1', expect.objectContaining({
+      status: 'failed', error: expect.stringContaining('storage limit'),
+    }));
+  });
+
+  it('removes the just-written row image when the save is refused', async () => {
+    const { service, fileService, localAdapter } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveBuffer('org-1', {
+        name: 'row.png',
+        bytes: PNG_BYTES,
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    expect(localAdapter.writeBuffer).toHaveBeenCalled();
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+  });
+
+  it('removes the just-written document when the save is refused', async () => {
+    const { service, fileService, localAdapter } = makeService();
+    fileService.saveGeneratedMedia.mockRejectedValue(quotaRefusal());
+
+    await expect(
+      (service as any)._saveDocument('org-1', {
+        name: 'Campaign source data.csv',
+        bytes: Buffer.from('a,b\n1,2'),
+        folderId: 'batch-folder',
+        jobId: 'job-1',
+      }),
+    ).rejects.toThrow('Hosted storage limit reached.');
+
+    expect(localAdapter.removeFile).toHaveBeenCalledWith('/uploads/org/artifact-1');
+  });
+
+  it('removes the final batch zip when its save is refused', async () => {
+    const { service, aiSettings, fileService, localAdapter } = makeService();
+    seedPayload();
+    const save = fileService.saveGeneratedMedia.getMockImplementation()!;
+    fileService.saveGeneratedMedia.mockImplementation(async (org: string, data: any) => {
+      if (data.name === 'Campaign.zip') throw quotaRefusal();
+      return save(org, data);
+    });
+
+    await service.processBulkCreate('job-1');
+
+    // The artifact write is the ZIP stream write; its save refusal cleans up.
+    const artifactWrite = localAdapter.writeBuffer.mock.calls.at(-1)!;
+    expect(artifactWrite[1]).toBe('application/zip');
+    const writtenPaths = await Promise.all(
+      localAdapter.writeBuffer.mock.results.map((result) => result.value),
+    );
+    expect(localAdapter.removeFile).toHaveBeenCalledWith(writtenPaths.at(-1));
+    expect(aiSettings.updateMediaJob).toHaveBeenLastCalledWith(
+      'org-1',
+      'job-1',
+      expect.objectContaining({ status: 'failed' }),
+    );
   });
 });

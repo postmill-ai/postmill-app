@@ -17,46 +17,93 @@ import { SaveToFilesModal } from './save-to-files-modal';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { rasterizeSvgUrlToPngBlob } from './media-svg';
-
-// Premium BYOK content packs mint a licensed download URL from the item id at
-// import time (mint-then-ingest). Keep in sync with the backend registry.
-const CONTENT_PACK_SOURCES = new Set(['magnific', 'vecteezy', 'adobe-stock', 'envato']);
-const CONTENT_PACK_LABELS: Record<string, string> = {
-  magnific: 'Magnific',
-  vecteezy: 'Vecteezy',
-  'adobe-stock': 'Adobe Stock',
-  envato: 'Envato Elements',
-};
+import { useImportStockMedia } from './media-import';
+import type { MediaSelectorItem } from './media-selector-modal';
+import {
+  CONTENT_PACK_LABELS,
+  CONTENT_PACK_SOURCES,
+  isContentPackSource,
+} from './content-pack-sources';
 
 interface StockPreviewModalProps {
   item: StockPhotoItem | StockVideoItem | StockVectorItem | StockStickerItem | StockIconItem;
   type: 'photo' | 'video' | 'vector' | 'sticker' | 'icon';
+  /** Hide import actions for read-only roles; the preview itself stays open. */
+  canImport?: boolean;
 }
 
-export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialItem, type }) => {
+export const StockPreviewModal: FC<StockPreviewModalProps> = ({
+  item: initialItem,
+  type,
+  canImport = true,
+}) => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
   const modal = useModals();
   const router = useRouter();
+  const importStockMedia = useImportStockMedia();
   const [item, setItem] = useState(initialItem);
   const [posting, setPosting] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   // "Open in Designer" navigates to the full /media/designer page.
   // Images land on the static canvas (with attribution + sizing metadata);
   // video lands on the timeline.
-  const handleOpenInDesigner = useCallback(() => {
+  const handleOpenInDesigner = useCallback(async () => {
+    if (opening) return;
+    let artifactUrl = item.url;
+    let fileId: string | undefined;
+    const isContentPack = isContentPackSource(item.source);
+
+    // Content packs only expose preview URLs from search. Mint the licensed
+    // download first so the Designer never composes/exports the preview.
+    if (isContentPack) {
+      setOpening(true);
+      try {
+        const selection: MediaSelectorItem = {
+          source: 'stock',
+          url: item.url,
+          width: item.width,
+          height: item.height,
+          thumbnail: item.thumbUrl,
+          type: type === 'video' ? 'video' : 'image',
+          name: item.description || `${item.source}-${item.id}`,
+          stockSource: item.source,
+          id: item.id,
+          stockType: type,
+          attribution: item.attribution,
+          downloadLocation:
+            'downloadLocation' in item ? item.downloadLocation : undefined,
+        };
+        const imported = await importStockMedia(selection);
+        artifactUrl = imported.url;
+        fileId = imported.fileId;
+      } catch (error) {
+        toaster.show(
+          (error as Error).message || t('could_not_save_item', 'Could not save this item'),
+          'warning'
+        );
+        return;
+      } finally {
+        setOpening(false);
+      }
+    }
+
     const operation = type === 'video' ? 'video' : 'image';
     modal.closeAll();
     openInDesigner(
       {
         operation,
-        artifactUrl: item.url,
+        artifactUrl,
+        fileId,
         source: item.source,
         author: item.author,
         authorUrl: item.authorUrl,
+        // The licensed file already carries attribution; only free providers
+        // forward their download-tracking location.
         downloadLocation:
-          type === 'photo'
+          !isContentPack && type === 'photo'
             ? (item as StockPhotoItem).downloadLocation || undefined
             : undefined,
         thumbUrl: type === 'video' ? (item as StockVideoItem).thumbUrl : item.thumbUrl,
@@ -67,7 +114,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       },
       router.push
     );
-  }, [router, modal, item, type]);
+  }, [router, modal, item, type, opening, importStockMedia, toaster, t]);
 
   // Related lookups hit Unsplash (photos) / Pexels (videos) upstream with the item id —
   // content-pack ids (vecteezy, envato, …) are meaningless there, so only real stock
@@ -93,6 +140,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
   );
 
   const handleSaveToFiles = useCallback(() => {
+    if (!canImport) return;
     let name: string;
     const source = item.source;
     let downloadLocation: string | undefined;
@@ -141,7 +189,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       closeOnClickOutside: true,
       closeOnEscape: true,
       withCloseButton: true,
-      classNames: { modal: 'w-[100%] max-w-[600px] text-textColor' },
+      classNames: { modal: 'w-[100%] max-w-[min(600px,calc(100vw-24px))] text-textColor' },
       children: (
         <SaveToFilesModal
           url={item.url}
@@ -155,16 +203,17 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
       ),
       size: 'lg',
     });
-  }, [modal, item, type]);
+  }, [modal, item, type, canImport]);
 
   // Stickers' real home is a post, not the Designer (which flattens the
   // animation to frame 1). Save the original animated file, then open the
   // composer with it pre-attached — animation survives all the way to publish.
   const handleSaveAndPost = useCallback(async () => {
-    if (posting) return;
+    if (posting || !canImport) return;
     setPosting(true);
     try {
       const name = `${item.source}-${item.id}.gif`;
+      const isContentPack = isContentPackSource(item.source);
       const res = await fetch('/files/import', {
         method: 'POST',
         body: JSON.stringify({
@@ -173,6 +222,9 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
           source: item.source,
           type,
           attribution: item.attribution,
+          // Premium content packs must be minted by id — importing `item.url`
+          // would store the low-res preview instead of the licensed asset.
+          downloadLocation: isContentPack ? item.id : undefined,
         }),
       });
       if (!res.ok) {
@@ -207,7 +259,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
     } finally {
       setPosting(false);
     }
-  }, [posting, fetch, modal, toaster, item, type, t]);
+  }, [posting, canImport, fetch, modal, toaster, item, type, t]);
 
   const renderPreview = () => {
     if (type === 'video') {
@@ -352,7 +404,7 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
           </div>
           {renderAttributionLine()}
           <div className="text-[12px] text-newTextColor/60">{item.description}</div>
-          {type === 'sticker' ? (
+          {type === 'sticker' && canImport && (
             <button
               onClick={handleSaveAndPost}
               disabled={posting}
@@ -363,26 +415,32 @@ export const StockPreviewModal: FC<StockPreviewModalProps> = ({ item: initialIte
               </svg>
               {posting ? t('saving_ellipsis', 'Saving…') : t('save_and_post', 'Save & Post')}
             </button>
-          ) : (
+          )}
+          {type !== 'sticker' && canImport && (
             <button
               onClick={handleOpenInDesigner}
-              className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 transition-all flex items-center gap-[6px]"
+              disabled={opening}
+              className="px-[16px] py-[10px] rounded-[8px] bg-green-600 text-white text-[13px] font-[500] hover:bg-green-700 disabled:opacity-50 transition-all flex items-center gap-[6px]"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 20h9" /><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
               </svg>
-              {t('open_in_designer', 'Open in Designer')}
+              {opening
+                ? t('opening_ellipsis', 'Opening…')
+                : t('open_in_designer', 'Open in Designer')}
             </button>
           )}
-          <button
-            onClick={handleSaveToFiles}
-            className="px-[16px] py-[10px] rounded-[8px] bg-[#2B5CD3] text-white text-[13px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-            </svg>
-            {t('save_to_files', 'Save to Files')}
-          </button>
+          {canImport && (
+            <button
+              onClick={handleSaveToFiles}
+              className="px-[16px] py-[10px] rounded-[8px] bg-[#2B5CD3] text-white text-[13px] font-[500] hover:bg-[#2B5CD3]/80 transition-all flex items-center gap-[6px]"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+              </svg>
+              {t('save_to_files', 'Save to Files')}
+            </button>
+          )}
         </div>
       </div>
 

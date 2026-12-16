@@ -43,6 +43,46 @@ const renderMenu = (
   />,
 );
 
+describe('ContextMenu format linking', () => {
+  it('offers Unlink on the first page for a linked layer', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({ ...shape('linked'), originId: 'origin-1' });
+    renderMenu(store, 'element', 'linked');
+
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeTruthy();
+  });
+
+  it('offers Apply to All Formats on the first page for an unlinked layer', () => {
+    const store = createDesignerStore();
+    store.getState().addElement(shape('unlinked'));
+    store.getState().unlinkElement('unlinked');
+    renderMenu(store, 'element', 'unlinked');
+
+    expect(screen.getByRole('button', { name: 'Apply to All Formats' })).toBeTruthy();
+  });
+
+  it('does not offer Unlink or Apply to All Formats for a linked layer on a later page', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement({ ...shape('page-2-linked'), originId: 'page-2-origin' });
+    renderMenu(store, 'element', 'page-2-linked');
+
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply to All Formats' })).toBeNull();
+  });
+
+  it('does not offer Apply to All Formats for an unlinked layer on a later page', () => {
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement(shape('page-2-unlinked'));
+    store.getState().unlinkElement('page-2-unlinked');
+    renderMenu(store, 'element', 'page-2-unlinked');
+
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply to All Formats' })).toBeNull();
+  });
+});
+
 describe('ContextMenu layer selection', () => {
   it('selects every visible layer on the current page and deselects layers from the canvas menu', () => {
     const store = createDesignerStore();

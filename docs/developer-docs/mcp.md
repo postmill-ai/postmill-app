@@ -33,6 +33,8 @@ Token resolution uses a two-layer strategy:
 1. **Token type detection**: tokens starting with `pos_` resolve via `OAuthService.getOrgByOAuthToken`. All other tokens resolve as per-user API keys (`ApiKeysService.findActiveByHash`).
 2. **Scope enforcement**: via `@reaatech/a2a-reference-auth` `AuthStrategy`. The resolved identity must hold `mcp:read`; its scopes are capped by `mcpsettings.allowedScopes` (below).
 
+The `Authorization` scheme is parsed case-insensitively per RFC 7235, so `bearer`, `Bearer`, and `BEARER` are equivalent. The raw token value (no scheme) is still accepted for backwards compatibility.
+
 ### Scopes
 
 | Scope | API-key default | OAuth default | Description |
@@ -57,16 +59,13 @@ Redis-backed with an in-memory fallback:
 - **Max requests**: 200 per window per key
 - **Key pattern**: `ratelimit:mcp:{entrypoint}:{identifier}`
 
-Keys are per-entrypoint (e.g. `mcp-oauth:{ip}`, `mcp:{ip}`, `mcp-id:{apiKey}`, `sse:{id}`, `media-mcp:{orgId}`). When Redis is unavailable, the rate limiter falls back to an in-memory `Map` with the same window.
+Keys are per-entrypoint (e.g. `mcp-oauth:{ip}`, `mcp:{ip}`, `mcp-id:{sha256(apiKey)}`, `sse:{sha256(apiKey)}`, `media-mcp:{orgId}`). When Redis is unavailable, the rate limiter falls back to an in-memory `Map` with the same window.
 
 `/media-mcp` uses its own rate limiter: 30 requests per 60-second window.
 
 ## Idempotency
 
-Requests can include an `x-idempotency-key` header. Duplicate keys within 24h return `409 idempotency_conflict`.
-
-- **Redis-backed**: via `IdempotencyFactory` from the AI governance module when available.
-- **In-memory fallback**: 24h TTL `Map` when the factory is unavailable.
+Authenticated requests can include an `x-idempotency-key` header. Keys are scoped to the entrypoint, organization and caller, and are checked only after authentication. A repeat of a key within 24h of a successful request returns `409 idempotency_conflict` without running again, and so does a repeat while the first request is still running. A failed request (4xx/5xx) frees the key, so a retry with the same key runs again. If the server stops while handling a request, the key is usable again after 15 minutes. When Redis is unavailable, an in-memory 24h `Map` gives the same `409`.
 
 ## CORS
 
@@ -86,7 +85,7 @@ When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at
 - Audit logging to `MEDIA_MCP_AUDIT_LOG_PATH` (default `/tmp/media-mcp-audit.log`)
 - Multi-tenant resolution and budget caps
 
-`JWT_SECRET` is required before `/media-mcp` is mounted.
+Postmill remains the authenticator: `pos_` OAuth tokens and API keys are opaque, so they are resolved by Postmill first and the resolved principal is adapted into the pinned security package's `AuthContext` (see `libraries/nestjs-libraries/src/chat/media-mcp-security.ts`). The pinned middleware never parses the Postmill token as a JWT, so `JWT_SECRET` is not required for `/media-mcp`. `/media-mcp` applies the same MCP scope ceiling as `/mcp` and requires both `mcp:read` and `mcp:posts:write` because pipelines spend money. Organization `owner`/`admin` roles receive the four media permissions above; any other role is read-only (`artifact:read`, `cost:read`) and is rejected by the route-level `pipeline:run` check.
 
 ## OAuth server metadata
 
@@ -98,7 +97,7 @@ When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at
   "authorization_endpoint": "<FRONTEND_URL>/oauth/authorize",
   "token_endpoint": "<BACKEND_URL>/oauth/token",
   "response_types_supported": ["code"],
-  "grant_types_supported": ["authorization_code"],
+  "grant_types_supported": ["authorization_code", "refresh_token"],
   "code_challenge_methods_supported": ["S256"],
   "scopes_supported": ["mcp:read", "mcp:posts:write"]
 }

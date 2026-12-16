@@ -35,6 +35,7 @@ export interface SellDesignSubmission {
   metadata?: any;
   processingError?: string;
   errorCode?: string;
+  destinationMismatch?: boolean;
   renders?: Array<{ outputId: string; status: string; bytes: number }>;
   listing?: any;
 }
@@ -49,8 +50,18 @@ const ACTIONABLE_STATUSES = new Set([
   'processing',
 ]);
 
-export const isActionableSubmission = (submission?: Pick<SellDesignSubmission, 'status' | 'errorCode'> | null) =>
-  !!submission && ACTIONABLE_STATUSES.has(submission.status) && submission.errorCode !== 'pairing_repair_required';
+export const isDestinationMismatch = (
+  submission?: Pick<SellDesignSubmission, 'errorCode' | 'destinationMismatch'> | null
+) => !!submission && (submission.destinationMismatch === true || submission.errorCode === 'destination_mismatch');
+
+export const isInProgressStatus = (status?: string | null) =>
+  !!status && ACTIONABLE_STATUSES.has(status);
+
+export const isActionableSubmission = (submission?: Pick<SellDesignSubmission, 'status' | 'errorCode' | 'destinationMismatch'> | null) =>
+  !!submission
+  && isInProgressStatus(submission.status)
+  && submission.errorCode !== 'pairing_repair_required'
+  && !isDestinationMismatch(submission);
 
 const readJson = async (fetcher: ReturnType<typeof useFetch>, url: string) => {
   const response = await fetcher(url);

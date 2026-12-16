@@ -481,6 +481,35 @@ describe('VideoThumbnailService.backfillOrgThumbnails', () => {
     expect(stats).toEqual({ scanned: 3, generated: 3, reclassified: 0, failed: 0 });
   });
 
+  it('pages past always-failing videos to reach a later video', async () => {
+    const { service, fileService } = makeService();
+    const failing = Array.from({ length: 100 }, (_, index) => ({
+      id: `fail-${String(index).padStart(3, '0')}`,
+      createdAt: new Date(2026, 0, 1, 0, 0, index),
+    }));
+    const good = { id: 'good', createdAt: new Date(2026, 0, 2) };
+    const rows = [...failing, good];
+    fileService.findVideosWithoutThumbnail.mockImplementation(
+      async (_org: string, limit: number, cursor?: { createdAt: Date; id: string }) => {
+        const start = cursor
+          ? rows.findIndex(
+              (row) => row.createdAt.getTime() === cursor.createdAt.getTime() && row.id === cursor.id
+            ) + 1
+          : 0;
+        return rows.slice(start, start + limit);
+      }
+    );
+    vi.spyOn(service, 'generateOutcomeForFile').mockImplementation(
+      async (_org: string, id: string) =>
+        id === 'good' ? { thumbnail: '/uploads/org-1/thumb-1.jpg' } : { thumbnail: null }
+    );
+
+    const stats = await service.backfillOrgThumbnails('org-1');
+
+    expect(stats).toEqual({ scanned: 101, generated: 1, reclassified: 0, failed: 100 });
+    expect(fileService.findVideosWithoutThumbnail).toHaveBeenCalledTimes(5);
+  });
+
   it('counts failures without aborting the run', async () => {
     const { service, fileService } = makeService();
     fileService.findVideosWithoutThumbnail.mockResolvedValue([
