@@ -412,10 +412,16 @@ export class AiSettingsRepository {
     id: string,
     from: string[],
     to: string,
+    extra?: {
+      artifactUrl?: string | null;
+      error?: string | null;
+      inputJson?: string | null;
+      folderId?: string | null;
+    },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: to },
+      data: { ...(extra ?? {}), status: to, updatedAt: new Date() },
     });
     return res.count;
   }
