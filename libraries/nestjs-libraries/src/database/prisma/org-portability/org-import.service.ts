@@ -605,6 +605,7 @@ export class OrgImportService {
         metadata: { orgImportJobId: jobId, outcome },
         // Only the initiator started the import; do not fan this out to the whole org.
         targetUserIds: [initiatorId],
+        inAppTargetUserId: initiatorId,
         channels: { email: false, push: false, inApp: true },
       });
     } catch (notificationError) {
