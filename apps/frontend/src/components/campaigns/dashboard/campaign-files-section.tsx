@@ -23,7 +23,6 @@ import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hoo
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
-import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const formatDate = (d: string, format: string) => {
   try {
