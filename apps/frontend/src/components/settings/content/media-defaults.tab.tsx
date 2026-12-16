@@ -154,11 +154,13 @@ const useMediaProviderCatalog = () => {
 
 const useMediaDefaults = () => {
   const fetch = useFetch();
-  const load = useCallback(
-    async () =>
-      (await fetch('/settings/content/media-defaults')).json() as Promise<MediaDefaultsResponse>,
-    [fetch]
-  );
+  const load = useCallback(async () => {
+    const res = await fetch('/settings/content/media-defaults');
+    if (!res.ok) {
+      throw createFetchError('failed_to_load_media_defaults', 'Failed to load media defaults');
+    }
+    return res.json() as Promise<MediaDefaultsResponse>;
+  }, [fetch]);
   return useSWR('/settings/content/media-defaults', load, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
@@ -581,7 +583,7 @@ const MediaCategoryRow: React.FC<{
 export const MediaDefaultsTab: React.FC = () => {
   const t = useT();
   const toaster = useToaster();
-  const { data, mutate, isLoading } = useMediaDefaults();
+  const { data, mutate, isLoading, error } = useMediaDefaults();
   const { data: providerCatalog } = useMediaProviderCatalog();
   const fetch = useFetch();
   const [saving, setSaving] = useState<Record<string, boolean>>({});
@@ -644,6 +646,22 @@ export const MediaDefaultsTab: React.FC = () => {
     },
     [fetch, mutate, toaster, t]
   );
+
+  if (error && !data) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-col items-start gap-[10px] rounded-[8px] border border-newTableBorder p-[16px]"
+      >
+        <div className="text-[14px] text-dangerText">
+          {t('failed_to_load_media_defaults', 'Failed to load media defaults')}
+        </div>
+        <Button secondary onClick={() => mutate()}>
+          {t('try_again', 'Try again')}
+        </Button>
+      </div>
+    );
+  }
 
   if (isLoading || !data) {
     return <div className="text-newTextColor/60 text-[14px]">{t('loading', 'Loading')}</div>;

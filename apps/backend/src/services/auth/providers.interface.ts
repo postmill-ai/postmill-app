@@ -14,12 +14,15 @@ export abstract class AuthProviderAbstract {
     // hidden relay address) leave it undefined — the registration flow then
     // re-prompts the user for one (emailRequired).
     email?: string;
+    // True only when the provider itself asserts the address is verified.
+    emailVerified?: boolean;
     id: string;
     picture?: string | null;
     name?: string | null;
   }> | false;
+  // Receives the Postmill-signed login ticket, not the provider access token.
   async postRegistration(
-    providerToken: string,
+    loginTicket: string,
     orgId: string
   ): Promise<void> {}
 

@@ -141,6 +141,12 @@ const nextConfig: NextConfig = {
     ];
   },
   reactStrictMode: false,
+  turbopack: {
+    resolveAlias: {
+      // @neynar/react references KaTeX's fonts without publishing them.
+      'fonts/KaTeX_*': 'katex/dist/fonts/KaTeX_*',
+    },
+  },
   transpilePackages: ['crypto-hash', 'konva', 'react-konva'],
   // Browser maps stay off unless Epure needs them for secondary symbolication.
   productionBrowserSourceMaps: !!process.env.NEXT_PUBLIC_EPURE_DSN,
