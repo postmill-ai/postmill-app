@@ -6,6 +6,8 @@ import {
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialCommentReplyContext,
+  SocialCommentUpdatesResult,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -17,10 +19,25 @@ import TelegramBot from 'node-telegram-bot-api';
 import { Integration } from '@prisma/client';
 import striptags from 'striptags';
 import { getOrgCredential } from '@postmill-ai/provider-kernel';
+import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
 import { ClientInformation, runSocialDelete, splitReleaseIds, SocialNotFoundError } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 
 import { metadata as providerMetadata } from './metadata';
+import {
+  getTelegramUpdateReader,
+  StagedRepliesBatch,
+} from './update-reader';
+
+// Telegram answers 409 "Conflict: can't use getUpdates method while webhook is
+// active" when a webhook is registered on the bot. Shared with the backend
+// route so the connect dialog can surface the conflict instead of swallowing
+// it as an empty poll response.
+export function isTelegramWebhookConflict(error: unknown): boolean {
+  const message = String((error as Error)?.message || '').toLowerCase();
+  return message.includes('webhook') && message.includes('getupdates');
+}
+
 export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(TelegramProvider.name);
   override maxConcurrentJob = 3; // Telegram has moderate bot API limits
@@ -134,21 +151,24 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   // webhook there, leaving channel connect (getBotId) and comment sync with a
   // 409 "webhook is active" forever. Comms now rejects those tokens, but a bot
   // that still carries that legacy webhook self-heals on the next poll: detach
-  // it once and retry. Only Postmill's own comms webhook is ours to remove — a
-  // BYO bot may point at the org's own app, so leave any other webhook alone
-  // and surface the conflict.
+  // it once and retry. Only the webhook THIS org's comms config registered is
+  // ours to remove — a bot shared with another org/deployment, or one whose
+  // webhook belongs to the org's own app, keeps its webhook and the conflict is
+  // surfaced instead of silently breaking the other side.
   private _isWebhookConflict(error: unknown): boolean {
-    const message = String((error as Error)?.message || '').toLowerCase();
-    return message.includes('webhook') && message.includes('getupdates');
+    return isTelegramWebhookConflict(error);
   }
 
-  private async _hasPostmillCommsWebhook(bot: TelegramBot): Promise<boolean> {
+  private async _hasOwnCommsWebhook(
+    bot: TelegramBot,
+    commsWebhookToken?: string
+  ): Promise<boolean> {
+    if (!commsWebhookToken) return false;
     try {
       const info = await bot.getWebHookInfo();
-      return (
-        typeof info?.url === 'string' &&
-        info.url.includes('/webhooks/comms/')
-      );
+      if (typeof info?.url !== 'string') return false;
+      const path = new URL(info.url).pathname.replace(/\/+$/, '');
+      return path.endsWith(`/webhooks/comms/telegram/${commsWebhookToken}`);
     } catch {
       return false;
     }
@@ -157,7 +177,8 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   private async _getUpdates(
     bot: TelegramBot,
     token: string,
-    params: Parameters<TelegramBot['getUpdates']>[0]
+    params: Parameters<TelegramBot['getUpdates']>[0],
+    commsWebhookToken?: string
   ) {
     try {
       return await bot.getUpdates(params);
@@ -166,12 +187,12 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         !this._isWebhookConflict(error) ||
         !token ||
         typeof bot.deleteWebHook !== 'function' ||
-        !(await this._hasPostmillCommsWebhook(bot))
+        !(await this._hasOwnCommsWebhook(bot, commsWebhookToken))
       ) {
         throw error;
       }
       this.logger.warn(
-        'Telegram bot has a webhook set; detaching it so getUpdates can resume'
+        "Telegram bot has this org's comms webhook set; detaching it so getUpdates can resume"
       );
       try {
         await bot.deleteWebHook();
@@ -192,23 +213,42 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return { username: me.username, first_name: me.first_name };
   }
 
-  async getBotId(query: { id?: number; word: string }, integration?: Integration) {
+  async getBotId(
+    query: { id?: number; word: string },
+    integration?: Integration,
+    clientInformation?: ClientInformation,
+    options: {
+      cursor?: string;
+      persistReplies?: (batch: StagedRepliesBatch) => Promise<void>;
+    } = {}
+  ) {
     const orgId = integration?.organizationId || '';
-    const token = this.resolveBotToken(orgId);
+    const token =
+      this.botToken(clientInformation) || this.resolveBotToken(orgId);
     const bot = this.createBot(token);
-    // Added allowed_updates Ensure only necessary updates are fetched
-    const res = await this._getUpdates(bot, token, {
-      ...(query.id ? { offset: query.id } : {}),
-      allowed_updates: ['message', 'channel_post'],
+    // `getUpdates` is a single queue per bot: reading it here with the
+    // client-supplied offset used to acknowledge pending comment replies
+    // without saving them. Both this connect poll and the comment drain go
+    // through the shared per-bot reader, which only advances the offset past
+    // updates it cannot lose. `query.id` is intentionally ignored — a
+    // browser-supplied id can never be an acknowledgement cursor.
+    //
+    // The connect poll pages past a backlog (so a `/connect` behind a full
+    // page of channel chatter is still reached) and hands replies to the
+    // comment-sync sink before acknowledging them.
+    const reader = getTelegramUpdateReader(token);
+    await reader.poll(bot, options.cursor, {
+      drainPages: true,
+      persistReplies: options.persistReplies,
+      getUpdates: (params) =>
+        this._getUpdates(
+          bot,
+          token,
+          params,
+          clientInformation?.commsWebhookToken
+        ),
     });
-    //message.text is for groups, channel_post.text is for channels
-    const match = res.find(
-      (p) =>
-        (p?.message?.text === `/connect ${query.word}` &&
-          p?.message?.chat?.id) ||
-        (p?.channel_post?.text === `/connect ${query.word}` &&
-          p?.channel_post?.chat?.id)
-    );
+    const match = reader.takeConnect(query.word);
     // get correct chatId based on the channel type
     const chatId = match?.message?.chat?.id || match?.channel_post?.chat?.id;
 
@@ -218,54 +258,81 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     // guide them and keep polling instead.
     const chatType =
       match?.message?.chat?.type || match?.channel_post?.chat?.type;
-    if (chatId && chatType === 'private') {
-      await bot.sendMessage(
-        chatId,
-        `Almost! Post "/connect ${query.word}" in your channel or group (where this bot is an admin) — not here in our private chat.`
-      );
-      return { lastChatId: res[res.length - 1].update_id + 1 };
+    if (match && chatId && chatType === 'private') {
+      try {
+        await bot.sendMessage(
+          chatId,
+          `Almost! Post "/connect ${query.word}" in your channel or group (where this bot is an admin) — not here in our private chat.`
+        );
+      } catch (err) {
+        reader.releaseConnect(match.update_id);
+        throw err;
+      }
+      // Keep polling: the command in a DM is not a channel to connect.
+      return {};
     }
 
     // prevents the code from running while chatId is still undefined to avoid the error 'ETELEGRAM: 400 Bad Request: chat_id is empty'. the code would still work eventually but console spam is not pretty
-    if (chatId) {
-      //get the numberic ID of the bot
-      const botId = (await bot.getMe()).id;
-      // check if the bot is an admin in the chat
-      const isAdmin = await this.botIsAdmin(chatId, botId, orgId);
-      // get the messageId of the message that triggered the connection
-      const connectMessageId =
-        match?.message?.message_id || match?.channel_post?.message_id;
+    if (match && chatId) {
+      try {
+        //get the numberic ID of the bot
+        const botId = (await bot.getMe()).id;
+        // check if the bot is an admin in the chat
+        const isAdmin = await this.botIsAdmin(chatId, botId, orgId);
+        // get the messageId of the message that triggered the connection
+        const connectMessageId =
+          match?.message?.message_id || match?.channel_post?.message_id;
 
-      if (!isAdmin) {
-        // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status
-        bot.sendMessage(
-          chatId,
-          "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
-        );
-      } else {
-        // Delete the message that triggered the connection
-        await bot.deleteMessage(chatId, connectMessageId);
-        // Send success message to the chat
-        const successMessage = await bot.sendMessage(
-          chatId,
-          'Connection Successful. Message will be deleted in 10 seconds.'
-        );
-        // Delete the success message after 10 seconds
-        setTimeout(async () => {
-          await bot.deleteMessage(chatId, successMessage.message_id);
-          console.log('Success message deleted.');
-        }, 10000);
+        if (!isAdmin) {
+          // alternatively you can replace this with a console.log if you do not want to inform the user of the bot's admin status.
+          // The connection itself already succeeded, so a failed notice is
+          // only a warning: awaiting it here keeps a rejection from escaping
+          // as an unhandled rejection (which exits the process on Node >= 15).
+          try {
+            await bot.sendMessage(
+              chatId,
+              "Connection Successful. I don't have admin privileges to delete these messages, please go ahead and remove them yourself."
+            );
+          } catch (err) {
+            this.logger.warn(
+              `Telegram connect notice could not be sent: ${
+                (err as Error)?.message || 'unknown error'
+              }`
+            );
+          }
+        } else {
+          // Delete the message that triggered the connection
+          await bot.deleteMessage(chatId, connectMessageId);
+          // Send success message to the chat
+          const successMessage = await bot.sendMessage(
+            chatId,
+            'Connection Successful. Message will be deleted in 10 seconds.'
+          );
+          // Delete the success message after 10 seconds. The user may already
+          // have deleted it, so a rejection is expected and must not escape
+          // the timer callback as an unhandled rejection.
+          setTimeout(async () => {
+            try {
+              await bot.deleteMessage(chatId, successMessage.message_id);
+              console.log('Success message deleted.');
+            } catch (err) {
+              this.logger.warn(
+                `Telegram connect message could not be deleted: ${
+                  (err as Error)?.message || 'unknown error'
+                }`
+              );
+            }
+          }, 10000);
+        }
+      } catch (err) {
+        reader.releaseConnect(match.update_id);
+        throw err;
       }
     }
 
-    // modified lastChatId to work with any type of channel (private/public groups/channels)
-    return chatId
-      ? { chatId }
-      : res.length > 0
-      ? {
-          lastChatId: res[res.length - 1].update_id + 1,
-        }
-      : {};
+    // No chat yet: the dialog keeps polling. There is deliberately no cursor
+    // in the response — advancement is owned by the reader (see update-reader).
+    return chatId ? { chatId } : {};
   }
 
   private processMedia(mediaFiles: PostDetails['media']) {
@@ -293,7 +360,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
       }
       //get mime type to pass contentType to telegram api.
       //some photos and videos might not pass telegram api restrictions, so they are sent as documents instead of returning errors
-      const mimeType = mime.getType(mediaUrl); // Detect MIME type
+      // Read the extension from the URL path: mime.getType inspects the whole
+      // string, so a query string would hide it and send the photo as a
+      // document.
+      const mimeType = mime.getType(stripUrlQuery(mediaUrl)); // Detect MIME type
       let mediaType: 'photo' | 'video' | 'document';
 
       if (mimeType?.startsWith('image/')) {
@@ -308,7 +378,7 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         type: mediaType,
         media: mediaUrl,
         fileOptions: {
-          filename: media.path.split('/').pop(),
+          filename: stripUrlQuery(media.path).split('/').pop(),
           contentType: mimeType || 'application/octet-stream',
         },
       };
@@ -392,15 +462,16 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
           parse_mode: 'HTML',
         }));
 
-        const response = await bot.sendMediaGroup(
-          accessToken,
-          mediaGroup as any[],
-          {
+        const sendGroup = () =>
+          bot.sendMediaGroup(accessToken, mediaGroup as any[], {
             ...(replyToMessageId && i === 0
               ? { reply_to_message_id: replyToMessageId }
               : {}),
-          }
-        );
+          });
+        // Only the first group may surface a retriable failure: once a group is
+        // live, retrying the step would send every earlier group again.
+        const response =
+          i === 0 ? await sendGroup() : await this.fetchAfterWrite(sendGroup);
         // Telegram returns one Message per album item. Record every id — the
         // publish row stores them as a comma-separated releaseId so "Delete
         // everywhere" can remove the whole album, not just its first message.
@@ -517,60 +588,150 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: false };
+    // `getUpdates` is a bot-wide queue, not a per-post list: an empty page means
+    // "no new updates", never "every stored comment was deleted". Reconcile is
+    // therefore disabled for Telegram (see SocialCommentsService.syncComments).
+    return { read: true, reply: true, like: false, reconcileDeletions: false };
   }
 
+  // Kept for the per-post comment surface (presence probes and older callers).
+  // It deliberately does not advance the bot offset: a per-post sync must never
+  // acknowledge updates that belong to other posts. The service drains the queue
+  // through fetchCommentUpdates and persists the results before acknowledging.
   async fetchComments(
     id: string,
     accessToken: string,
     postId: string,
-    cursor: string | undefined,
+    _cursor: string | undefined,
     integration: Integration,
     clientInformation?: ClientInformation
   ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    const { updates } = await this.fetchCommentUpdates(
+      id,
+      accessToken,
+      integration,
+      undefined,
+      clientInformation
+    );
+
+    const postIds = new Set(splitReleaseIds(postId));
+
+    return {
+      // Message ids repeat across chats, so a presence probe for this post must
+      // also match the chat the channel posts to (`accessToken` is `chat.id`).
+      // Album posts store a compound release id ('42,43'); a reply can target
+      // any message id in that album.
+      comments: updates
+        .filter(
+          (u) => u.chatPlatformId === accessToken && postIds.has(u.postPlatformId)
+        )
+        .map((u) => u.comment),
+    };
+  }
+
+  /**
+   * Work out which (chat, message id) a reply belongs to. Usually the replied-to
+   * message is in the same chat, but a Telegram channel post with a linked
+   * discussion group is automatically copied into that group and comments there
+   * reply to the group copy. The copy has its own chat/message id and carries
+   * the original channel post in `forward_origin` (Bot API 7.0+) or the legacy
+   * `forward_from_chat` / `forward_from_message_id`.
+   *
+   * Only Telegram's own automatic copy (`is_automatic_forward`) is trusted: a
+   * user-made forward carries the same origin fields, so treating it as the
+   * channel would let anyone redirect a reply into another org's inbox. A
+   * manual forward keeps its own chat and message id.
+   */
+  private resolveCommentTarget(
+    msg: TelegramBot.Message | undefined
+  ): { chatPlatformId: string; postPlatformId: string } | undefined {
+    const replyTo = msg?.reply_to_message;
+    if (!msg || !replyTo) {
+      return undefined;
+    }
+
+    if (replyTo.is_automatic_forward === true) {
+      const origin = (replyTo as any).forward_origin;
+      const channelId =
+        origin?.type === 'channel' ? origin.chat?.id : replyTo.forward_from_chat?.id;
+      const channelMessageId =
+        origin?.type === 'channel'
+          ? origin.message_id
+          : replyTo.forward_from_message_id;
+      if (channelId == null || channelMessageId == null) {
+        return undefined;
+      }
+      return {
+        chatPlatformId: String(channelId),
+        postPlatformId: String(channelMessageId),
+      };
+    }
+
+    const chatId = replyTo.chat?.id ?? msg.chat?.id;
+    if (chatId === undefined || chatId === null) {
+      return undefined;
+    }
+
+    return {
+      chatPlatformId: String(chatId),
+      postPlatformId: String(replyTo.message_id),
+    };
+  }
+
+  /**
+   * Drain the bot's pending `getUpdates` queue once. Every reply is returned
+   * with the post message id it belongs to, so one read can dispatch comments to
+   * multiple posts. `nextCursor` is only an acknowledgement hint: the sync
+   * service stores it after the comments are persisted, and passes it back here
+   * on the next read (which is what confirms the previous batch to Telegram).
+   */
+  async fetchCommentUpdates(
+    _id: string,
+    _accessToken: string,
+    _integration: Integration,
+    cursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<SocialCommentUpdatesResult> {
     const botToken = this.botToken(clientInformation);
     const bot = this.createBot(botToken);
-    try {
-      const chatId = accessToken;
-      const offset = cursor ? parseInt(cursor, 10) : undefined;
-      const updates = await this._getUpdates(bot, botToken, {
-        offset,
-        allowed_updates: ['message'],
-        limit: 100,
-      });
+    // Shared with `getBotId` so a connect poll and a comment drain never
+    // acknowledge each other's updates. The cursor is only a hint: the reader
+    // returns a new one after the caller persists this batch.
+    const reader = getTelegramUpdateReader(botToken);
+    await reader.poll(bot, cursor, {
+      getUpdates: (params) =>
+        this._getUpdates(
+          bot,
+          botToken,
+          params,
+          clientInformation?.commsWebhookToken
+        ),
+    });
+    return reader.takeReplies();
+  }
 
-      const comments: SocialCommentDTO[] = updates
-        .filter((u) => {
-          const msg = u.message || u.channel_post;
-          return msg && (msg.reply_to_message?.message_id === parseInt(postId, 10));
-        })
-        .map((u) => {
-          const msg = u.message || u.channel_post!;
-          return {
-            platformCommentId: String(msg.message_id),
-            // Every accumulated message here replies directly to the post (the
-            // filter above requires reply_to_message.message_id === postId),
-            // so it is top-level and has no parent comment.
-            parentPlatformCommentId: undefined,
-            author: {
-              id: String(msg.from?.id || ''),
-              name: msg.from?.first_name || '',
-              username: msg.from?.username,
-            },
-            content: msg.text || msg.caption || '',
-            createdAt: new Date((msg.date || 0) * 1000).toISOString(),
-            raw: msg,
-          };
-        });
-
-      const nextCursor = updates.length > 0
-        ? String(updates[updates.length - 1].update_id + 1)
-        : undefined;
-
-      return { comments, nextCursor };
-    } catch (err) {
-      throw err;
+  /**
+   * Telegram stores a channel's discussion-group comments in the group chat, so
+   * a reply must go to the chat the comment came from (the group), not to the
+   * channel where that message id does not exist. The stored comment's raw
+   * payload carries its `chat.id`; fall back to the connected chat for legacy
+   * rows that have no raw payload.
+   */
+  private resolveReplyChatId(
+    accessToken: string,
+    replyContext?: SocialCommentReplyContext
+  ): string | number {
+    if (replyContext?.parentCommentRaw) {
+      try {
+        const chatId = JSON.parse(replyContext.parentCommentRaw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return chatId;
+        }
+      } catch {
+        // Legacy/non-JSON raw payload: keep the connected chat.
+      }
     }
+    return accessToken;
   }
 
   async replyToComment(
@@ -580,11 +741,13 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     parentCommentId: string,
     message: string,
     integration: Integration,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    postSettings?: Record<string, any>,
+    replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));
     try {
-      const chatId = accessToken;
+      const chatId = this.resolveReplyChatId(accessToken, replyContext);
       const response = await bot.sendMessage(chatId, message, {
         reply_to_message_id: parseInt(parentCommentId, 10),
         parse_mode: 'HTML',
@@ -601,6 +764,10 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         },
         content: message,
         createdAt: new Date().toISOString(),
+        // Keep the sent message (with its `chat.id`): the bot never receives
+        // its own messages through getUpdates, so this is the only record of
+        // the chat a reply to this reply belongs in.
+        raw: response,
       };
     } catch (err) {
       return {

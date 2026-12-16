@@ -32,11 +32,14 @@ export interface ImageAwareness {
   selectedIds: string[];
 }
 
+export type CollaborationUnavailableReason = 'refused' | 'too_large';
+
 interface UseCollaborationOptions {
   designId: string | null;
   enabled: boolean;
   onRemoteDoc: (doc: DesignerDoc) => void;
   onConnectedChange?: (count: number) => void;
+  onUnavailableChange?: (reason: CollaborationUnavailableReason | null) => void;
   onPeerTimeline?: (awareness: TimelineAwareness[]) => void;
   onPeerImage?: (awareness: ImageAwareness[]) => void;
 }
@@ -51,6 +54,16 @@ const Y_VERSION = 'version';
 const Y_ATTRIBUTION = 'attribution';
 const Y_DATA = 'data';
 const Y_OUTPUTS = 'outputs';
+const PERMANENT_REFUSAL_CLOSE_CODES = new Set([
+  1009, // message too big (oversized frame or pre-auth buffer)
+  4001, // authentication required
+  4002, // invalid token
+  4003, // forbidden: origin, design access, or deleted design
+  4004, // room full
+  4005, // organization full
+]);
+const RECONNECT_INITIAL_DELAY_MS = 2000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
 
 let clientCounter = 0;
 
@@ -128,11 +141,44 @@ export const mergeRemoteDocForGesture = (
 
 type DesignerStoreApi = ReturnType<typeof createDesignerStore>;
 
+/**
+ * A generated clip records the media job that produced it (`VideoClip.jobId`).
+ * Two sessions on the same design can both land the same completed job — the
+ * originator's live poll and a collaborator's remount re-attach — and their
+ * Yjs updates then merge into a document carrying both clips. Collapse them
+ * per output, keeping the first occurrence in document order: that order is the
+ * same on every peer, so all peers converge on the same surviving clip.
+ */
+export const dedupeClipsByJobId = (doc: DesignerDoc): DesignerDoc => {
+  if (doc.mode !== 'video') return doc;
+  let changed = false;
+  const outputs = (doc.outputs as VideoOutput[]).map((output) => {
+    const seenJobs = new Set<string>();
+    let outputChanged = false;
+    const tracks = output.tracks.map((track) => {
+      const clips = track.clips.filter((clip) => {
+        if (!clip.jobId) return true;
+        if (seenJobs.has(clip.jobId)) return false;
+        seenJobs.add(clip.jobId);
+        return true;
+      });
+      if (clips.length === track.clips.length) return track;
+      outputChanged = true;
+      return { ...track, clips };
+    });
+    if (!outputChanged) return output;
+    changed = true;
+    return { ...output, tracks };
+  });
+  return changed ? { ...doc, outputs } : doc;
+};
+
 export const applyRemoteDoc = (store: DesignerStoreApi, remoteDoc: DesignerDoc) => {
   const state = store.getState();
-  state.replaceDocTrusted(state.gestureDepth > 0
+  const next = state.gestureDepth > 0
     ? mergeRemoteDocForGesture(state.doc, remoteDoc, state)
-    : remoteDoc);
+    : remoteDoc;
+  state.replaceDocTrusted(dedupeClipsByJobId(next));
 };
 
 export const createCollaborationSubscription = (
@@ -295,6 +341,9 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'originId',
   'src',
   'fileId',
+  // Generated-artifact provenance — must survive the Yjs round-trip or peers
+  // cannot dedupe a job's clip.
+  'jobId',
   'x',
   'y',
   'width',
@@ -305,21 +354,55 @@ const CLIP_SCALAR_KEYS: (keyof VideoClip)[] = [
   'fontFamily',
   'fontSize',
   'fontWeight',
+  'fontStyle',
+  'textOrientation',
+  'align',
   'shape',
   'sides',
   'innerRatio',
   'fill',
   'stroke',
   'strokeWidth',
+  'borderRadius',
+  'fitMode',
+  'blendMode',
+  'groupId',
+  'maskEnabled',
+  'maskFileId',
+  'maskSrc',
+  'mediaType',
+  'originalFileId',
+  'originalSrc',
   'volume',
   'fadeInMs',
   'fadeOutMs',
+  // Clip-local elapsed caption time for a split/Freeze Frame continuation.
+  'wordsOffsetMs',
   'naturalWidth',
   'naturalHeight',
   'speed',
   'reverse',
   'freezeAtMs',
   'filters',
+];
+
+// Structured clip fields travel as JSON so nested objects stay out of Yjs's
+// deep type system. Write (`syncClipMap`) and read (`yToVideoClip`) both
+// iterate this one list, so a field cannot be synced in one direction only.
+const CLIP_JSON_KEYS: (keyof VideoClip)[] = [
+  'fillGradient',
+  'textStroke',
+  'motionPath',
+  'textReveal',
+  'captionStyle',
+  'beats',
+  'motionBlur',
+  'qr',
+  'smartFilters',
+  'textExtrusion',
+  'voiceover',
+  'crop',
+  'focalPoint',
 ];
 
 function createClipMap(): Y.Map<any> {
@@ -336,7 +419,10 @@ function syncClipMap(
   for (const key of CLIP_SCALAR_KEYS) {
     const val = clip[key];
     if (val !== undefined) {
-      if (m.get(key) !== val) {
+      // `filters` (a string array) and a tuple `borderRadius` must compare by
+      // value: an identity check rewrites them on every resync, and Yjs then
+      // keeps the higher client id's copy, clobbering a concurrent peer edit.
+      if (!deepEqual(m.get(key), val)) {
         m.set(key, val);
       }
     } else if (m.has(key)) {
@@ -358,7 +444,7 @@ function syncClipMap(
     deleteIfPresent(m, 'transitionOut');
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of CLIP_JSON_KEYS) {
     if (clip[key]) {
       setIfChanged(m, key, JSON.stringify(clip[key]));
     } else {
@@ -398,6 +484,9 @@ function createKeyframeMap(kf: VideoClip['keyframes'][number]): Y.Map<any> {
   m.set('tMs', kf.tMs);
   m.set('ease', kf.ease ?? 'linear');
   m.set('props', JSON.stringify(kf.props));
+  if (kf.animationPreset) {
+    m.set('animationPreset', JSON.stringify(kf.animationPreset));
+  }
   return m;
 }
 
@@ -409,6 +498,11 @@ function syncKeyframeMap(
   setIfChanged(m, 'ease', kf.ease ?? 'linear');
   const propsStr = JSON.stringify(kf.props);
   setIfChanged(m, 'props', propsStr);
+  if (kf.animationPreset) {
+    setIfChanged(m, 'animationPreset', JSON.stringify(kf.animationPreset));
+  } else {
+    deleteIfPresent(m, 'animationPreset');
+  }
 }
 
 function syncKeyframes(
@@ -539,7 +633,7 @@ function yToVideoClip(m: Y.Map<any>): VideoClip {
     clip.transitionOut = JSON.parse(m.get('transitionOut'));
   }
 
-  for (const key of ['fillGradient', 'textStroke', 'motionPath'] as const) {
+  for (const key of CLIP_JSON_KEYS) {
     if (m.has(key)) {
       try {
         (clip as any)[key] = JSON.parse(m.get(key));
@@ -574,11 +668,17 @@ function yToVideoClip(m: Y.Map<any>): VideoClip {
 }
 
 function yToKeyframe(m: Y.Map<any>): VideoClip['keyframes'][number] {
-  return {
+  const keyframe: VideoClip['keyframes'][number] = {
     tMs: m.get('tMs'),
     ease: m.get('ease'),
     props: JSON.parse(m.get('props')),
   };
+  if (m.has('animationPreset')) {
+    try {
+      keyframe.animationPreset = JSON.parse(m.get('animationPreset'));
+    } catch {}
+  }
+  return keyframe;
 }
 
 export function rebuildDocFromY(docMap: Y.Map<any>): DesignerDoc | null {
@@ -638,6 +738,7 @@ export function useCollaboration({
   enabled,
   onRemoteDoc,
   onConnectedChange,
+  onUnavailableChange,
   onPeerTimeline,
   onPeerImage,
 }: UseCollaborationOptions) {
@@ -659,8 +760,16 @@ export function useCollaboration({
   const AWARENESS_STALE_MS = 30_000;
 
   useEffect(() => {
+    // Only the effect that actually owns a connection may set `mountedRef`.
+    // Setting it before the early return let an old socket's asynchronous
+    // `onclose` (which fires after the next effect ran) see `mountedRef` true
+    // and reconnect with a stale closure after Stop Sharing / a design switch.
+    if (!enabled || !designId) {
+      mountedRef.current = false;
+      return;
+    }
     mountedRef.current = true;
-    if (!enabled || !designId) return;
+    onUnavailableChange?.(null);
 
     const roomName = `design_${designId}`;
     const ydoc = new Y.Doc();
@@ -737,31 +846,43 @@ export function useCollaboration({
 
     // 4.4: dev routing — the collaboration gateway lives on the BACKEND HTTP
     // server, not the Next dev port. Point at NEXT_PUBLIC_BACKEND_URL's origin
-    // when set (dev), else same-origin (prod, where the app and gateway share it).
+    // and path when set, else same-origin /collaboration.
     const backendBase = process.env.NEXT_PUBLIC_BACKEND_URL;
     let wsHost = location.host;
     let wsSecure = location.protocol === 'https:';
+    let wsPath = '/collaboration';
     if (backendBase) {
       try {
         const u = new URL(backendBase);
         wsHost = u.host;
         wsSecure = u.protocol === 'https:';
+        wsPath = `${u.pathname.replace(/\/+$/, '')}/collaboration`;
       } catch {
         // fall back to same-origin
       }
     }
     const protocol = wsSecure ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${wsHost}/collaboration?room=${roomName}`;
+    const wsUrl = `${protocol}//${wsHost}${wsPath}?room=${roomName}`;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
+    // Per-connection generation. Bumped for every socket and again in cleanup,
+    // so callbacks from a socket that is no longer the current one (an async
+    // `onclose` after Stop Sharing, or after switching design A → B) are
+    // ignored and can never touch the new design's socket/doc/room.
+    let connectionGeneration = 0;
 
     const connect = () => {
       if (!mountedRef.current) return;
+
+      const generation = ++connectionGeneration;
+      const isCurrentConnection = () => generation === connectionGeneration;
 
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (!isCurrentConnection()) return;
         wsConnectedRef.current = true;
         recompute();
         // Push our local Yjs state so the server/room catches up with any
@@ -773,25 +894,45 @@ export function useCollaboration({
       };
 
       ws.onmessage = (event) => {
+        if (!isCurrentConnection()) return;
+        // The socket upgrades before the server authenticates it, so `onopen`
+        // also fires for connections that are refused later. Reset the backoff
+        // only once the server's first frame (the room state sent after the
+        // join) arrives, otherwise early refusals keep retrying at 2 s.
+        reconnectAttempt = 0;
         if (event.data instanceof ArrayBuffer && ydocRef.current) {
           Y.applyUpdate(ydocRef.current, new Uint8Array(event.data));
         }
       };
 
       ws.onerror = () => {
-        // no-op: onclose will schedule reconnect
+        if (!isCurrentConnection()) return;
+        // no-op: onclose handles permanent refusals and reconnects
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        // A connection that the effect has already moved on from (or whose
+        // effect was torn down) must not clear the current socket, reset
+        // awareness/counts for the new room, or schedule a reconnect.
+        if (!isCurrentConnection()) return;
         wsConnectedRef.current = false;
         onConnectedChange?.(0);
         awarenessMapRef.current.clear();
-        wsRef.current = null;
+        if (wsRef.current === ws) wsRef.current = null;
+        if (PERMANENT_REFUSAL_CLOSE_CODES.has(event.code)) {
+          onUnavailableChange?.(event.code === 1009 ? 'too_large' : 'refused');
+          return;
+        }
         if (mountedRef.current && !reconnectTimer) {
+          const delay = Math.min(
+            RECONNECT_INITIAL_DELAY_MS * 2 ** reconnectAttempt,
+            RECONNECT_MAX_DELAY_MS
+          );
+          reconnectAttempt += 1;
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             connect();
-          }, 2000);
+          }, delay);
         }
       };
     };
@@ -800,7 +941,14 @@ export function useCollaboration({
 
     return () => {
       mountedRef.current = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      // Invalidate the current connection before closing: the browser fires
+      // `onclose` asynchronously, potentially after the next effect has already
+      // opened the new design's socket.
+      connectionGeneration += 1;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       // 4.4: delete our own awareness BEFORE closing so peers prune us
       // immediately (the local-origin delta rides out on the still-open socket).
       try {
@@ -811,7 +959,9 @@ export function useCollaboration({
         // ignore
       }
       wsConnectedRef.current = false;
-      wsRef.current?.close();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      ws?.close();
       ydoc.off('update', handleYUpdate);
       ydoc.destroy();
       onConnectedChange?.(0);
@@ -824,6 +974,7 @@ export function useCollaboration({
     enabled,
     onRemoteDoc,
     onConnectedChange,
+    onUnavailableChange,
     onPeerTimeline,
     onPeerImage,
   ]);

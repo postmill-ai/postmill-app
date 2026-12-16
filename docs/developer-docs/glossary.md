@@ -73,7 +73,7 @@ A daily aggregated metric row per channel/provider. Collected by the Inngest `an
 A daily aggregated metric row per individual post. Contains views, likes, comments, shares, and other post-specific engagement data.
 
 **Rollup**
-Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week). Flow metrics are summed; stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
+Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week); only complete ISO weeks are compacted. Count flow metrics are summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) are averaged over the week's daily rows, and stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
 
 **Watchlist**
 Competitor account monitoring. `WatchedAccount` rows track public metrics for competitor accounts, collected during the same analytics sweep. Probe failures (403/unsupported) auto-disable the capability. Gated on `providerCapabilities.watchlist`.

@@ -13,6 +13,10 @@ import useSWR, { useSWRConfig } from 'swr';
 import clsx from 'clsx';
 import Link from 'next/link';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import {
+  releaseUrlDestinationLabel,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { Button } from '@postmill-ai/react/form/button';
@@ -29,6 +33,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
 import type { Dayjs } from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import {
   KebabMenu,
   KebabMenuItem,
@@ -55,6 +60,12 @@ interface PostDetailModalProps {
   // through ModalManager, outside CalendarContext, so the context default is
   // the user's zone.
   timezone?: string;
+  // Calendar occurrence date. Recurring occurrences are synthetic calendar
+  // entries that share the root post id, so the `/posts/:id` payload only
+  // knows the series root date. The calendar forwards the selected
+  // occurrence's date here so the header, details and preview stay in sync
+  // with the card the user opened.
+  occurrenceDate?: string | Date;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
   onEdit?: (post: Post) => void;
@@ -222,9 +233,10 @@ const formatDateTime = (
   timezone: string = getTimezone()
 ) =>
   value
-    ? newDayjs(value, timezone)
-        .local()
-        .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
+    ? formatDateForLanguage(
+        newDayjs(value, timezone).local(),
+        isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
+      )
     : null;
 
 const StatePill: FC<{ state: string; error?: string | null }> = ({
@@ -421,7 +433,7 @@ const ChannelPreview: FC<{
   integration: any;
   thread: any[];
   allIntegrations: any[];
-  publishDate?: string;
+  publishDate?: string | Date;
   postState?: Post['state'];
 }> = ({ integration, thread, allIntegrations, publishDate, postState }) => {
   // The previews read `current` from the launch store to decide global vs.
@@ -558,6 +570,7 @@ const PostDetailSkeleton: FC = () => (
 
 export const PostDetailModal: FC<PostDetailModalProps> = ({
   postId,
+  occurrenceDate,
   onEdit,
   onEditTags,
   onDuplicate,
@@ -908,6 +921,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   // actions, analytics and replies; otherwise it's the clicked post.
   const activePost =
     (channels.length > 1 ? activeChannel?.root : null) || mainPost;
+  // The root post payload holds the series date for recurring posts. When the
+  // calendar opened a synthetic occurrence, prefer that occurrence's date for
+  // every date shown as the post's schedule.
+  const displayPublishDate = occurrenceDate ?? activePost?.publishDate;
   const state = activePost?.state || 'QUEUE';
   const isPublished = state === 'PUBLISHED';
   const integration = activePost?.integration || mainPost?.integration;
@@ -925,10 +942,29 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     ? activeChannel.thread
     : posts;
 
-  const hasValidReleaseUrl =
-    activePost?.releaseURL &&
-    activePost.releaseURL !== 'missing' &&
-    /^https?:\/\//i.test(activePost.releaseURL);
+  const releaseUrls = splitReleaseUrls(activePost?.releaseURL);
+  const hasValidReleaseUrl = releaseUrls.length > 0;
+  const releaseIds = (activePost?.releaseId || '')
+    .split(',')
+    .map((releaseId: string) => releaseId.trim())
+    .filter(Boolean);
+  const releaseLinkLabel = (url: string, index: number) => {
+    const label = t('view_on_platform', 'View on {{platform}}', { platform });
+    if (releaseUrls.length === 1) return label;
+    const destination = releaseUrlDestinationLabel(url);
+    return destination ? `${label} (${destination})` : `${label} (${index + 1})`;
+  };
+  const releaseRowLabel = (url: string, index: number) => {
+    const destination = releaseUrlDestinationLabel(url);
+    if (destination) return destination;
+    if (releaseUrls.length === 1) {
+      return activePost?.releaseId || t('open_on_platform', 'Open on platform');
+    }
+    return (
+      releaseIds[index] ||
+      `${t('open_on_platform', 'Open on platform')} (${index + 1})`
+    );
+  };
 
   // Details-section derivations (rows below render only when data exists).
   const createdAtFormatted = formatDateTime(activePost?.createdAt);
@@ -964,6 +1000,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     activePost?.approvalStatus ||
     (isDraft && activePost?.campaignId ? 'pending' : '');
   const approval = approvalStyles[approvalStatus] || null;
+  // The draft rail schedules the stored post, not the synthetic calendar
+  // occurrence, so it must show the date Schedule will actually queue.
   const selectedDraftDateValue =
     draftDateSelection && draftDateSelection.postId === activePost?.id
       ? draftDateSelection.date
@@ -974,12 +1012,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
+  const draftDateInPast =
+    !!selectedDraftDateValue && selectedDraftDate.isBefore(newDayjs());
   const scheduleDisabled =
     !canUpdate ||
     !!pendingAction ||
     !selectedDraftDateValue ||
     !integration?.id ||
-    needsApproval;
+    needsApproval ||
+    draftDateInPast;
   const accountName = integration?.name || null;
   const channelPlatform = platformLabel(integration?.providerIdentifier);
   const headerTitle =
@@ -1083,8 +1124,19 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         body: JSON.stringify({ status: 'schedule' }),
       });
       if (!res.ok) {
+        const data =
+          typeof res.json === 'function'
+            ? await res.json().catch(() => null)
+            : null;
+        const serverMessage = Array.isArray(data?.message)
+          ? data.message.join('; ')
+          : typeof data?.message === 'string'
+          ? data.message
+          : typeof data?.error === 'string'
+          ? data.error
+          : null;
         toaster.show(
-          t('schedule_failed', 'Failed to schedule draft'),
+          serverMessage || t('schedule_failed', 'Failed to schedule draft'),
           'warning',
         );
         return;
@@ -1153,17 +1205,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
       ? [{ label: t('edit_tags', 'Edit tags'), onClick: onEditTags }]
       : []),
     ...(hasValidReleaseUrl
-      ? [
-          {
-            label: t('view_on_platform', 'View on {{platform}}', { platform }),
-            onClick: () =>
-              window.open(
-                activePost.releaseURL,
-                '_blank',
-                'noopener,noreferrer',
-              ),
-          },
-        ]
+      ? releaseUrls.map((url, index) => ({
+          label: releaseLinkLabel(url, index),
+          onClick: () => window.open(url, '_blank', 'noopener,noreferrer'),
+        }))
       : []),
     // Opens its own stacked modal (its Apply closes all) — do not close first.
     ...(onChangeColor
@@ -1238,17 +1283,17 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           <div className="text-[15px] font-[500] leading-[20px] truncate">
             {headerTitle}
           </div>
-          {!isDraft && activePost?.publishDate && (
+          {!isDraft && displayPublishDate && (
             <div className="text-[12px] opacity-80 leading-[16px]">
               <div>
-                {newDayjs(activePost.publishDate, timezone).format(
+                {newDayjs(displayPublishDate, timezone).format(
                   isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                 )}
               </div>
               {timezone !== userTimezone && (
                 <div>
                   {t('your_time', '{{time}} your time', {
-                    time: newDayjs(activePost.publishDate, userTimezone).format(
+                    time: newDayjs(displayPublishDate, userTimezone).format(
                       isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                     ),
                   })}
@@ -1358,7 +1403,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               <DetailRow label={t('when', 'When')}>
                 <span className="flex items-center gap-[6px]">
                   <LockIcon />
-                  {formatDateTime(activePost?.publishDate)}
+                  {formatDateTime(displayPublishDate)}
                 </span>
               </DetailRow>
               <DetailRow label={t('channel', 'Channel')}>
@@ -1450,7 +1495,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               allIntegrations={channels
                 .map((c) => c.integration)
                 .filter(Boolean)}
-              publishDate={activePost?.publishDate}
+              publishDate={displayPublishDate}
               postState={activePost?.state}
             />
           </div>
@@ -1546,6 +1591,17 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                     {t(
                       'approve_before_schedule',
                       'Approve this draft before scheduling.',
+                    )}
+                  </div>
+                )}
+                {draftDateInPast && !needsApproval && (
+                  <div
+                    className="text-[12px] text-newTableText"
+                    data-testid="draft-date-in-past"
+                  >
+                    {t(
+                      'choose_future_date',
+                      'Choose a future date before scheduling.',
                     )}
                   </div>
                 )}
@@ -1852,7 +1908,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 )}
               </DetailRow>
             )}
-            {!!activePost?.intervalInDays && (
+            {(activePost?.intervalInDays ?? 0) > 0 && (
               <DetailRow label={t('recurring', 'Recurring')}>
                 {t('repeats_every_n_days', 'Repeats every {{count}} days', {
                   count: activePost.intervalInDays,
@@ -1861,31 +1917,35 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             )}
             {hasValidReleaseUrl && (
               <DetailRow label={t('release', 'Release')}>
-                <a
-                  href={activePost.releaseURL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-[4px] text-btnPrimaryAccent hover:underline break-all"
-                >
-                  {activePost.releaseId ||
-                    t('open_on_platform', 'Open on platform')}
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="shrink-0"
-                    aria-hidden="true"
-                  >
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <path d="M15 3h6v6" />
-                    <path d="M10 14L21 3" />
-                  </svg>
-                </a>
+                <span className="flex flex-col gap-[2px]">
+                  {releaseUrls.map((url, index) => (
+                    <a
+                      key={`${url}-${index}`}
+                      href={url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-[4px] text-btnPrimaryAccent hover:underline break-all"
+                    >
+                      {releaseRowLabel(url, index)}
+                      <svg
+                        width="11"
+                        height="11"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                        <path d="M15 3h6v6" />
+                        <path d="M10 14L21 3" />
+                      </svg>
+                    </a>
+                  ))}
+                </span>
               </DetailRow>
             )}
             {!isPublished && !!activePost?.tags?.length && (
@@ -1931,6 +1991,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
                 postContent={activePost?.content || ''}
+                channel={activePost?.integration}
+                onReconnect={reconnectChannel}
+                reconnecting={
+                  !!activePost?.integration?.id &&
+                  reconnectingChannelId === activePost.integration.id
+                }
               />
             )}
           </div>
@@ -1943,16 +2009,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             {t('published_original_stays_unchanged', 'Duplicating creates a new editable post. The published original stays unchanged.')}
           </div>
           <div className="flex flex-wrap gap-[8px]">
-            {hasValidReleaseUrl && (
+            {releaseUrls.map((url, index) => (
               <Button
+                key={`${url}-${index}`}
                 secondary
-                onClick={() =>
-                  window.open(activePost.releaseURL, '_blank', 'noopener,noreferrer')
-                }
+                onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
               >
-                {t('view_on_platform', 'View on {{platform}}', { platform })}
+                {releaseLinkLabel(url, index)}
               </Button>
-            )}
+            ))}
             {onDuplicate && (
               <Button onClick={runAndClose(onDuplicate)}>
                 {t('duplicate_as_new_post', 'Duplicate as new post')}

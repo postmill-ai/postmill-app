@@ -16,8 +16,10 @@ import { timer } from '@postmill-ai/helpers/utils/timer';
 import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { groupBy } from 'lodash';
 import {
+  BadBody,
   RefreshToken,
   SocialAbstract,
+  SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
@@ -26,7 +28,10 @@ import WebSocket from 'ws';
 import { Logger } from '@nestjs/common';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Integration } from '@prisma/client';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 
 
 import { metadata as providerMetadata } from './metadata';
@@ -199,10 +204,170 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  /**
+   * Reddit reports submission failures inside a 200 response body:
+   * `{ json: { errors: [[code, message, field], ...] } }`. Surface them as an
+   * explicit outcome instead of the TypeError the old websocket lookup raised.
+   * A rate-limit rejection stays retriable while nothing is live; every other
+   * rejection is permanent.
+   */
+  private submitError(payload: any): Error | undefined {
+    const errors = payload?.json?.errors;
+    if (!Array.isArray(errors) || errors.length === 0) {
+      return undefined;
+    }
+    const message = errors
+      .map((entry: any) =>
+        Array.isArray(entry)
+          ? entry.slice(1).filter(Boolean).join(' ') || String(entry[0] ?? '')
+          : String(entry ?? '')
+      )
+      .filter(Boolean)
+      .join('; ');
+    if (/ratelimit|rate limit|too many requests|try again later/i.test(message)) {
+      return new SocialRateLimitError(
+        this.identifier,
+        429,
+        `Reddit is rate-limiting requests: ${message}`
+      );
+    }
+    return new BadBody(
+      this.identifier,
+      JSON.stringify(payload ?? {}),
+      '{}',
+      `Reddit rejected the post: ${message}`,
+      200
+    );
+  }
+
+  /**
+   * Reddit's processing-failure frame is `{"type":"failed"}` and usually
+   * carries no detail (PRAW's test fixture is `{"payload": {}, "type":
+   * "failed"}`). Include any reason Reddit does send, and fall back to PRAW's
+   * explanation of what a failed media upload means.
+   */
+  private submitFailedMessage(message: any): string {
+    const reason = [
+      message?.payload?.error,
+      message?.payload?.message,
+      message?.payload?.reason,
+    ].find((value: unknown) => typeof value === 'string' && value.trim());
+    return reason
+      ? `Reddit failed to process the post: ${reason}`
+      : 'Reddit failed to process the post; the media may be corrupt or unsupported';
+  }
+
+  /**
+   * Reddit finishes a submission over a websocket and sends the post redirect
+   * once it is live. The write has already happened, so silence, a socket
+   * error, or an early close must not hang the Inngest step (a retry would
+   * submit the post again) nor throw an unhandled `error` event (which can stop
+   * the backend): those outcomes resolve with the empty fallback and log a
+   * warning.
+   *
+   * A `{"type":"failed"}` message is not silence: it is Reddit rejecting the
+   * media during processing (PRAW raises `MediaPostFailed` for the same shape).
+   * That is a real publish failure, so it rejects with the non-retriable
+   * `BadBodyError` and surfaces Reddit's reason instead of reporting success
+   * with an empty URL.
+   */
+  private waitForSubmitRedirect(
+    websocketUrl: string
+  ): Promise<{ id: string; name: string; url: string }> {
+    return new Promise((res, rej) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let ws: WebSocket | undefined;
+
+      const close = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        try {
+          ws?.close();
+        } catch (err) {}
+      };
+
+      const finish = (result: { id: string; name: string; url: string }) => {
+        if (settled) return;
+        settled = true;
+        close();
+        res(result);
+      };
+
+      const rejectSubmit = (message: any) => {
+        if (settled) return;
+        settled = true;
+        close();
+        rej(
+          new BadBody(
+            this.identifier,
+            JSON.stringify(message ?? {}),
+            '{}',
+            this.submitFailedMessage(message),
+            200
+          )
+        );
+      };
+
+      const fallback = (reason: string) => {
+        if (settled) return;
+        this.logger.warn(
+          `Reddit submit websocket ${reason}; continuing with an unknown post URL`
+        );
+        finish({ id: '', name: '', url: '' });
+      };
+
+      try {
+        ws = new WebSocket(websocketUrl);
+      } catch (err) {
+        fallback(`failed to open: ${(err as Error)?.message || 'unknown error'}`);
+        return;
+      }
+
+      // Start the fallback before any event: a socket that never messages must
+      // not leave the promise pending until the Inngest step times out.
+      timer = setTimeout(() => fallback('timed out'), 30_000);
+
+      ws.on('message', (data: any) => {
+        if (settled) return;
+        try {
+          const parsedData = JSON.parse(data.toString());
+          if (parsedData?.type === 'failed') {
+            rejectSubmit(parsedData);
+            return;
+          }
+          const redirect = parsedData?.payload?.redirect;
+          if (redirect) {
+            const onlyId = redirect.replace(
+              /https:\/\/www\.reddit\.com\/r\/.*?\/comments\/(.*?)\/.*/g,
+              '$1'
+            );
+            finish({ id: onlyId, name: `t3_${onlyId}`, url: redirect });
+          }
+        } catch (err) {}
+      });
+
+      // Always attach `error`/`close` listeners: an unhandled `error` event
+      // throws as an uncaught exception.
+      ws.on('error', (err: Error) => {
+        fallback(`errored: ${err?.message || 'unknown error'}`);
+      });
+
+      ws.on('close', () => {
+        fallback('closed before sending a redirect');
+      });
+    });
+  }
+
   private async uploadFileToReddit(accessToken: string, path: string) {
-    const mimeType = lookup(path);
+    // mime-types looks at the extension of the whole string, so a media URL
+    // with a query string would fall back to application/octet-stream.
+    const mediaPath = stripUrlQuery(path);
+    const mimeType = lookup(mediaPath);
     const formData = new FormData();
-    formData.append('filepath', path.split('/').pop());
+    formData.append('filepath', mediaPath.split('/').pop());
     formData.append('mimetype', mimeType || 'application/octet-stream');
 
     const {
@@ -335,41 +500,30 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           })
         ).json();
 
-        const {
-          id: redditId,
-          name,
-          url,
-        } = await new Promise<{
-          id: string;
-          name: string;
-          url: string;
-        }>((res) => {
-          if (all?.json?.data?.id) {
-            res(all.json.data);
-          }
+        const submitError = this.submitError(all);
+        if (submitError) {
+          throw submitError;
+        }
 
-          const ws = new WebSocket(all.json.data.websocket_url);
-          ws.on('message', (data: any) => {
-            setTimeout(() => {
-              res({ id: '', name: '', url: '' });
-              ws.close();
-            }, 30_000);
-            try {
-              const parsedData = JSON.parse(data.toString());
-              if (parsedData?.payload?.redirect) {
-                const onlyId = parsedData?.payload?.redirect.replace(
-                  /https:\/\/www\.reddit\.com\/r\/.*?\/comments\/(.*?)\/.*/g,
-                  '$1'
-                );
-                res({
-                  id: onlyId,
-                  name: `t3_${onlyId}`,
-                  url: parsedData?.payload?.redirect,
-                });
-              }
-            } catch (err) {}
-          });
-        });
+        const submitted = all?.json?.data;
+        // A successful submit can carry the post id directly; otherwise Reddit
+        // finishes the write over a websocket and sends the redirect.
+        if (submitted?.id) {
+          return { redditId: submitted.id, url: submitted.url };
+        }
+        if (!submitted?.websocket_url) {
+          throw new BadBody(
+            this.identifier,
+            JSON.stringify(all ?? {}),
+            '{}',
+            'Reddit did not return a published post',
+            200
+          );
+        }
+
+        const { id: redditId, url } = await this.waitForSubmitRedirect(
+          submitted.websocket_url
+        );
 
         return { redditId, url };
       };
@@ -411,39 +565,104 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [commentPost] = postDetails;
 
-    // Reddit uses thing_id format like t3_xxx for posts
-    const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
+    // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`). Comment
+    // under every post, not a single invalid `t3_aaa,bbb` target.
+    const postIds = splitReleaseIds(postId);
+    if (!postIds.length) {
+      // The submit websocket can fall back without an id. Splitting that empty
+      // string yields no target, so reporting the comment as published without
+      // calling Reddit would hide a follow-up that never went out.
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Reddit did not return the post id, so the comment has nowhere to go',
+        200
+      );
+    }
+    // Follow-ups reply to the previous comment, as other providers do. A
+    // multi-subreddit thread stores both lists in the same order, so pair them
+    // by index; if they don't line up, fall back to the root post.
+    const lastCommentIds = lastCommentId ? splitReleaseIds(lastCommentId) : [];
+    const pairLastComments = lastCommentIds.length === postIds.length;
+    const valueArray: PostResponse[] = [];
 
-    const {
-      json: {
-        data: {
-          things: [
-            {
-              data: { id: commentId, permalink },
+    for (const [index, singlePostId] of postIds.entries()) {
+      // Reddit uses thing_id format like t3_xxx for posts / t1_xxx for comments.
+      const previousCommentId = pairLastComments
+        ? lastCommentIds[index]
+        : undefined;
+      const thingId = previousCommentId
+        ? previousCommentId.startsWith('t1_') ||
+          previousCommentId.startsWith('t3_')
+          ? previousCommentId
+          : `t1_${previousCommentId}`
+        : singlePostId.startsWith('t3_')
+          ? singlePostId
+          : `t3_${singlePostId}`;
+
+      const createComment = async () => {
+        const response = await (
+          await this.fetch('https://oauth.reddit.com/api/comment', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
             },
-          ],
-        },
-      },
-    } = await (
-      await this.fetch('https://oauth.reddit.com/api/comment', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
-          text: commentPost.message,
-          thing_id: thingId,
-          api_type: 'json',
-        }),
-      })
-    ).json();
+            body: new URLSearchParams({
+              text: commentPost.message,
+              thing_id: thingId,
+              api_type: 'json',
+            }),
+          })
+        ).json();
+
+        // Reddit reports comment failures inside a 200 body, like submit.
+        // Nothing has been written yet, so a rate-limit rejection stays
+        // retriable while every other rejection fails with the platform's
+        // message.
+        const commentError = this.submitError(response);
+        if (commentError) {
+          throw commentError;
+        }
+
+        const {
+          json: {
+            data: {
+              things: [
+                {
+                  data: { id: commentId, permalink },
+                },
+              ],
+            },
+          },
+        } = response;
+
+        return {
+          postId: commentId,
+          releaseURL: 'https://www.reddit.com' + permalink,
+          id: commentPost.id,
+          status: 'published' as const,
+        };
+      };
+
+      // Only the first comment may surface a retriable throttle. Once one is
+      // live, a retry would comment on that subreddit again, so fence the rest.
+      valueArray.push(
+        valueArray.length
+          ? await this.fetchAfterWrite(
+              createComment,
+              'Reddit published the comment on an earlier subreddit, but a later one failed'
+            )
+          : await createComment()
+      );
+    }
 
     return [
       {
-        postId: commentId,
-        releaseURL: 'https://www.reddit.com' + permalink,
         id: commentPost.id,
+        postId: valueArray.map((p) => p.postId).join(','),
+        releaseURL: valueArray.map((p) => p.releaseURL).join(','),
         status: 'published',
       },
     ];
@@ -598,42 +817,154 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     return { read: true, reply: true, like: false };
   }
 
-  private flattenRedditComments(children: any[], depth = 0, maxDepth = 10): SocialCommentDTO[] {
-    if (depth >= maxDepth) return [];
-    const result: SocialCommentDTO[] = [];
+  private flattenRedditComments(
+    children: any[],
+    depth = 0,
+    maxDepth = 100
+  ): { comments: SocialCommentDTO[]; moreIds: string[]; truncated: boolean } {
+    const comments: SocialCommentDTO[] = [];
+    const moreIds: string[] = [];
+    let truncated = false;
 
-    for (const child of children) {
-      if (child.kind !== 't1') continue;
-      const data = child.data;
+    const walk = (nodes: any[], level: number) => {
+      for (const child of nodes || []) {
+        // Reddit hides further comments behind "more" placeholders. Collect
+        // their ids so fetchComments can expand them via /api/morechildren.
+        if (child?.kind === 'more') {
+          const ids = Array.isArray(child.data?.children)
+            ? child.data.children
+            : [];
+          for (const id of ids) {
+            if (typeof id === 'string' && id !== '_') moreIds.push(id);
+          }
+          if (
+            child.data?.id === '_' ||
+            !ids.length ||
+            Number(child.data?.count || 0) > ids.length
+          ) {
+            // Reddit returns an id-less "_" stub below the listing's own depth
+            // limit. Also treat any placeholder that hides unenumerated ids as
+            // non-authoritative; the traversal cannot see the full thread.
+            truncated = true;
+          }
+          continue;
+        }
 
-      result.push({
-        platformCommentId: data.id,
-        parentPlatformCommentId: data.parent_id?.startsWith('t1_')
-          ? data.parent_id.slice(3)
-          : undefined,
-        author: {
-          // author_fullname is the platform's `t2_` id; the integration stores
-          // the bare id returned by `/api/v1/me`, and author is only the
-          // (changeable) username.
-          id: data.author_fullname || data.author || '',
-          name: data.author || '',
-          username: data.author,
-          profileUrl: `https://www.reddit.com/user/${data.author}/`,
-        },
-        content: decodeHtmlEntities(data.body || ''),
-        createdAt: new Date(data.created_utc * 1000).toISOString(),
-        likeCount: data.score,
-        replyCount: data.replies?.data?.children?.length || 0,
-        likedByMe: !!data.likes,
-        raw: data,
-      });
+        if (child?.kind !== 't1') continue;
+        const data = child.data || {};
 
-      if (data.replies && typeof data.replies === 'object' && data.replies.data?.children) {
-        result.push(...this.flattenRedditComments(data.replies.data.children, depth + 1, maxDepth));
+        comments.push({
+          platformCommentId: data.id,
+          parentPlatformCommentId: data.parent_id?.startsWith('t1_')
+            ? data.parent_id.slice(3)
+            : undefined,
+          author: {
+            // author_fullname is the platform's `t2_` id; the integration stores
+            // the bare id returned by `/api/v1/me`, and author is only the
+            // (changeable) username.
+            id: data.author_fullname || data.author || '',
+            name: data.author || '',
+            username: data.author,
+            profileUrl: `https://www.reddit.com/user/${data.author}/`,
+          },
+          content: decodeHtmlEntities(data.body || ''),
+          createdAt: new Date(data.created_utc * 1000).toISOString(),
+          likeCount: data.score,
+          replyCount: Array.isArray(data.replies?.data?.children)
+            ? data.replies.data.children.length
+            : 0,
+          likedByMe: !!data.likes,
+          raw: data,
+        });
+
+        const replies = data.replies?.data?.children;
+        if (Array.isArray(replies) && replies.length) {
+          if (level >= maxDepth) {
+            truncated = true;
+            continue;
+          }
+          walk(replies, level + 1);
+        }
+      }
+    };
+
+    walk(children, depth);
+    return { comments, moreIds, truncated };
+  }
+
+  private async expandRedditMoreChildren(
+    accessToken: string,
+    linkId: string,
+    moreIds: string[]
+  ): Promise<{ comments: SocialCommentDTO[]; complete: boolean }> {
+    const comments: SocialCommentDTO[] = [];
+    const pending = [...new Set(moreIds)];
+    const seen = new Set<string>();
+    let complete = true;
+    let rounds = 0;
+    let processed = 0;
+    const MAX_ROUNDS = 20;
+    const MAX_IDS = 1000;
+    const MAX_BATCH = 100;
+
+    while (pending.length) {
+      if (rounds >= MAX_ROUNDS || processed >= MAX_IDS) {
+        complete = false;
+        break;
+      }
+      rounds += 1;
+
+      const batch = pending.splice(0, Math.min(MAX_BATCH, pending.length));
+      for (const id of batch) {
+        seen.add(id);
+        processed += 1;
+      }
+
+      try {
+        const response = (await (
+          await this.fetch('https://oauth.reddit.com/api/morechildren', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams({
+              api_type: 'json',
+              link_id: linkId,
+              children: batch.join(','),
+              limit_children: 'false',
+            }),
+          })
+        ).json()) as any;
+
+        const things = response?.json?.data?.things;
+        if (response?.json?.errors?.length || !Array.isArray(things)) {
+          // An HTTP-200 error payload (for example a rate limit) must not look
+          // like an empty expansion; the listing is partial.
+          complete = false;
+          break;
+        }
+        const flattened = this.flattenRedditComments(things);
+        comments.push(...flattened.comments);
+        if (flattened.truncated) complete = false;
+
+        for (const id of flattened.moreIds) {
+          if (!seen.has(id)) pending.push(id);
+        }
+      } catch (err) {
+        // The listing we already have is partial; never treat it as the full
+        // thread. Returning it with complete:false skips deletion reconciliation.
+        this.logger.warn(
+          `Reddit morechildren expansion failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+        complete = false;
+        break;
       }
     }
 
-    return result;
+    return { comments, complete };
   }
 
   async fetchComments(
@@ -642,13 +973,36 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     cursor: string | undefined,
     _integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
-      const cleanPostId = postId.startsWith('t3_') ? postId.slice(3) : postId;
+      // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`);
+      // comment sync must read each post, not one invalid joined id.
+      const postIds = splitReleaseIds(postId)
+        .map((raw) => (raw.startsWith('t3_') ? raw.slice(3) : raw))
+        .filter(Boolean);
+
+      if (!postIds.length) {
+        return { comments: [] };
+      }
+
+      // `cursor` is the per-post `after`-token map this method returned for the
+      // previous page, so each post pages independently. A post whose listing
+      // is exhausted drops out; an absent map means every post starts at its
+      // first page.
+      const afterByPost: Record<string, string> | undefined = cursor
+        ? JSON.parse(cursor)
+        : undefined;
+
+      const requestedIds = afterByPost ? Object.keys(afterByPost) : postIds;
+      if (!requestedIds.length) {
+        return { comments: [] };
+      }
 
       const info = await (
         await this.fetch(
-          `https://oauth.reddit.com/api/info?id=t3_${cleanPostId}`,
+          `https://oauth.reddit.com/api/info?id=${requestedIds
+            .map((id) => `t3_${id}`)
+            .join(',')}`,
           {
             headers: {
               Authorization: `Bearer ${accessToken}`,
@@ -657,35 +1011,159 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         )
       ).json() as any;
 
-      const subreddit = info?.data?.children?.[0]?.data?.subreddit;
-      if (!subreddit) {
+      const subreddits = new Map<string, string>();
+      for (const child of info?.data?.children ?? []) {
+        const data = child?.data;
+        if (data?.id && data?.subreddit) {
+          subreddits.set(String(data.id), data.subreddit);
+        } else if (data?.subreddit && requestedIds.length === 1) {
+          subreddits.set(requestedIds[0], data.subreddit);
+        }
+      }
+
+      if (!subreddits.size) {
+        // Match a single-post read on every page: an empty lookup is a malformed
+        // response, never an authoritative empty comment listing. Returning an
+        // empty list here would make sync treat a failed page as the end of the
+        // listing and soft-delete comments it never fetched.
         throw new Error('Reddit post metadata response is malformed');
       }
 
-      const afterParam = cursor ? `&after=${cursor}` : '';
-      const commentsResponse = await (
-        await this.fetch(
-          `https://oauth.reddit.com/r/${subreddit}/comments/${cleanPostId}?limit=100${afterParam}`,
-          {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-          }
-        )
-      ).json() as any[];
+      const comments: SocialCommentDTO[] = [];
+      const nextAfterByPost: Record<string, string> = {};
+      let complete = true;
 
-      const commentsListing = commentsResponse?.[1];
-      if (!commentsListing?.data?.children) {
-        throw new Error('Reddit comments response is malformed');
+      for (const singlePostId of requestedIds) {
+        const subreddit = subreddits.get(singlePostId);
+        if (!subreddit) {
+          continue;
+        }
+
+        const after = afterByPost?.[singlePostId];
+        const afterParam = after
+          ? `&after=${encodeURIComponent(after)}`
+          : '';
+        const commentsResponse = await (
+          await this.fetch(
+            `https://oauth.reddit.com/r/${subreddit}/comments/${singlePostId}?limit=100${afterParam}`,
+            {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+            }
+          )
+        ).json() as any[];
+
+        const commentsListing = commentsResponse?.[1];
+        if (!commentsListing?.data?.children) {
+          throw new Error('Reddit comments response is malformed');
+        }
+
+        const listing = this.flattenRedditComments(
+          commentsListing.data.children
+        );
+        let postComments = listing.comments;
+        let postComplete = !listing.truncated;
+
+        if (listing.moreIds.length) {
+          const expanded = await this.expandRedditMoreChildren(
+            accessToken,
+            `t3_${singlePostId}`,
+            listing.moreIds
+          );
+          postComments = postComments.concat(expanded.comments);
+          postComplete = postComplete && expanded.complete;
+        }
+        comments.push(...postComments);
+        complete = complete && postComplete;
+
+        const nextAfter = commentsListing.data.after;
+        if (nextAfter) {
+          nextAfterByPost[singlePostId] = nextAfter;
+        }
       }
 
-      const after = commentsListing?.data?.after || undefined;
-      const comments = this.flattenRedditComments(commentsListing.data.children);
+      // /api/morechildren can re-emit comments already present in the listing.
+      const byId = new Map<string, SocialCommentDTO>();
+      for (const comment of comments) {
+        if (comment.platformCommentId && !byId.has(comment.platformCommentId)) {
+          byId.set(comment.platformCommentId, comment);
+        }
+      }
 
-      return { comments, nextCursor: after };
+      return {
+        comments: [...byId.values()],
+        nextCursor: Object.keys(nextAfterByPost).length
+          ? JSON.stringify(nextAfterByPost)
+          : undefined,
+        complete,
+      };
     } catch (err) {
       throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    _integration: Integration
+  ) {
+    try {
+      // A root comment targets the link post (t3_), never a comment (t1_).
+      const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
+
+      const response = await (
+        await this.fetch('https://oauth.reddit.com/api/comment', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            text: message,
+            thing_id: thingId,
+            api_type: 'json',
+          }),
+        })
+      ).json() as any;
+
+      const commentData = response?.json?.data?.things?.[0]?.data;
+
+      return {
+        platformCommentId: commentData?.id || '',
+        author: {
+          id: commentData?.author || '',
+          name: commentData?.author || '',
+          username: commentData?.author,
+          profileUrl: commentData?.author
+            ? `https://www.reddit.com/user/${commentData.author}/`
+            : undefined,
+        },
+        content: message,
+        createdAt: commentData?.created_utc
+          ? new Date(commentData.created_utc * 1000).toISOString()
+          : new Date().toISOString(),
+        likeCount: 0,
+        replyCount: 0,
+        likedByMe: false,
+      };
+    } catch (err) {
+      this.logger.error(
+        `Reddit createComment error: ${(err as Error)?.message || 'unknown'}`
+      );
+      return {
+        platformCommentId: '',
+        author: {
+          id: '',
+          name: '',
+          username: '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
     }
   }
 
@@ -819,9 +1297,14 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       };
 
       push('Score', score);
+      // Reddit reports upvote_ratio as a 0–1 fraction; every percent consumer
+      // (KPI tiles, charts, detail panels) expects a 0–100 value. Round to two
+      // decimals so float multiplication noise stays out of the stored string.
       push(
         'Upvote Ratio',
-        ratioCount ? Math.round((ratioSum / ratioCount) * 10000) / 10000 : undefined
+        ratioCount
+          ? Math.round((ratioSum / ratioCount) * 10000) / 100
+          : undefined
       );
       push('Comments', numComments);
 

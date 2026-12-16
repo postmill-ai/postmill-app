@@ -8,7 +8,9 @@ import {
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import {
+  BadBody,
   SocialAbstract,
+  SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
@@ -138,7 +140,7 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
         key: 'service',
         label: 'Service',
         defaultValue: 'https://lemmy.world',
-        validation: `/^https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,6}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)$/`,
+        validation: `/^https?:\\/\\/(www\\.)?[-a-zA-Z0-9@:%._\\+~#=]{1,256}\\.[a-zA-Z0-9()]{1,63}\\b([-a-zA-Z0-9()@:%_\\+.~#?&//=]*)$/`,
         type: 'text' as const,
       },
       {
@@ -283,6 +285,91 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     return { status: alreadyDeleted ? 'already_deleted' as const : 'deleted' as const };
   }
 
+  /**
+   * Lemmy returns non-2xx responses as ordinary JSON (safeFetch does not throw),
+   * and the old code destructured them into a retriable TypeError. Map them to
+   * explicit outcomes: throttles/5xx stay retriable so the first write can be
+   * retried safely, while a permanent rejection is non-retriable.
+   */
+  private lemmyWriteError(status: number, body: any, action: string): Error {
+    const detail =
+      typeof body?.error === 'string'
+        ? body.error
+        : typeof body?.message === 'string'
+          ? body.message
+          : '';
+    const message = detail ? `${action}: ${detail}` : action;
+    // Lemmy's own rate limiter answers with HTTP 400 and
+    // `{ error: 'rate_limit_error' }`; treat it as a throttle so a rejection
+    // before the first write stays retriable.
+    if (status === 429 || status >= 500 || body?.error === 'rate_limit_error') {
+      return new SocialRateLimitError(
+        this.identifier,
+        status === 400 ? 429 : status,
+        message
+      );
+    }
+    return new BadBody(
+      this.identifier,
+      JSON.stringify(body ?? {}),
+      '{}',
+      message,
+      status || undefined
+    );
+  }
+
+  private async lemmyWrite<T>(
+    url: string,
+    init: any,
+    action: string
+  ): Promise<T> {
+    const response = await safeFetch(url, init);
+    const body = await response.json().catch(() => null);
+    if (response.ok === false || response.status >= 300 || !body) {
+      throw this.lemmyWriteError(response.status, body, action);
+    }
+    return body as T;
+  }
+
+  private publishedPostView(body: any) {
+    const postView = body?.post_view;
+    if (postView?.post?.id == null) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(body ?? {}),
+        '{}',
+        'Lemmy did not return a published post',
+        200
+      );
+    }
+    return postView;
+  }
+
+  private publishedCommentView(body: any) {
+    const commentView = body?.comment_view;
+    if (commentView?.comment?.id == null) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(body ?? {}),
+        '{}',
+        'Lemmy did not return a published comment',
+        200
+      );
+    }
+    return commentView;
+  }
+
+  private customThumbnail(
+    media: PostDetails<LemmySettingsDto>['media']
+  ): { custom_thumbnail?: string } {
+    // Lemmy fetches the cover itself, so it needs a publicly reachable URL,
+    // never a server-local storage path.
+    const thumbnail = media?.[0]?.url ?? media?.[0]?.path;
+    return thumbnail && /^https?:\/\//i.test(thumbnail)
+      ? { custom_thumbnail: thumbnail }
+      : {};
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -294,33 +381,44 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
 
     const valueArray: PostResponse[] = [];
 
+    let published = false;
     for (const lemmy of firstPost.settings.subreddit) {
-      const { post_view } = await (
-        await safeFetch(service + '/api/v3/post', {
-          body: JSON.stringify({
-            community_id: +lemmy.value.id,
-            name: lemmy.value.title,
-            body: firstPost.message,
-            ...(lemmy.value.url
-              ? {
-                  url:
-                    lemmy.value.url.indexOf('http') === -1
-                      ? `https://${lemmy.value.url}`
-                      : lemmy.value.url,
-                }
-              : {}),
-            ...(firstPost.media?.length
-              ? { custom_thumbnail: firstPost.media[0].path }
-              : {}),
-            nsfw: false,
-          }),
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-            'Content-Type': 'application/json',
-          },
-        })
-      ).json();
+      const create = async () =>
+        this.publishedPostView(
+          await this.lemmyWrite(
+            service + '/api/v3/post',
+            {
+              body: JSON.stringify({
+                community_id: +lemmy.value.id,
+                name: lemmy.value.title,
+                body: firstPost.message,
+                ...(lemmy.value.url
+                  ? {
+                      url:
+                        lemmy.value.url.indexOf('http') === -1
+                          ? `https://${lemmy.value.url}`
+                          : lemmy.value.url,
+                    }
+                  : {}),
+                ...this.customThumbnail(firstPost.media),
+                nsfw: false,
+              }),
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${jwt}`,
+                'Content-Type': 'application/json',
+              },
+            },
+            'Lemmy rejected the post'
+          )
+        );
+
+      // Only the first community may surface a retriable failure: once a post
+      // is live, retrying the step would post it to the earlier communities again.
+      const post_view = published
+        ? await this.fetchAfterWrite(create)
+        : await create();
+      published = true;
 
       valueArray.push({
         postId: post_view.post.id,
@@ -352,23 +450,47 @@ export class LemmyProvider extends SocialAbstract implements SocialProvider {
     const { jwt, service } = await this.getJwtAndService(integration);
 
     // postId can be comma-separated if posted to multiple communities
-    const postIds = postId.split(',');
+    const postIds = splitReleaseIds(postId);
+    // Thread follow-ups reply to the previous comment. A multi-community post
+    // stores both lists in the same order, so pair them by index; if they don't
+    // line up, fall back to a top-level comment on each post.
+    const lastCommentIds = lastCommentId ? splitReleaseIds(lastCommentId) : [];
+    const pairLastComments = lastCommentIds.length === postIds.length;
     const valueArray: PostResponse[] = [];
 
-    for (const singlePostId of postIds) {
-      const { comment_view } = await (
-        await safeFetch(service + '/api/v3/comment', {
-          body: JSON.stringify({
-            post_id: +singlePostId,
-            content: commentPost.message,
-          }),
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${jwt}`,
-            'Content-Type': 'application/json',
-          },
-        })
-      ).json();
+    let published = false;
+    for (const [index, singlePostId] of postIds.entries()) {
+      const previousCommentId = pairLastComments
+        ? lastCommentIds[index]
+        : undefined;
+      const create = async () =>
+        this.publishedCommentView(
+          await this.lemmyWrite(
+            service + '/api/v3/comment',
+            {
+              body: JSON.stringify({
+                post_id: +singlePostId,
+                ...(previousCommentId
+                  ? { parent_id: +previousCommentId }
+                  : {}),
+                content: commentPost.message,
+              }),
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${jwt}`,
+                'Content-Type': 'application/json',
+              },
+            },
+            'Lemmy rejected the comment'
+          )
+        );
+
+      // Only the first comment may surface a retriable failure: once a comment
+      // is live, retrying the step would comment on the earlier posts again.
+      const comment_view = published
+        ? await this.fetchAfterWrite(create)
+        : await create();
+      published = true;
 
       valueArray.push({
         postId: String(comment_view.comment.id),

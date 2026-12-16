@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -45,6 +45,9 @@ const platforms = [
   'Blog',
 ] as const;
 
+const variantCounts = [1, 2, 3, 4, 5] as const;
+type VariantCount = (typeof variantCounts)[number];
+
 const locales = [
   { key: 'en', label: 'English' },
   { key: 'es', label: 'Spanish' },
@@ -74,11 +77,16 @@ const ContentToolsModal: FC<{
   const [content, setContent] = useState(value);
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
   const [selectedLocales, setSelectedLocales] = useState<string[]>([]);
-  const [variantCount, setVariantCount] = useState(3);
+  const [variantCount, setVariantCount] = useState<VariantCount>(3);
 
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<any>(null);
   const [error, setError] = useState<any>(null);
+
+  const platformsLabelId = useId();
+  const localesLabelId = useId();
+  const variantCountLabelId = useId();
+  const variantCountRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const togglePlatform = (p: string) => {
     setSelectedPlatforms((prev) =>
@@ -90,6 +98,18 @@ const ContentToolsModal: FC<{
     setSelectedLocales((prev) =>
       prev.includes(l) ? prev.filter((x) => x !== l) : [...prev, l]
     );
+  };
+
+  const selectVariantCount = (index: number) => {
+    setVariantCount(variantCounts[index]);
+    variantCountRefs.current[index]?.focus();
+  };
+
+  const moveVariantCount = (direction: 1 | -1) => {
+    const index = variantCounts.indexOf(variantCount);
+    const nextIndex =
+      (index + direction + variantCounts.length) % variantCounts.length;
+    selectVariantCount(nextIndex);
   };
 
   const copyToClipboard = (text: string) => {
@@ -244,12 +264,19 @@ const ContentToolsModal: FC<{
 
       {activeTab === 'Repurpose' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">{t('platforms', 'Platforms')}</div>
-          <div className="flex flex-wrap gap-[8px]">
+          <div id={platformsLabelId} className="text-[14px]">
+            {t('platforms', 'Platforms')}
+          </div>
+          <div
+            role="group"
+            aria-labelledby={platformsLabelId}
+            className="flex flex-wrap gap-[8px]"
+          >
             {platforms.map((p) => (
               <button
                 type="button"
                 key={p}
+                aria-pressed={selectedPlatforms.includes(p)}
                 onClick={() => togglePlatform(p)}
                 className={clsx(
                   'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
@@ -267,12 +294,19 @@ const ContentToolsModal: FC<{
 
       {activeTab === 'Translate' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">{t('locales', 'Locales')}</div>
-          <div className="flex flex-wrap gap-[8px]">
+          <div id={localesLabelId} className="text-[14px]">
+            {t('locales', 'Locales')}
+          </div>
+          <div
+            role="group"
+            aria-labelledby={localesLabelId}
+            className="flex flex-wrap gap-[8px]"
+          >
             {locales.map((l) => (
               <button
                 type="button"
                 key={l.key}
+                aria-pressed={selectedLocales.includes(l.key)}
                 onClick={() => toggleLocale(l.key)}
                 className={clsx(
                   'm-0 p-0 border-0 cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
@@ -290,15 +324,43 @@ const ContentToolsModal: FC<{
 
       {activeTab === 'A/B Variants' && (
         <div className="flex flex-col gap-[6px]">
-          <div className="text-[14px]">
+          <div id={variantCountLabelId} className="text-[14px]">
             {t('number_of_variants', 'Number of Variants')}
           </div>
-          <div className="flex gap-[8px]">
-            {[1, 2, 3, 4, 5].map((n) => (
+          <div
+            role="radiogroup"
+            aria-labelledby={variantCountLabelId}
+            className="flex gap-[8px]"
+          >
+            {variantCounts.map((n, index) => (
               <button
                 type="button"
                 key={n}
+                role="radio"
+                aria-checked={variantCount === n}
+                tabIndex={variantCount === n ? 0 : -1}
+                ref={(element) => {
+                  variantCountRefs.current[index] = element;
+                }}
                 onClick={() => setVariantCount(n)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    moveVariantCount(1);
+                  } else if (
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowUp'
+                  ) {
+                    e.preventDefault();
+                    moveVariantCount(-1);
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    selectVariantCount(0);
+                  } else if (e.key === 'End') {
+                    e.preventDefault();
+                    selectVariantCount(variantCounts.length - 1);
+                  }
+                }}
                 className={clsx(
                   'm-0 p-0 border-0 cursor-pointer rounded-[4px] w-[36px] h-[30px] flex items-center justify-center text-[12px] border',
                   variantCount === n

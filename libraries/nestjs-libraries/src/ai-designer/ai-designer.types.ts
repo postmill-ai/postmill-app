@@ -752,7 +752,17 @@ export interface AiDesignerAgentContext {
 export interface AiDesignerRenderResult {
   designId: string;
   variantId: string;
-  outputPreviews: { formatId: string; fileId: string; url: string }[];
+  outputPreviews: {
+    formatId: string;
+    fileId: string;
+    url: string;
+    /**
+     * Byte length of the rendered page buffer. Carried from the render to
+     * `registerPreviews` so the deferred delivery `File` rows count toward
+     * hosted usage and the storage quota instead of being minted with 0.
+     */
+    fileSize?: number;
+  }[];
   /** QC artifact for the vision critic — a transient storage path, never a
    *  user-visible `File` row in the org's library. */
   contactSheetUrl?: string;

@@ -7,7 +7,7 @@ import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
 import {
   parseOrg,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -63,7 +63,7 @@ export class GenerateContentTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'generatePostContent', inputData);
         const org = parseOrg(ctx);
         const prompt = await this._groundPrompt(org.id, inputData.prompt);
         const content =

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service', () => ({
@@ -104,7 +105,12 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
-import { BudgetExceeded, CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { CapabilityNotAvailable, AiConfigurationError, BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { AiDefaultsService, DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
+import { MediaCapabilityFilter } from './media-capability.filter';
+
+const AI_NOT_CONFIGURED_MESSAGE =
+  'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
 
 const mockOrg = { id: 'org-1', name: 'Test Org' } as any;
 const mockUser = { id: 'user-1', email: 'u@test.com' } as any;
@@ -116,6 +122,7 @@ describe('AiUserController', () => {
   let mediaService: AiMediaService;
   let ragService: RagService;
   let aiModelProvider: AIModelProvider;
+  let aiDefaults: AiDefaultsService;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -124,6 +131,7 @@ describe('AiUserController', () => {
     mediaService = new (AiMediaService as any)();
     ragService = new (RagService as any)();
     aiModelProvider = new (AIModelProvider as any)();
+    aiDefaults = { altText: vi.fn().mockResolvedValue({ altText: 'A cat' }) } as any;
     controller = new AiUserController(
       aiSettings as any,
       settingsManager as any,
@@ -133,7 +141,7 @@ describe('AiUserController', () => {
       {} as GuardrailService,
       {} as BudgetService,
       new (AnalyticsService as any)(),
-      {} as any,
+      aiDefaults as any,
     );
   });
 
@@ -357,7 +365,7 @@ describe('AiUserController', () => {
       const callArgs = (mediaService.speechToText as any).mock.calls[0];
       expect(Buffer.isBuffer(callArgs[0])).toBe(true);
       expect(callArgs[0].toString()).toBe('raw-audio');
-      expect(callArgs[1]).toEqual({ orgId: 'org-1', userId: 'user-1' });
+      expect(callArgs[1]).toEqual({ orgId: 'org-1', userId: 'user-1', persistTranscript: true });
     });
 
     it('unknown operation → 400', async () => {
@@ -368,18 +376,48 @@ describe('AiUserController', () => {
       );
     });
 
-    it('maps CapabilityNotAvailable → 503 with real message', async () => {
-      (mediaService.generateImage as any).mockRejectedValueOnce(
-        new CapabilityNotAvailable('Image generation is not available', 'image'),
+    it('lets CapabilityNotAvailable reach MediaCapabilityFilter (409), not a 5xx', async () => {
+      const refusal = new CapabilityNotAvailable(
+        'Image generation is not available',
+        'image',
       );
+      (mediaService.generateImage as any).mockRejectedValueOnce(refusal);
+      // The route maps it to 409 through MediaCapabilityFilter; wrapping it in an
+      // HttpException here would make it a 5xx and send it to Sentry.
       await expect(
         controller.createMediaJob(mockOrg, mockUser, { operation: 'image', prompt: 'x' }),
-      ).rejects.toThrow(
-        expect.objectContaining({
-          status: HttpStatus.SERVICE_UNAVAILABLE,
-          message: 'Image generation is not available',
+      ).rejects.toBe(refusal);
+    });
+
+    it('lets DefaultNotConfiguredError reach MediaCapabilityFilter (409), not a 500', async () => {
+      const refusal = new DefaultNotConfiguredError('vision');
+      (aiDefaults.altText as any).mockRejectedValueOnce(refusal);
+      await expect(
+        controller.createMediaJob(mockOrg, mockUser, {
+          operation: 'alt-text',
+          imageUrl: 'https://cdn/in.png',
         }),
+      ).rejects.toBe(refusal);
+    });
+
+    it('alt-text returns the generated description', async () => {
+      const result: any = await controller.createMediaJob(mockOrg, mockUser, {
+        operation: 'alt-text',
+        imageUrl: 'https://cdn/in.png',
+      });
+      expect(result).toEqual({ altText: 'A cat' });
+      expect(aiDefaults.altText).toHaveBeenCalledWith('org-1', 'https://cdn/in.png');
+    });
+
+    it('attaches MediaCapabilityFilter to the route so those refusals answer 409', () => {
+      const filters = Reflect.getMetadata(
+        EXCEPTION_FILTERS_METADATA,
+        AiUserController.prototype.createMediaJob,
       );
+      // `toContain` alone passes on undefined, so without this assertion removing
+      // @UseFilters survived the suite. The metadata must exist as an array first.
+      expect(Array.isArray(filters)).toBe(true);
+      expect(filters).toContain(MediaCapabilityFilter);
     });
 
     it('maps BudgetExceeded → 429 with the envelope the AI error display recognises', async () => {
@@ -409,9 +447,20 @@ describe('AiUserController', () => {
   });
 
   describe('search', () => {
-    it('returns 503 when RAG is not wired', async () => {
+    it('answers 500 (with cause) for an unexpected search failure', async () => {
       await expect(controller.search(mockOrg, { query: 'test' })).rejects.toThrow(
-        expect.objectContaining({ status: HttpStatus.SERVICE_UNAVAILABLE }),
+        expect.objectContaining({ status: HttpStatus.INTERNAL_SERVER_ERROR }),
+      );
+    });
+
+    it('keeps a deliberate RAG-disabled 400', async () => {
+      (ragService as any).search = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new BadRequestException('RAG is not enabled for this organization'),
+        );
+      await expect(controller.search(mockOrg, { query: 'test' })).rejects.toThrow(
+        expect.objectContaining({ status: HttpStatus.BAD_REQUEST }),
       );
     });
   });
@@ -524,6 +573,111 @@ describe('AiUserController', () => {
       const result = await controller.searchBrandMemory(mockOrg, { prompt: 'campaign' } as any);
       expect(result).toEqual({ hits: [] });
     });
+  });
+
+  describe('error mapping for user-facing AI routes', () => {
+    const invoke = (kind: 'hashtags' | 'brand-memory') =>
+      kind === 'hashtags'
+        ? () =>
+            controller.generateHashtags(mockOrg, {
+              content: 'Hello world',
+              platform: 'twitter',
+            })
+        : () => controller.indexBrandMemory(mockOrg, mockUser);
+
+    const rejection = async (
+      kind: 'hashtags' | 'brand-memory',
+      error: unknown,
+    ): Promise<HttpException> => {
+      if (kind === 'hashtags') {
+        (aiModelProvider as any).generateObject = vi
+          .fn()
+          .mockRejectedValueOnce(error);
+      } else {
+        (ragService as any).indexTopPerformingPosts = vi
+          .fn()
+          .mockRejectedValueOnce(error);
+      }
+
+      try {
+        await invoke(kind)();
+      } catch (err) {
+        expect(err).toBeInstanceOf(HttpException);
+        return err as HttpException;
+      }
+      throw new Error(`expected ${kind} to reject`);
+    };
+
+    const cases: Array<[string, () => unknown, number]> = [
+      [
+        'BadRequestException',
+        () => new BadRequestException('RAG is not enabled for this organization'),
+        HttpStatus.BAD_REQUEST,
+      ],
+      [
+        'AiConfigurationError',
+        () => new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE),
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      ],
+      [
+        'BudgetExceeded',
+        () => new BudgetExceeded('Monthly cap exceeded', 'utility', mockOrg.id),
+        HttpStatus.TOO_MANY_REQUESTS,
+      ],
+      [
+        'CapabilityNotAvailable',
+        () => new CapabilityNotAvailable('Embeddings are not available', 'embedding'),
+        HttpStatus.CONFLICT,
+      ],
+      [
+        'GuardrailViolation',
+        () => new GuardrailViolation('Blocked by policy', 'pii', 'block'),
+        HttpStatus.FORBIDDEN,
+      ],
+    ];
+
+    it.each(cases)(
+      'generateHashtags maps %s to the deliberate status',
+      async (_name, makeError, status) => {
+        const err = await rejection('hashtags', makeError());
+        expect(err.getStatus()).toBe(status);
+      },
+    );
+
+    it.each(cases)(
+      'indexBrandMemory maps %s to the deliberate status',
+      async (_name, makeError, status) => {
+        const err = await rejection('brand-memory', makeError());
+        expect(err.getStatus()).toBe(status);
+      },
+    );
+
+    it('returns the settings message (not "temporarily unavailable") when AI is not configured', async () => {
+      const err = await rejection('hashtags', new AiConfigurationError(AI_NOT_CONFIGURED_MESSAGE));
+      expect(err.message).toBe(AI_NOT_CONFIGURED_MESSAGE);
+    });
+
+    it('tags BudgetExceeded the way the frontend recognises it', async () => {
+      const err = await rejection(
+        'hashtags',
+        new BudgetExceeded('Monthly cap exceeded', 'utility', mockOrg.id),
+      );
+      expect(err.getResponse()).toMatchObject({
+        error: 'BudgetExceeded',
+        message: 'Monthly cap exceeded',
+      });
+    });
+
+    it.each(['hashtags', 'brand-memory'] as const)(
+      'only a plain %s failure is a 500 — and it carries the cause',
+      async (kind) => {
+        const rootCause = new Error('boom');
+        const err = await rejection(kind, rootCause);
+
+        expect(err.getStatus()).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+        expect(err.cause).toBe(rootCause);
+      },
+    );
   });
 
   describe('suggestCompletion', () => {

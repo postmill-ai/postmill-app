@@ -87,7 +87,16 @@ export class DeepInfraMediaAdapter extends BearerTokenMediaAdapter {
     // models read the native `image_url` input. Without this the source is discarded.
     const source = resolveSourceUrl(options, ['image_url']);
     const input = source ? { ...options?.input, image_url: source } : options?.input;
-    const data = await this._infer(model!, { prompt, ...this._clean(input) }, options);
+    const data = await this._infer(
+      model!,
+      {
+        prompt,
+        ...this._clean(input),
+        // The caller's explicit orientation wins over a stored default.
+        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
+      },
+      options,
+    );
     const urls = this._extractUrls(data, ['video_url', 'video', 'output'], 'video/mp4');
     if (!urls.length) throw new Error('DeepInfra returned no video');
     return { jobId: `deepinfra-video-${model}`, artifactUrl: urls[0], metadata: { provider: this.identifier, model, prompt } };

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
+import { HttpException } from '@nestjs/common';
 
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
@@ -20,31 +21,64 @@ function ability(storage: boolean) {
   };
 }
 
-function makeController(storage: boolean) {
+interface MakeControllerOptions {
+  storage?: boolean;
+  capped?: boolean;
+  providerStorageId?: string | null;
+  folderConfigId?: string | null;
+}
+
+function makeController(opts: MakeControllerOptions = {}) {
   const runner = {
     runSync: vi.fn().mockResolvedValue({
       status: 'succeeded',
       kind: 'image',
       urls: ['https://cdn.replicate/out.png'],
     }),
+    runAsync: vi.fn().mockResolvedValue({ jobId: 'job-1' }),
   };
   const permissions = {
-    check: vi.fn().mockResolvedValue(ability(storage)),
+    check: vi.fn().mockResolvedValue(ability(opts.storage ?? true)),
+  };
+  const storage = {
+    resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+      adapter: {},
+      configId: opts.folderConfigId ?? null,
+    }),
+    assertHostedStorageHeadroom: vi.fn().mockImplementation(async () => {
+      if (opts.capped) {
+        throw new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        );
+      }
+    }),
+  };
+  const orgSettings = {
+    getConfigForProvider: vi.fn().mockResolvedValue(
+      opts.providerStorageId === undefined
+        ? null
+        : { storageProviderId: opts.providerStorageId }
+    ),
   };
   const controller = new ReplicateStudioController(
     runner as any,
     {} as any,
     {} as any,
     {} as any,
-    permissions as any
+    permissions as any,
+    {} as any,
+    storage as any,
+    orgSettings as any
   );
-  return { controller, runner, permissions };
+  return { controller, runner, permissions, storage, orgSettings };
 }
 
 // Every run that persists an artifact must be storage-gated before the paid
 // provider call, but the sync STT branch returns transcript text only (no File
 // row, no media job), so it must still run for an org at its storage cap
-// (KAN-1698).
+// (KAN-1698). The hosted cap is destination-aware so a BYO-bound destination
+// is not falsely refused (KAN-1175).
 describe('ReplicateStudioController — paid run storage gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -71,8 +105,10 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     expect(policies).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
   });
 
-  it('refuses a capped org image run before the provider call', async () => {
-    const { controller, runner, permissions } = makeController(false);
+  it('refuses an image run when the plan has no storage capability', async () => {
+    const { controller, runner, permissions, storage } = makeController({
+      storage: false,
+    });
 
     await expect(
       controller.runSync(
@@ -92,11 +128,35 @@ describe('ReplicateStudioController — paid run storage gate', () => {
       'USER',
       [[AuthorizationActions.Create, Sections.STORAGE]]
     );
+    expect(storage.assertHostedStorageHeadroom).not.toHaveBeenCalled();
+    expect(runner.runSync).not.toHaveBeenCalled();
+  });
+
+  it('refuses an over-cap platform image run before the provider call', async () => {
+    const { controller, runner, storage } = makeController({ capped: true });
+
+    await expect(
+      controller.runSync(
+        {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+          operation: 'image',
+        } as any,
+        org,
+        user
+      )
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      null
+    );
     expect(runner.runSync).not.toHaveBeenCalled();
   });
 
   it('admits an image run with storage headroom', async () => {
-    const { controller, runner } = makeController(true);
+    const { controller, runner, storage } = makeController();
 
     const result = await controller.runSync(
       {
@@ -109,6 +169,10 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     );
 
     expect(result).toMatchObject({ status: 'succeeded', kind: 'image' });
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      null
+    );
     expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
       modelId: 'black-forest-labs/flux-dev',
       input: { prompt: 'a cat' },
@@ -116,8 +180,121 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     });
   });
 
+  it('admits an image run into an entitled BYO-bound folder', async () => {
+    const { controller, runner, storage } = makeController({
+      folderConfigId: 's3-1',
+    });
+
+    const result = await controller.runSync(
+      {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'a cat' },
+        operation: 'image',
+        folderId: 'byo-folder',
+      } as any,
+      org,
+      user
+    );
+
+    expect(result).toMatchObject({ status: 'succeeded', kind: 'image' });
+    expect(storage.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'byo-folder',
+      'org-1'
+    );
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      's3-1'
+    );
+    expect(runner.runSync).toHaveBeenCalled();
+  });
+
+  it('refuses an over-cap platform async run before the provider call', async () => {
+    const { controller, runner, storage, orgSettings } = makeController({
+      capped: true,
+      providerStorageId: null,
+    });
+
+    await expect(
+      controller.runAsync(
+        {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+          operation: 'image',
+        } as any,
+        org,
+        user
+      )
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(orgSettings.getConfigForProvider).toHaveBeenCalledWith(
+      'org-1',
+      'replicate'
+    );
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      null
+    );
+    expect(runner.runAsync).not.toHaveBeenCalled();
+  });
+
+  it('admits an async run bound to an entitled BYO storage provider', async () => {
+    const { controller, runner, storage } = makeController({
+      providerStorageId: 's3-1',
+    });
+
+    await expect(
+      controller.runAsync(
+        {
+          modelId: 'black-forest-labs/flux-dev',
+          versionId: 'v1',
+          input: { prompt: 'a cat' },
+          folderId: 'folder-1',
+          operation: 'video',
+        } as any,
+        org,
+        user
+      )
+    ).resolves.toEqual({ jobId: 'job-1' });
+
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      's3-1'
+    );
+    expect(runner.runAsync).toHaveBeenCalledWith('org-1', 'user-1', {
+      modelId: 'black-forest-labs/flux-dev',
+      input: { prompt: 'a cat' },
+      folderId: 'folder-1',
+      operation: 'video',
+    });
+  });
+
+  it('treats the synthetic virtual-local binding as a platform destination', async () => {
+    const { controller, runner, storage } = makeController({
+      providerStorageId: '__virtual_local__',
+    });
+
+    await controller.runAsync(
+      {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'a cat' },
+        operation: 'image',
+      } as any,
+      org,
+      user
+    );
+
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
+      'org-1',
+      null
+    );
+    expect(runner.runAsync).toHaveBeenCalled();
+  });
+
   it('does not gate the sync STT branch on storage', async () => {
-    const { controller, runner, permissions } = makeController(false);
+    const { controller, runner, permissions, storage } = makeController({
+      storage: false,
+      capped: true,
+    });
     runner.runSync.mockResolvedValue({
       status: 'succeeded',
       kind: 'text',
@@ -136,6 +313,8 @@ describe('ReplicateStudioController — paid run storage gate', () => {
 
     expect(result).toEqual({ status: 'succeeded', kind: 'text', text: 'hello world' });
     expect(permissions.check).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+    expect(storage.assertHostedStorageHeadroom).not.toHaveBeenCalled();
     expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
       modelId: 'openai/whisper',
       input: { audio: 'https://example.com/a.mp3' },

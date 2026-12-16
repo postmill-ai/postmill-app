@@ -304,6 +304,29 @@ describe('SelectCurrent', () => {
     ).not.toBeNull();
   });
 
+  it('gives the channel remove badge room inside the clipped tab track', () => {
+    render(<SelectCurrent onEditChannels={vi.fn()} />);
+
+    const track = document.querySelector('[data-slot="tabs-track"]');
+    expect(track?.className).toContain('py-[10px]');
+    expect(track?.className).toContain('-my-[10px]');
+
+    const badge = screen.getByRole('button', {
+      name: 'Remove from this post',
+    });
+    // The badge is 16x16 and starts 5px above the tile. Its focus ring adds a
+    // 2px offset and 2px outline, so it reaches 9px above the tile — inside
+    // the 10px track padding. It also starts 4px in from the inline edge so
+    // the ring stays inside the horizontally scrolling track. Without those
+    // offsets the track clips the circle and the ring, leaving less than the
+    // required 16x16 hit area visible.
+    expect(badge.className).toContain('h-[16px]');
+    expect(badge.className).toContain('w-[16px]');
+    expect(badge.className).toContain('-top-[5px]');
+    expect(badge.className).toContain('inset-s-[4px]');
+    expect(badge.className).toContain('focus-visible:outline-offset-2');
+  });
+
   it('keeps the locked presentation', () => {
     useLaunchStore.setState({ locked: true });
     const { container } = render(

@@ -6,7 +6,6 @@ import React, {
   KeyboardEvent,
   ReactNode,
   useEffect,
-  useLayoutEffect,
   useRef,
 } from 'react';
 import Link from 'next/link';
@@ -113,6 +112,13 @@ export interface OverflowTabsProps {
   /** Cap desktop inline items; mobile keeps its independent three-item limit. */
   maxVisible?: number;
   className?: string;
+  /**
+   * Extra classes for the scrolling track. Use vertical padding (and a matching
+   * negative margin to keep the bar's height) when an item renders a control
+   * that overhangs the track's top or bottom edge and would otherwise be
+   * clipped by `overflow-y-hidden` — e.g. the composer's channel remove badge.
+   */
+  trackClassName?: string;
 }
 
 /** How many items stay inline in the folded layout. */
@@ -142,14 +148,6 @@ export const splitOverflowItems = (
   };
 };
 
-// The rendered tab elements are the source of truth for focus: custom
-// `renderItem` output may put the keyboard props on a nested element, and a
-// ref map registered during render trips the React compiler's refs rule.
-const findTab = (track: HTMLElement | null, key: string) =>
-  Array.from(
-    track?.querySelectorAll<HTMLButtonElement>('[data-overflow-tab-key]') ?? []
-  ).find((tab) => tab.dataset.overflowTabKey === key);
-
 /** Section headers are emitted whenever the group changes, as in the nav rails. */
 const toMenuItems = (
   items: OverflowTabItem[],
@@ -178,6 +176,7 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
   showSectionLabels,
   maxVisible,
   className,
+  trackClassName,
 }) => {
   const { visible, overflow } = splitOverflowItems(items, activeKey);
   const desktop = splitOverflowItems(items, activeKey, maxVisible);
@@ -197,6 +196,14 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     item.onClick?.();
     onSelect?.(item.key);
   };
+
+  // The rendered tab elements are the source of truth for focus: custom
+  // `renderItem` output may put the keyboard props on a nested element, and a
+  // ref map registered during render trips the React compiler's refs rule.
+  const findTab = (key: string) =>
+    Array.from(
+      trackRef.current?.querySelectorAll<HTMLButtonElement>('[data-overflow-tab-key]') ?? []
+    ).find((tab) => tab.dataset.overflowTabKey === key);
 
   const onTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -219,29 +226,27 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
     // it as a DOM event prop.
     const track = event.currentTarget.closest<HTMLElement>('[data-slot="tabs-track"]');
     select(next);
-    const nextTab = findTab(track, next.key);
+    const nextTab = Array.from(
+      track?.querySelectorAll<HTMLButtonElement>('[data-overflow-tab-key]') ?? []
+    ).find((tab) => tab.dataset.overflowTabKey === next.key);
     nextTab?.focus();
     // A tab hidden by the responsive fold cannot take focus until the active
-    // item is pulled into a visible slot. Mark the DOM and retry in the layout
-    // effect after the activeKey render that makes it visible.
+    // item is pulled into a visible slot. Mark the DOM and retry in the effect
+    // after the activeKey render that makes it visible.
     if (track && nextTab && document.activeElement !== nextTab) {
       track.dataset.pendingFocus = next.key;
     }
   };
 
-  useLayoutEffect(() => {
-    const track = trackRef.current;
-    const key = track?.dataset.pendingFocus;
-    if (!track || !key) return;
-    delete track.dataset.pendingFocus;
-    if (key === activeKey) findTab(track, key)?.focus();
-  }, [activeKey]);
-
   useEffect(() => {
     if (!activeKey) return;
+    const tab = findTab(activeKey);
     const track = trackRef.current;
-    const tab = findTab(track, activeKey);
     if (!tab || !track) return;
+    if (track.dataset.pendingFocus === activeKey) {
+      tab.focus();
+      delete track.dataset.pendingFocus;
+    }
 
     const tabRect = tab.getBoundingClientRect();
     const trackRect = track.getBoundingClientRect();
@@ -406,7 +411,8 @@ export const OverflowTabs: FC<OverflowTabsProps> = ({
           'flex-1',
           wrap
             ? 'min-w-0 overflow-visible'
-            : 'overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden'
+            : 'overflow-x-auto overflow-y-hidden scrollbar-none [&::-webkit-scrollbar]:hidden',
+          trackClassName
         )}
         data-slot="tabs-track"
         {...(semantics === 'tabs'
