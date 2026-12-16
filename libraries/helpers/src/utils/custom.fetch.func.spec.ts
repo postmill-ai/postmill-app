@@ -64,6 +64,36 @@ describe('customFetch afterRequest', () => {
     });
   });
 
+  it('settles the composer image-generation request after the user moves to billing', async () => {
+    const response = makeResponse(402, {
+      message: 'Your plan has reached its image generation limit.',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+
+    const moveToBilling = vi.fn((_message: string) => false);
+    const fetchWithBilling = customFetch({
+      baseUrl: 'https://api.postmill.test',
+      afterRequest: async (_url, _options, current) => {
+        if (current.status !== 402) return true;
+        const { message } = await current.clone().json();
+        return moveToBilling(message);
+      },
+    });
+
+    const settled = await settleWithin(
+      fetchWithBilling('/media/generate-image-with-prompt', { method: 'POST' })
+    );
+
+    expect(moveToBilling).toHaveBeenCalledWith(
+      'Your plan has reached its image generation limit.'
+    );
+    expect(settled).toBe(response);
+    expect(settled.ok).toBe(false);
+    await expect(settled.json()).resolves.toEqual({
+      message: 'Your plan has reached its image generation limit.',
+    });
+  });
+
   it('settles with the response after the user accepts the 402 payment prompt', async () => {
     const response = makeResponse(402, {
       message: 'Hosted storage limit reached.',
