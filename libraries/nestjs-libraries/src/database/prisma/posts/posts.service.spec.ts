@@ -898,6 +898,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     changeState: vi.fn().mockResolvedValue(undefined),
     changePostStatus: vi.fn().mockResolvedValue(1),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    markPostPaused: vi.fn().mockResolvedValue(1),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
@@ -960,6 +961,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getFileByPath: vi.fn().mockResolvedValue(null),
     ...overrides.fileService,
   };
+  const notificationService = {
+    notifyPostRescheduleFailure: vi.fn().mockResolvedValue(undefined),
+    ...overrides.notificationService,
+  };
 
   const service = new PostsService(
     postRepository as any, // _postRepository
@@ -976,9 +981,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
     brandsService as any, // _brandsService
+    notificationService as any, // _notificationService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService, notificationService };
 }
 
 describe('validateAndCreatePost — RESTRICT_UPLOAD_DOMAINS', () => {
@@ -3612,7 +3618,7 @@ describe('4.1b — changeDate guards', () => {
 
   it('reschedules a held recurring series without re-queuing its published root', async () => {
     const publishDate = new Date('2030-01-01T00:00:00.000Z');
-    const { service, postRepository } = makePostsService({
+    const { service, postRepository, notificationService } = makePostsService({
       postRepository: {
         changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
       },
@@ -3644,6 +3650,90 @@ describe('4.1b — changeDate guards', () => {
       'v1'
     );
     expect(startSpy).not.toHaveBeenCalled();
+    expect(postRepository.markPostPaused).not.toHaveBeenCalled();
+    expect(notificationService.notifyPostRescheduleFailure).not.toHaveBeenCalled();
+  });
+
+  it('re-holds the series and records a durable notice when the repeat restart fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(notificationService.notifyPostRescheduleFailure).toHaveBeenCalledWith(
+      'org-1',
+      'p1'
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to restart recurring series for rescheduled post p1'
+      ),
+      PostsService.name
+    );
+  });
+
+  it('still re-holds the series when recording the failure notice fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+      notificationService: {
+        notifyPostRescheduleFailure: vi
+          .fn()
+          .mockRejectedValue(new Error('notifications down')),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to record reschedule-failure notification for post p1'
+      ),
+      PostsService.name
+    );
   });
 
   it('KAN-635 — a held post with a negative interval is not a recurring series', async () => {
@@ -4983,6 +5073,7 @@ describe('PostsService.checkPostAnalytics VPN egress', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any, // _notificationService
       egress
     );
 
@@ -5059,6 +5150,7 @@ describe('PostsService.getMissingContent VPN egress', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any, // _notificationService
       egress
     );
 

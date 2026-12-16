@@ -1469,6 +1469,25 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyPostRescheduleFailure', () => {
+    it('records a durable in-app post_failed notice with a held-posts link', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyPostRescheduleFailure('org-1', 'post-1');
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'post_failed',
+        title: 'A recurring series could not be rescheduled',
+        message:
+          'The new date was saved, but the recurring series could not be restarted. It is on hold — open Held posts on the calendar and choose a new date.',
+        link: '/posts?held=1',
+        metadata: { postId: 'post-1' },
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    });
+  });
+
   describe('broadcast', () => {
     it('A-06: sends to all members when no filters are provided', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);

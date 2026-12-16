@@ -26,6 +26,7 @@ import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { effectivePlanLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
@@ -173,6 +174,7 @@ export class PostsService {
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
     private _brandsService: BrandsService,
+    private _notificationService: NotificationService,
     private _channelEgressService?: ChannelEgressService,
   ) {}
 
@@ -2687,13 +2689,18 @@ export class PostsService {
         id,
         date
       );
-      await this.startRepeatWorkflow(
-        getPostById.integration.providerIdentifier,
-        id,
-        orgId,
-        newDate.publishDate.toISOString(),
-        getPostById.integration.providerVersion ?? undefined
-      );
+      try {
+        await this.startRepeatWorkflow(
+          getPostById.integration.providerIdentifier,
+          id,
+          orgId,
+          newDate.publishDate.toISOString(),
+          getPostById.integration.providerVersion ?? undefined
+        );
+      } catch (err) {
+        await this._recoverFailedHeldRepeatReschedule(orgId, id, err);
+        throw err;
+      }
       return newDate;
     }
 
@@ -2745,6 +2752,48 @@ export class PostsService {
     }
 
     return newDate;
+  }
+
+  /**
+   * A held recurring series is moved by clearing `pausedAt` and then dispatching
+   * the replacement run. If that dispatch fails, the date write is already
+   * committed. Re-hold the series so the published-post guard accepts another
+   * schedule attempt and the held/missed list keeps a durable record, then leave
+   * an in-app notification because the request's error toast is transient.
+   */
+  private async _recoverFailedHeldRepeatReschedule(
+    orgId: string,
+    postId: string,
+    err: unknown
+  ) {
+    Logger.error(
+      `Failed to restart recurring series for rescheduled post ${postId}: ${
+        (err as Error)?.message ?? String(err)
+      }`,
+      PostsService.name
+    );
+
+    try {
+      await this._postRepository.markPostPaused(postId, orgId, new Date());
+    } catch (pauseErr) {
+      Logger.error(
+        `Failed to re-hold recurring series ${postId} after a reschedule dispatch failure: ${
+          (pauseErr as Error)?.message ?? String(pauseErr)
+        }`,
+        PostsService.name
+      );
+    }
+
+    try {
+      await this._notificationService.notifyPostRescheduleFailure(orgId, postId);
+    } catch (notifyErr) {
+      Logger.warn(
+        `Failed to record reschedule-failure notification for post ${postId}: ${
+          (notifyErr as Error)?.message ?? String(notifyErr)
+        }`,
+        PostsService.name
+      );
+    }
   }
 
   async changeGroupDate(

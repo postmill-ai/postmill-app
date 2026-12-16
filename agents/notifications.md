@@ -81,7 +81,7 @@ is the authorization boundary.
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublishOutcomeUnknown` (neutral review
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
-(digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
+(digest), `notifyPostRescheduleFailure`, `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
 `notifyMediaSaved`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
