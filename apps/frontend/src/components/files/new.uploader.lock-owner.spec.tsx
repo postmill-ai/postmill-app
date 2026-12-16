@@ -227,7 +227,7 @@ describe('useUppyUploader composer lock ownership', () => {
     const view = render(<Host show={true} />);
     await act(async () => {});
     const firstUppy = h.instances[h.instances.length - 1];
-    addFile(firstUppy, 'a.png');
+    const firstFileId = addFile(firstUppy, 'a.png');
     const firstOwner = useLaunchStore.getState().lockedBy[0];
 
     view.rerender(<Host show={false} />);
@@ -240,6 +240,18 @@ describe('useUppyUploader composer lock ownership', () => {
     const secondOwner = useLaunchStore.getState().lockedBy[0];
 
     expect(secondOwner).not.toBe(firstOwner);
+
+    // A stale completion from the replaced mount at the same tree position
+    // must not release the new mount's lock either.
+    await act(async () => {
+      await firstUppy.emit(
+        'complete',
+        localComplete([{ id: firstFileId, name: 'a.png' }])
+      );
+    });
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toEqual([secondOwner]);
     view.unmount();
   });
 
