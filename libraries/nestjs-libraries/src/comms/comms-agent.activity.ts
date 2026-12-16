@@ -7,10 +7,12 @@ import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budge
 import { TelemetryService } from '@postmill-ai/nestjs-libraries/ai/governance/telemetry.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import {
   CommsConfirmationGate,
   PendingAction,
 } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
+import { CommsLinkRepository } from './comms-link.repository';
 
 type CommsAgentContext = {
   organization: string;
@@ -51,6 +53,11 @@ const NOT_CONFIGURED_REPLY =
   'AI is not configured for this workspace yet — ask an admin to add an AI provider in settings.';
 const ERROR_REPLY =
   "Sorry — I couldn't finish that reply. Please try again in a moment.";
+// Membership can be revoked after a link was claimed. The link row outlives
+// the membership, so every agent turn re-checks it instead of trusting the
+// row's agentChatEnabled flag.
+export const ACCESS_REVOKED_REPLY =
+  'Your access to this workspace is no longer active. Ask an admin to restore your membership.';
 
 /**
  * Headless agent turn for an inbound comms message. Mirrors
@@ -71,6 +78,8 @@ export class CommsAgentActivity {
     private _aiModelProvider: AIModelProvider,
     private _telemetryService: TelemetryService,
     private _gate: CommsConfirmationGate,
+    private _rolesService: RolesService,
+    private _links: CommsLinkRepository,
   ) {}
 
   threadId(linkId: string, externalThreadKey: string): string {
@@ -86,6 +95,15 @@ export class CommsAgentActivity {
   }): Promise<CommsAgentReply> {
     const { orgId, userId, linkId, externalThreadKey, text } = params;
     const threadId = this.threadId(linkId, externalThreadKey);
+
+    // A comms link is a durable chat identity, not an authorization grant:
+    // removed or disabled members must not keep reading org data through it.
+    if (!(await this._links.isOrgMember(orgId, userId))) {
+      this._logger.warn(
+        `Comms agent reply refused for ${orgId}: user ${userId} is not an active member`,
+      );
+      return { text: ACCESS_REVOKED_REPLY, threadId };
+    }
 
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
     if (!budgetCheck.allowed) {
@@ -104,7 +122,7 @@ export class CommsAgentActivity {
     }
 
     const pendingBefore = await this._gate.getPending(threadId);
-    const requestContext = this._buildRequestContext(organization, userId, {
+    const requestContext = await this._buildRequestContext(organization, userId, {
       threadId,
       linkId,
       pending: pendingBefore,
@@ -180,6 +198,15 @@ export class CommsAgentActivity {
       return { ok: false, error: 'that confirmation is not yours to give' };
     }
 
+    // Re-check membership here too: the action may have been parked before
+    // access was revoked, and a pending record must never outlive membership.
+    if (!(await this._links.isOrgMember(orgId, userId))) {
+      this._logger.warn(
+        `Comms confirmed action refused for ${orgId}: user ${userId} is not an active member`,
+      );
+      return { ok: false, error: 'your access to this workspace is no longer active' };
+    }
+
     const budgetCheck = await this._budgetService.checkBudget('agent', orgId);
     if (!budgetCheck.allowed) {
       return { ok: false, error: 'the AI budget for this workspace is exhausted' };
@@ -191,7 +218,7 @@ export class CommsAgentActivity {
     // Ensures the tool registry the gate re-invokes through is populated.
     await this._mastraService.mastra();
 
-    const requestContext = this._buildRequestContext(organization, userId, {
+    const requestContext = await this._buildRequestContext(organization, userId, {
       threadId,
       linkId,
       confirmed: pending.confirmationId,
@@ -266,7 +293,7 @@ export class CommsAgentActivity {
     return Promise.race([promise, timeout]);
   }
 
-  private _buildRequestContext(
+  private async _buildRequestContext(
     organization: Organization,
     userId: string,
     extra: {
@@ -275,7 +302,23 @@ export class CommsAgentActivity {
       confirmed?: string;
       pending?: PendingAction | null;
     },
-  ): RequestContext<CommsAgentContext> {
+  ): Promise<RequestContext<CommsAgentContext>> {
+    // Resolve the linked member's CURRENT effective permissions per turn (not
+    // at link-creation time) so a role change, demotion, or removal immediately
+    // constrains every comms tool call. No membership ⇒ empty set ⇒ denied.
+    let effective: Awaited<ReturnType<RolesService['getEffectivePermissions']>> = null;
+    try {
+      effective = await this._rolesService.getEffectivePermissions(
+        organization.id,
+        userId,
+      );
+    } catch (err) {
+      // A lookup failure must not take the whole reply down, and it must not
+      // grant tools: continue with an empty (deny-all) permission set.
+      this._logger.warn(
+        `Comms permissions lookup failed for ${organization.id} (thread=${extra.threadId}): ${(err as Error).message}`,
+      );
+    }
     const requestContext = new RequestContext<CommsAgentContext>();
     requestContext.set('organization', JSON.stringify(organization));
     // The linked human is a real, verified org user — unlike the digest's
@@ -284,9 +327,13 @@ export class CommsAgentActivity {
     requestContext.set('ui', 'false');
     requestContext.set(
       'access',
-      JSON.stringify(
-        extra.confirmed ? { mode: 'comms', confirmed: extra.confirmed } : { mode: 'comms' },
-      ),
+      JSON.stringify({
+        mode: 'comms',
+        ...(extra.confirmed ? { confirmed: extra.confirmed } : {}),
+        ...(effective
+          ? { role: effective.role, permissions: effective.permissions }
+          : { permissions: [] }),
+      }),
     );
     requestContext.set('thread', extra.threadId);
     requestContext.set('linkId', extra.linkId);

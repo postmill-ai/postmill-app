@@ -26,10 +26,12 @@ export interface Params {
     url: string,
     options: FetchRequestInit
   ) => Promise<FetchRequestInit>;
-  // Side-effect hook for handled responses (session/billing/trial). Its return
-  // value is legacy: the response is always passed back to the caller so the
-  // request settles whether or not the hook handled it. Callers must check
-  // `response.ok` before reading a body as a result.
+  /**
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
+   */
   afterRequest?: (
     url: string,
     options: FetchRequestInit,
@@ -74,14 +76,14 @@ export const customFetch = (
         : {}),
     });
 
-    // Run the hook for its side effects (redirects, billing/trial dialogs) and
-    // always hand the response back. The hook's boolean used to mean "withhold
-    // the response", which returned a promise that never settled: every caller
-    // awaiting a handled 402/406/403 NO_WORKSPACE (the uploader's save batch,
-    // for one) stayed pending forever. A handled refusal is still a response —
-    // callers must check `response.ok` and handle the refusal themselves.
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead; handlers must clone before reading the body.
     await params?.afterRequest?.(url, options, fetchRequest);
-
     return fetchRequest;
   };
 };
