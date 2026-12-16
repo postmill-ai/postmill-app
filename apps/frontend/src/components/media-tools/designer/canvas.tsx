@@ -27,15 +27,27 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerElement, DesignerOutput, VideoOutput } from './designer.store';
+import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { pageChildren, pageBackground } from './designer.store';
 import { composeClipsAtPlayhead } from './video-preview';
 import { reconcileCaptionWords } from './captions';
 import { VideoCanvasOverlay } from './video-canvas-overlay';
 import { sharedStageRef } from './stage-ref';
 import { bakeElementTransform, buildResizePatch } from './transform-resize';
+import { elementPatchHistoryLabel } from './history-labels';
 import { useGeometryNonce } from './use-geometry-nonce';
 import { runGestureCommit } from './gesture-lifecycle';
 import { getTool, resolveToolShortcut } from './tools';
+import { fitCanvasToViewport } from './canvas-layout';
+import {
+  defaultGradient,
+  gradientForDrag,
+  gradientMatchesTarget,
+  gradientPatch,
+  gradientTargetSupported,
+  type GradientPoint,
+} from './gradient-draft';
+import { DOCKED_WORKSPACE_WIDTH } from './workspace-panel';
 import { rectFromDrag, rectFromTap, isMeaningfulDraw, buildShapeElement, buildShapeClip } from './tool-draw';
 import { addText } from './add-text';
 import { CropOverlay } from './crop-overlay';
@@ -62,6 +74,7 @@ import {
   type ImageDropResolution,
 } from './image-drop';
 import { textureFillProps } from './textures';
+import { useContentPackImport } from './use-content-pack-import';
 import { svgToPathElements } from '@postmill-ai/nestjs-libraries/media/designer-doc/svg-import';
 import {
   type PenDraft,
@@ -109,9 +122,16 @@ import {
   nearestSnap,
   movingNodesForSnap,
 } from './canvas-snap';
-import { selectionLeafIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import {
+  effectivelyLockedIds,
+  isEffectivelyHidden,
+  isEffectivelyLocked,
+  selectionLeafIds,
+} from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { hasStillImageDrag, isStillImageMedia, readStockMediaDrag } from './stock-media-drag';
+import { selectedGroupOutlines } from './group-selection';
 import type { InsertDesignerMedia } from './use-designer-media-insertion';
+import { recordFileUsage } from '@postmill-ai/frontend/components/files/file-usage';
 
 /**
  * How much of the viewport a fitted artboard fills, leaving the rest as margin.
@@ -128,6 +148,54 @@ const subscribeToCoarsePointer = (onChange: () => void) => {
 };
 const readCoarsePointer = () => window.matchMedia(COARSE_POINTER_QUERY).matches;
 
+const authoringTransformers = new WeakSet<Konva.Transformer>();
+
+// Transformer has no public bounds hook. Selection tests cover this private
+// entry point; the synchronous override never escapes into cache measurement.
+const installAuthoringTextPathBounds = (transformer: Konva.Transformer) => {
+  if (authoringTransformers.has(transformer)) return;
+  authoringTransformers.add(transformer);
+  const getNodeRect = transformer._getNodeRect.bind(transformer);
+  transformer._getNodeRect = () => {
+    const textPaths = transformer.nodes().filter(
+      (node): node is Konva.TextPath => node.className === 'TextPath'
+    );
+    const originals = textPaths.map((node) => ({
+      node,
+      getSelfRect: node.getSelfRect,
+      ownGetSelfRect: Object.prototype.hasOwnProperty.call(node, 'getSelfRect'),
+    }));
+    textPaths.forEach((node) => {
+      node.getSelfRect = () => ({
+        x: 0,
+        y: 0,
+        width: node.width(),
+        height: node.height(),
+      });
+    });
+    try {
+      return getNodeRect();
+    } finally {
+      originals.forEach(({ node, getSelfRect, ownGetSelfRect }) => {
+        if (ownGetSelfRect) node.getSelfRect = getSelfRect;
+        else Reflect.deleteProperty(node, 'getSelfRect');
+      });
+    }
+  };
+};
+
+const refreshTransformerNodeTransform = (node: Konva.Node) => {
+  const stage = node.getStage();
+  if (!stage) return;
+  // Konva returns its cached Transform instance here; copyInto must mutate that
+  // instance. The zoom/pan selection spec catches an upgrade that returns a copy.
+  const cached = node.getAbsoluteTransform();
+  stage.getTransform()
+    .copy()
+    .multiply(node.getAbsoluteTransform(stage))
+    .copyInto(cached);
+};
+
 interface CanvasProps {
   store: ReturnType<typeof import('./designer.store').createDesignerStore>;
   showSafeZones?: boolean;
@@ -135,6 +203,10 @@ interface CanvasProps {
   safeZonePreset?: string;
   touchpadMode?: boolean;
   mobileSheetOpen?: boolean;
+  /** Tools requiring AI are unreachable when the org has no active AI provider. */
+  aiAvailable?: boolean;
+  onMobileSheetDismiss?: () => void;
+  dockedWorkspaceOpen?: boolean;
   onAddImage?: () => void;
   onInsertMedia?: InsertDesignerMedia;
   sendImageAwareness?: (
@@ -152,6 +224,17 @@ const GUIDE_DELETE_SLACK = 24;
 /** Upper bound on grid lines per axis, so a tiny grid can't stall the stage. */
 const MAX_GRID_LINES = 200;
 
+const FALLBACK_GRADIENT = defaultGradient();
+
+type GradientSession = {
+  targetId: string;
+  outputIndex: number;
+  page: number;
+  start: GradientPoint;
+  current: GradientPoint;
+  dragging: boolean;
+};
+
 type SnapFeedback = {
   guides: { points: number[] }[];
   spacingGuide: (SpacingGuide & { cross: number }) | null;
@@ -165,6 +248,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   safeZonePreset,
   touchpadMode = false,
   mobileSheetOpen = false,
+  aiAvailable = true,
+  onMobileSheetDismiss,
+  dockedWorkspaceOpen = false,
   onAddImage,
   onInsertMedia,
   sendImageAwareness,
@@ -180,6 +266,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
   }, [stageRef]);
   const transformerRef = useRef<Konva.Transformer>(null);
+  const setTransformerRef = useCallback((transformer: Konva.Transformer | null) => {
+    transformerRef.current = transformer;
+    if (transformer) installAuthoringTextPathBounds(transformer);
+  }, []);
+  const transformerStageTransformRef = useRef('');
   const containerRef = useRef<HTMLDivElement>(null);
   const coarsePointer = useSyncExternalStore(subscribeToCoarsePointer, readCoarsePointer, () => false);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -200,6 +291,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const showGrid = store((s: any) => s.showGrid);
   const gridSize = store((s: any) => s.gridSize);
   const snapToGrid = store((s: any) => s.snapToGrid);
+  // Ends the image filter guard even when Konva never delivers the per-node
+  // transformend (the Transformer detaches its nodes before emitting it).
+  const gestureDepth = store((s: any) => s.gestureDepth);
   const docGuides = ((store((s: any) => s.doc.outputs[s.currentOutput]) as
     | DesignerOutput
     | undefined)?.guides || { x: [], y: [] }) as { x: number[]; y: number[] };
@@ -215,8 +309,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // draw-drag from the Move tool's object rubber-band (both use `marquee` to
   // render their preview).
   const drawStart = useRef<{ x: number; y: number } | null>(null);
-  /** Non-null while the Gradient tool is dragging out its angle. */
-  const gradientStart = useRef<{ x: number; y: number } | null>(null);
+  const [gradientSession, updateGradientSession] = useState<GradientSession | null>(null);
+  const gradientSessionRef = useRef<GradientSession | null>(null);
+  const setGradientSession = useCallback((next: GradientSession | null) => {
+    gradientSessionRef.current = next;
+    updateGradientSession(next);
+  }, []);
   /** Live outline while the Artboard tool resizes the frame. */
   const [artboardPreview, setArtboardPreview] = useState<{ w: number; h: number } | null>(null);
   const [cropDraft, setCropDraft] = useState<{
@@ -252,6 +350,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const rafIdRef = useRef<number | null>(null);
   const snapFeedbackRef = useRef<SnapFeedback | null>(null);
   const transformOriginalsRef = useRef(new Map<string, DesignerElement>());
+  // The nodes bound to the Transformer when the gesture began. Konva's
+  // Transformer.destroy() detaches its nodes (and nulls out the ref) before it
+  // fires `transformend` with `target: undefined`, so by the time the handler
+  // runs the live transformer no longer knows what was being resized. Capturing
+  // them here lets an unmount mid-drag still commit the in-flight geometry.
+  const transformNodesRef = useRef<Konva.Node[]>([]);
   const pinchRef = useRef<{
     startDistance: number;
     startScale: number;
@@ -264,6 +368,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const toaster = useToaster();
   const fetch = useFetch();
   const t = useT();
+  const importContentPack = useContentPackImport();
 
   const doc = store((s) => s.doc);
   const selectedIds = store((s) => s.selectedIds);
@@ -288,6 +393,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const previewPatches = store((s) => s.previewPatches);
   const previewOutput = store((s) => s.previewOutput);
   const previewPage = store((s) => s.previewPage);
+  const configuredGradientOption = store((s) =>
+    s.toolOptions.gradient?.gradient as DesignerGradient | undefined
+  );
+  const configuredGradient = configuredGradientOption || FALLBACK_GRADIENT;
   const activePreviewPatches =
     previewOutput === currentOutput && previewPage === currentPage ? previewPatches : null;
   /**
@@ -307,6 +416,68 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       children: pageChildren(output as DesignerOutput, currentPage),
     };
   }, [output, currentPage, doc.mode]);
+  const gradientTarget = gradientSession &&
+    gradientSession.outputIndex === currentOutput && gradientSession.page === currentPage
+    ? (pageOutput?.children || []).find((element) => element.id === gradientSession.targetId)
+    : undefined;
+  const gradientReady = !!gradientSession && !gradientSession.dragging &&
+    Math.hypot(
+      gradientSession.current.x - gradientSession.start.x,
+      gradientSession.current.y - gradientSession.start.y
+    ) >= 4;
+
+  const clearGradient = useCallback(() => {
+    setGradientSession(null);
+    store.getState().clearElementPreview();
+  }, [store, setGradientSession]);
+  const projectGradient = useCallback((session: GradientSession) => {
+    const state = store.getState();
+    if (state.doc.mode !== 'image' || state.currentOutput !== session.outputIndex || state.currentPage !== session.page) return;
+    const output = state.doc.outputs[session.outputIndex];
+    if (!output) return;
+    const target = pageChildren(output as DesignerOutput, session.page)
+      .find((element) => element.id === session.targetId);
+    if (!target || !gradientTargetSupported(target)) return;
+    const gradient = gradientForDrag(configuredGradient, target, session.start, session.current);
+    state.previewElements({ [target.id]: gradientPatch(target, gradient) });
+  }, [store, configuredGradient]);
+  const commitGradient = useCallback(() => {
+    const session = gradientSessionRef.current;
+    if (!session || session.dragging || Math.hypot(session.current.x - session.start.x, session.current.y - session.start.y) < 4) return;
+    const state = store.getState();
+    const output = state.doc.outputs[session.outputIndex];
+    if (state.doc.mode !== 'image' || state.currentOutput !== session.outputIndex || state.currentPage !== session.page || !output || output.frozen) {
+      clearGradient();
+      return;
+    }
+    const target = pageChildren(output as DesignerOutput, session.page)
+      .find((element) => element.id === session.targetId);
+    if (!target || !gradientTargetSupported(target)) {
+      clearGradient();
+      return;
+    }
+    const gradient = gradientForDrag(configuredGradient, target, session.start, session.current);
+    if (gradientMatchesTarget(target, gradient)) {
+      clearGradient();
+      return;
+    }
+    if (state.updateElement(target.id, gradientPatch(target, gradient))) {
+      state.pushHistory('apply_gradient');
+    }
+    clearGradient();
+  }, [store, configuredGradient, clearGradient]);
+  useEffect(() => {
+    if (gradientSessionRef.current) projectGradient(gradientSessionRef.current);
+  }, [configuredGradient, projectGradient]);
+  useEffect(() => {
+    if (gradientSession && (!gradientTarget || gradientSession.outputIndex !== currentOutput || gradientSession.page !== currentPage)) {
+      clearGradient();
+    }
+  }, [gradientSession, gradientTarget, currentOutput, currentPage, clearGradient]);
+  useEffect(() => () => {
+    if (gradientSessionRef.current) store.getState().clearElementPreview();
+  }, [store]);
+
   const paint = usePaintTools({
     store,
     stageRef,
@@ -314,6 +485,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     fetchFn: fetch,
   });
   const isVideo = doc.mode === 'video';
+  const groupOutlines = useMemo(
+    () => isVideo ? [] : selectedGroupOutlines(pageOutput?.children || [], selectedIds),
+    [isVideo, pageOutput?.children, selectedIds]
+  );
   // If the edit target disappears mid-edit (output switch, undo, a collab doc
   // replace), the overlay unmounts without a blur and editingTextId would
   // leak: the keyboard handler short-circuits on it and the Konva text node
@@ -330,6 +505,13 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // like any other, so nothing is forced to the Move tool any more.
   const effectiveTool = store((s) => s.activeTool);
   const toolCursor = getTool(effectiveTool)?.cursor || 'default';
+  // The rail hides AI-only tools when the provider disappears, but the store
+  // can still hold one chosen while AI was available. Reconcile it to the
+  // AI-free sibling so the cursor and click behavior match what the rail shows.
+  useEffect(() => {
+    if (aiAvailable || store.getState().activeTool !== 'object-select') return;
+    store.getState().setActiveTool('quick-select');
+  }, [aiAvailable, store]);
   const selectedClip = store((s) => s.selectedClip);
   const selectedClips = store((s) => s.selectedClips);
   // Re-resolve attached nodes only when a selection/playhead boundary changes,
@@ -341,9 +523,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       const clip = vo?.tracks
         .find((track) => track.id === ref.trackId)
         ?.clips.find((item) => item.id === ref.clipId);
-      return clip && s.playheadMs >= clip.startMs && s.playheadMs <= clip.endMs + (clip.freezeAtMs || 0)
-        ? `${ref.trackId}:${ref.clipId}`
-        : '';
+      if (!clip || !vo) return '';
+      const end = clip.endMs + (clip.freezeAtMs || 0);
+      const visible = s.playheadMs >= clip.startMs
+        && (s.playheadMs < end || (s.playheadMs >= vo.durationMs && s.playheadMs <= end));
+      return visible ? `${ref.trackId}:${ref.clipId}` : '';
     }).join('|');
   });
   void selectedClipsAtPlayhead;
@@ -396,8 +580,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       ? { width: cropTarget.naturalWidth, height: cropTarget.naturalHeight }
       : getImageNaturalSize(cropTarget.src)
     : null;
+  // Crop writes geometry just like a drag or resize, so it must honor the
+  // inherited lock too. Video clips keep using their own track lock, matching
+  // release behavior.
+  const cropLocked = !!cropTarget && (isVideo
+    ? !!cropTarget.locked
+    : isEffectivelyLocked((pageOutput as DesignerOutput | undefined)?.children || [], cropTarget));
   const cropEnabled = !!cropTarget && !!cropNatural && cropNatural.width > 0 && cropNatural.height > 0 &&
-    !cropTarget.locked && !cropTarget.hidden && !outputFrozen;
+    !cropLocked && !cropTarget.hidden && !outputFrozen;
   const cropRatio = store((s) => String(s.toolOptions['crop']?.ratio ?? 'free'));
   const cropSessionKey = cropTarget
     ? `${currentOutput}:${currentPage}:${isVideo ? selectedClip?.trackId : 'element'}:${cropTarget.id}:${cropRatio}`
@@ -432,7 +622,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           patch as never
         )
       : store.getState().updateElement(cropTarget.id, patch);
-    if (accepted) store.getState().pushHistory('Crop image');
+    if (accepted) store.getState().pushHistory('crop_image');
     store.getState().setActiveTool('move');
   };
   /** The selected path, for the anchor-editing pens and Direct Selection. */
@@ -442,6 +632,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           (c) => c.id === selectedIds[0] && c.type === 'path'
         )
       : undefined;
+  // Lock is inherited, so a path inside a locked group is read-only here even
+  // when its own `locked` flag is false. Keep the target resolved so the user
+  // gets the lock message rather than the misleading "Select a path first".
+  const penEditLocked =
+    !!penEditTarget &&
+    isEffectivelyLocked(
+      (pageOutput as DesignerOutput | undefined)?.children || [],
+      penEditTarget
+    );
 
   const mousePosRef = useRef({ x: 0, y: 0 });
   const awarenessThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -651,7 +850,8 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         e.key,
         e.shiftKey,
         store.getState().activeTool,
-        store.getState().lastToolPerGroup
+        store.getState().lastToolPerGroup,
+        aiAvailable
       );
       if (next) {
         e.preventDefault();
@@ -670,7 +870,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     };
     // Read tool state through getState() so switching tools doesn't re-bind the
     // window listener on every keystroke.
-  }, [isVideo, editingTextId, store]);
+  }, [isVideo, editingTextId, store, aiAvailable]);
 
   // Keep the window key handler's view of the draft current without re-binding
   // the listener on every anchor. Writing the ref in an effect rather than
@@ -690,8 +890,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       setPenDraft(null);
       freeformTrail.current = null;
       penDragging.current = false;
+      clearGradient();
     });
-  }, [store]);
+  }, [store, clearGradient]);
 
   // A paint stroke mutates the raster buffer in place, so the Konva image prop
   // keeps the same object identity and React alone won't trigger a repaint.
@@ -728,17 +929,41 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           .filter((ref) => !videoOutput?.tracks.find((track) => track.id === ref.trackId)?.locked)
           .map((ref) => ref.clipId)
       : selectedIds;
+    const activeChildren = (pageOutput as DesignerOutput | undefined)?.children || [];
     const nodeIds = isVideo
       ? ids
-      : selectionLeafIds((pageOutput as DesignerOutput | undefined)?.children || [], ids);
+      : (() => {
+          // Lock is inherited. A selected group expands to its leaves, but a
+          // leaf inside a locked group must not get transform handles — the
+          // Layers panel already shows it as locked, and resizing here would
+          // write geometry the lock is supposed to protect.
+          const lockedIds = effectivelyLockedIds(activeChildren);
+          return selectionLeafIds(activeChildren, ids).filter((id) => !lockedIds.has(id));
+        })();
     const nodes = nodeIds
       .map((id) => stage.findOne('#' + id))
       .filter((n): n is Konva.Node => !!n);
+    const stageTransform = [
+      stage.x(), stage.y(), stage.scaleX(), stage.scaleY(), stage.rotation(),
+    ].join(':');
+    const stageTransformChanged = transformerStageTransformRef.current !== stageTransform;
+    transformerStageTransformRef.current = stageTransform;
+    const refreshNodeTransforms = () => nodes.forEach(refreshTransformerNodeTransform);
     const current = transformer.nodes();
     const unchanged =
       current.length === nodes.length &&
       current.every((n, i) => n === nodes[i]);
-    if (unchanged) return;
+    if (unchanged) {
+      if (stageTransformChanged) {
+        // A cached effect wrapper stops Konva's descendant invalidation. Refresh
+        // only selected nodes so the Transformer uses the current stage matrix.
+        refreshNodeTransforms();
+        transformer.forceUpdate();
+        transformer.getLayer()?.batchDraw();
+      }
+      return;
+    }
+    refreshNodeTransforms();
     transformer.nodes(nodes);
     transformer.getLayer()?.batchDraw();
   });
@@ -822,6 +1047,14 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       // Selection tools: marquee, lasso, quick/object selection.
       if (isSelectionTool(effectiveTool) && pos) {
         if (effectiveTool === 'object-select') {
+          // The tool can stay active after a provider is removed or agent
+          // readiness re-resolves false. Never fire the paid remove-background
+          // call in that state; hand the click to the AI-free Quick Selection.
+          if (!aiAvailable) {
+            store.getState().setActiveTool('quick-select');
+            paint.beginSelection('quick-select', pos, e.evt);
+            return;
+          }
           if (selectedIds.length === 1) void paint.runObjectSelection(selectedIds[0]);
           return;
         }
@@ -859,15 +1092,25 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             );
             return;
           }
+          if (penEditLocked) {
+            toaster.show(
+              t('designer_layer_locked', 'Layer is locked'),
+              'warning'
+            );
+            return;
+          }
           const local = { x: pos.x - target.x, y: pos.y - target.y };
           if (effectiveTool === 'pen-add-anchor') {
-            updateElement(target.id, refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local)));
-            pushHistory();
+            const accepted = updateElement(
+              target.id,
+              refitPathElement(target, addAnchorAt(target.nodes || [], !!target.closed, local))
+            );
+            if (accepted) pushHistory();
             return;
           }
           const idx = findNodeAt(target.nodes || [], local, hitRadius);
           if (idx >= 0) {
-            updateElement(
+            const accepted = updateElement(
               target.id,
               refitPathElement(
                 target,
@@ -876,7 +1119,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   : convertAnchorAt(target.nodes || [], idx, !!target.closed)
               )
             );
-            pushHistory();
+            if (accepted) pushHistory();
           }
           return;
         }
@@ -907,13 +1150,30 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         return;
       }
 
-      // Gradient: drag across the selected element to set the gradient angle.
-      // `fillGradient` already exists in the schema and both renderers draw it,
-      // so this tool is purely a way to author the angle by dragging.
       if (effectiveTool === 'gradient' && pos) {
-        if (selectedIds.length === 1) {
-          gradientStart.current = { x: pos.x, y: pos.y };
+        if (isVideo) return;
+        let node: Konva.Node | null = e.target as Konva.Node;
+        let target: DesignerElement | undefined;
+        while (node) {
+          const id = node.id();
+          target = (pageOutput?.children || []).find((element) => element.id === id);
+          if (target || node === stageRef.current) break;
+          node = node.getParent();
         }
+        if (outputFrozen || !target || !gradientTargetSupported(target)) {
+          toaster.show(t('tool_opt_gradient_target_hint', 'Drag across an unlocked text, shape, closed path, or fill layer.'), 'warning');
+          return;
+        }
+        const session: GradientSession = {
+          targetId: target.id,
+          outputIndex: currentOutput,
+          page: currentPage,
+          start: pos,
+          current: pos,
+          dragging: true,
+        };
+        setGradientSession(session);
+        projectGradient(session);
         return;
       }
 
@@ -925,15 +1185,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         const fontSize = Number(opts.fontSize ?? 32);
         const created = addText(
           store as never,
-          { fontSize, ...(effectiveTool === 'type-vertical' ? {} : {}) },
-          { at: { x: Math.round(pos.x), y: Math.round(pos.y) } }
+          { fontSize },
+          {
+            at: { x: Math.round(pos.x), y: Math.round(pos.y) },
+            orientation: effectiveTool === 'type-vertical' ? 'vertical' : 'horizontal',
+          }
         );
         if (created && !isVideo) {
           store.getState().setSelectedIds([created]);
-          store.getState().updateElement(created, {
-            align: 'left',
-            ...(effectiveTool === 'type-vertical' ? { verticalAlign: 'top' as const } : {}),
-          });
+          store.getState().updateElement(created, { align: 'left' });
           setEditingTextId(created);
         }
         store.getState().setActiveTool('move');
@@ -965,6 +1225,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       setSelectedIds,
       store,
       penEditTarget,
+      penEditLocked,
       selectedIds,
       addElement,
       updateElement,
@@ -974,12 +1235,26 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       t,
       zoom,
       isVideo,
+      aiAvailable,
+      pageOutput,
+      currentOutput,
+      currentPage,
+      outputFrozen,
+      projectGradient,
+      setGradientSession,
     ]
   );
 
   const handleStageMouseMove = useCallback(
     (e: CanvasInputEvent) => {
       const stagePos = stageRef.current?.getRelativePointerPosition();
+
+      if (stagePos && effectiveTool === 'gradient' && gradientSessionRef.current?.dragging) {
+        const next = { ...gradientSessionRef.current, current: stagePos };
+        setGradientSession(next);
+        projectGradient(next);
+        return;
+      }
 
       if (stagePos && isPaintTool(effectiveTool)) {
         paint.movePaint(effectiveTool, stagePos);
@@ -1030,7 +1305,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     },
     // Empty deps here silently froze the handler on the first render's tool, so
     // paint strokes only ever stamped once (on mousedown) and never dragged.
-    [effectiveTool, paint]
+    [effectiveTool, paint, projectGradient, setGradientSession]
   );
 
   const handleStageMouseUp = useCallback((e?: CanvasInputEvent) => {
@@ -1067,37 +1342,16 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       return;
     }
 
-    // Commit a gradient drag: the angle of the drag becomes the gradient angle
-    // on the selected element.
-    if (gradientStart.current) {
-      const stage = stageRef.current;
-      const pos = stage?.getRelativePointerPosition();
-      const s = gradientStart.current;
-      gradientStart.current = null;
-      if (pos && selectedIds.length === 1) {
-        const dx = pos.x - s.x;
-        const dy = pos.y - s.y;
-        if (Math.hypot(dx, dy) >= 4) {
-          const el = ((pageOutput as DesignerOutput | undefined)?.children || []).find(
-            (c) => c.id === selectedIds[0]
-          );
-          const angle = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
-          const opts = store.getState().toolOptions['gradient'] || {};
-          updateElement(selectedIds[0], {
-            fillGradient: {
-              type: (opts.type as 'linear' | 'radial') || 'linear',
-              angle,
-              // Seed from the element's own fill so the drag reads as "fade my
-              // colour out" rather than replacing it with arbitrary colours.
-              stops: [
-                { offset: 0, color: el?.fill || '#2B5CD3' },
-                { offset: 1, color: '#FFFFFF' },
-              ],
-            },
-          });
-          pushHistory();
-        }
+    if (gradientSessionRef.current) {
+      const session = gradientSessionRef.current;
+      const pos = stageRef.current?.getRelativePointerPosition();
+      const next = { ...session, current: pos || session.current, dragging: false };
+      if (Math.hypot(next.current.x - next.start.x, next.current.y - next.start.y) < 4) {
+        clearGradient();
+        return;
       }
+      setGradientSession(next);
+      projectGradient(next);
       return;
     }
 
@@ -1184,11 +1438,11 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     effectiveTool,
     isVideo,
     store,
-    selectedIds,
-    updateElement,
-    pushHistory,
     addElement,
     paint,
+    clearGradient,
+    projectGradient,
+    setGradientSession,
   ]);
 
   // Snapping during drag: align edges/centers to other elements + output guides (B3).
@@ -1336,7 +1590,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           return id ? [{ id, updates: { x: node.x(), y: node.y() } }] : [];
         });
         if (patches.length) {
-          commitElementGesture(patches);
+          commitElementGesture(patches, patches.length === 1 ? 'move_layer' : 'move_layers');
           // Gesture committed: rebuild the cached wrappers around the moved
           // nodes exactly once (see useGeometryNonce). Other commit paths (a
           // direct-select anchor drag ends here with no element id) are caught
@@ -1370,12 +1624,29 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   const bakeTransform = useCallback(
     (e: Konva.KonvaEventObject<Event>) => {
       const trNodes = transformerRef.current?.nodes() || [];
-      const nodes = trNodes.length > 0 ? trNodes : [e.target];
+      const target = e.target as Konva.Node | undefined;
+      // Prefer the live transformer, fall back to the nodes captured at
+      // transformstart (the transformer destroys itself before emitting the
+      // final `transformend`), then to the event target, and finally to
+      // nothing: a missing target must not reach `node.id()`.
+      const nodes = trNodes.length > 0
+        ? trNodes
+        : transformNodesRef.current.length > 0
+          ? transformNodesRef.current
+          : target
+            ? [target]
+            : [];
       const anchor = transformerRef.current?.getActiveAnchor();
       const children =
         (store.getState().doc.outputs[store.getState().currentOutput] as
           | DesignerOutput
           | undefined)?.children || [];
+      // Same inherited-lock rule as the Transformer binding. The handles are
+      // already filtered, but a stale gesture or a programmatic transform end
+      // must still not bake geometry for a locked layer.
+      const lockedIds = effectivelyLockedIds(
+        (pageOutput as DesignerOutput | undefined)?.children || children
+      );
 
       const patches: { id: string; patch: ReturnType<typeof buildResizePatch> }[] = [];
       if (transformOriginalsRef.current.size === 0) {
@@ -1387,7 +1658,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       }
       nodes.forEach((node) => {
         const id = node.id();
-        if (!id) return;
+        if (!id || lockedIds.has(id)) return;
         const el = children.find((c) => c.id === id);
         if (!el) return;
         // Konva's `Line` overrides `width()` to return the bbox of its POINTS,
@@ -1424,7 +1695,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       });
       return patches;
     },
-    [store]
+    [store, pageOutput]
   );
 
   const handleTransform = useCallback(
@@ -1463,9 +1734,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           rafIdRef.current = null;
         }
         const patches = bakeTransform(e);
-        if (!patches.length) return;
         const originals = new Map(transformOriginalsRef.current);
+        // The gesture is over either way: do not let a later transformend (or a
+        // second one from a destroyed Transformer) reuse this gesture's nodes.
+        transformNodesRef.current = [];
         transformOriginalsRef.current.clear();
+        if (!patches.length) return;
         const history = store.getState().history;
         patches.forEach(({ id, patch }) => updateElement(id, patch));
 
@@ -1518,7 +1792,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             maskEnabled: true,
           });
         });
-        pushHistory();
+        // Name the operation the baked geometry actually performed. The full
+        // resize patch always carries x/y/width/height/rotation, and
+        // elementPatchHistoryLabel checks position first, so diff against the
+        // pre-gesture element and pass only the fields that changed. A mask
+        // remap keeps its own label (one entry per gesture).
+        const first = patches[0];
+        const original = originals.get(first.id);
+        const geometry: Record<string, unknown> = {};
+        if (!original || first.patch.width !== original.width || first.patch.height !== original.height) {
+          geometry.width = first.patch.width;
+          geometry.height = first.patch.height;
+        }
+        if (!original || first.patch.rotation !== original.rotation) {
+          geometry.rotation = first.patch.rotation;
+        }
+        pushHistory(remapped.length ? 'edit_mask' : elementPatchHistoryLabel(geometry));
         // Same commit-time cache rebuild as dragEnd (see useGeometryNonce).
         bumpGeometryNow();
       }, noteGestureEnd);
@@ -1579,7 +1868,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     drawStart.current = null;
     marqueeStart.current = null;
     freeformTrail.current = null;
-    gradientStart.current = null;
+    clearGradient();
     penDragging.current = false;
     setMarquee(null);
     setPenDraft(null);
@@ -1607,7 +1896,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         y: (center.y - current.viewportY) / current.zoom,
       },
     };
-  }, [effectiveTool, paint, store]);
+  }, [effectiveTool, paint, store, clearGradient]);
 
   const handlePinchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
     if (!suppressTouchRef.current) return;
@@ -1646,14 +1935,13 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   const fitToScreen = useCallback(() => {
     if (!stageSize.width || !stageSize.height) return;
-    const scaleX = stageSize.width / output.width;
-    const scaleY = stageSize.height / output.height;
-    const next = Math.min(scaleX, scaleY) * FIT_PADDING;
-    setZoom(next);
-    setViewport(
-      (stageSize.width - output.width * next) / 2,
-      (stageSize.height - output.height * next) / 2
+    const next = fitCanvasToViewport(
+      stageSize,
+      { width: output.width, height: output.height },
+      FIT_PADDING
     );
+    setZoom(next.zoom);
+    setViewport(next.x, next.y);
   }, [stageSize, output.width, output.height, setZoom, setViewport]);
 
   // Auto fit-to-screen once the stage is measured and whenever the doc's
@@ -1680,13 +1968,17 @@ export const DesignerCanvas: FC<CanvasProps> = ({
 
   // Refit the canvas when the viewport changes (window/browser resize, device
   // tilt/orientation) — rescales to fit and re-centers in the gray area, which
-  // reads better than a same-zoom recenter on big aspect changes. Only fires on
-  // a genuine stage-size change (side panels are absolute overlays, so toggling
-  // them doesn't trigger this). The first measurement is owned by the
-  // fit-on-doc-size effect above, so skip it here.
+  // reads better than a same-zoom recenter on big aspect changes. Compare the
+  // width the canvas would have WITHOUT the docked panel, so opening or
+  // closing the panel keeps the user's zoom and pan and only a genuine resize
+  // re-fits. The first measurement is owned by the fit-on-doc-size effect
+  // above, so skip it here. The docked state stays in a ref (synced on render,
+  // kept out of the deps) so this still fires only on measured-size changes.
+  const dockedWorkspaceOpenRef = useRef(dockedWorkspaceOpen);
+  dockedWorkspaceOpenRef.current = dockedWorkspaceOpen;
   const lastStageSize = useRef({ width: 0, height: 0 });
   useEffect(() => {
-    const width = stageSize.width;
+    const width = stageSize.width + (dockedWorkspaceOpenRef.current ? DOCKED_WORKSPACE_WIDTH : 0);
     const height = stageSize.height;
     const prev = lastStageSize.current;
     lastStageSize.current = { width, height };
@@ -1700,6 +1992,12 @@ export const DesignerCanvas: FC<CanvasProps> = ({
     (e: React.KeyboardEvent) => {
       if (editingTextId) return;
       if (cropEnabled && (e.key === 'Enter' || e.key === 'Escape')) return;
+      if (gradientSessionRef.current && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        if (e.key === 'Enter') commitGradient();
+        else clearGradient();
+        return;
+      }
       store.getState().clearElementPreview();
       const st = store.getState();
       const mod = e.ctrlKey || e.metaKey;
@@ -1831,17 +2129,18 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               moved = true;
             }
           }
-          if (moved) st.pushHistory('Nudge clips');
+          if (moved) st.pushHistory('nudge_clips');
           return;
         }
         if (selectedIds.length === 0) return;
+        const children = (pageOutput as DesignerOutput | undefined)?.children || [];
         let moved = false;
-        selectedIds.forEach((id) => {
-          const el = ((pageOutput as any)?.children || []).find((c: any) => c.id === id);
-          if (!el || el.locked || el.hidden) return;
+        selectionLeafIds(children, selectedIds).forEach((id) => {
+          const el = children.find((candidate) => candidate.id === id);
+          if (!el || isEffectivelyLocked(children, el) || isEffectivelyHidden(children, el)) return;
           moved = updateElement(id, { x: el.x + dx, y: el.y + dy }) || moved;
         });
-        if (moved) pushHistory();
+        if (moved) pushHistory('nudge_layers');
       } else if (e.key === 'Enter') {
         if (selectedIds.length === 1) {
           if (resolveTextEditTarget(pageOutput as DesignerOutput | undefined, doc.symbols, selectedIds[0])) {
@@ -1851,7 +2150,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         }
       }
     },
-    [editingTextId, selectedIds, setSelectedIds, updateElement, output, pageOutput, doc, store, pushHistory, isVideo, cropEnabled]
+    [editingTextId, selectedIds, setSelectedIds, updateElement, output, pageOutput, doc, store, pushHistory, isVideo, cropEnabled, commitGradient, clearGradient]
   );
 
   const handleStageDblClick = useCallback(
@@ -1911,19 +2210,33 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           ? findImageDropTarget(e.clientX, e.clientY, rect)
           : null;
         if (replacement) {
-          void replaceMediaImageAtDropTarget({
-            store,
-            target: replacement.target,
-            item: stock.item,
-          })
-            .then((replaced) => {
+          void (async () => {
+            let item = stock.item;
+            // Content packs only expose preview URLs from search, so mint the
+            // licensed asset before it replaces the target. Free stock replaces
+            // directly, as before.
+            try {
+              item = await importContentPack(item);
+            } catch (error) {
+              toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+              return;
+            }
+            try {
+              const replaced = await replaceMediaImageAtDropTarget({
+                store,
+                target: replacement.target,
+                item,
+              });
+              if (replaced && item.fileId) {
+                await recordFileUsage(fetch, item.fileId, 'replace');
+              }
               if (!replaced) {
                 toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
               }
-            })
-            .catch((error) => {
+            } catch (error) {
               toaster.show(imageDropErrorMessage(error, t), 'warning');
-            });
+            }
+          })();
           return;
         }
         void onInsertMedia?.(stock.kind, stock.item, { x: px, y: py });
@@ -1969,9 +2282,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       if (replacementTarget) {
         setUploadingFile(true);
         void uploadDroppedImage(fetch, file)
-          .then((item) => replaceUploadedImageAtDropTarget({
-            fetch, store, target: replacementTarget.target, item,
-          }))
+          .then(async (item) => {
+            const replaced = await replaceUploadedImageAtDropTarget({
+              fetch, store, target: replacementTarget.target, item,
+            });
+            if (replaced && item.fileId) {
+              await recordFileUsage(fetch, item.fileId, 'replace');
+            }
+            return replaced;
+          })
           .then((replaced) => {
             if (!replaced) {
               toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
@@ -2059,6 +2378,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               fitMode: 'cover',
               focalPoint: { x: 0.5, y: 0.5 },
             });
+            void recordFileUsage(fetch, data.id, 'insert');
             setUploadingFile(false);
           };
           img.onerror = () => {
@@ -2072,7 +2392,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           toaster.show(t('failed_to_upload_file', 'Failed to upload file'), 'warning');
         });
     },
-    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia]
+    [addElement, viewportX, viewportY, zoom, store, output, outputFrozen, toaster, fetch, isVideo, t, findImageDropTarget, onInsertMedia, importContentPack]
   );
 
   const bg = pageOutput?.bg;
@@ -2083,11 +2403,22 @@ export const DesignerCanvas: FC<CanvasProps> = ({
   // fold — matching the server, where drawBackground composites it over the base.
   const bgTexture = bg?.texture ? textureFillProps(bg.texture) : null;
 
+  const dismissMobileSheet = (event: React.MouseEvent<HTMLDivElement> | React.TouchEvent<HTMLDivElement>) => {
+    if (!mobileSheetOpen || !onMobileSheetDismiss) return false;
+    if (event.type === 'mousedown' && (event as React.MouseEvent<HTMLDivElement>).button !== 0) return false;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.konva-stage')) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    onMobileSheetDismiss();
+    return true;
+  };
+
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       ref={containerRef}
-      className={`flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container ${mobileSheetOpen ? 'mobile:min-h-0' : 'mobile:min-h-[24dvh]'}`}
+      className="flex-1 min-w-0 min-h-[240px] relative overflow-hidden bg-[#e5e7eb] designer-canvas-container mobile:min-h-0"
       // Space-to-pan always wins over the tool's own cursor, so the transient
       // Hand reads correctly no matter which tool is selected.
       style={{
@@ -2104,7 +2435,10 @@ export const DesignerCanvas: FC<CanvasProps> = ({
       role="application"
       aria-label={t('design_canvas', 'Design canvas')}
       onKeyDown={handleKeyDown}
-      onTouchStartCapture={handlePinchStart}
+      onMouseDownCapture={dismissMobileSheet}
+      onTouchStartCapture={(event) => {
+        if (!dismissMobileSheet(event)) handlePinchStart(event);
+      }}
       onTouchMoveCapture={handlePinchMove}
       onTouchEndCapture={handlePinchEnd}
       onTouchCancelCapture={handlePinchEnd}
@@ -2239,6 +2573,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             symbols={doc.symbols}
             editingTextId={editingTextId}
             geometryNonce={geometryNonce}
+            gestureDepth={gestureDepth}
             // Re-cache the adjustment scopes once the bg image arrives — see
             // `backdropKey` on ElementsProps.
             backdropKey={bgImage ? 'bg-loaded' : 'bg-pending'}
@@ -2493,12 +2828,16 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             </>
           )}
 
-          {/* Direct Selection: expose the selected path's anchors for dragging. */}
+          {/* Direct Selection: expose the selected path's anchors for dragging.
+              A locked path (own lock or a locked parent group) keeps its
+              anchors visible for inspection, but they refuse to drag and say
+              why instead of silently editing geometry. */}
           {effectiveTool === 'direct-select' && penEditTarget && (
             <>
               {(penEditTarget.nodes || []).map((n, i) => (
                 <Rect
                   key={`node-${i}`}
+                  name="path-anchor"
                   x={penEditTarget.x + n.x - 4 / zoom}
                   y={penEditTarget.y + n.y - 4 / zoom}
                   width={8 / zoom}
@@ -2506,8 +2845,23 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                   fill="#ffffff"
                   stroke="#2B5CD3"
                   strokeWidth={1 / zoom}
-                  draggable={true}
+                  draggable={!penEditLocked}
+                  onMouseDown={() => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                    }
+                  }}
                   onDragEnd={(e) => {
+                    if (penEditLocked) {
+                      toaster.show(
+                        t('designer_layer_locked', 'Layer is locked'),
+                        'warning'
+                      );
+                      return;
+                    }
                     const node = e.target;
                     const nodes = (penEditTarget.nodes || []).slice();
                     const dx = node.x() + 4 / zoom - (penEditTarget.x + nodes[i].x);
@@ -2523,8 +2877,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                         ? { outX: (nodes[i].outX as number) + dx, outY: (nodes[i].outY as number) + dy }
                         : {}),
                     };
-                    updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes));
-                    pushHistory();
+                    if (updateElement(penEditTarget.id, refitPathElement(penEditTarget, nodes))) {
+                      pushHistory('edit_path');
+                    }
                   }}
                 />
               ))}
@@ -2556,7 +2911,6 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                 const h = Math.max(16, Math.round(node.y() + 14 / zoom));
                 setArtboardPreview(null);
                 store.getState().resizeOutput(currentOutput, w, h);
-                pushHistory();
               }}
             />
           )}
@@ -2571,6 +2925,37 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               dash={[6 / zoom, 4 / zoom]}
               listening={false}
             />
+          )}
+
+          {gradientSession && gradientTarget && (
+            <>
+              <Rect
+                name="gradient-target-highlight"
+                x={gradientTarget.x}
+                y={gradientTarget.y}
+                width={gradientTarget.width}
+                height={gradientTarget.height}
+                rotation={gradientTarget.rotation}
+                scaleX={gradientTarget.flipX ? -1 : 1}
+                scaleY={gradientTarget.flipY ? -1 : 1}
+                offsetX={gradientTarget.flipX ? gradientTarget.width : 0}
+                offsetY={gradientTarget.flipY ? gradientTarget.height : 0}
+                stroke="#2B5CD3"
+                strokeWidth={2 / zoom}
+                dash={[6 / zoom, 4 / zoom]}
+                listening={false}
+              />
+              <KonvaLine
+                name="gradient-drag-guide"
+                points={[
+                  gradientSession.start.x, gradientSession.start.y,
+                  gradientSession.current.x, gradientSession.current.y,
+                ]}
+                stroke="#2B5CD3"
+                strokeWidth={2 / zoom}
+                listening={false}
+              />
+            </>
           )}
 
           {/* Crop tool: direct-manipulation overlay over the selected element.
@@ -2602,6 +2987,21 @@ export const DesignerCanvas: FC<CanvasProps> = ({
             />
           )}
 
+          {groupOutlines.map((outline) => (
+            <Rect
+              key={outline.groupId}
+              name="group-selection-outline"
+              x={outline.x - 4 / zoom}
+              y={outline.y - 4 / zoom}
+              width={outline.width + 8 / zoom}
+              height={outline.height + 8 / zoom}
+              stroke="#2B5CD3"
+              strokeWidth={1.5 / zoom}
+              dash={[2 / zoom, 3 / zoom]}
+              listening={false}
+            />
+          ))}
+
           {/* Transform handles belong to the Move tool. Other tools keep the
               selection but hide the handles, so a stray anchor can't swallow a
               brush stroke or a marquee drag. */}
@@ -2610,8 +3010,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           {!outputFrozen && (isVideo ? selectedClips.length > 0 : selectedIds.length > 0) &&
             effectiveTool === 'move' && (
             <Transformer
-              ref={transformerRef}
+              ref={setTransformerRef}
               rotateEnabled={true}
+              ignoreStroke={true}
               enabledAnchors={['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right']}
               borderStroke="#2B5CD3"
               borderStrokeWidth={1.5}
@@ -2622,6 +3023,9 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               rotateAnchorOffset={coarsePointer ? 40 : 24}
               onTransformStart={() => {
                 if (isVideo) return;
+                const transformer = transformerRef.current;
+                transformNodesRef.current = transformer ? transformer.nodes().slice() : [];
+                transformOriginalsRef.current.clear();
                 noteGestureStart();
                 store.getState().beginGesture();
               }}
@@ -2631,6 +3035,28 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           )}
         </Layer>
       </Stage>
+
+      {gradientReady && gradientTarget && (
+        <div
+          data-testid="gradient-actions"
+          className="absolute bottom-4 start-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-md border border-studioBorder bg-newBgColorInner p-1 shadow-menu"
+        >
+          <button
+            type="button"
+            className="min-h-[32px] px-3 rounded-sm bg-designerAccent text-[12px] font-medium text-white hover:bg-designerAccent/90"
+            onClick={commitGradient}
+          >
+            {t('apply', 'Apply')}
+          </button>
+          <button
+            type="button"
+            className="min-h-[32px] px-3 rounded-sm text-[12px] text-textColor hover:bg-boxHover"
+            onClick={clearGradient}
+          >
+            {t('cancel', 'Cancel')}
+          </button>
+        </div>
+      )}
 
       {effectiveTool === 'crop' && cropEnabled && (
         <div
@@ -2860,6 +3286,7 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           locked: false,
           hidden: false,
           text: clip.text || '',
+          textOrientation: clip.textOrientation,
           fontFamily: clip.fontFamily,
           fontSize: clip.fontSize,
           fontWeight: clip.fontWeight,
@@ -2888,28 +3315,38 @@ export const DesignerCanvas: FC<CanvasProps> = ({
         );
       })()}
 
-      <div className="absolute bottom-4 right-4 flex items-center gap-2 bg-newBgColorInner border border-studioBorder rounded-lg px-3 py-2 text-[12px] text-newTextColor/60">
+      <div
+        role="group"
+        aria-label={t('canvas_zoom_controls', 'Canvas zoom controls')}
+        data-testid="canvas-zoom-controls"
+        className="absolute bottom-3 start-3 z-10 flex items-center gap-1 rounded-lg border border-studioBorder bg-newBgColorInner px-2 py-1.5 text-[12px] text-textColor shadow-menu"
+      >
         <button
+          type="button"
           onClick={() => setZoom(zoom / 1.25)}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30"
+          className="flex h-8 w-8 items-center justify-center rounded-sm text-[18px] hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('zoom_out', 'Zoom out')}
         >
           −
         </button>
-        <span className="min-w-[40px] text-center">{Math.round(zoom * 100)}%</span>
+        <span aria-live="polite" aria-atomic="true" className="min-w-[48px] text-center tabular-nums">
+          {Math.round(zoom * 100)}%
+        </span>
         <button
+          type="button"
           onClick={() => setZoom(zoom * 1.25)}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30"
+          className="flex h-8 w-8 items-center justify-center rounded-sm text-[18px] hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('zoom_in', 'Zoom in')}
         >
           +
         </button>
         <button
+          type="button"
           onClick={fitToScreen}
-          className="w-7 h-7 flex items-center justify-center rounded-sm hover:bg-studioBorder/30 text-[10px]"
+          className="flex h-8 min-w-12 items-center justify-center rounded-sm px-2 font-medium hover:bg-studioBorder/30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           aria-label={t('fit_to_screen', 'Fit to screen')}
         >
-          ⊞
+          {t('fit', 'Fit')}
         </button>
       </div>
 

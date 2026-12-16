@@ -50,7 +50,8 @@ async function installMocks(page: Page) {
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
-    const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
+    const rawPathname = url.pathname;
+    const pathname = rawPathname.startsWith('/api/') ? rawPathname.slice(4) : rawPathname;
 
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
     if (url.hostname === 'www.gravatar.com') return route.fulfill({ status: 204 });
@@ -113,9 +114,9 @@ async function installMocks(page: Page) {
     }
 
     const frontendOrigin = process.env.E2E_FRONTEND_ORIGIN;
-    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !pathname.startsWith('/api/')) {
+    if (frontendOrigin && url.origin === 'https://app.postmill.ai' && !rawPathname.startsWith('/api/')) {
       const frontend = new URL(frontendOrigin);
-      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1'].includes(frontend.hostname)) {
+      if (frontend.protocol !== 'http:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(frontend.hostname)) {
         throw new Error('E2E_FRONTEND_ORIGIN must be a loopback HTTP origin');
       }
       const headers = { ...request.headers() };

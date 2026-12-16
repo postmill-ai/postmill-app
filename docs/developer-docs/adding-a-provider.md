@@ -1,6 +1,6 @@
 # Adding a social channel provider
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Social channel providers are now package-per-provider like every other domain. This guide walks through adding a new social provider to Postmill. The system currently supports 45 social providers. Recent reference implementations include **Tumblr**, **Pixelfed**, and **PeerTube**.
 
@@ -185,7 +185,9 @@ override handleErrors(body: string, status: number) {
 }
 ```
 
-The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. Non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
+The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. `RefreshTokenError` is non-retryable itself, so Inngest does not retry the dead token; the pipeline attempts the refresh, re-runs the post only when it gets a new token, and otherwise marks the channel for reconnect. Other non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
+
+A successful HTTP status is not proof that the platform accepted the post. If the response body reports a rejection (for example Kick/Twitch chat `is_sent: false` or a drop reason), throw `BadBodyError` with the provider's reason. Never fabricate a fallback platform id. The pipeline rejects `error`/`failed` responses, marks the post `ERROR`, and only accepted sends may set the post `PUBLISHED` or emit the published notification.
 
 ### Outbound HTTP
 
@@ -200,6 +202,13 @@ const response = await safeFetch('https://api.provider.com/endpoint', {
   body: JSON.stringify(payload),
 });
 ```
+
+`this.fetch()` applies connect-time SSRF protection and the channel's VPN egress. Without VPN egress it does not require HTTPS or re-validate redirect hops. When the channel's VPN egress is active, it requires a public HTTPS destination and follows redirects manually, re-validating every hop (at most five). Check a user-influenced URL (for example a post media URL) with `isSafePublicHttpsUrl` from `@postmill-ai/provider-kernel` before fetching it through `this.fetch()`, as the Bluesky adapter does for media downloads. Vendor SDKs must use the same channel transport: the YouTube and Google My Business adapters pass a fetch implementation built on the protected `fetchRaw()` (same transport, but non-2xx responses are returned to the SDK instead of being handled) into their Google OAuth2/Gaxios clients. A per-call `timeoutMs` option (capped at 5 minutes) raises the default `OUTBOUND_HTTP_TIMEOUT_MS` budget for known-slow requests such as video uploads.
+
+### Optional: delete and import published posts
+
+- `deletePost(id, accessToken, postDetails, integration, clientInformation?)` removes a published release from the platform and returns `{ status: 'deleted' | 'already_deleted' }`. Wrap the request in `runSocialDelete` from `@postmill-ai/provider-kernel` (it maps a 404 or a thrown `SocialNotFoundError` to `already_deleted`), and split comma-joined release ids with `splitReleaseIds`. Set `deletePost: true` in the capabilities matrix (Step 5).
+- `listPublishedPosts(id, accessToken, since, limit, integration, clientInformation?)` returns the account's own recent posts as `SocialPublishedPost[]`; the `post-import-published` Inngest function calls it after a connect or reconnect.
 
 ## Step 3: Export the provider module
 
@@ -296,7 +305,10 @@ Add an entry for the new provider in `libraries/providers/kernel/src/domains/soc
 | `linkPreview` | Provider generates link previews. |
 | `refreshToken` | Provider supports token refresh. |
 | `watchlist` | Provider supports public-metric probing for competitor tracking. |
+| `deletePost` | Optional. Set to `true` only when the adapter implements `deletePost` (a conformance spec checks the two match). |
 | `richText` | Provider's editor supports links, bullets, and headings (`false` when absent means supported). |
+
+If the adapter implements `comment` (scheduled thread comments posted after the main post), also add its identifier to `SCHEDULED_COMMENT_PROVIDERS` in the same file; the composer uses that set to tell users which selected platforms cannot take scheduled comments, and a conformance spec checks it. The `comments` capability describes the separate comment read/reply surface, not scheduled comments.
 
 ## Step 6: Register in the kernel
 
@@ -324,7 +336,9 @@ Also add the `@postmill-ai/provider-yourprovider` path mapping (and its `/*` twi
 If the provider supports comment reading/reply/liking, implement the optional `ISocialMediaComments` methods:
 
 ```typescript
-commentsCapabilities = { read: true, reply: true, like: false };
+override get commentsCapabilities() {
+  return { read: true, reply: true, like: true };
+}
 
 async fetchComments(
   id: string,
@@ -333,7 +347,7 @@ async fetchComments(
   cursor: string | undefined,
   integration: Integration,
   clientInformation?: ClientInformation
-): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
   return { comments: [], nextCursor: undefined };
 }
 
@@ -342,7 +356,11 @@ async replyToComment(/* ... */): Promise<SocialCommentDTO> { /* ... */ }
 async likeComment(/* ... */): Promise<{ liked: boolean; likeCount?: number }> { /* ... */ }
 ```
 
+The capability flags are a contract, not just documentation: `fetchComments`, `replyToComment` and `likeComment` must exist exactly when `read`, `reply` and `like` are `true` respectively — the comments API exposes `canLike` and returns `400` for a reply or like the channel cannot perform, while comment sync skips providers with `read: false`.
+
 Return an empty `comments` list only after a successful provider response. Fetch, authentication, parsing and malformed-response failures must **throw**: the comment sync reconciles stored `SocialComment` rows against the returned list, so returning `[]` on failure would be treated as "the platform has no comments" (contract comment on `ISocialMediaComments.fetchComments` in `libraries/providers/kernel/src/domains/social-provider.ts`).
+
+If the platform's response is not a complete view of the thread — for example it embeds only the first few replies, caps traversal depth, leaves "more" placeholders, or pages each parent — expand it, or set `complete: false`. The sync service only soft-deletes stored comments that are absent from an authoritative run; `complete: false` skips that reconciliation so an omitted reply is not mistaken for a platform deletion.
 
 ## Step 8: Frontend composer component
 
@@ -370,7 +388,7 @@ Use `vitest run --root libraries/providers/yourprovider` to run the package test
 2. [ ] Implement provider class extending `SocialAbstract` and implementing `SocialProvider`.
 3. [ ] Export a `ProviderModule` through `SocialProviderKernelAdapter`.
 4. [ ] Add `src/v1/metadata.ts`.
-5. [ ] Add an entry to `PROVIDER_CAPABILITIES` in the kernel.
+5. [ ] Add an entry to `PROVIDER_CAPABILITIES` in the kernel (and to `SCHEDULED_COMMENT_PROVIDERS` if the adapter implements `comment`).
 6. [ ] Register the package in `apps/backend/src/providers.generated.ts`, `tsconfig.base.json` and `apps/backend/package.json`.
 7. [ ] Optional: implement `ISocialMediaComments` for comment support.
 8. [ ] Add frontend composer component and icon.

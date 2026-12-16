@@ -16,13 +16,18 @@ export type BrandAsset = {
   fileId?: string;
   url: string;
   caption?: string;
+  kind?: 'sticker';
 };
 
 export type BrandAssetInput = {
   fileId?: string;
   url?: string;
   caption?: string;
+  kind?: 'sticker';
 };
+
+export const brandReferenceAssets = <T extends { kind?: 'sticker' }>(assets: T[]): T[] =>
+  assets.filter((asset) => asset.kind !== 'sticker');
 
 export const BRAND_COLOR_ROLES = ['primary', 'accent', 'background', 'text'] as const;
 export const BRAND_LOGO_ROLES = ['main', 'icon', 'dark'] as const;
@@ -59,6 +64,7 @@ export interface BrandKit {
   isDefault: boolean;
   instructions: string | null;
   language: string | null;
+  timezone: string | null;
   palette: string[];
   colorRoles?: BrandColorRoleAssignment[];
   fontFamilies: string[];
@@ -77,6 +83,7 @@ export interface BrandProfileWrite {
   name?: string;
   instructions?: string | null;
   language?: string | null;
+  timezone?: string | null;
   platformInstructions?: Record<string, any>;
   languageProfiles?: Record<string, any>;
   enabled?: boolean;
@@ -99,7 +106,7 @@ export type BrandProfileInput = Omit<BrandProfileWrite, 'fontFamilies' | 'prefer
 };
 
 const WRITE_FIELDS = [
-  'name', 'instructions', 'language', 'platformInstructions', 'languageProfiles',
+  'name', 'instructions', 'language', 'timezone', 'platformInstructions', 'languageProfiles',
   'enabled', 'isDefault', 'slug', 'logoFileIds', 'palette', 'fontFamilies',
   'preferredFormats', 'customFonts', 'introFileId', 'outroFileId', 'assets', 'enforcement',
 ] as const;
@@ -199,9 +206,10 @@ export const normalizePreferredFormats = (value: unknown): string[] => {
   return [...new Set(formats)];
 };
 
-export const validatePreferredFormats = (value: unknown): string[] => {
+export const validatePreferredFormats = (value: unknown, savedPreferredFormats: readonly string[] = []): string[] => {
   const formats = normalizePreferredFormats(value);
-  const invalid = formats.filter((id) => !VALID_FORMAT_IDS.has(id));
+  const savedSet = new Set(savedPreferredFormats);
+  const invalid = formats.filter((id) => !VALID_FORMAT_IDS.has(id) && !savedSet.has(id));
   if (invalid.length) {
     throw new BadRequestException(`Unknown brand format: ${invalid.join(', ')}`);
   }
@@ -224,7 +232,10 @@ export const normalizeBrandProfile = (brand: Record<string, any>): BrandKit => {
   } as BrandKit;
 };
 
-export const normalizeBrandProfilePatch = (patch: BrandProfileInput): BrandProfileWrite => {
+export const normalizeBrandProfilePatch = (
+  patch: BrandProfileInput,
+  savedPreferredFormats: readonly string[] = [],
+): BrandProfileWrite => {
   const normalized = { ...patch } as BrandProfileWrite;
   if (patch.palette !== undefined) normalized.palette = normalizePalette(patch.palette, true).stored;
   if (patch.logoFileIds !== undefined) normalized.logoFileIds = normalizeLogoFiles(patch.logoFileIds, true).stored;
@@ -232,7 +243,7 @@ export const normalizeBrandProfilePatch = (patch: BrandProfileInput): BrandProfi
     normalized.fontFamilies = normalizeStrings(patch.fontFamilies, 'name');
   }
   if (patch.preferredFormats !== undefined) {
-    normalized.preferredFormats = validatePreferredFormats(patch.preferredFormats);
+    normalized.preferredFormats = validatePreferredFormats(patch.preferredFormats, savedPreferredFormats);
   }
   return normalized;
 };

@@ -8,6 +8,27 @@ import { AddonExtraColumn } from '@postmill-ai/nestjs-libraries/database/prisma/
 import dayjs from 'dayjs';
 import { Organization } from '@prisma/client';
 
+// How long a swept-but-un-syncable subscription row is skipped before the
+// daily backfill retries it (see findSubscriptionsMissingSchedule).
+const SCHEDULE_RECHECK_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/** True for a Prisma unique violation on a redeemed code (not row `id`). */
+function isUsedCodeViolation(err: unknown): boolean {
+  const error = err as { code?: string; meta?: { target?: unknown } };
+  if (error?.code !== 'P2002') {
+    return false;
+  }
+  const target = error.meta?.target;
+  return Array.isArray(target)
+    ? target.includes('code')
+    : target === 'code';
+}
+
+// `Subscription.provider` for operator/lifetime grants (same value as
+// MANUAL_PROVIDER in payments.service.ts; imported from there it would create a
+// payments.service → subscription.service → repository import cycle).
+const MANUAL_PROVIDER_ID = 'manual';
+
 @Injectable()
 export class SubscriptionRepository {
   constructor(
@@ -19,12 +40,19 @@ export class SubscriptionRepository {
     private _prisma: PrismaService,
   ) {}
 
-  getCode(code: string) {
-    return this._usedCodes.model.usedCodes.findFirst({
-      where: {
-        code,
-      },
-    });
+  async getCode(code: string) {
+    return (
+      (await this._usedCodes.model.usedCodes.findFirst({
+        where: {
+          code,
+        },
+      })) ??
+      (await this._prisma.redeemedLifetimeCode.findUnique({
+        where: {
+          code,
+        },
+      }))
+    );
   }
 
   getSubscriptionByOrganizationId(organizationId: string) {
@@ -115,7 +143,12 @@ export class SubscriptionRepository {
     cancelAt: number | null,
     code?: string,
     org?: { id: string },
-    provider = 'stripe'
+    provider = 'stripe',
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -124,55 +157,102 @@ export class SubscriptionRepository {
       return;
     }
 
-    await this._subscription.model.subscription.upsert({
-      where: {
-        organizationId: findOrg.id,
-        ...(!code
-          ? {
-              organization: this._customerWhere(customerId, provider),
-            }
-          : {}),
-      },
-      update: {
-        subscriptionTier: billing,
-        totalChannels,
-        period,
-        identifier,
-        isLifetime: !!code,
-        cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
-        deletedAt: null,
-        provider,
-      },
-      create: {
-        organizationId: findOrg.id,
-        subscriptionTier: billing,
-        isLifetime: !!code,
-        totalChannels,
-        period,
-        cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
-        identifier,
-        deletedAt: null,
-        provider,
-      },
-    });
+    try {
+      // One transaction so a losing concurrent redemption leaves no partial
+      // grant behind: either the code is reserved and the subscription is
+      // written, or neither happens.
+      return await this._prisma.$transaction(async (tx) => {
+        if (code) {
+          // Record the permanent tombstone before granting anything. It has no
+          // organization link, so it outlives the redeeming org. Both tables
+          // key on `code`, so two simultaneous redemptions serialize here; the
+          // second insert blocks until the first commits, then fails P2002.
+          await tx.redeemedLifetimeCode.create({
+            data: {
+              code,
+            },
+          });
+          await tx.usedCodes.create({
+            data: {
+              code,
+              orgId: findOrg.id,
+            },
+          });
+        }
 
-    await this._organization.model.organization.update({
-      where: {
-        id: findOrg.id,
-      },
-      data: {
-        isTrailing,
-        allowTrial: false,
-      },
-    });
+        await tx.subscription.upsert({
+          where: {
+            organizationId: findOrg.id,
+            ...(!code
+              ? {
+                  organization: this._customerWhere(customerId, provider),
+                }
+              : {}),
+          },
+          update: {
+            subscriptionTier: billing,
+            totalChannels,
+            period,
+            identifier,
+            isLifetime: !!code,
+            cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
+            deletedAt: null,
+            provider,
+            // Manual grants clear stale dunning and deferred-downgrade markers;
+            // vendor events retain their own handling in PaymentsService.applyEvent.
+            ...(provider === MANUAL_PROVIDER_ID
+              ? { gracePeriodEnd: null, pendingTier: null }
+              : {}),
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
+            ...(schedule
+              ? {
+                  trialEndsAt: schedule.trialEndsAt,
+                  currentPeriodEnd: schedule.currentPeriodEnd,
+                }
+              : {}),
+          },
+          create: {
+            organizationId: findOrg.id,
+            subscriptionTier: billing,
+            isLifetime: !!code,
+            totalChannels,
+            period,
+            cancelAt: cancelAt ? new Date(cancelAt * 1000) : null,
+            identifier,
+            deletedAt: null,
+            provider,
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
+            ...(schedule
+              ? {
+                  trialEndsAt: schedule.trialEndsAt,
+                  currentPeriodEnd: schedule.currentPeriodEnd,
+                }
+              : {}),
+          },
+        });
 
-    if (code) {
-      await this._usedCodes.model.usedCodes.create({
-        data: {
-          code,
-          orgId: findOrg.id,
-        },
+        await tx.organization.update({
+          where: {
+            id: findOrg.id,
+          },
+          data: {
+            isTrailing,
+            allowTrial: false,
+          },
+        });
       });
+    } catch (err) {
+      // A P2002 on `code` means another request redeemed this lifetime code
+      // first. The transaction rolled back, so report "already used" instead of
+      // letting the caller treat it as a server error.
+      if (isUsedCodeViolation(err)) {
+        return false;
+      }
+      throw err;
     }
   }
 
@@ -282,13 +362,20 @@ export class SubscriptionRepository {
     });
   }
 
-  // Rows whose scheduled end has passed — the expiry cron tears these down for
-  // providers that cannot keep a cancelled subscription alive until period end.
-  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
-  // (its own teardown webhook) and manual grants are excluded so they can never
-  // crowd out rows that genuinely need the cron.
+  // `Organization.isTrailing` is the historical trial marker; the dunning state
+  // lives on the row's `gracePeriodEnd`. Only the trial marker is cleared here.
+  clearTrial(organizationId: string) {
+    return this._organization.model.organization.updateMany({
+      where: { id: organizationId, isTrailing: true },
+      data: { isTrailing: false },
+    });
+  }
+
   // Stripe rows whose scheduled end passed without the `customer.subscription.deleted`
-  // webhook that is supposed to tear them down. Observability only — never mutated here.
+  // webhook that is supposed to tear them down. This query never mutates: the caller
+  // stamps the sampled rows. The capped sample orders never-checked rows first, then
+  // oldest-checked, so a block of persistently stale Stripe rows cannot starve newer
+  // ones from the log.
   async findStaleStripeCancellations(before: Date, sampleLimit = 10) {
     const where = { provider: 'stripe', cancelAt: { lt: before }, deletedAt: null, isLifetime: false };
     const [count, sample] = await Promise.all([
@@ -296,13 +383,118 @@ export class SubscriptionRepository {
       this._subscription.model.subscription.findMany({
         where,
         select: { id: true, organizationId: true, cancelAt: true },
-        orderBy: { cancelAt: 'asc' },
+        orderBy: [{ staleStripeCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
         take: sampleLimit,
       }),
     ]);
     return { count, sample };
   }
 
+  findReminderCandidates(
+    now: Date,
+    trialBefore: Date,
+    renewalBefore: Date,
+    limit = 200,
+    afterId?: string
+  ) {
+    return this._subscription.model.subscription.findMany({
+      where: {
+        id: afterId ? { gt: afterId } : undefined,
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { trialEndsAt: { gte: now, lte: trialBefore } },
+          {
+            period: 'YEARLY',
+            currentPeriodEnd: { gte: now, lte: renewalBefore },
+          },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
+    });
+  }
+
+  // Rows that can never sync (no paymentId, a provider without state, a fetch
+  // that throws) would otherwise stay in this set forever: with the oldest-200
+  // cap ordered by insertion, 200 stuck rows re-fetch every day and newer rows
+  // starve. So each swept row stamps `scheduleCheckedAt`, and the query skips
+  // anything checked within the last day — a failed row is retried after the
+  // cooldown while the cap rotates through the backlog. Never-checked rows
+  // sweep first, then the oldest retry batch.
+  findSubscriptionsMissingSchedule(now: Date, limit = 200) {
+    const recheckBefore = new Date(now.getTime() - SCHEDULE_RECHECK_AFTER_MS);
+    return this._subscription.model.subscription.findMany({
+      where: {
+        deletedAt: null,
+        cancelAt: null,
+        isLifetime: false,
+        provider: { notIn: ['manual', 'stripe'] },
+        OR: [
+          { currentPeriodEnd: null },
+          { currentPeriodEnd: { lt: now } },
+          { trialEndsAt: null, organization: { isTrailing: true } },
+        ],
+        AND: [
+          { OR: [{ scheduleCheckedAt: null }, { scheduleCheckedAt: { lt: recheckBefore } }] },
+        ],
+      },
+      include: {
+        organization: {
+          select: { id: true, paymentId: true, paymentProvider: true, isTrailing: true },
+        },
+      },
+      orderBy: [
+        { scheduleCheckedAt: { sort: 'asc', nulls: 'first' } },
+        { createdAt: 'asc' },
+      ],
+      take: limit,
+    });
+  }
+
+  markScheduleChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { scheduleCheckedAt: checkedAt },
+    });
+  }
+
+  updateSchedule(
+    organizationId: string,
+    schedule: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+  ) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: schedule,
+    });
+  }
+
+  markStaleStripeChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { staleStripeCheckedAt: checkedAt },
+    });
+  }
+
+  // Rows whose scheduled end has passed — the expiry cron tears these down for
+  // providers that cannot keep a cancelled subscription alive until period end.
+  // Only providers without period-end cancel keep a row past `cancelAt`; Stripe
+  // (its own teardown webhook) and manual grants are excluded so they can never
+  // crowd out rows that genuinely need the cron.
+  // Rows that can never be torn down (org with no paymentId, a provider whose
+  // keys were removed, a vendor outage) would otherwise stay in this set
+  // forever: with the oldest-200 cap ordered by cancelAt, 200 stuck rows
+  // re-fetch every day and newer expired rows are never processed. So each
+  // swept row stamps `expiryCheckedAt`. The cap rotates through the backlog:
+  // never-checked rows sweep first, then the oldest previously-checked rows,
+  // so a failed row eventually comes back around without starving newer rows.
   findExpiredCancellations(before: Date, limit = 200) {
     return this._subscription.model.subscription.findMany({
       where: {
@@ -312,8 +504,15 @@ export class SubscriptionRepository {
         provider: { notIn: ['stripe', 'manual'] },
       },
       include: { organization: { select: { id: true, paymentId: true, paymentProvider: true } } },
-      orderBy: { cancelAt: 'asc' },
+      orderBy: [{ expiryCheckedAt: { sort: 'asc', nulls: 'first' } }, { cancelAt: 'asc' }],
       take: limit,
+    });
+  }
+
+  markExpiryChecked(organizationId: string, checkedAt: Date) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { expiryCheckedAt: checkedAt },
     });
   }
 
@@ -330,11 +529,23 @@ export class SubscriptionRepository {
 
   // Plain single-credit insert (no $transaction) — for metering an operation that has
   // ALREADY succeeded, where wrapping the work in an interactive transaction would risk a
-  // timeout rollback. Idempotency is the caller's responsibility.
-  recordCredit(organizationId: string, type: string) {
-    return this._credits.model.credits.create({
-      data: { organizationId, credits: 1, type },
-    });
+  // timeout rollback. When `jobId` is supplied, the `(jobId, type)` unique index makes
+  // the insert idempotent: a retry that races or follows a committed insert resolves to
+  // the existing row instead of charging twice.
+  async recordCredit(organizationId: string, type: string, jobId?: string) {
+    try {
+      return await this._credits.model.credits.create({
+        data: { organizationId, credits: 1, type, ...(jobId ? { jobId } : {}) },
+      });
+    } catch (err) {
+      if (jobId && (err as { code?: string })?.code === 'P2002') {
+        const existing = await this._credits.model.credits.findFirst({
+          where: { jobId, type },
+        });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   }
 
   updateAddonQuantities(

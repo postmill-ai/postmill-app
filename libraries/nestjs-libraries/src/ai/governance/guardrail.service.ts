@@ -295,6 +295,14 @@ export class GuardrailService {
     return !!entry?.enabled;
   }
 
+  /**
+   * The master switch is off only when explicitly `false`; unset keeps the
+   * historical per-guardrail behaviour (`true` and unset are equivalent).
+   */
+  private _masterEnabled(settings: GuardrailSettingsConfig): boolean {
+    return settings.enabled !== false;
+  }
+
   private _buildInputGuardrails(settings: GuardrailSettingsConfig): Guardrail<string, string>[] {
     const list: Guardrail<string, string>[] = [];
     const inp = settings.inputGuardrails;
@@ -352,6 +360,16 @@ export class GuardrailService {
       return { inputChain: this._cachedInputChain, outputChain: this._cachedOutputChain, budget: this._budgetConfig(settings) };
     }
 
+    // Master off disables every input and output guardrail, regardless of the
+    // per-guardrail flags. Return no chains so checks pass content through
+    // untouched (and the streaming path does not buffer).
+    if (!this._masterEnabled(settings)) {
+      this._cachedInputChain = null;
+      this._cachedOutputChain = null;
+      this._cachedSettingsKey = settingsKey;
+      return { inputChain: null, outputChain: null, budget: this._budgetConfig(settings) };
+    }
+
     const inputGuardrails = this._buildInputGuardrails(settings);
     const outputGuardrails = this._buildOutputGuardrails(settings);
     const budget = this._budgetConfig(settings);
@@ -403,6 +421,23 @@ export class GuardrailService {
     });
 
     return this._chainResult(result, content);
+  }
+
+  /**
+   * Whether any output guardrail is enabled. Used by the streaming path to skip
+   * buffering (and therefore keep token-by-token streaming) when the output
+   * chain is empty and would pass everything through unchanged.
+   */
+  async hasActiveOutputGuardrails(): Promise<boolean> {
+    const settings = await this._getSettings();
+    if (!this._masterEnabled(settings)) return false;
+    const output = settings.outputGuardrails;
+    if (!output) return false;
+    return (
+      this._isActive(output.contentPolicy) ||
+      this._isActive(output.brandSafety) ||
+      this._isActive(output.nsfwDetection)
+    );
   }
 
   async checkOutput(

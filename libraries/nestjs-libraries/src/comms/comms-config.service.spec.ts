@@ -35,6 +35,7 @@ const PLATFORM_ENV_VARS = [
   'DISCORD_CLIENT_ID',
   'DISCORD_BOT_TOKEN',
   'DISCORD_PUBLIC_KEY',
+  'TELEGRAM_COMMS_TOKEN',
   'TELEGRAM_TOKEN',
 ];
 const savedEnv: Record<string, string | undefined> = Object.fromEntries(
@@ -54,6 +55,8 @@ describe('CommsConfigService', () => {
   let resolution: any;
   let audit: any;
   let adapter: any;
+  let orgProviderConfigs: any;
+  let telegramBotConflicts: any;
 
   beforeEach(() => {
     process.env.NEXT_PUBLIC_BACKEND_URL = 'https://backend.example';
@@ -78,6 +81,7 @@ describe('CommsConfigService', () => {
       },
       sendDirectMessage: vi.fn(),
       registerWebhook: vi.fn().mockResolvedValue(undefined),
+      unregisterWebhook: vi.fn().mockResolvedValue(undefined),
       testConnection: vi.fn().mockResolvedValue({ ok: true, extra: { botUsername: 'pm_bot' } }),
     };
     resolution = {
@@ -98,6 +102,13 @@ describe('CommsConfigService', () => {
       invalidate: vi.fn(),
     };
     audit = { record: vi.fn() };
+    orgProviderConfigs = {
+      getDecryptedConfigs: vi.fn().mockResolvedValue([]),
+    };
+    telegramBotConflicts = {
+      isTokenUsedByAnyTelegramChannel: vi.fn().mockResolvedValue(false),
+      isTokenUsedByAnyTelegramComms: vi.fn().mockResolvedValue(false),
+    };
     const encryption = {
       encrypt: vi.fn((value: string) => `enc:${value}`),
       decrypt: vi.fn((value: string) => value.replace(/^enc:/, '')),
@@ -107,6 +118,8 @@ describe('CommsConfigService', () => {
       encryption as unknown as EncryptionService,
       resolution as ProviderResolutionService,
       audit as AuditService,
+      orgProviderConfigs,
+      telegramBotConflicts,
     );
   });
 
@@ -134,6 +147,42 @@ describe('CommsConfigService', () => {
       const [item] = await service.getProviders(ORG);
       expect(item.isConfigured).toBe(false);
       expect(item.webhookUrl).toBeUndefined();
+    });
+
+    it("flags a legacy row that still points at one of the org's channel bots", async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByOrg.mockResolvedValue([
+        {
+          identifier: 'telegram',
+          enabled: true,
+          version: 'v1',
+          webhookToken: 'tok123',
+          credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 's' })}`,
+          extraConfig: { webhookRegistered: true },
+        },
+      ]);
+      const [item] = await service.getProviders(ORG);
+      expect(item.webhookRegistered).toBe(false);
+      expect(item.webhookError).toContain('its own bot');
+    });
+
+    it('flags a legacy telegram row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByOrg.mockResolvedValue([
+        {
+          identifier: 'telegram',
+          enabled: true,
+          version: 'v1',
+          webhookToken: 'tok123',
+          credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 's' })}`,
+          extraConfig: { platformApp: true, webhookRegistered: true },
+        },
+      ]);
+      const [item] = await service.getProviders(ORG);
+      expect(item.webhookRegistered).toBe(false);
+      expect(item.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
     });
   });
 
@@ -190,6 +239,90 @@ describe('CommsConfigService', () => {
       );
       expect(stored.webhookSecret).not.toBe('attacker');
     });
+
+    it("rejects a comms token equal to one of the org's channel bot tokens", async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'x', clientId: 'unrelated' },
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+
+      await expect(
+        service.upsert(
+          ORG,
+          'telegram',
+          { credentials: { botToken: 'channel-bot' }, enabled: true },
+          'user-1',
+        ),
+      ).rejects.toThrow(/its own bot/);
+
+      expect(repository.upsert).not.toHaveBeenCalled();
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
+    it('heals a legacy row that still stores a channel bot instead of re-registering', async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { webhookRegistered: true },
+      });
+
+      await service.upsert(ORG, 'telegram', { enabled: false });
+
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      expect(adapter.unregisterWebhook).toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('its own bot');
+    });
+
+    it('never registers a webhook for a legacy row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { platformApp: true, webhookRegistered: true },
+      });
+      await service.upsert(ORG, 'telegram', { enabled: false });
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
+    });
+
+    it("rejects a chat token that another org uses as a channel bot", async () => {
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
+
+      const error = await service
+        .upsert(ORG, 'telegram', { credentials: { botToken: 'other-org-bot' } })
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_channel',
+      });
+      expect(repository.upsert).not.toHaveBeenCalled();
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
+    it('saves a chat token when no org uses it for a channel', async () => {
+      await service.upsert(ORG, 'telegram', {
+        credentials: { botToken: 'fresh-chat-bot' },
+      });
+
+      expect(
+        telegramBotConflicts.isTokenUsedByAnyTelegramChannel,
+      ).toHaveBeenCalledWith('fresh-chat-bot');
+      expect(repository.upsert).toHaveBeenCalled();
+    });
   });
 
   describe('test', () => {
@@ -221,6 +354,47 @@ describe('CommsConfigService', () => {
       const extra = repository.upsert.mock.calls[0][2].extraConfig;
       expect(extra.webhookRegistered).toBe(true);
       expect(extra.webhookError).toBeUndefined();
+    });
+
+    it('heals a legacy row that still stores a channel bot instead of re-registering', async () => {
+      orgProviderConfigs.getDecryptedConfigs.mockResolvedValue([
+        { identifier: 'telegram', clientId: 'channel-bot' },
+      ]);
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'channel-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { webhookRegistered: false },
+      });
+
+      const result = await service.test(ORG, 'telegram');
+
+      expect(result.ok).toBe(true);
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      expect(adapter.unregisterWebhook).toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('its own bot');
+    });
+
+    it('never re-registers a webhook for a legacy row that still stores the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      repository.getByIdentifier.mockResolvedValue({
+        id: 'cfg-1',
+        identifier: 'telegram',
+        version: 'v1',
+        webhookToken: 'tok123',
+        credentials: `enc:${JSON.stringify({ botToken: 'posting-bot', webhookSecret: 'ws' })}`,
+        extraConfig: { platformApp: true, webhookRegistered: false },
+      });
+      const result = await service.test(ORG, 'telegram');
+      expect(result.ok).toBe(true);
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+      const extra = repository.upsert.mock.calls[0][2].extraConfig;
+      expect(extra.webhookRegistered).toBe(false);
+      expect(extra.webhookError).toContain('TELEGRAM_COMMS_TOKEN');
     });
 
     it('returns the adapter error on failure', async () => {
@@ -257,7 +431,7 @@ describe('CommsConfigService', () => {
 
   describe('getProviders platform fields', () => {
     it('serializes setup steps, portal/docs links, and the platform markers', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       resolution.listManifests.mockReturnValue([
         {
           providerId: 'telegram',
@@ -370,7 +544,7 @@ describe('CommsConfigService', () => {
     });
 
     it('marks platform-app configs and clears the marker on a bring-your-own credential save', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       await service.platformConnect(ORG, 'telegram');
       expect(repository.upsert.mock.calls.at(-1)![2].extraConfig).toMatchObject({ platformApp: true });
 
@@ -384,6 +558,14 @@ describe('CommsConfigService', () => {
       });
       await service.upsert(ORG, 'telegram', { credentials: { botToken: '' }, enabled: false });
       expect(repository.upsert.mock.calls.at(-1)![2].extraConfig).toMatchObject({ platformApp: true });
+    });
+
+    it('rejects a manually entered telegram token that is the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'posting-bot';
+      await expect(
+        service.upsert(ORG, 'telegram', { credentials: { botToken: 'posting-bot' } }),
+      ).rejects.toThrow('needs its own bot token');
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
     });
   });
 
@@ -447,6 +629,15 @@ describe('CommsConfigService', () => {
       );
     });
 
+    it('refuses a comms bot token that is the posting bot', async () => {
+      process.env.TELEGRAM_TOKEN = 'shared-bot';
+      process.env.TELEGRAM_COMMS_TOKEN = 'shared-bot';
+      await expect(service.platformConnect(ORG, 'telegram')).rejects.toThrow(
+        'dedicated bot',
+      );
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
     it('stores the discord env credentials, provisions, and captures guild ids', async () => {
       process.env.DISCORD_CLIENT_ID = 'app-1';
       process.env.DISCORD_BOT_TOKEN = 'bot-1';
@@ -472,7 +663,7 @@ describe('CommsConfigService', () => {
     });
 
     it('registers the telegram webhook against the platform URL with the derived secret', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       await service.platformConnect(ORG, 'telegram');
       expect(adapter.registerWebhook).toHaveBeenCalledWith(
         'https://backend.example/webhooks/comms/platform/telegram',
@@ -483,7 +674,7 @@ describe('CommsConfigService', () => {
     });
 
     it('reuses the pre-minted webhook token of a placeholder row', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       repository.getByIdentifier.mockResolvedValue({
         id: 'cfg-1',
         identifier: 'telegram',
@@ -497,8 +688,23 @@ describe('CommsConfigService', () => {
       expect(repository.upsert.mock.calls[0][2].webhookToken).toBe('preminted');
     });
 
+    it('refuses the platform bot token when any org uses it for a channel', async () => {
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
+      telegramBotConflicts.isTokenUsedByAnyTelegramChannel.mockResolvedValue(true);
+
+      const error = await service
+        .platformConnect(ORG, 'telegram')
+        .catch((err) => err);
+
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        code: 'telegram_bot_in_use_by_channel',
+      });
+      expect(adapter.registerWebhook).not.toHaveBeenCalled();
+    });
+
     it('400s with the verbatim provider error when the test fails', async () => {
-      process.env.TELEGRAM_TOKEN = 'tg-1';
+      process.env.TELEGRAM_COMMS_TOKEN = 'tg-1';
       adapter.testConnection.mockResolvedValue({ ok: false, error: 'Telegram getMe failed: 401 unauthorized' });
       await expect(service.platformConnect(ORG, 'telegram')).rejects.toThrow(
         'Telegram getMe failed: 401 unauthorized',

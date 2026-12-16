@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import React from 'react';
 import { EffectsList } from './panels/effects-list';
 import { createDesignerStore, type DesignerElement } from './designer.store';
@@ -10,6 +10,12 @@ import { LAYER_STYLE_DESCRIPTORS } from '@postmill-ai/nestjs-libraries/media/des
  * nothing could ever read or change a parameter again. These pin the editor
  * that was missing, and the schema bounds it has to stay inside.
  */
+
+// jsdom has no PointerEvent constructor; React's pointer handlers only need
+// the MouseEvent fields (clientX) that the stop-drag maths reads.
+if (typeof window !== 'undefined' && !('PointerEvent' in window)) {
+  (window as unknown as { PointerEvent: typeof MouseEvent }).PointerEvent = window.MouseEvent;
+}
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -25,6 +31,38 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
 vi.mock('./panels/use-brand-colors', () => ({ useBrandColors: () => [] }));
 
 afterEach(cleanup);
+
+// The colour swatch records recents through the unqualified global, which the
+// Vitest jsdom environment does not provide reliably (KAN-291, PR #738).
+beforeEach(() => {
+  vi.stubGlobal('localStorage', {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+    clear: () => {},
+    key: () => null,
+    length: 0,
+  } as unknown as Storage);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** jsdom lays every element out at 0x0, so the strip needs a real width. */
+const stubStripWidth = () =>
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 100,
+    bottom: 40,
+    width: 100,
+    height: 40,
+    toJSON: () => ({}),
+  } as DOMRect);
 
 const withStyles = (styles: DesignerElement['styles']) => {
   const store = createDesignerStore();
@@ -48,6 +86,21 @@ const withStyles = (styles: DesignerElement['styles']) => {
 
 const current = (store: ReturnType<typeof createDesignerStore>) =>
   store.getState().doc.outputs[0].children[0] as DesignerElement;
+
+const stopEl = (index: number) =>
+  document.querySelector(`[data-stop-index="${index}"]`)!;
+
+const gradientStops = (store: ReturnType<typeof createDesignerStore>) =>
+  current(store).styles?.[0].gradient?.stops;
+
+const withGradient = (stops: { offset: number; color: string }[]) =>
+  withStyles([
+    {
+      type: 'gradient-overlay',
+      enabled: true,
+      gradient: { type: 'linear', angle: 0, stops },
+    },
+  ] as DesignerElement['styles']);
 
 describe('EffectsList', () => {
   it('says so plainly when a layer has no effects', () => {
@@ -130,6 +183,151 @@ describe('EffectsList', () => {
     const { store, el } = withStyles([{ type: 'outer-glow', enabled: false, size: 12 }]);
     render(<EffectsList element={el} ids={[el.id]} store={store} />);
     expect(screen.queryByLabelText('Size')).toBeNull();
+  });
+});
+
+describe('EffectsList gradient history', () => {
+  it('records one entry when a stop is double-clicked away, and Undo restores it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 0.5, color: '#445566' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    // Two plain clicks must not add history; the removal is the only edit.
+    fireEvent.click(stopEl(1));
+    fireEvent.click(stopEl(1));
+    fireEvent.dblClick(stopEl(1));
+
+    expect(gradientStops(store)).toHaveLength(2);
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(gradientStops(store)).toHaveLength(3);
+  });
+
+  it('records one entry when a stop is added, and Undo removes it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('Add stop'));
+
+    expect(gradientStops(store)).toHaveLength(3);
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(gradientStops(store)).toHaveLength(2);
+  });
+
+  it('records one entry when the gradient type changes, and Undo restores it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('Radial'));
+
+    expect(current(store).styles?.[0].gradient?.type).toBe('radial');
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(current(store).styles?.[0].gradient?.type).toBe('linear');
+  });
+
+  it('records one entry when a gradient stop colour changes, and Undo restores it', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('#112233'));
+    const hex = screen.getByLabelText('Hex color');
+    fireEvent.change(hex, { target: { value: '#00FF00' } });
+    fireEvent.blur(hex);
+
+    expect(gradientStops(store)?.[0].color).toBe('#00FF00');
+    expect(store.getState().history.length).toBe(before + 1);
+
+    store.getState().undo();
+    expect(gradientStops(store)?.[0].color).toBe('#112233');
+  });
+
+  it('leaves history alone when the already-active gradient type is clicked again', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.click(screen.getByText('Linear'));
+
+    expect(current(store).styles?.[0].gradient?.type).toBe('linear');
+    expect(store.getState().history.length).toBe(before);
+
+    // One Undo still reverts the last real change rather than a phantom entry.
+    fireEvent.click(screen.getByText('Add stop'));
+    expect(store.getState().history.length).toBe(before + 1);
+    store.getState().undo();
+    expect(gradientStops(store)).toHaveLength(2);
+  });
+
+  it('leaves history alone when a dragged stop returns to its original offset', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 0.5, color: '#445566' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+    // The strip spans 0..100px, so a clientX of 50 is the middle stop's 0.5.
+    stubStripWidth();
+
+    const before = store.getState().history.length;
+    fireEvent.pointerDown(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 10 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerUp(stopEl(1), { pointerId: 1 });
+
+    expect(gradientStops(store)?.[1].offset).toBe(0.5);
+    expect(store.getState().history.length).toBe(before);
+
+    // The phantom entry would have been the top of the stack; a real edit
+    // afterwards must still be the one Undo reverts.
+    fireEvent.pointerDown(stopEl(1), { pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 80 });
+    fireEvent.pointerUp(stopEl(1), { pointerId: 1 });
+    expect(store.getState().history.length).toBe(before + 1);
+    store.getState().undo();
+    expect(gradientStops(store)?.[1].offset).toBe(0.5);
+  });
+
+  it('records one entry for a drag, not one per pointer move', () => {
+    const { store, el } = withGradient([
+      { offset: 0, color: '#112233' },
+      { offset: 0.5, color: '#445566' },
+      { offset: 1, color: '#FFFFFF' },
+    ]);
+    render(<EffectsList element={el} ids={[el.id]} store={store} />);
+
+    const before = store.getState().history.length;
+    fireEvent.pointerDown(stopEl(1), { pointerId: 1, clientX: 10 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(stopEl(1), { pointerId: 1, clientX: 30 });
+    fireEvent.pointerUp(stopEl(1), { pointerId: 1 });
+
+    expect(store.getState().history.length).toBe(before + 1);
+    store.getState().undo();
+    expect(gradientStops(store)?.[1].offset).toBe(0.5);
   });
 });
 

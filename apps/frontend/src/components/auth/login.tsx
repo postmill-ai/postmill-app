@@ -1,4 +1,5 @@
 'use client';
+import { storageSet } from '@postmill-ai/frontend/lib/safe-storage';
 
 import { useForm, SubmitHandler, FormProvider } from 'react-hook-form';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -20,8 +21,13 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import useSWR from 'swr';
 import dynamic from 'next/dynamic';
 import { WalletUiProvider } from '@postmill-ai/frontend/components/auth/providers/placeholder/wallet.ui.provider';
-import { SsoStatusContext, SsoStatus } from '@postmill-ai/frontend/components/auth/sso-popup';
+import {
+  SsoStatusContext,
+  SsoStatus,
+} from '@postmill-ai/frontend/components/auth/sso-popup';
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
+import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
+import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -64,10 +70,12 @@ type Inputs = {
   providerToken: '';
   provider: 'LOCAL';
 };
-export function Login() {
+export function Login({ initialError }: { initialError?: string } = {}) {
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
+  const nativeError = nativeAuthErrorMessage(initialError);
+  const [loginInviteError, setLoginInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
   // Providers with a real button (LOCAL maps to null) — the "Continue With"
@@ -89,27 +97,57 @@ export function Login() {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setNotActivated(false);
-    const login = await fetchData('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...data,
-        provider: 'LOCAL',
-      }),
-    });
-    if (login.status === 400) {
-      const errorMessage = await login.text();
-      if (errorMessage === 'User is not activated') {
-        setNotActivated(true);
-      } else {
-        form.setError('email', {
-          message: errorMessage,
-        });
+    setLoginInviteError(null);
+    let signedIn = false;
+    try {
+      const login = await fetchData('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...data,
+          provider: 'LOCAL',
+        }),
+      });
+      if (login.status === 400) {
+        const errorMessage = await login.text();
+        if (errorMessage === 'User is not activated') {
+          setNotActivated(true);
+        } else {
+          form.setError('email', {
+            message: errorMessage,
+          });
+        }
+        return;
       }
-      setLoading(false);
-    } else {
-      localStorage.setItem('lastLogin', new Date().toISOString());
+      const result = login.ok ? await login.json().catch(() => null) : null;
+      if (result?.login !== true) {
+        form.setError('email', {
+          message: t('error_occurred', 'An error occurred. Please try again.'),
+        });
+        return;
+      }
+      storageSet('local', 'lastLogin', new Date().toISOString());
+      // Login still succeeded (the auth cookie is set), but a skipped invite
+      // join carries the reason so we can explain why the user is not in the
+      // invited workspace. The backend suppresses `reload` in that case.
+      if (result?.inviteError) {
+        setLoginInviteError(result.inviteError);
+      } else {
+        signedIn = true;
+      }
+    } catch {
+      form.setError('email', {
+        message: t('error_occurred', 'An error occurred. Please try again.'),
+      });
+    } finally {
+      if (!signedIn) {
+        setLoading(false);
+      }
     }
   };
+
+  // A skipped invite is reported either by this page's own login response or,
+  // for social sign-in, by the popup completion signal (ssoStatus).
+  const inviteError = loginInviteError ?? ssoStatus.inviteError ?? null;
 
   const renderProviders = () => {
     if (visibleProviders.length > 0) {
@@ -141,13 +179,26 @@ export function Login() {
 
   return (
     <FormProvider {...form}>
-      <form className="flex-1 flex" onSubmit={form.handleSubmit(onSubmit)}>
+      <form
+        className="flex-1 flex"
+        method="post"
+        action="/auth/native/login"
+        onSubmit={form.handleSubmit(onSubmit)}
+      >
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">
               {t('sign_in', 'Sign In')}
             </h1>
           </div>
+          {nativeError && (
+            <div
+              role="alert"
+              className="mt-[16px] rounded-[10px] border border-red-500/30 bg-red-500/10 p-3 text-[13px] text-red-400"
+            >
+              {t(nativeError.key, nativeError.fallback)}
+            </div>
+          )}
           {visibleProviders.length > 0 && (
             <div className="text-[14px] mt-[32px] mb-[12px]">
               {t('continue_with', 'Continue With')}
@@ -183,6 +234,7 @@ export function Login() {
                   placeholder={t('label_password', 'Password')}
                 />
               </div>
+              <InviteNotice inviteError={inviteError} />
               {notActivated && (
                 <div className="bg-amber-500/10 border border-amber-500/30 rounded-[10px] p-4 mb-4">
                   <p className="text-amber-400 text-sm mb-2">

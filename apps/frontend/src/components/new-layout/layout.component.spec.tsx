@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 
@@ -7,6 +7,9 @@ const mockT = vi.fn((_key: string, fallback?: string, opts?: Record<string, any>
   if (opts?.count !== undefined) return fallback.replace('{{count}}', String(opts.count));
   return fallback;
 });
+const mockOpenModal = vi.fn();
+const mockCloseAll = vi.fn();
+const mockOpenChannel = vi.fn();
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -130,15 +133,15 @@ vi.mock('../layout/chrome.extension.component', () => ({
   ChromeExtensionComponent: () => <div data-testid="chrome-ext">Chrome</div>,
 }));
 
-// CreateMenu ("+" dropdown) deps — kept inert; the dropdown is closed in these tests.
+// CreateMenu ("+" dropdown) deps — kept inert; tests inspect the action calls.
 vi.mock('../layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn(), closeAll: vi.fn() }),
+  useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
   // BottomTabBar reads this to hide itself while a modal is open; no modals in these tests.
   useHasOpenModals: () => false,
 }));
 
 vi.mock('../launches/add.provider.component', () => ({
-  useAddProvider: () => vi.fn(),
+  useAddProvider: () => mockOpenChannel,
 }));
 
 vi.mock('../layout/mode.component', () => ({
@@ -252,6 +255,9 @@ describe('LayoutComponent header', () => {
   beforeEach(() => {
     useRealSwr = false;
     mockReplace.mockClear();
+    mockOpenModal.mockClear();
+    mockCloseAll.mockClear();
+    mockOpenChannel.mockClear();
     mockPermissions = {
       isLoaded: true,
       isResolved: true,
@@ -285,6 +291,132 @@ describe('LayoutComponent header', () => {
 
     const settingSvg = container.querySelector('svg[width="40"][height="40"]');
     expect(settingSvg).toBeNull();
+  });
+
+  it('create menu uses the required order, divider, and equal-size labels for admins', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    const menu = screen.getByRole('menu');
+    const items = within(menu).getAllByRole('menuitem');
+
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New post',
+      'New design',
+      'New campaign',
+      'Bulk import posts',
+      'Connect a channel',
+    ]);
+    for (const item of items) {
+      expect(item.querySelector('span')?.classList.contains('text-[13px]')).toBe(
+        true
+      );
+    }
+
+    const separator = within(menu).getByRole('separator');
+    expect(separator.previousElementSibling).toBe(items[2]);
+    expect(separator.nextElementSibling).toBe(items[3]);
+  });
+
+  it.each([
+    {
+      resource: 'posts',
+      expected: ['New post', 'New campaign', 'Bulk import posts'],
+    },
+    { resource: 'media', expected: ['New design'] },
+    { resource: 'channels', expected: ['Connect a channel'] },
+  ])(
+    'create menu shows only actions allowed by $resource:create',
+    ({ resource, expected }) => {
+      mockPermissions.isAdmin = false;
+      mockPermissions.role = 'custom';
+      mockPermissions.hasPermission = (candidate, action) =>
+        candidate === resource && action === 'create';
+      render(
+        <LayoutComponent>
+          <div>Child Content</div>
+        </LayoutComponent>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+      const menu = screen.getByRole('menu');
+      const items = within(menu).queryAllByRole('menuitem');
+
+      expect(items.map((item) => item.textContent)).toEqual(expected);
+      expect(within(menu).queryByRole('separator')).toBeNull();
+    }
+  );
+
+  it('hides the create trigger for a read-only role', () => {
+    mockPermissions.isAdmin = false;
+    mockPermissions.role = 'viewer';
+    mockPermissions.hasPermission = () => false;
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    expect(screen.queryByRole('button', { name: 'Create new' })).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('create menu keeps every action visible while permissions resolve', () => {
+    mockPermissions.isResolved = false;
+    mockPermissions.isAdmin = false;
+    mockPermissions.hasPermission = () => false;
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    const items = within(screen.getByRole('menu')).getAllByRole('menuitem');
+
+    expect(items.map((item) => item.textContent)).toEqual([
+      'New post',
+      'New design',
+      'New campaign',
+      'Bulk import posts',
+      'Connect a channel',
+    ]);
+  });
+
+  it('create menu preserves every navigation and action', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    expect(screen.getByRole('menuitem', { name: 'New post' }).getAttribute('href')).toBe(
+      '/posts/post'
+    );
+    expect(screen.getByRole('menuitem', { name: 'New design' }).getAttribute('href')).toBe(
+      '/media/designer'
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New campaign' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenModal).toHaveBeenCalledTimes(1);
+    expect(mockOpenModal.mock.calls[0][0].title).toBe('New campaign');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Bulk import posts' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenModal).toHaveBeenCalledTimes(2);
+    expect(mockOpenModal.mock.calls[1][0].title).toBe('Bulk import posts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create new' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Connect a channel' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(mockOpenChannel).toHaveBeenCalledTimes(1);
   });
 
   it('avatar menu renders Profile, Settings, Logout in order when clicked', () => {
@@ -363,7 +495,7 @@ describe('LayoutComponent header', () => {
     expect(menuItems.length).toBe(5);
   });
 
-  it('R5: hides the Settings menu item for members lacking settings:read', () => {
+  it('R5: keeps the Settings menu item for members without org permissions', () => {
     mockPermissions.hasPermission = () => false;
     mockPermissions.isOwner = false;
     mockPermissions.isAdmin = false;
@@ -382,9 +514,9 @@ describe('LayoutComponent header', () => {
     const settingsLink = menuItems.find(
       (l) => l.getAttribute('href') === '/settings'
     );
-    expect(settingsLink).toBeUndefined();
-    // Profile, Language, Documentation, Logout (Settings hidden).
-    expect(menuItems.length).toBe(4);
+    // Approved Apps is self-scoped, so Settings stays reachable for every member.
+    expect(settingsLink).toBeDefined();
+    expect(menuItems.length).toBe(5);
   });
 
   it('R5: keeps Settings visible while permissions load (no flash)', () => {
@@ -408,7 +540,30 @@ describe('LayoutComponent header', () => {
     expect(settingsLink).toBeDefined();
   });
 
-  it('pressing Escape closes the avatar menu (U9)', () => {
+  it('pressing Escape closes the create menu and restores trigger focus', () => {
+    render(
+      <LayoutComponent>
+        <div>Child Content</div>
+      </LayoutComponent>
+    );
+
+    const createButton = screen.getByRole('button', { name: 'Create new' });
+    fireEvent.click(createButton);
+    expect(createButton.getAttribute('aria-expanded')).toBe('true');
+
+    // Keyboard-open the menu and move focus inside it. Escape unmounts the focused
+    // row, so focus must return to the trigger instead of falling to <body>.
+    const newPost = screen.getByRole('menuitem', { name: 'New post' });
+    newPost.focus();
+    expect(document.activeElement).toBe(newPost);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(createButton.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(createButton);
+  });
+
+  it('pressing Escape closes the avatar menu and restores trigger focus (U9)', () => {
     render(
       <LayoutComponent>
         <div>Child Content</div>
@@ -419,8 +574,14 @@ describe('LayoutComponent header', () => {
     fireEvent.click(avatarButton);
     expect(avatarButton.getAttribute('aria-expanded')).toBe('true');
 
+    const profileItem = screen.getByRole('menuitem', { name: 'Profile' });
+    profileItem.focus();
+    expect(document.activeElement).toBe(profileItem);
+
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(avatarButton.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(avatarButton);
   });
 });
 

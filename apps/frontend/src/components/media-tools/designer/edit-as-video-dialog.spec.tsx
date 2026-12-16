@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { EditAsVideoDialog } from './edit-as-video-dialog';
+import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { createDesignerStore } from './designer.store';
 import type { DesignAutosave } from './designer-autosave';
 
@@ -13,7 +13,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 
-const response = (body: unknown, ok = true) => ({ ok, json: vi.fn(async () => body) });
+const response = (body: unknown, ok = true, status = ok ? 200 : 400) =>
+  ({ ok, status, json: vi.fn(async () => body) });
 const videoDoc = {
   version: 14,
   mode: 'video' as const,
@@ -66,6 +67,21 @@ describe('EditAsVideoDialog', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => cleanup());
 
+  it('loads the converted design with its server metadata', () => {
+    const store = makeStore();
+    loadConvertedDesign(store, {
+      ...conversionResult.design,
+      folder: { id: 'folder-1', name: 'Campaigns' },
+      updatedAt: '2026-02-03T04:05:06.000Z',
+      isUserNamed: true,
+    });
+
+    expect(store.getState().designId).toBe('video-1');
+    expect(store.getState().designFolder).toEqual({ id: 'folder-1', name: 'Campaigns' });
+    expect(store.getState().lastSaved).toEqual(new Date('2026-02-03T04:05:06.000Z'));
+    expect(store.getState().isUserNamed).toBe(true);
+  });
+
   it('cancel performs no save or conversion request', () => {
     const store = makeStore();
     const autosave = makeAutosave();
@@ -97,16 +113,19 @@ describe('EditAsVideoDialog', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create video design' }));
 
-    await waitFor(() => expect(onConverted).toHaveBeenCalledWith(conversionResult.design));
+    expect(await screen.findByText('Your video design is ready')).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledWith('/media/designs/source-1/convert-to-video', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ pageDurationMs: 2000 }),
       headers: { 'X-Idempotency-Key': expect.any(String) },
     }));
-    expect(await screen.findByText('Your video design is ready')).toBeTruthy();
-    expect(screen.getByText(/Scene 1: icon rasterized/)).toBeTruthy();
+    // The converted design replaces the open design only once the summary is
+    // acknowledged, so the dialog does not swap the document underneath itself.
+    await waitFor(() => expect(screen.getByText(/Scene 1: icon rasterized/)).toBeTruthy());
+    expect(onConverted).not.toHaveBeenCalled();
     expect(screen.getByText('1 hidden layers retained on hidden tracks.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onConverted).toHaveBeenCalledWith(conversionResult.design);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -129,6 +148,28 @@ describe('EditAsVideoDialog', () => {
     expect(fetchFn.mock.calls[0][1].headers['X-Idempotency-Key']).toBe(
       fetchFn.mock.calls[1][1].headers['X-Idempotency-Key'],
     );
+  });
+
+  it('shows the localized rate-limit notice instead of a throttled conversion body', async () => {
+    const store = makeStore();
+    const autosave = makeAutosave();
+    const fetchFn = vi.fn(async () =>
+      response(
+        { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+        false,
+        429
+      )
+    );
+    render(<EditAsVideoDialog
+      store={store} designAutosave={autosave as DesignAutosave} fetchFn={fetchFn as any}
+      onConverted={vi.fn()} onClose={vi.fn()}
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create video design' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/too many requests/i);
+    expect(alert.textContent).not.toContain('ThrottlerException');
   });
 
   it('does not call the conversion endpoint when the source save fails', async () => {
@@ -161,5 +202,6 @@ describe('EditAsVideoDialog', () => {
     await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
     resolveRequest!(response(conversionResult));
     await screen.findByText('Your video design is ready');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });

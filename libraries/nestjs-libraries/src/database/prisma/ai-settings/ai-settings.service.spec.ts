@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockRepo = {
   // AISystemSettings
@@ -89,6 +89,10 @@ describe('AiSettingsService', () => {
       mockResolution as any,
       mockBrands as any,
     );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   // ── Provider catalog helpers (A-07) ──
@@ -380,7 +384,7 @@ describe('AiSettingsService', () => {
       expect(result.monthlySpendUsd).toBe(2);
       expect(result.dailySpendUsd).toBe(0.5);
       expect(result.byScope).toEqual([
-        { scope: 'generator', _sum: { costUsd: 5, inputTokens: 0, outputTokens: 0 } },
+        { scope: 'generator', _sum: { costUsd: 2, inputTokens: 0, outputTokens: 0 } },
       ]);
       expect(result.byProvider).toEqual([
         {
@@ -440,6 +444,233 @@ describe('AiSettingsService', () => {
       const result = await service.getUsageSummary('org1');
 
       expect(result.budget).toEqual({ monthlyCap: 10, dailyCap: 1, remainingMonthly: 0, remainingDaily: 0 });
+    });
+
+    it('uses month spend for scope and groups inactive and removed providers', async () => {
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 9 }, scope: 'media', provider: 'legacy' },
+        ])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 2, inputTokens: 20, outputTokens: 10 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 3 }, scope: 'media', provider: 'anthropic' },
+          { _sum: { costUsd: 1.25 }, scope: 'media', provider: 'legacy' },
+          { _sum: { costUsd: 0.75 }, scope: 'utility', provider: 'anthropic' },
+        ])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 0.25 }, scope: 'media', provider: 'anthropic' },
+          { _sum: { costUsd: 0.5 }, scope: 'media', provider: 'legacy' },
+        ]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, budgetMonthlyCap: 10, budgetDailyCap: 1 },
+        { identifier: 'google', isActive: true, budgetMonthlyCap: null, budgetDailyCap: null },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.monthlySpendUsd).toBe(7);
+      expect(result.byScope).toEqual([
+        { scope: 'generator', _sum: { costUsd: 2, inputTokens: 20, outputTokens: 10 } },
+        { scope: 'media', _sum: { costUsd: 4.25, inputTokens: 0, outputTokens: 0 } },
+        { scope: 'utility', _sum: { costUsd: 0.75, inputTokens: 0, outputTokens: 0 } },
+      ]);
+      expect(result.byProvider).toEqual([
+        {
+          provider: 'openai',
+          monthlySpendUsd: 2,
+          dailySpendUsd: 0.5,
+          monthlyCap: 10,
+          dailyCap: 1,
+          remainingMonthly: 8,
+          remainingDaily: 0.5,
+        },
+        {
+          provider: 'google',
+          monthlySpendUsd: 0,
+          dailySpendUsd: 0,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: '__other__',
+          monthlySpendUsd: 5,
+          dailySpendUsd: 0.75,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+      ]);
+    });
+
+    it('lists enabled non-active providers with spend or a cap and their remaining budget', async () => {
+      const spendRows = [
+        { _sum: { costUsd: 2 }, scope: 'generator', provider: 'openai' },
+        { _sum: { costUsd: 5 }, scope: 'generator', provider: 'anthropic' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'google' },
+        { _sum: { costUsd: 2 }, scope: 'generator', provider: 'cohere' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'legacy' },
+      ];
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 1 }, scope: 'generator', provider: 'anthropic' },
+          { _sum: { costUsd: 0.25 }, scope: 'generator', provider: 'google' },
+          { _sum: { costUsd: 0.5 }, scope: 'generator', provider: 'cohere' },
+          { _sum: { costUsd: 0.25 }, scope: 'generator', provider: 'legacy' },
+        ]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, enabled: true },
+        {
+          identifier: 'anthropic',
+          isActive: false,
+          enabled: true,
+          budgetMonthlyCap: 10,
+          budgetDailyCap: 2,
+        },
+        { identifier: 'google', isActive: false, enabled: true },
+        {
+          identifier: 'cohere',
+          isActive: false,
+          enabled: false,
+          budgetMonthlyCap: 10,
+          budgetDailyCap: 2,
+        },
+        {
+          identifier: 'mistral',
+          isActive: false,
+          enabled: true,
+          budgetMonthlyCap: 4,
+          budgetDailyCap: null,
+        },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.byProvider).toEqual([
+        {
+          provider: 'openai',
+          monthlySpendUsd: 2,
+          dailySpendUsd: 0.5,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: 'anthropic',
+          monthlySpendUsd: 5,
+          dailySpendUsd: 1,
+          monthlyCap: 10,
+          dailyCap: 2,
+          remainingMonthly: 5,
+          remainingDaily: 1,
+        },
+        {
+          provider: 'google',
+          monthlySpendUsd: 1,
+          dailySpendUsd: 0.25,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+        {
+          provider: 'mistral',
+          monthlySpendUsd: 0,
+          dailySpendUsd: 0,
+          monthlyCap: 4,
+          dailyCap: null,
+          remainingMonthly: 4,
+          remainingDaily: null,
+        },
+        {
+          provider: '__other__',
+          monthlySpendUsd: 3,
+          dailySpendUsd: 0.75,
+          monthlyCap: null,
+          dailyCap: null,
+          remainingMonthly: null,
+          remainingDaily: null,
+        },
+      ]);
+    });
+
+    it('buckets a switched-off Primary into __other__ (isActive kept, enabled false)', async () => {
+      const spendRows = [
+        { _sum: { costUsd: 3 }, scope: 'generator', provider: 'openai' },
+        { _sum: { costUsd: 1 }, scope: 'generator', provider: 'anthropic' },
+      ];
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce(spendRows)
+        .mockResolvedValueOnce([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true, enabled: false, budgetMonthlyCap: 10 },
+        { identifier: 'anthropic', isActive: false, enabled: true },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.byProvider.map((row: any) => row.provider)).toEqual(['anthropic', '__other__']);
+      expect(result.byProvider[1]).toMatchObject({ monthlySpendUsd: 3, monthlyCap: null });
+    });
+
+    it('reconciles scope and provider rows to the monthly total at cent precision', async () => {
+      mockRepo.getSpendSummary
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { _sum: { costUsd: 0.004 }, scope: 'utility', provider: 'openai' },
+          { _sum: { costUsd: 0.004 }, scope: 'generator', provider: 'openai' },
+          { _sum: { costUsd: 0.004 }, scope: 'media', provider: 'anthropic' },
+        ])
+        .mockResolvedValueOnce([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([
+        { identifier: 'openai', isActive: true },
+        { identifier: 'anthropic', isActive: true },
+      ]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+
+      const result = await service.getUsageSummary('org1');
+
+      expect(result.monthlySpendUsd).toBe(0.01);
+      expect(result.byScope.map((row) => row._sum.costUsd)).toEqual([0.01, 0, 0]);
+      expect(result.byProvider.map((row) => row.monthlySpendUsd)).toEqual([0.01, 0]);
+      expect(result.byScope.reduce((sum, row) => sum + row._sum.costUsd, 0)).toBe(result.monthlySpendUsd);
+      expect(result.byProvider.reduce((sum, row) => sum + row.monthlySpendUsd, 0)).toBe(result.monthlySpendUsd);
+    });
+
+    it('computes the month and day windows in UTC like the budget guard', async () => {
+      mockRepo.getSpendSummary.mockResolvedValue([]);
+      mockRepo.getOrgProviderConfigs.mockResolvedValue([]);
+      mockRepo.getOrgBudget.mockResolvedValue(null);
+      vi.useFakeTimers();
+
+      vi.setSystemTime(new Date('2026-12-01T03:00:00.000Z'));
+      await service.getUsageSummary('org1');
+      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
+        undefined,
+        new Date('2026-12-01T00:00:00.000Z'),
+        new Date('2026-12-01T00:00:00.000Z'),
+      ]);
+
+      mockRepo.getSpendSummary.mockClear();
+      vi.setSystemTime(new Date('2026-11-30T23:30:00.000Z'));
+      await service.getUsageSummary('org1');
+      expect(mockRepo.getSpendSummary.mock.calls.map(([, since]) => since)).toEqual([
+        undefined,
+        new Date('2026-11-01T00:00:00.000Z'),
+        new Date('2026-11-30T00:00:00.000Z'),
+      ]);
     });
   });
 
@@ -702,7 +933,7 @@ describe('AiSettingsService', () => {
         fontFamilies: [{ name: 'Inter', fallback: 'sans-serif' }],
         customFonts: [{ fileId: 'font-1', family: 'Custom' }],
         enforcement: { tone: 'friendly' },
-        assets: [{ fileId: 'asset-1', url: 'https://example.com/a.png', caption: 'Logo' }],
+        assets: [{ fileId: 'asset-1', url: 'https://example.com/a.png', caption: 'Sticker', kind: 'sticker' as const }],
       };
       mockBrands.upsertDefaultBrand.mockReturnValue({ organizationId: 'org1', ...data });
 
@@ -776,6 +1007,43 @@ describe('AiSettingsService', () => {
 
       expect(mockRepo.updateMediaJob).toHaveBeenCalledWith('org-1', 'mj1', { status: 'completed' });
       expect(result.status).toBe('completed');
+    });
+  });
+
+  describe('claimMediaJobStatus', () => {
+    it('delegates the conditional transition and its outcome patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'completed', {
+        artifactUrl: 'https://cdn.example.com/x.zip',
+        error: null,
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['processing'],
+        'completed',
+        { artifactUrl: 'https://cdn.example.com/x.zip', error: null }
+      );
+      expect(count).toBe(1);
+    });
+
+    it('delegates an expiry error patch to the repository', async () => {
+      mockRepo.claimMediaJobStatus.mockResolvedValue(1);
+
+      const count = await service.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'payload expired',
+      });
+
+      expect(mockRepo.claimMediaJobStatus).toHaveBeenCalledWith(
+        'org-1',
+        'mj1',
+        ['pending'],
+        'failed',
+        { error: 'payload expired' }
+      );
+      expect(count).toBe(1);
     });
   });
 

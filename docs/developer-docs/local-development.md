@@ -2,7 +2,7 @@
 
 This guide gets the Postmill stack running on a normal developer machine without swapping or crashing. The repo ships with opt-in subsystems and lightweight commands so you only pay for what you use.
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 ---
 
@@ -67,7 +67,7 @@ Postmill uses committed Prisma migrations. The canonical local apply path is:
 pnpm run prisma-migrate-deploy-safe
 ```
 
-This runs `prisma migrate deploy` and, if your database was created by the older `db push` workflow and lacks the `_prisma_migrations` table, automatically baselines the `0_init` migration before re-deploying.
+This runs `prisma migrate deploy` and, if your database is a pre-migrations database created by the older `db push` workflow from the `0_init` baseline schema (no `_prisma_migrations` table), automatically baselines the `0_init` migration before re-deploying. Do not use it to baseline a database pushed from an older schema — empty that database and re-apply the committed migrations instead (`pnpm dlx prisma@6.5.0 migrate reset --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma`).
 
 When you edit `schema.prisma`, author a new migration with:
 
@@ -75,7 +75,7 @@ When you edit `schema.prisma`, author a new migration with:
 pnpm run prisma-migrate-dev
 ```
 
-> `pnpm run prisma-db-push` and `pnpm run prisma-reset` are **local prototyping/reset only**. They produce no migration and must never be used against a shared or production database. See [Database](./database.md) for the full migration workflow and destructive-change guard.
+> `pnpm run prisma-db-push` is **local prototyping only** and produces no migration. `pnpm run prisma-reset` is also **local only**, but rebuilds the DB by replaying the committed migrations (`prisma migrate reset --force`), so it leaves a deploy-safe migration history. It refuses a non-loopback `DATABASE_URL` or `NODE_ENV=production`; `PRISMA_RESET_ALLOW_HOST=<host>` overrides. Never run either against a shared or production database. See [Database](./database.md) for the full migration workflow and destructive-change guard.
 
 ---
 
@@ -107,8 +107,6 @@ pnpm run dev:frontend     # Turbopack (default)
 pnpm --filter ./apps/frontend run dev:webpack   # webpack fallback if Turbopack exhausts memory
 pnpm --filter ./apps/frontend run analyze       # webpack bundle analyzer; reports in .next/analyze/
 ```
-
-> The webpack dev build has a pre-existing failure on `/p/[id]` related to old CSS, so Turbopack remains the default.
 
 ---
 
@@ -205,12 +203,11 @@ There is no per-package `lint` script.
 |---|---|---|
 | Backend crashes with OOM | Heap cap or AI/media modules loaded | Add feature flags; lower heap further |
 | Frontend dev is slow / fans spin | Turbopack memory pressure or Sentry plugin | Use `pnpm --filter ./apps/frontend run dev:webpack` or set `DEV_DISABLE_SENTRY=true` |
-| `/p/[id]` fails under webpack | Old CSS import | Use Turbopack (`pnpm run dev:frontend`) |
 | Redis connection error | No Redis running | Start `docker compose -f ./docker/docker-compose.dev.yaml up -d` |
 | Inngest functions not running | Inngest dev server not started | Start with `--profile jobs` and set `USE_INNGEST=true` / `INNGEST_DEV=1` |
 | Replicate async jobs never complete locally | Inngest poll sweep not running or unreachable webhook | Async Replicate jobs complete via the Inngest poll sweep (`media-jobs-poll` function). Start jobs with `--profile jobs`, set `USE_INNGEST=true` and `INNGEST_DEV=1`. Webhook completion requires a public `NEXT_PUBLIC_BACKEND_URL` (tunnel such as ngrok/cloudflared) reachable from Replicate's servers. |
 | Replicate image-to-image/video/upscale fails with URL errors | Input file is not publicly reachable | Categories that feed a Files asset into the model (image-to-image, image-to-video, video-to-video, caption, inpaint, voice-clone, music-to-music, upscale) require a **public `https` input URL**. Local/private storage (`http://localhost…`, private IPs) will fail Replicate-side in local dev / private-storage self-hosts. |
-| `prisma migrate deploy` fails with P3005 | Database was created by `db push` and has no migration history | Run `pnpm run prisma-migrate-deploy-safe` once to auto-baseline `0_init` |
+| `prisma migrate deploy` fails with P3005 | Pre-migrations database created by `db push` (no migration history) | Run `pnpm run prisma-migrate-deploy-safe` once to auto-baseline `0_init`; if the DB came from an older schema, empty it and re-apply the committed migrations with `pnpm dlx prisma@6.5.0 migrate reset --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma` instead |
 
 ---
 

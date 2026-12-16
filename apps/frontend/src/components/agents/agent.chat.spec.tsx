@@ -102,7 +102,14 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-import { AgentChat, LoadMessages, SPECIALIST_BY_TOOL, PendingApprovalCard } from './agent.chat';
+import {
+  AgentChat,
+  LoadMessages,
+  SPECIALIST_BY_TOOL,
+  PendingApprovalCard,
+  ConfirmCommentReplyCard,
+  ToolCallCard,
+} from './agent.chat';
 import { fireEvent, waitFor } from '@testing-library/react';
 
 const msg = (content: string) => ({ role: 'user', content: { content } });
@@ -290,6 +297,170 @@ describe('PendingApprovalCard idempotency (3.2)', () => {
   });
 });
 
+// KAN-925 — when the channel can't accept replies the REST route answers with a
+// machine code. The cards must show the translated copy, not the server's English
+// message.
+describe('comment approval cards localize channel reply failures', () => {
+  const unsupportedResponse = () => ({
+    ok: false,
+    status: 400,
+    text: async () =>
+      JSON.stringify({
+        statusCode: 400,
+        message: 'Replying to comments is not supported for this channel',
+        code: 'comment_reply_unsupported',
+      }),
+  });
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    toastShow.mockClear();
+  });
+
+  it('PendingApprovalCard shows translated text instead of the raw server message', async () => {
+    fetchMock.mockResolvedValueOnce(unsupportedResponse());
+
+    const view = render(
+      <PendingApprovalCard
+        pending={{
+          key: 'comment:p1:c1:0',
+          kind: 'comment',
+          draft: { action: 'replyToComment', postId: 'p1', commentId: 'c1', message: 'hi' },
+        }}
+      />
+    );
+
+    const approveBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => /approve|sending/i.test(b.textContent || '')
+    )!;
+    await act(async () => {
+      fireEvent.click(approveBtn);
+    });
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith(
+        "Replies aren't available for this channel yet",
+        'warning'
+      )
+    );
+    expect(toastShow).not.toHaveBeenCalledWith(
+      'Replying to comments is not supported for this channel',
+      'warning'
+    );
+  });
+
+  it('ConfirmCommentReplyCard shows translated text instead of the raw server message', async () => {
+    fetchMock.mockResolvedValueOnce(unsupportedResponse());
+    const onRespond = vi.fn();
+
+    const view = render(
+      <ConfirmCommentReplyCard
+        postId="p1"
+        commentId="c1"
+        message="hi"
+        onRespond={onRespond}
+      />
+    );
+
+    const approveBtn = Array.from(view.container.querySelectorAll('button')).find(
+      (b) => /approve|sending/i.test(b.textContent || '')
+    )!;
+    await act(async () => {
+      fireEvent.click(approveBtn);
+    });
+
+    await waitFor(() =>
+      expect(toastShow).toHaveBeenCalledWith(
+        "Replies aren't available for this channel yet",
+        'warning'
+      )
+    );
+    expect(toastShow).not.toHaveBeenCalledWith(
+      'Replying to comments is not supported for this channel',
+      'warning'
+    );
+  });
+});
+
+describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
+  const pending = {
+    key: 'action:abcdef123456:0',
+    kind: 'action' as const,
+    draft: {
+      confirmationId: 'abcdef123456',
+      summary: 'Delete post group g-1 (every channel in the group)',
+      toolId: 'deletePost',
+    },
+  };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+  });
+
+  it('shows the human summary and approves through the confirmation endpoint', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      text: async () => '{"designId":"design-1","previewFileId":"file-1"}',
+      json: async () => ({ designId: 'design-1', previewFileId: 'file-1' }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    expect(view.getByText(/Delete post group g-1/)).toBeTruthy();
+
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/copilot/confirmations/abcdef123456'
+    );
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    // The approved result is surfaced (not just a toast): the design link and
+    // the generated preview file are reachable from the card.
+    await waitFor(() => {
+      expect(
+        view.container.querySelector('a[href="/media/designer?designId=design-1"]')
+      ).toBeTruthy();
+      expect(
+        view.container.querySelector('a[href="/files?highlight=file-1"]')
+      ).toBeTruthy();
+    });
+  });
+
+  it('shows the full parked summary, not a 140-character preview', () => {
+    const tail = 'TAIL-OF-THE-SCHEDULED-POST';
+    const longPending = {
+      key: 'action:abcdef123456:0',
+      kind: 'action' as const,
+      draft: {
+        confirmationId: 'abcdef123456',
+        summary: `1 post(s): Schedule on channel int-1 at 2026-09-15T10:00:00Z (UTC) — "${'x'.repeat(200)} ${tail}"`,
+        toolId: 'schedulePostTool',
+      },
+    };
+    const view = render(<PendingApprovalCard pending={longPending} />);
+    expect(view.getByText(new RegExp(tail))).toBeTruthy();
+  });
+
+  it('rejecting a server-held draft never calls the API', async () => {
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const rejectBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /reject/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(rejectBtn());
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(view.getByText('Rejected')).toBeTruthy();
+  });
+});
+
 describe('AgentChat CopilotKit transport', () => {
   it('mounts the provider in single-endpoint mode (backend serves POST-only /copilot/agent; no GET /info probe)', () => {
     copilotKitProps.mockClear();
@@ -302,5 +473,58 @@ describe('AgentChat CopilotKit transport', () => {
         agent: 'postmill',
       })
     );
+  });
+});
+
+describe('runGenerator saved picture card', () => {
+  it('shows a direct View in library link for generated pictures', () => {
+    const view = render(
+      <ToolCallCard
+        name="runGenerator"
+        args={{ isPicture: true }}
+        status="complete"
+        result={{
+          content: ['Post with picture'],
+          pictureFileIds: ['file-1'],
+          filesUrl: '/files?highlight=file-1',
+        }}
+      />
+    );
+    const link = view.getByRole('link', { name: /View in library/i });
+    expect(link.getAttribute('href')).toBe('/files?highlight=file-1');
+  });
+
+  it('finds the Files link inside a delegated specialist result', () => {
+    const view = render(
+      <ToolCallCard
+        name="agent-content"
+        args={{}}
+        status="complete"
+        result={{
+          text: 'done',
+          subAgentToolResults: [
+            {
+              toolName: 'runGenerator',
+              args: { isPicture: true },
+              result: { filesUrl: '/files?highlight=file-2' },
+            },
+          ],
+        }}
+      />
+    );
+    const link = view.getByRole('link', { name: /View in library/i });
+    expect(link.getAttribute('href')).toBe('/files?highlight=file-2');
+  });
+
+  it('ignores a non-Files URL in the tool result', () => {
+    const view = render(
+      <ToolCallCard
+        name="runGenerator"
+        args={{}}
+        status="complete"
+        result={{ filesUrl: 'https://example.com/phish' }}
+      />
+    );
+    expect(view.queryByRole('link', { name: /View in library/i })).toBeNull();
   });
 });

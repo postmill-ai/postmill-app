@@ -72,6 +72,13 @@ export interface VideoSegmentTransformOptions {
   trimStartMs: number;
   trimEndMs: number;
   userId?: string;
+  designId?: string;
+  designTarget?: {
+    kind: 'clip' | 'segment';
+    outputIndex: number;
+    trackId: string;
+    clipId: string;
+  };
 }
 
 @Injectable()
@@ -97,7 +104,7 @@ export class VideoSegmentTransformService {
    * stored artifact URL (same contract as AiDefaultsService.videoToVideo).
    */
   async transformSegment(orgId: string, options: VideoSegmentTransformOptions): Promise<string> {
-    const { videoUrl, prompt, userId } = options;
+    const { videoUrl, prompt, userId, designId, designTarget } = options;
     let { trimStartMs, trimEndMs } = options;
 
     if (!Number.isFinite(trimStartMs) || !Number.isFinite(trimEndMs)) {
@@ -130,7 +137,10 @@ export class VideoSegmentTransformService {
         // The window covers the whole source — the trim would be a wasteful
         // re-encode; run the whole-clip flow on the original URL.
         if (trimStartMs === 0 && trimEndMs >= durationMs) {
-          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl);
+          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl, {
+            userId,
+            ...(designId || designTarget ? { designId, designTarget } : {}),
+          });
         }
       }
 
@@ -145,7 +155,10 @@ export class VideoSegmentTransformService {
       });
 
       try {
-        return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path);
+        return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
+          userId,
+          ...(designId || designTarget ? { designId, designTarget } : {}),
+        });
       } catch (err) {
         // The segment is only an intermediate input for the provider. If the
         // transform never starts, remove both the storage object and its hidden
@@ -172,9 +185,7 @@ export class VideoSegmentTransformService {
   private async _readVideo(orgId: string, videoUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }

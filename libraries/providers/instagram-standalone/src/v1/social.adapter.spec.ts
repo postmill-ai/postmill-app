@@ -24,6 +24,22 @@ const mockFetch = () =>
     throw new Error(`unexpected fetch ${url}`);
   });
 
+describe('InstagramStandaloneProvider comment likes', () => {
+  it('advertises read and reply but not like', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+  });
+
+  it('does not expose a likeComment method that would call a non-existent edge', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
 describe('InstagramStandaloneProvider identities', () => {
   const saved = process.env.FRONTEND_URL;
   beforeEach(() => {
@@ -50,5 +66,22 @@ describe('InstagramStandaloneProvider identities', () => {
     (provider as any).fetch = mockFetch();
     const result = await provider.refreshToken('old');
     expect(result).toMatchObject({ id: '17841400000000001', rootId: '9876543210', accessToken: 'refreshed' });
+  });
+});
+
+describe('InstagramStandaloneProvider comment APIs', () => {
+  it('routes comment fetch and reply to graph.instagram.com', async () => {
+    const provider = new InstagramStandaloneProvider();
+    const fetchMock = vi.fn(async () => json({ data: [], paging: {} }));
+    (provider as any).instagramProvider.fetch = fetchMock;
+
+    await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, {} as any);
+    await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', {} as any);
+
+    const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((url) => url.startsWith('https://graph.instagram.com/'))).toBe(true);
+    expect(urls[0]).toContain('/v20.0/media-1/comments');
+    expect(urls[1]).toContain('/v20.0/parent-1/replies');
   });
 });

@@ -28,6 +28,7 @@ export interface ByChannelItem {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName: string;
   picture: string | null;
   kpis: Omit<KpiItem, 'sparkline'>[];
   // 6.2 — secondary derived ratios for this channel.
@@ -45,18 +46,49 @@ export interface MetricSeries {
   granularity?: 'daily' | 'weekly';
 }
 
+export interface AnalyticsMetricGroupChannel {
+  integrationId: string;
+  name: string;
+  identifier: string;
+  picture: string | null;
+  value: number;
+  previousValue: number | null;
+  percentageChange: number | null;
+  reported: boolean;
+  series: MetricSeries[];
+}
+
+export interface AnalyticsMetricGroup {
+  metric: string;
+  label: string;
+  definition: string;
+  format: string;
+  primary: boolean;
+  sources: string[];
+  total: number;
+  previousTotal: number | null;
+  percentageChange: number | null;
+  series: MetricSeries[];
+  byChannel: AnalyticsMetricGroupChannel[];
+}
+
 export interface AnalyticsOverviewResponse {
   range: { from: string; to: string };
   kpis: KpiItem[];
   series: Record<string, MetricSeries[]>;
+  groups?: AnalyticsMetricGroup[];
   byChannel: ByChannelItem[];
-  breakdown: { byPlatform: { identifier: string; value: number }[] };
+  breakdown: { byPlatform: { identifier: string; providerName: string; value: number }[] };
   // 6.2 — org-wide derived ratios (engagement rate, reach-per-follower).
   derived?: DerivedMetrics;
   // Present only under campaign scope (1.3): metrics derive from
   // PostAnalyticsSnapshot joined through Post.campaignId; channel-level
   // AnalyticsSnapshot metrics (followers, page views) are excluded.
   scope?: 'campaign-posts';
+  refresh?: {
+    fallbackUsed: boolean;
+    failed: boolean;
+  };
 }
 
 export interface AnalyticsMetricDetailResponse {
@@ -71,13 +103,41 @@ export interface AnalyticsMetricDetailResponse {
     integrationId: string;
     name: string;
     identifier: string;
+    providerName: string;
     picture: string | null;
     value: number;
     percentageChange: number | null;
     share: number;
   }[];
-  topPosts: any[];
-  movers: { up: any[]; down: any[] };
+  topPosts: {
+    postId: string;
+    content: string;
+    publishedAt: string;
+    value: number;
+    integrationId: string;
+  }[];
+  movers: {
+    up: {
+      integrationId: string;
+      name: string;
+      identifier: string;
+      providerName: string;
+      picture: string | null;
+      value: number;
+      previousValue: number;
+      percentageChange: number | null;
+    }[];
+    down: {
+      integrationId: string;
+      name: string;
+      identifier: string;
+      providerName: string;
+      picture: string | null;
+      value: number;
+      previousValue: number;
+      percentageChange: number | null;
+    }[];
+  };
 }
 
 // The minimal shape the aggregation/series machinery consumes. DB snapshots
@@ -109,14 +169,18 @@ export interface DataHealthItem {
   integrationId: string;
   name: string;
   identifier: string;
+  providerName: string;
   picture: string | null;
   // provider implements analytics() — false = "not supported by <provider>"
   supportsAnalytics: boolean;
   lastSnapshotDate: string | null;
+  lastSyncedAt: string | null;
   // window coverage fraction (0..1), reusing the 0.6 distinct-(int,date) heuristic
   coverage: number;
   // no snapshot in the last 48h (only meaningful when supportsAnalytics)
   stale: boolean;
+  refreshNeeded: boolean;
+  disabled: boolean;
 }
 
 // 7.4 — one ranked content-attribute finding ("what works").

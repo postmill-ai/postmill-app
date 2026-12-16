@@ -1,4 +1,6 @@
 import React from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach, beforeAll, afterAll } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
@@ -103,6 +105,26 @@ const generateLegacyAndClick = async () => {
   fireEvent.click(await screen.findByTitle('Click to add to canvas'));
 };
 
+const defaultFetch = (url: string) => {
+  if (url.includes('/media/generation-providers')) {
+    return Promise.resolve(
+      ok({
+        providers: [{ identifier: 'google', name: 'Google AI Studio' }],
+        default: { providerId: 'google-ai', model: 'imagen-3' },
+      })
+    );
+  }
+  if (url.includes('/media/studio/google/status')) {
+    return Promise.resolve(ok({ configured: true, enabled: true }));
+  }
+  if (url.includes('/media/studio/google/jobs')) return Promise.resolve(ok(jobsPayload));
+  if (url.includes('/media/generate-image-with-prompt')) {
+    return Promise.resolve(ok({ id: 'f1', path: '/uploads/x.png', name: 'x' }));
+  }
+  if (url.includes('/generate')) return Promise.resolve(ok({ jobId: 'job-1' }));
+  return Promise.resolve(ok({}));
+};
+
 beforeEach(() => {
   sessionStorage.clear();
   docMode = 'image';
@@ -113,25 +135,7 @@ beforeEach(() => {
   toastShow.mockClear();
   addImageClipMock.mockReset().mockReturnValue('clip-1');
   fetchMock.mockReset();
-  fetchMock.mockImplementation((url: string) => {
-    if (url.includes('/media/generation-providers')) {
-      return Promise.resolve(
-        ok({
-          providers: [{ identifier: 'google', name: 'Google AI Studio' }],
-          default: { providerId: 'google-ai', model: 'imagen-3' },
-        })
-      );
-    }
-    if (url.includes('/media/studio/google/status')) {
-      return Promise.resolve(ok({ configured: true, enabled: true }));
-    }
-    if (url.includes('/media/studio/google/jobs')) return Promise.resolve(ok(jobsPayload));
-    if (url.includes('/media/generate-image-with-prompt')) {
-      return Promise.resolve(ok({ id: 'f1', path: '/uploads/x.png', name: 'x' }));
-    }
-    if (url.includes('/generate')) return Promise.resolve(ok({ jobId: 'job-1' }));
-    return Promise.resolve(ok({}));
-  });
+  fetchMock.mockImplementation(defaultFetch);
 });
 
 afterEach(cleanup);
@@ -258,5 +262,86 @@ describe('AiPanel video-mode landing (prod regression cmvft5lss0020synvehyb9hjd)
     expect(addImageClipMock).not.toHaveBeenCalled();
     expect(toastShow).toHaveBeenCalledWith('Image added to canvas', 'success');
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe('AiPanel storage-cap failure', () => {
+  it('shows the storage reason with a billing link and no retry on a 402', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.includes('/media/generate-image-with-prompt')
+        ? Promise.resolve({
+            ok: false,
+            status: 402,
+            json: async () => ({ message: 'Hosted storage limit reached.' }),
+          } as Response)
+        : defaultFetch(url)
+    );
+
+    renderPanel();
+    await typePrompt('a cat');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(
+      await screen.findByText(
+        'Your storage is full, so the generated image cannot be saved. Free up space or add storage in Billing.'
+      )
+    ).toBeTruthy();
+    // A retry repeats the same refusal (and bills the provider again), so the
+    // panel must not offer it.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    const billing = screen.getByRole('link', { name: 'Move to billing' });
+    expect(billing.getAttribute('href')).toBe('/billing');
+    expect(toastShow).not.toHaveBeenCalledWith('Image generated', 'success');
+  });
+
+  it('still offers a retry for a non-storage failure', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url.includes('/media/generate-image-with-prompt')
+        ? Promise.resolve({
+            ok: false,
+            status: 500,
+            json: async () => ({}),
+          } as Response)
+        : defaultFetch(url)
+    );
+
+    renderPanel();
+    await typePrompt('a cat');
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(
+      await screen.findByText('Image generation failed. Please try again.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+});
+
+describe('AiPanel storage-cap translations', () => {
+  const localeRoot = path.resolve(
+    __dirname,
+    '../../../../../../../libraries/react-shared-libraries/src/translation/locales'
+  );
+
+  it('ships the storage-full message in every locale catalog', () => {
+    const english = JSON.parse(
+      fs.readFileSync(path.join(localeRoot, 'en', 'translation.json'), 'utf8')
+    ) as Record<string, string>;
+    expect(english.image_generation_storage_full).toBeTruthy();
+
+    for (const locale of fs.readdirSync(localeRoot)) {
+      const catalog = JSON.parse(
+        fs.readFileSync(path.join(localeRoot, locale, 'translation.json'), 'utf8')
+      ) as Record<string, string>;
+      expect(
+        catalog.image_generation_storage_full,
+        `${locale} image_generation_storage_full`
+      ).toBeTruthy();
+      if (locale !== 'en') {
+        expect(
+          catalog.image_generation_storage_full,
+          `${locale} image_generation_storage_full is translated`
+        ).not.toBe(english.image_generation_storage_full);
+      }
+    }
   });
 });

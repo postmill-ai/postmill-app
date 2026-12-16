@@ -1,7 +1,7 @@
 import { test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ROUTES, BASE } from './lib/routes';
+import { resolveRoutes, BASE } from './lib/routes';
 
 const PERSONA = () => test.info().project.name || 'admin';
 import { PageAuditor } from './lib/audit';
@@ -16,15 +16,16 @@ import { inventory, actionableSummary, brokenImages, mainTextLength } from './li
  * Output: results-crawl.json (machine) + console summary (human). Findings are flagged, not
  * asserted-fatal, so one run catalogs the whole app; a 429 throttle marks the run contaminated.
  */
-test('crawl every route and diagnose', async ({ page }) => {
-  // Local webpack compiles each route on first visit (~3-8s each) → the full 109-route
+test('crawl every route and diagnose', async ({ page, baseURL }) => {
+  // Local webpack compiles each route on first visit (~3-8s each) → the full route
   // sweep needs a generous budget on the cold run; subsequent runs reuse compiled routes.
   test.setTimeout(45 * 60_000);
   const auditor = new PageAuditor(page).attach();
   const findings: any[] = [];
   let throttled = false;
+  const routes = await resolveRoutes(page.request, baseURL);
 
-  for (const route of ROUTES) {
+  for (const route of routes) {
     auditor.reset();
     const f: any = { name: route.name, path: route.path, flags: [] };
 

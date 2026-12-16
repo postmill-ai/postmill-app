@@ -69,8 +69,9 @@ app's Signing Secret.
    `https://<backend>/webhooks/comms/platform/slack` — it must show
    **Verified** (Slack sends a signed `url_verification` challenge; a red
    error here means the Signing Secret below is not yet set or is from a
-   different app) — and under **Subscribe to bot events** add `message.im`.
-   Save, and reinstall the app if Slack prompts for it.
+   different app) — and under **Subscribe to bot events** add `message.im`
+   (DMs) and `app_mention` (channel @mentions). Save, and reinstall the app if
+   Slack prompts for it.
 7. Under **Basic Information**, copy the **Signing Secret**:
 
 ```yaml
@@ -120,15 +121,39 @@ org by guild.
 
 ## Telegram
 
-Comms reuses the Postmill bot from [Platform Channel Apps →
-Telegram](./platform-channel-apps.md#telegram): `TELEGRAM_TOKEN` is already
-set and **nothing new is needed** — the bot webhook auto-registers to the
-platform URL when an org connects.
+Comms needs a **dedicated** bot — never the posting bot. Telegram lets a bot
+receive updates through either a webhook or `getUpdates`, never both: pointing
+the comms webhook at `TELEGRAM_TOKEN` silently stops channel connect and
+comment sync from polling that bot.
+
+1. In Telegram, start a chat with [@BotFather](https://t.me/botfather).
+2. Send `/newbot` and follow the prompts to create a second bot for chat.
+3. Copy the API token BotFather gives you:
+
+```yaml
+TELEGRAM_COMMS_TOKEN: '123456789:AAEhBOweik6ad9r_QXMENQjcrGbqCr4K-4rI'
+```
+
+4. Restart the backend.
+
+> **Upgrading from v1.6.0?** Telegram comms previously reused
+> `TELEGRAM_TOKEN`. Create the dedicated bot, set `TELEGRAM_COMMS_TOKEN`, then
+> reconnect Telegram in **Settings → Comms**. The stale webhook is removed
+> from the posting bot automatically the next time channel connect or comment
+> sync polls it. Members who were already linked must then open the new chat
+> bot in Telegram and press **Start** (or send it any message, for example a
+> fresh code from **Regenerate code**). A Telegram bot cannot message someone
+> who has never started it, so their notifications pause until they do.
 
 **Org flow:** the org member clicks **Use the Postmill app**, copies their
-one-time connect code from **Settings → Comms**, and sends it to the bot in a
-DM. Postmill links that Telegram user to the org member; agent chat and
-notifications land in the DM.
+one-time connect code from **Settings → Comms**, and sends it to the chat bot
+in a DM. Postmill links that Telegram user to the org member; agent chat and
+notifications land in the DM. Posting channels keep using `TELEGRAM_TOKEN`
+and a different bot. The bot only reads private chats: messages in groups,
+supergroups and channels — including connect codes posted there — are
+ignored. If a link was claimed in a group before this restriction, delete it
+in **Settings → Comms** and re-link from a DM; Postmill will not deliver to the
+group.
 
 ## LINE
 
@@ -177,7 +202,7 @@ Keep the token secret — it grants full access to the bot account.
 
 ## Env var summary
 
-The full comms credential set. Only the three marked **NEW** are in addition
+The full comms credential set. The four marked **NEW** are in addition
 to the posting-channel platform apps.
 
 | Variable | Provider | Purpose | Where found |
@@ -187,7 +212,8 @@ to the posting-channel platform apps.
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` | Discord | OAuth identity (shared with posting channels) | discord.com/developers → app → OAuth2 |
 | `DISCORD_BOT_TOKEN` | Discord | Bot token for agent replies and notifications (shared with posting channels) | discord.com/developers → app → Bot |
 | `DISCORD_PUBLIC_KEY` **(NEW)** | Discord | Verifies inbound interaction-webhook signatures | discord.com/developers → app → General Information |
-| `TELEGRAM_TOKEN` | Telegram | Bot token — the entire credential (shared with posting channels) | @BotFather |
+| `TELEGRAM_TOKEN` | Telegram | **Posting bot** token — the entire credential for channels | @BotFather |
+| `TELEGRAM_COMMS_TOKEN` **(NEW)** | Telegram | **Dedicated chat bot** token for comms — never the posting bot | @BotFather |
 | `LINE_CHANNEL_ACCESS_TOKEN` | LINE | Messaging API channel access token (shared with posting channels) | LINE Developers console → channel → Messaging API |
 | `LINE_CHANNEL_SECRET` **(NEW)** | LINE | Verifies inbound webhook signatures | LINE Developers console → channel → Basic settings |
 | — | Matrix | No platform env vars — per-org `homeserverUrl` + `accessToken` | any Matrix homeserver (see above) |
@@ -201,10 +227,26 @@ org's own app (Slack Event Subscriptions Request URL, Discord Interactions
 Endpoint URL, LINE Webhook URL). A per-org config always wins over the
 platform app. Matrix, having no platform app, is always configured this way.
 
+**Telegram:** chat cannot use a bot token that any workspace on this
+installation uses as a posting-channel bot. Channel connect and comment sync
+poll with `getUpdates`, and Telegram refuses that while a webhook is set.
+Saving a chat bot whose token matches a Telegram channel bot in another
+workspace on this instance is rejected with `telegram_bot_in_use_by_channel`;
+saving a channel bot whose token matches this or another workspace's chat bot
+is rejected with `telegram_bot_in_use_by_comms`. Both messages are translated
+in the settings dialog. Two posting channels may share a bot; only
+channel-vs-chat reuse is refused. A bot shared with a separate deployment
+cannot be seen by the save-time check: its `getUpdates` conflict appears in
+the channel connect dialog (`telegram_webhook_conflict`) instead of polling
+silently. Postmill also detaches a stale webhook from a bot that was connected
+before this guard existed, but only when that webhook is this org's own comms
+route — a bot shared with another org or deployment keeps its webhook.
+Create a separate bot with @BotFather for chat.
+
 ## Related
 
 - [Platform Channel Apps](./platform-channel-apps.md) — the posting-channel
   platform apps the comms apps reuse
 - [Configuration](./configuration.md#channel-oauth-apps-platform-click-connect) — the full env var table
 
-> Verified against v1.6.0
+> Verified against v1.7.0

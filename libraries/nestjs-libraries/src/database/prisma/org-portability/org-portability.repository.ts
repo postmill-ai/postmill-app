@@ -9,6 +9,20 @@ import {
 const ORG_PORTABILITY_IDLE_STATUSES = ['ready', 'completed', 'failed'];
 const ORG_PORTABILITY_ACTIVE_STATUSES = ['uploading', 'validating', 'pending', 'processing'];
 
+// The File domain and the asset inventory must select exactly the same rows: a File row without a
+// matching manifest entry makes the archive unimportable. Trash and Template Store submission
+// renders are runtime-only files, so they are excluded from both.
+const orgPortabilityFileWhere = (organizationId: string): Prisma.FileWhereInput => ({
+  organizationId,
+  deletedAt: null,
+  AND: [{
+    OR: [
+      { metadata: { path: ['internal'], equals: Prisma.AnyNull } },
+      { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+    ],
+  }],
+});
+
 @Injectable()
 export class OrgPortabilityRepository {
   constructor(private readonly _prisma: PrismaService) {}
@@ -20,6 +34,25 @@ export class OrgPortabilityRepository {
         userId: ownerId,
         disabled: false,
         roleRef: { key: 'owner', isSystem: true },
+      },
+    });
+    return count === 1;
+  }
+
+  /**
+   * Setup import is available to the organization's actual owners and admins.
+   * Export stays actual-owner-only (it exposes organization data from Settings,
+   * where members without the owner role have no UI entry point). Platform super
+   * admins do not qualify through this check; they need an owner/admin membership
+   * in the destination organization like everyone else.
+   */
+  async isOwnerOrAdmin(organizationId: string, userId: string): Promise<boolean> {
+    const count = await this._prisma.userOrganization.count({
+      where: {
+        organizationId,
+        userId,
+        disabled: false,
+        roleRef: { key: { in: ['owner', 'admin'] }, isSystem: true },
       },
     });
     return count === 1;
@@ -58,6 +91,13 @@ export class OrgPortabilityRepository {
       where: { organizationId, ownerId },
       orderBy: { createdAt: 'desc' },
       take: 50,
+    });
+  }
+
+  spoolPaths() {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: { spoolPath: { not: null } },
+      select: { spoolPath: true },
     });
   }
 
@@ -125,6 +165,30 @@ export class OrgPortabilityRepository {
       if (result.count === 1) expired.push(job);
     }
     return expired;
+  }
+
+  // Expired rows keep their spoolPath until an unlink succeeds, so a filesystem
+  // failure, a crash between the status write and the unlink, or a lost Inngest
+  // retry still leaves a durable pointer for the next sweep to act on.
+  expiredArchives() {
+    return this._prisma.orgPortabilityJob.findMany({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  clearExpiredArchive(id: string, spoolPath: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { spoolPath: null, error: null },
+    });
+  }
+
+  recordExpiredArchiveFailure(id: string, spoolPath: string, error: string) {
+    return this._prisma.orgPortabilityJob.updateMany({
+      where: { id, status: 'expired', spoolPath },
+      data: { error },
+    });
   }
 
   organization(orgId: string) {
@@ -201,11 +265,15 @@ export class OrgPortabilityRepository {
 
   async modelBatch(model: string, orgId: string, cursor?: string) {
     const delegate = (this._prisma as any)[model];
-    const where = {
-      tags: { orgId },
-      watchedAccountMetric: { watchedAccount: { organizationId: orgId } },
-      campaignNoteReaction: { note: { organizationId: orgId } },
-    }[model] || { organizationId: orgId };
+    const where = model === 'file'
+      ? orgPortabilityFileWhere(orgId)
+      : model === 'fileUsageEvent'
+        ? { organizationId: orgId, file: { is: orgPortabilityFileWhere(orgId) } }
+        : {
+          tags: { orgId },
+          watchedAccountMetric: { watchedAccount: { organizationId: orgId } },
+          campaignNoteReaction: { note: { organizationId: orgId } },
+        }[model] || { organizationId: orgId };
     return delegate.findMany({
       where,
       orderBy: { id: 'asc' },
@@ -253,16 +321,7 @@ export class OrgPortabilityRepository {
 
   files(orgId: string) {
     return this._prisma.file.findMany({
-      where: {
-        organizationId: orgId,
-        deletedAt: null,
-        AND: [{
-          OR: [
-            { metadata: { path: ['internal'], equals: Prisma.AnyNull } },
-            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
-          ],
-        }],
-      },
+      where: orgPortabilityFileWhere(orgId),
       orderBy: { id: 'asc' },
     });
   }

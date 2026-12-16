@@ -16,7 +16,7 @@ import { Throttle } from '@nestjs/throttler';
 import { ParseCuidPipe } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOkResponse, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import { AnalyticsService, BestTimeEntry } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import { AnalyticsShareService } from '@postmill-ai/nestjs-libraries/analytics/analytics-share.service';
 import {
@@ -31,11 +31,15 @@ import {
   AnalyticsShareDto,
 } from '@postmill-ai/nestjs-libraries/dtos/analytics/alert-rule.dto';
 import { isKnownMetric } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { isMetricGroup } from '@postmill-ai/nestjs-libraries/analytics/analytics-groups';
 import { Response } from 'express';
 import dayjs from 'dayjs';
 import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.service';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
-import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  CheckIntegratorPolicies,
+  CheckPolicies,
+} from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { IsString, IsOptional, IsIn, Matches, isUUID } from 'class-validator';
@@ -83,6 +87,15 @@ export function parseCompare(compare?: string): boolean {
   return compare?.toLowerCase() === 'true';
 }
 
+function parseShortLinkDateRange(fromStr?: string, toStr?: string) {
+  const from = fromStr ?? dayjs().subtract(30, 'day').toISOString();
+  const to = toStr ?? dayjs().toISOString();
+  validateDateRange(from, to);
+  validateToGteFrom(from, to);
+  validateWindowCap(from, to);
+  return { from: new Date(from), to: new Date(to) };
+}
+
 export interface BestTimeResponse {
   heatmap: BestTimeEntry[];
   bestSlots: { day: number; hour: number; avgEngagement: number }[];
@@ -107,9 +120,19 @@ export class AddWatchlistDto {
 // `/public/v1/analytics/*` is consumed by the dashboard (session cookie),
 // integrators (API key), and MCP clients (pos_ OAuth token) via the dual-auth
 // PublicAuthMiddleware. Cookie callers keep the app-route posture (RBAC +
-// entitlement + CSRF); API-key/OAuth callers get throttled, ungated read
-// parity (see the guards' authSource handling).
+// entitlement + CSRF). API-key/OAuth callers use the granting user's current
+// RBAC permissions; reads retain throttled parity with the entitlement waived,
+// and every mutating route additionally requires the API plan entitlement
+// (@CheckIntegratorPolicies) without gating the dashboard on plans that lack
+// API access. See the guards' authSource handling.
 @ApiTags('Analytics')
+// Every route here is behind PublicAuthMiddleware: integrators use an API key or
+// OAuth bearer token, and the dashboard reuses the route with its session cookie.
+// Declare the integrator schemes on the OpenAPI operations so generated clients
+// don't default to unauthenticated calls that deterministically 401.
+@ApiSecurity('api-key')
+@ApiBearerAuth('bearer')
+@RequirePermission('analytics', 'read')
 @Controller('/public/v1/analytics')
 // Public-surface default: 60 reads/min per route per org (the pre-unification
 // public analytics routes carried the same). The refresh route below overrides
@@ -209,7 +232,10 @@ export class PublicAnalyticsV1Controller {
       query.dir || 'desc',
       parsePage(query.page),
       parseLimit(query.limit),
-      { campaignIds: parseCampaigns(query.campaigns) }
+      {
+        campaignIds: parseCampaigns(query.campaigns),
+        ...(query.tz ? { timezone: query.tz } : {}),
+      }
     );
   }
 
@@ -248,20 +274,35 @@ export class PublicAnalyticsV1Controller {
     @Query('date') date: string,
     @Query('metric') metric: string,
     @Query('integrations') integrations: string,
-    @Query('campaigns') campaigns?: string
+    @Query('campaigns') campaigns?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string
   ) {
     if (!date || !dayjs(date).isValid()) {
       throw new BadRequestException('date must be a valid date');
     }
-    if (!isKnownMetric(metric)) {
-      throw new BadRequestException('metric must be a known metric');
+    if (!isKnownMetric(metric) && !isMetricGroup(metric)) {
+      throw new BadRequestException('metric must be a known metric or metric group');
+    }
+    // Percent campaign drills need the chart window to reconstruct the same
+    // carried-level post set; both bounds must be supplied together.
+    if (from || to) {
+      if (!from || !to) {
+        throw new BadRequestException('from and to must be provided together');
+      }
+      validateDateRange(from, to);
+      validateToGteFrom(from, to);
+      validateWindowCap(from, to);
     }
     return this._analyticsService.getDayDetail(
       org,
       date,
       metric,
       parseIntegrations(integrations),
-      { campaignIds: parseCampaigns(campaigns) }
+      {
+        campaignIds: parseCampaigns(campaigns),
+        ...(from && to ? { from, to } : {}),
+      }
     );
   }
 
@@ -303,8 +344,9 @@ export class PublicAnalyticsV1Controller {
   @Get('/recommendations')
   async getRecommendations(
     @GetOrgFromRequest() org: Organization,
+    @Query('tz') tz?: string,
   ) {
-    return this._analyticsService.getRecommendations(org);
+    return this._analyticsService.getRecommendations(org, tz);
   }
 
   // ── 6.6: data-health panel ──
@@ -319,6 +361,7 @@ export class PublicAnalyticsV1Controller {
   // ThrottlerBehindProxyGuard returns 429; provider failures surface as 502.
   @Throttle({ default: { limit: 6, ttl: 3600000 } })
   @Post('/refresh/:integrationId')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async refreshChannel(
     @GetOrgFromRequest() org: Organization,
@@ -338,6 +381,7 @@ export class PublicAnalyticsV1Controller {
   // The no-provider rule is enforced in the service (standard "AI not
   // configured" error, no env-key fallback).
   @Post('/narrate')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'read')
   async narrate(
     @GetOrgFromRequest() org: Organization,
@@ -347,7 +391,15 @@ export class PublicAnalyticsV1Controller {
     validateToGteFrom(query.from, query.to);
     validateWindowCap(query.from, query.to);
 
-    return this._analyticsService.narrate(org, query.from, query.to);
+    // Narration must describe the same scope as the Overview it was opened
+    // from: the date window plus the active channel/campaign filters.
+    return this._analyticsService.narrate(
+      org,
+      query.from,
+      query.to,
+      parseIntegrations(query.integrations),
+      { campaignIds: parseCampaigns(query.campaigns) }
+    );
   }
 
   @Get('/export')
@@ -387,6 +439,7 @@ export class PublicAnalyticsV1Controller {
   // ── Anomaly alerts (Phase 4) ──
 
   @Get('/anomalies')
+  @ApiOkResponse({ schema: { type: 'array', items: { type: 'object' } } })
   async listAnomalies(
     @GetOrgFromRequest() org: Organization,
     @Query('limit') limit?: string,
@@ -399,6 +452,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/anomalies/:id/dismiss')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async dismissAnomaly(
     @GetOrgFromRequest() org: Organization,
@@ -415,6 +469,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/alert-rules')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async createAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -424,6 +479,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Put('/alert-rules/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async updateAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -434,6 +490,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/alert-rules/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async deleteAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -454,6 +511,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/share')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async mintShare(
     @GetOrgFromRequest() org: Organization,
@@ -467,6 +525,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/share')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async disableShare(@GetOrgFromRequest() org: Organization) {
     return this._shareService.disableShare(org.id);
@@ -509,6 +568,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/watchlist')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   @CheckPolicies([AuthorizationActions.Create, Sections.COMPETITORS])
   async addWatchlistEntry(
@@ -524,6 +584,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Put('/watchlist/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async updateWatchlistEntry(
     @GetOrgFromRequest() org: Organization,
@@ -537,6 +598,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/watchlist/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async deleteWatchlistEntry(
     @GetOrgFromRequest() org: Organization,
@@ -552,9 +614,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinks(org.id, from, to);
   }
 
@@ -564,9 +624,7 @@ export class PublicAnalyticsV1Controller {
     @Query('from') fromStr?: string,
     @Query('to') toStr?: string,
   ) {
-    const from = fromStr ? new Date(fromStr) : dayjs().subtract(30, 'day').toDate();
-    const to = toStr ? new Date(toStr) : dayjs().toDate();
-
+    const { from, to } = parseShortLinkDateRange(fromStr, toStr);
     return this._analyticsService.getShortLinkTimeseries(org.id, from, to);
   }
 }

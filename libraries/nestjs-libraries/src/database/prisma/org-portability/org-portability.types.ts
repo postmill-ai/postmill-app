@@ -33,6 +33,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'OAuthApp',
   'OAuthAuthorization',
   'FederationGrant',
+  'TemplateStorePairing',
   'ApiKey',
   'Session',
   'PushToken',
@@ -42,9 +43,23 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'MigrationLedger',
   'AIMediaJob',
   'AiDesignerSession',
+  'TemplateStoreSubmission',
   'AuditLog',
   'EmailLog',
   'Errors',
+]);
+
+// Archives exported before a model was excluded still contain a `domains/<Model>.ndjson` entry,
+// written for every organization even when it has no rows. Validation must accept those legacy
+// entries (their hash and count are still verified against the MAC'd manifest), while import only
+// ever reads `orgPortabilityModelNames()` / `orgPortabilityImportOrder()`, so their rows are never
+// inserted. Keep this to runtime-state domains that are safe to ignore entirely.
+// Template Store pairings are OAuth grants encrypted with the source deployment's key: archives
+// written before that exclusion are accepted, but the pairing is left out so the destination asks
+// the owner to reconnect instead of copying undecryptable source ciphertext.
+export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set([
+  'TemplateStoreSubmission',
+  'TemplateStorePairing',
 ]);
 
 export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
@@ -61,6 +76,7 @@ export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
 
 export const ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS: Record<string, string[]> = {
   AnalyticsShare: ['token'],
+  CalendarShare: ['token'],
   Campaign: ['shareToken'],
   DesignShare: ['token'],
   CommsProviderConfig: ['webhookToken'],

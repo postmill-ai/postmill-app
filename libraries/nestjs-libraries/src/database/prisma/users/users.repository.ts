@@ -2,6 +2,7 @@ import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/
 import { Injectable } from '@nestjs/common';
 import { Provider } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { escapeLikePattern } from '@postmill-ai/helpers/utils/escape.like';
 import { UserDetailDto } from '@postmill-ai/nestjs-libraries/dtos/users/user.details.dto';
 
 @Injectable()
@@ -17,7 +18,7 @@ export class UsersRepository {
     return this._userOrganization.model.userOrganization.findMany({
       where: {
         disabled: false,
-        roleRef: { key: 'owner' },
+        roleRef: { key: 'owner', isSystem: true },
         user: { activated: true },
       },
       select: {
@@ -33,27 +34,26 @@ export class UsersRepository {
     });
   }
 
-  async getNamesByIds(ids: string[]): Promise<Map<string, string>> {
+  async getNamesByIds(ids: string[]): Promise<Map<string, string | null>> {
     const rows = await this._user.model.user.findMany({
       where: { id: { in: ids } },
-      select: { id: true, email: true, profile: { select: { name: true } } },
+      select: { id: true, profile: { select: { name: true } } },
     });
-    return new Map(
-      rows.map((r) => [r.id, r.profile?.name || r.email || r.id])
-    );
+    return new Map(rows.map((r) => [r.id, r.profile?.name || null]));
   }
 
   // NOTE: not org-scoped — resolves users by id alone. Only call with ids already
   // obtained from an org-scoped row (e.g. a campaign's createdById). Do not pass
   // client-supplied ids, or it becomes a cross-org profile lookup.
   async getPublicProfilesByIds(
-    ids: string[]
-  ): Promise<Map<string, { id: string; name: string; email: string; avatarUrl: string | null }>> {
+    ids: string[],
+    includeEmail = false
+  ): Promise<Map<string, { id: string; name: string | null; email?: string; avatarUrl: string | null }>> {
     const rows = await this._user.model.user.findMany({
       where: { id: { in: ids } },
       select: {
         id: true,
-        email: true,
+        email: includeEmail,
         profile: {
           select: {
             name: true,
@@ -74,8 +74,8 @@ export class UsersRepository {
           r.id,
           {
             id: r.id,
-            name: fullName || r.email,
-            email: r.email,
+            name: fullName || null,
+            ...(includeEmail ? { email: r.email } : {}),
             avatarUrl: r.profile?.avatarUrl || r.profile?.picture?.path || null,
           },
         ];
@@ -142,34 +142,88 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
-    return this._user.model.user.findFirst({
-      where: {
-        email,
-        providerName: Provider.LOCAL,
-      },
-      include: {
-        profile: {
-          select: {
-            picture: {
-              select: {
-                id: true,
-                path: true,
-              },
+  async getUserByEmail(email: string) {
+    if (!email) {
+      return null;
+    }
+
+    const include = {
+      profile: {
+        select: {
+          picture: {
+            select: {
+              id: true,
+              path: true,
             },
           },
         },
       },
+    } as const;
+
+    // The exact address wins, so an account whose stored address differs from
+    // another only by letter case keeps resolving to itself (activation links
+    // carry the stored address).
+    const exact = await this._user.model.user.findFirst({
+      where: { email, providerName: Provider.LOCAL },
+      include,
+    });
+    if (exact) {
+      return exact;
+    }
+
+    // LOCAL registration stores the address lowercased. Fall back to a
+    // case-insensitive match so login, password reset, and activation resend
+    // find the account when the visitor types different casing. Oldest first
+    // keeps the choice deterministic if older rows differ only by case.
+    // Prisma renders `equals` with `mode: 'insensitive'` as ILIKE, so escape
+    // the LIKE metacharacters: otherwise `%`/`_` in a typed address become
+    // wildcards that can resolve a different account.
+    return this._user.model.user.findFirst({
+      where: {
+        email: { equals: escapeLikePattern(email), mode: 'insensitive' },
+        providerName: Provider.LOCAL,
+      },
+      include,
+      orderBy: { createdAt: 'asc' },
     });
   }
 
-  activateUser(id: string) {
+  // Activation is the first moment the mailbox owner proves they control the
+  // account, so it must be the moment the password is chosen. Replacing (not
+  // merely verifying) whatever was stored at registration closes the
+  // pre-registration takeover: a password chosen by whoever created the pending
+  // account can never survive activation. Clicking the emailed activation link
+  // also proves address ownership, so mark the address verified atomically.
+  async activateUserWithPassword(id: string, password: string) {
+    const { count } = await this._user.model.user.updateMany({
+      where: {
+        id,
+        activated: false,
+        providerName: Provider.LOCAL,
+      },
+      data: {
+        activated: true,
+        password: AuthService.hashPassword(password),
+        emailVerified: true,
+      },
+    });
+    return count === 1;
+  }
+
+  async activateUser(id: string) {
+    return this._user.model.user.update({
+      where: { id },
+      data: { activated: true },
+    });
+  }
+
+  verifyUserEmail(id: string) {
     return this._user.model.user.update({
       where: {
         id,
       },
       data: {
-        activated: true,
+        emailVerified: true,
       },
     });
   }
@@ -300,6 +354,18 @@ export class UsersRepository {
     return this._session.model.session.findUnique({ where: { id } });
   }
 
+  async extendSession(id: string, userId: string, expiresAt: Date) {
+    return this._session.model.session.updateMany({
+      where: {
+        id,
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      data: { expiresAt },
+    });
+  }
+
   async findSessionByTokenHash(tokenHash: string) {
     return this._session.model.session.findUnique({ where: { tokenHash } });
   }
@@ -317,11 +383,11 @@ export class UsersRepository {
     });
   }
 
-  async revokeAllSessionsExcept(userId: string, currentTokenHash: string) {
+  async revokeAllSessionsExcept(userId: string, currentSessionId: string) {
     return this._session.model.session.updateMany({
       where: {
         userId,
-        tokenHash: { not: currentTokenHash },
+        id: { not: currentSessionId },
         revokedAt: null,
       },
       data: { revokedAt: new Date() },
@@ -343,8 +409,8 @@ export class UsersRepository {
     ip: string,
     userAgent: string
   ) {
-    return this._session.model.session.update({
-      where: { id, userId },
+    return this._session.model.session.updateMany({
+      where: { id, userId, tokenHash: previousTokenHash, revokedAt: null },
       data: {
         tokenHash: newTokenHash,
         previousTokenHash,

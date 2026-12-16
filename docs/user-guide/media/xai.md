@@ -30,4 +30,4 @@ xAI image generation is synchronous. The studio posts to the OpenAI-compatible `
 - [Settings](../settings) — configuring AI and media providers.
 
 ---
-> Verified against v1.6.0
+> Verified against v1.7.0

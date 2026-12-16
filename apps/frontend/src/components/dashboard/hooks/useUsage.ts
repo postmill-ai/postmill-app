@@ -16,7 +16,11 @@ export const useUsage = () => {
     async (url: string): Promise<UsageResponse> => {
       const res = await fetch(url);
       if (!res.ok) {
-        throw createFetchError('usage_fetch_failed', 'Failed to load usage');
+        throw createFetchError(
+          'usage_fetch_failed',
+          'Failed to load usage',
+          res.status
+        );
       }
       return res.json();
     },

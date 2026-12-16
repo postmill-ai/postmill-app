@@ -22,7 +22,7 @@ Each storage provider mount is a row in the `StorageProviderConfig` table:
 | `type` | One of `LOCAL`, `S3`, `CLOUDFLARE_R2`, `BACKBLAZE_B2`, `IDRIVE_E2`, `WASABI`, `DIGITALOCEAN_SPACES`, `HETZNER`, `STORJ`, `SCALEWAY`, `VULTR`, `LINODE`, `S3_COMPATIBLE`, `MEDIALOCKER` |
 | `name` | User-facing label |
 | `mounted` | Whether this provider is actively serving files |
-| `credentials` | Encrypted JSON: `accessKeyId`, `secretAccessKey`, `endpoint`, `region` |
+| `credentials` | Encrypted JSON: `accessKeyId`, `secretAccessKey` (Backblaze B2: `keyId`, `applicationKey`), `endpoint`, `region` |
 | `bucket` | Bucket name (for S3-family providers) |
 | `publicUrl` | Public base URL for file access |
 | `quotaBytes` | Per-provider byte limit (null = use org quota) |
@@ -48,7 +48,9 @@ quota is raised. The same quota applies in local and platform-S3 mode.
 Files are written to `UPLOAD_DIRECTORY` (e.g. `/uploads/`) on the container's filesystem, served
 at `/uploads`. Simple but not redundant — a single container's disk, not shared across replicas.
 Each tenant's files are written under its own partition,
-`<UPLOAD_DIRECTORY>/<tenantId>/`.
+`<UPLOAD_DIRECTORY>/<tenantId>/`. Client-supplied save-media paths are accepted only
+under the requesting tenant's own `/uploads/<tenantId>/` prefix, and permanent deletion
+never removes an object outside that tenant's namespace.
 
 ```yaml
 STORAGE_PROVIDER: 'local'
@@ -133,8 +135,8 @@ with `readFiles`, `writeFiles`, `deleteFiles`, and `listFiles` capabilities.
 4. Copy the `keyID` and `applicationKey` — the key is shown only once.
 
 **Credential format:**
-- Access key: `keyID` from the application key (e.g. `005...`)
-- Secret key: `applicationKey` from the application key
+- Key ID: `keyID` from the application key (e.g. `005...`)
+- Application Key: `applicationKey` from the application key
 - Endpoint: `https://s3.us-west-004.backblazeb2.com` (adjust region based on your bucket)
 
 ### IDrive e2 (per-tenant)
@@ -153,8 +155,12 @@ scoped/bucket-level keys.
 **Credential format:**
 - Access key: the `Access Key ID` shown after creation
 - Secret key: the `Secret Access Key` shown after creation
-- Endpoint: `https://[region].idrivee2.com` (region is shown in the bucket details, e.g.
-  `https://ewr1.idrivee2.com` for us-east-1)
+- Region: the bucket's region code (see [IDrive e2 endpoint URLs](https://www.idrive.com/s3-storage-e2/e2-endpoint-urls),
+  e.g. `us-east-1` or `eu-south-1`)
+- Endpoint: optional. When left blank, Postmill derives `https://s3.[region].idrivee2.com`
+  from the region code, e.g. `us-east-1` → `https://s3.us-east-1.idrivee2.com`. If you use an
+  alias or legacy region code, enter the endpoint explicitly. An unrecognised region without
+  an endpoint is rejected before any connection attempt.
 
 ### Other S3-compatible providers (per-tenant)
 
@@ -185,9 +191,14 @@ Operators do not need to manage storage for individual orgs — org admins self-
 From the Storage tab, an org admin can migrate files between providers:
 
 1. Both source and destination providers must be mounted and healthy.
-2. The migration reads file bytes through the source adapter and writes through the destination
-   adapter.
-3. After a successful migration, files at the old location can be deleted.
+2. The migration reads file bytes through the source adapter, checks each object against the
+   destination's applicable quota (the provider's configured limit, or the org's hosted limit for
+   Postmill Storage), and writes through the destination adapter. The hosted check discounts the
+   row being moved — its bytes are already part of the org total — before adding the incoming
+   copy, so a move that leaves net usage unchanged is not refused as a second write.
+3. Files that would exceed the destination quota stay on the source and are reported as failed;
+   the rest of the batch continues. After a successful migration, files at the old location can be
+   deleted.
 
 Migrations are recorded in the audit log.
 
@@ -273,4 +284,4 @@ size-capped. `LOCAL` storage is same-origin and needs no CORS.
 - [Requirements](./requirements.md) — object storage options
 - [Designer](../developer-docs/designer.md) — editor architecture & endpoints
 
-> Verified against v1.6.0
+> Verified against v1.7.0

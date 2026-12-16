@@ -1,6 +1,6 @@
 # Provider framework
 
-> Verified against v1.6.0
+> Verified against v1.7.0
 
 Postmill integrates with external services across AI, media generation, social channels, short-links, VPN egress, storage, email, auth, content packs, chat comms, and payments. The **unified provider framework** replaces the previous collection of bespoke registries with a single `ProviderKernel` and a consistent package-per-provider model.
 
@@ -116,7 +116,7 @@ The kernel is the **sole** resolution path for every domain — there is no fall
 
 A failure inside the org's own provider account (OpenAI said 429, Google rejected the key, Runway is down) is not a Postmill failure, and the kernel keeps the two apart. Adapters convert a non-OK upstream response or SDK error into `ProviderUpstreamError` (`libraries/providers/kernel/src/upstream-error.ts`; helpers `upstreamErrorFromResponse`, `upstreamErrorFromUnknown`, and the media one-liners `mediaUpstreamError` / `mediaUpstreamFailure`). The class deliberately has **no** `statusCode` property — Nest's default handler would otherwise replay the provider's 401/402/429 as Postmill's own and log the user out or open billing. `classifyUpstream` maps status + body to a `kind` (`auth`, `quota`, `rate_limit`, `invalid_request`, `timeout`, `unavailable`, `unknown`); `retryable` defaults to `true` for `rate_limit`/`timeout`/`unavailable`.
 
-`ProviderExceptionFilter` (`apps/backend/src/api/filters/provider-exception.filter.ts`) answers **502 Bad Gateway** with `{ statusCode, error: 'ProviderUpstreamError', provider, providerName, domain, operation, kind, upstreamStatus, retryable, message, settingsUrl }`, logs one warning, and reports only `unavailable` / `timeout` / `unknown` kinds to Sentry (warning level, fingerprinted per provider + kind). The same filter maps the lifecycle errors: retired version → `410` (with `latestActive`), deprecated-for-write / credential error → `400`, unknown provider → `404`, content-pack daily cap → `402`. Anything that escapes every typed filter is captured by the Sentry catch-all (`SentryReportFilter`) as a real 500.
+`ProviderExceptionFilter` (`apps/backend/src/api/filters/provider-exception.filter.ts`) answers **502 Bad Gateway** with `{ statusCode, error: 'ProviderUpstreamError', provider, providerName, domain, operation, kind, upstreamStatus, retryable, message, settingsUrl }`, logs one warning, and does not report provider outages to Sentry — operational signal (provider health + the warning log), not application errors — except an unclassified 4xx (`unknown` with a 4xx `upstreamStatus`), reported as a warning per provider and status. The same filter maps the lifecycle errors: retired version → `410` (with `latestActive`), deprecated-for-write / credential error → `400`, unknown provider → `404`, content-pack daily cap → `402`. It also maps a social `RefreshTokenError` (the connected channel's token was revoked or expired) to **400** with a reconnect message — deliberately not `401`, which the frontend treats as the Postmill session logout — and keeps it out of Sentry. It also maps a social `BadBodyError` (the connected platform rejected the request body — bad content, or a like/reply permission error) to **422** with only the provider's sanitized message, and deliberately does not capture it to Sentry or echo the raw upstream/request body. Anything that escapes every typed filter is captured by the Sentry catch-all (`SentryReportFilter`) as a real 500.
 
 ## Catalog & health endpoints
 
@@ -124,7 +124,7 @@ A failure inside the org's own provider account (OpenAI said 429, Google rejecte
 - `GET /admin/providers/health?domain=` (super-admin) returns per-version health counters.
 - `GET /public/integrations/list?domain=` is the **anonymous** counterpart for the seven product-facing domains (`social`, `comms`, `ai`, `media`, `storage`, `shortlink`, `vpn`): names, descriptions, capability flags, icons and the beta/featured flags — but no version, status, credential fields or sunset data. See [Public API → Integrations catalogue](./public-api.md#integrations-catalogue).
 
-Catalog entries include `domain`, `providerId`, `version`, `displayName`, `status`, `verified` (whether the provider was built with a live key), `authType`, `defaultDomain`, `setupNotes`, `credentialFields`, `capabilities`, `deprecatedAt`, `sunsetAt`, `description`, `website`, `mediaCategories`, `kind` (metadata kind, or `null`), and super-admin-curated `featured`/`featuredSortOrder` flags.
+Catalog entries include `domain`, `providerId`, `version`, `displayName`, `status`, `verified` (whether the provider was built with a live key), `authType`, `defaultDomain`, `setupNotes`, `credentialFields`, `capabilities`, `deprecatedAt`, `sunsetAt`, `description`, `website`, `docsUrl`, `keysUrl`, `freeTier`, `costNote` (human-written billing guidance, never a structured price), `setupSteps`, `mediaCategories`, `kind` (metadata kind, or `null`), and super-admin-curated `featured`/`featuredSortOrder` flags.
 
 Health entries include `domain`, `providerId`, `version`, `status`, and a `health` object with `successCount`, `errorCount`, `consecutiveErrors`, `lastSuccessAt`, and `lastErrorAt`.
 
@@ -151,7 +151,7 @@ Super-admins curate a per-domain **featured** set, stored in the `FeaturedProvid
 | `vpn/custom` | 2 | Custom VPN / Proxy |
 | `vpn/nordvpn` | 3 | NordVPN |
 
-The seeder is chained into the `RBAC_SEED_ON_INIT` on-init factory in `database.module.ts` (`RbacSeeder` → `BackfillService` → `FeaturedProviderSeeder` → `DesignTemplateSeeder`) and runs on **every boot, in every environment**, upserting each row idempotently. The featured set is therefore **re-asserted on every boot**: removals or reorders made through the admin API are transient and self-heal on the next deploy/restart.
+The seeder runs from the `RBAC_SEED_ON_INIT` on-init factory in `database.module.ts` (`RbacSeeder` first, then `BackfillService`, `FeaturedProviderSeeder` and `DesignTemplateSeeder` concurrently; a failing step is logged and does not stop the others) and runs on **every backend boot, in every environment**, upserting each row idempotently. Standalone `apps/commands` invocations are the exception: their bootstrap sets `POSTMILL_DISABLE_DATABASE_SEED_ON_INIT=1`, which skips the whole on-init chain. The featured set is therefore **re-asserted on every boot**: removals or reorders made through the admin API are transient and self-heal on the next deploy/restart.
 
 The seeder writes through `FeaturedProviderRepository`, deliberately bypassing `FeaturedProviderService` validation — the service rejects rows for providers that are not registered, and the seeder races provider registration at boot. Rows are written unconditionally; the catalog only tags *registered* manifests, so a featured row for an unregistered provider is inert.
 

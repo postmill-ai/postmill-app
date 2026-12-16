@@ -81,7 +81,7 @@ Returns `{ success: true, status: 200 }` on success, or `{ success: false, statu
 | `post.published` | A post has been successfully published to a channel. |
 | `post.failed` | A post failed to publish. Flat payload: `{ event, postId, integrationName, subStep?, error }`. |
 | `comment.new` | A new comment was received on a published post (per-comment during sync, or batched digest). |
-| `comment.reply` | A reply was posted to an existing comment. |
+| `comment.reply` | A reply was posted to a post (top-level comment) or to an existing comment (threaded reply). |
 | `analytics.snapshot_complete` | The daily analytics snapshot collection has completed for the org. |
 | `analytics.anomaly_detected` | One or more analytics anomalies were detected during the daily sweep. |
 
@@ -119,11 +119,14 @@ The raw Prisma row is never shipped. **The envelope shape differs by delivery pa
     "integrationName": "My X account",
     "content": "The published post text",
     "url": "https://platform.com/post/123",
+    "urls": ["https://platform.com/post/123"],
     "state": "PUBLISHED",
     "publishDate": "2026-06-09T00:00:00.000Z"
   }
 }
 ```
+
+`url` is one usable permalink — the first destination when a provider published to several — or `null` when the platform returned none. `urls` lists every destination (Reddit subreddits, Lemmy communities, Farcaster channels); for a single destination it contains the same URL as `url`, and it is empty when `url` is `null`.
 
 `post.failed` (flat, no `timestamp`):
 
@@ -149,7 +152,16 @@ The raw Prisma row is never shipped. **The envelope shape differs by delivery pa
 }
 ```
 
-The batched digest path emits a different flat shape — `{ "event": "comment.new", "batchSize": 12, "timeframe": "..." }` (`comments.activity.ts:99-102`).
+The batched digest path emits a different flat shape. `batchSize` counts comments newly inserted by the sync, and `commentIds` contains their platform comment IDs:
+
+```json
+{
+  "event": "comment.new",
+  "batchSize": 2,
+  "commentIds": ["platform-comment-1", "platform-comment-2"],
+  "timeframe": "last_sync"
+}
+```
 
 `comment.reply` (flat, no `timestamp`):
 
@@ -231,4 +243,4 @@ The secret is deployment-wide, not per-webhook. (The management UI once showed a
 | `OUTBOUND_HTTP_TIMEOUT_MS` | `30000` | Default `safeFetch` timeout |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Opt-in allowlist of private CIDRs for self-hosted internal targets |
 
-> Verified against v1.6.0
+> Verified against v1.7.0

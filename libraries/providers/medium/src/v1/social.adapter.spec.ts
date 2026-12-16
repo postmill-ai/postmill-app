@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { setSocialFetchPorts, PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel';
 import { MediumProvider } from './social.adapter';
 
 const encodeCallback = (payload: Record<string, unknown>) =>
@@ -21,6 +21,24 @@ beforeEach(() => {
     sharp: vi.fn(),
     readOrFetch: vi.fn(),
   } as any);
+});
+
+describe('MediumProvider comments capabilities', () => {
+  const provider = new MediumProvider();
+
+  it('declares every comment capability as unsupported', () => {
+    expect(provider.commentsCapabilities).toEqual({
+      read: false,
+      reply: false,
+      like: false,
+    });
+  });
+
+  it('does not expose comment methods for unsupported capabilities', () => {
+    expect((provider as any).fetchComments).toBeUndefined();
+    expect((provider as any).replyToComment).toBeUndefined();
+    expect((provider as any).likeComment).toBeUndefined();
+  });
 });
 
 describe('MediumProvider.authenticate (S-19)', () => {
@@ -74,5 +92,18 @@ describe('MediumProvider.authenticate (S-19)', () => {
       codeVerifier: 'x',
     });
     expect(result).toBe('Invalid credentials');
+  });
+});
+
+describe('MediumProvider capability matrix', () => {
+  const provider = new MediumProvider();
+
+  it('keeps the comments flag consistent with the adapter comment surface', () => {
+    // The matrix flag drives the channel "Replies" badge and the public catalog
+    // capability list; it must never claim more than the adapter implements.
+    expect(PROVIDER_CAPABILITIES['medium'].comments).toBe(false);
+    expect(PROVIDER_CAPABILITIES['medium'].comments).toBe(
+      provider.commentsCapabilities.read
+    );
   });
 });

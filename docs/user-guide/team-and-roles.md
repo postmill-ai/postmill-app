@@ -8,7 +8,12 @@ The Team page is available when your subscription tier includes team members. Fr
 
 - **Invite by email** (`POST /settings/team`) — sends a registration link. You can also choose to copy the link instead of emailing it. The invitation link is valid for one hour and can be used once.
 - **Create a user directly** (`POST /settings/team/create-user`) — creates an activated local account with a password and assigns a role immediately. If an account with that email already exists, the request is refused (HTTP 409) — invite the existing user instead.
-- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection.
+- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection and only selects rows you can manage. You cannot remove your own membership through this route: it returns **403**, so clearing a selection can never delete the caller (or an owner the caller cannot manage).
+- **Leave an organization** (`POST /settings/team/leave`) — any member can remove their own
+  membership from the organization switcher, including roles without `members:manage` or
+  `settings:read`. The last enabled Owner is refused, because leaving would strand the
+  organization without an Owner. If you belong to another active organization, the session
+  switches to it; otherwise you land on the **No active workspace** page.
 - **Change a member's role** via the per-row selector or `PUT /settings/roles/team/:userId/role`.
 
 ### Accepting an invitation
@@ -21,11 +26,16 @@ The Team page is available when your subscription tier includes team members. Fr
 - **Expired or invalid link** — registration is refused with **Invitation is invalid or expired**;
   ask an owner or admin to send a new invitation. A stale invitation does not block a normal
   sign-in.
+- **Workspace at its team-seat limit** — an existing account signs in and sees a notice that the
+  workspace can't add members on its current plan; a new account is refused and nothing is created.
+  Ask an owner or admin to upgrade the plan, buy more seats, or remove a member first.
 - **No active workspace** — if your account no longer belongs to any active organisation (for
   example, you were removed), you see a **No active workspace** page with a sign-out button. Ask a
   workspace owner for a new invitation, or sign in with a different account.
 
-On the API, inviting, creating, and removing members (`/settings/team/*`) and role assignment (`/settings/roles/*`) all require `members:manage`. Only an **Owner** can change or remove another Owner.
+On the API, reading the team roster (`GET /settings/team`) requires `members:read`. Inviting, creating, and removing members (`/settings/team/*`) and role assignment (`/settings/roles/*`) all require `members:manage`. Only an **Owner** can change or remove another Owner.
+
+An organisation must always keep at least one enabled **Owner**. Removing the last Owner, or deleting your own account while you are the last Owner of a shared organisation, is refused. Promote another member to Owner first; the organization's data and the other members' access stay intact.
 
 If a former member later deletes their account, the designs they created are deleted with it, but the design versions they saved on teammates' designs are kept — anonymized, with no creator attached.
 
@@ -68,6 +78,8 @@ You can inspect the full catalog with `GET /settings/roles/permissions`.
 
 `GET /settings/roles/me` returns the current user's role key and the flat list of granted permissions (for example `posts:create`, `media:read`). The frontend uses this list to hide UI surfaces the user cannot use. Platform super-admins bypass org-scoped RBAC entirely.
 
+On the main pages, a read-only role (such as **Viewer**) still sees all content but not the controls that change it. For example: campaign create, edit, copy, archive, and delete need `posts:create`, `posts:update`, or `posts:delete`; creating posts from the calendar or from Home's schedule gaps needs `posts:create` and dragging posts needs `posts:update`; **Pause all posts** needs `posts:manage`; watchlist add, toggle, and remove need `analytics:update`; brand create and delete need `brands:create` and `brands:delete`; **Upload** in Files needs `media:create`; and **Sync now** in the Inbox needs `comments:update`.
+
 ## RBAC vs billing gating
 
 The two gates are orthogonal:
@@ -83,4 +95,4 @@ Role creates/updates/deletes and member role assignments are written to the orga
 
 > See also [Settings](./settings.md) for the settings layout, [Subscription & Billing](./subscription-and-billing.md) for team-member limits, and [Operations Guide → Security](../operations-guide/security.md) for access-control invariants.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

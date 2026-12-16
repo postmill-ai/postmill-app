@@ -5,6 +5,7 @@ import { Button } from '@postmill-ai/react/form/button';
 import { Input } from '@postmill-ai/react/form/input';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { runManualSave } from './manual-save';
+import { readErrorMessage } from './read-error-message';
 import type { createDesignerStore } from './designer.store';
 import type { DesignAutosave } from './designer-autosave';
 
@@ -36,6 +37,17 @@ type ConvertedDesign = {
   id: string;
   name: string;
   doc: ReturnType<Store['getState']>['doc'];
+  folder: { id: string; name: string } | null;
+  isUserNamed: boolean;
+  updatedAt?: string;
+};
+
+export const loadConvertedDesign = (store: Store, design: ConvertedDesign) => {
+  store.getState().loadDesign(design.doc, design.id, design.name, null, null, {
+    folder: design.folder,
+    updatedAt: design.updatedAt,
+    isUserNamed: design.isUserNamed,
+  });
 };
 
 interface EditAsVideoDialogProps {
@@ -69,6 +81,7 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [summary, setSummary] = useState<ConversionSummary | null>(null);
+  const [converted, setConverted] = useState<ConvertedDesign | null>(null);
   const state = store.getState();
   const variantCount = state.doc.outputs.length;
   const pageCount = state.doc.outputs.reduce(
@@ -112,12 +125,17 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
         headers: { 'X-Idempotency-Key': idempotencyKey },
         body: JSON.stringify({ pageDurationMs }),
       });
-      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        const message = Array.isArray(data?.message) ? data.message.join(' ') : data?.message;
-        throw new Error(message || t('edit_as_video_failed', 'Could not create the video design. Your source remains open and unchanged by the conversion.'));
+        throw new Error(await readErrorMessage(
+          response,
+          t('edit_as_video_failed', 'Could not create the video design. Your source remains open and unchanged by the conversion.')
+        ));
       }
-      onConverted(data.design as ConvertedDesign);
+      const data = await response.json().catch(() => null);
+      // Keep the converted design here until the user acknowledges the
+      // summary: loading it immediately would swap the document underneath a
+      // dialog that is still reporting on the conversion.
+      setConverted(data.design as ConvertedDesign);
       setSummary(data.summary as ConversionSummary);
     } catch (caught) {
       setError(caught instanceof Error
@@ -188,7 +206,16 @@ export const EditAsVideoDialog: FC<EditAsVideoDialogProps> = ({
             )}
           </div>
           <div className="flex justify-end">
-            <Button onClick={onClose}>{t('edit_as_video_done', 'Done')}</Button>
+            <Button
+              onClick={() => {
+                if (converted) {
+                  onConverted(converted);
+                }
+                onClose();
+              }}
+            >
+              {t('edit_as_video_done', 'Done')}
+            </Button>
           </div>
         </>
       ) : (

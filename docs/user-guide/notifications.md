@@ -34,10 +34,10 @@ Each category can be enabled or disabled per channel. The defaults are:
 | **Replies** | on | off | on | New synced comments or a comment backlog digest. |
 | **AI budget** | on | off | on | AI spend reaches a percentage of the provider or organisation budget cap. |
 | **Media jobs** | off | off | on | A media render, transcription, or stock import finishes; a media provider reports its quota or billing limit was reached. |
-| **Announcements** | on | off | on | An admin broadcasts a message to the organisation. |
+| **Announcements** | on | off | on | An admin broadcasts a message to the organisation; owners and admins are also told when all posting is paused or resumed. |
 | **Streak reminders** | on | off | on | Your posting streak is about to expire. |
 | **Agent briefs** | off | off | off | Weekly proactive agent digest (opt-in). |
-| **Analytics alerts** | on | off | on | Anomaly spike/drop or the weekly summary. |
+| **Analytics alerts** | on | off | on | Anomaly spike/drop, one of your alert rules firing, or the weekly summary. |
 
 When a media generation fails because the provider's quota or billing limit was reached, active
 organisation owners get a **Media provider quota reached** notification naming the provider and
@@ -66,14 +66,13 @@ Clients register push tokens with `POST /notifications/push-tokens`, supplying t
 Users with the `notifications:manage` permission can open **Settings → Broadcast** and send an announcement to the organisation. A broadcast can target:
 
 - all organisation members, or
-- a subset by role, or
-- an explicit list of user IDs (up to 1,000),
+- a subset by role,
 
-and can choose which channels to use. Broadcasts are category `announcements` and override user category toggles, but they still respect the master channel toggles.
+and can choose which channels to use. Broadcasts are category `announcements` and override both user category toggles and master channel toggles.
 
 ## Transactional emails bypass preferences
 
-A small set of single-recipient emails is sent regardless of notification preferences: account activation, password reset, team invitations, and billing cancellation notices. These are transactional and do not create in-app rows.
+A small set of single-recipient emails is sent regardless of notification preferences: account activation, password reset, team invitations, billing cancellation confirmations, and (to organisation owners) trial-ending and annual-renewal reminders. These are transactional and do not create in-app rows.
 
 ## Where to configure notifications
 
@@ -82,4 +81,4 @@ A small set of single-recipient emails is sent regardless of notification prefer
 
 > See also [Team & Roles](./team-and-roles.md) for broadcast permissions, [Settings](./settings.md) for the settings layout, and [Operations Guide → Configuration](../operations-guide/configuration.md) for email and FCM environment variables.
 
-> Verified against v1.6.0
+> Verified against v1.7.0

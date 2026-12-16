@@ -1,6 +1,10 @@
 'use client';
 
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import {
+  RETURN_URL_PARAM,
+  sameOriginPath,
+} from '@postmill-ai/frontend/lib/return-url';
 import { Button } from '@postmill-ai/react/form/button';
 import { FC, useCallback, useMemo, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -13,9 +17,14 @@ export const RenderComponents: FC<{
   const { postId } = props;
   const fetch = useFetch();
   const comments = useCallback(async () => {
-    return (await fetch(`/public/posts/${postId}/comments`)).json();
+    const res = await fetch(`/posts/${postId}/comments`);
+    if (!res.ok) {
+      throw new Error('failed_to_load_comments');
+    }
+    return res.json();
   }, [fetch, postId]);
   const { data, mutate, isLoading } = useSWR(['comments', postId], comments);
+  const commentList = data?.comments || [];
   const mapUsers = useMemo(() => {
     return (data?.comments || []).reduce(
       (all: any, current: any) => {
@@ -81,10 +90,10 @@ export const RenderComponents: FC<{
         </form>
       </div>
       <div className="space-y-4">
-        {!!data.comments.length && (
+        {!!commentList.length && (
           <h3 className="text-lg font-semibold">{t('comments', 'Comments')}</h3>
         )}
-        {data.comments.map((comment: any) => (
+        {commentList.map((comment: any) => (
           <div
             key={comment.id}
             className="flex space-x-3 border-t border-newTableBorder py-3"
@@ -104,6 +113,20 @@ export const RenderComponents: FC<{
     </>
   );
 };
+/**
+ * Sign-in URL for the comments call-to-action. The preview page's path, query
+ * and hash must survive the auth round trip, so the whole same-origin
+ * destination is encoded as one parameter: an unencoded `&` would split into
+ * extra auth params and an unencoded `#` would be dropped as a fragment.
+ */
+export const buildCommentsLoginUrl = (href: string, origin: string): string => {
+  const destination = sameOriginPath(href, origin);
+  if (!destination) {
+    return '/auth';
+  }
+  return `/auth?${RETURN_URL_PARAM}=${encodeURIComponent(destination)}`;
+};
+
 export const CommentsComponents: FC<{
   postId: string;
 }> = (props) => {
@@ -112,7 +135,10 @@ export const CommentsComponents: FC<{
 
   const { postId } = props;
   const goToComments = useCallback(() => {
-    window.location.href = `/auth?returnUrl=${window.location.href}`;
+    window.location.href = buildCommentsLoginUrl(
+      window.location.href,
+      window.location.origin
+    );
   }, []);
   if (!user?.id) {
     return (

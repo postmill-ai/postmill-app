@@ -46,10 +46,12 @@ import { createAgentDigest, createAgentDigestOrg } from './agent-digest';
 import { createCampaignTagPurge } from './campaign-tag-purge';
 import { createRetentionPurge } from './retention-purge';
 import { createPaymentsExpiry } from './payments-expiry';
+import { createPaymentsReminders } from './payments-reminders';
 import { createAutopostProcess } from './autopost-process';
 import { createRefreshToken } from './refresh-token';
 import { createStreakTracker } from './streak-tracker';
 import { createAnalyticsBackfill } from './analytics-backfill';
+import { createPostImportPublished } from './post-import-published';
 import { createPostPublishFunctions } from './post-publish';
 import { createCommsInbound } from './comms-inbound';
 import {
@@ -104,10 +106,12 @@ export const createFunctions = (activities: InngestActivities): InngestFunction.
   createCampaignTagPurge(activities.campaignActivity, activities.inngestRunService),
   createRetentionPurge(activities.retentionActivity, activities.inngestRunService),
   createPaymentsExpiry(activities.paymentsService, activities.inngestRunService),
+  createPaymentsReminders(activities.paymentsService, activities.inngestRunService),
   createAutopostProcess(activities.autopostActivity),
   createRefreshToken(activities.integrationsActivity),
   createStreakTracker(activities.emailActivity, activities.postActivity),
   createAnalyticsBackfill(activities.analyticsActivity),
+  createPostImportPublished(activities.postActivity),
   createCommsInbound(activities.commsInboundService),
   createCommsMatrixSync(activities.commsInboundService),
   createCommsMatrixSyncOne(activities.commsInboundService),

@@ -1,6 +1,6 @@
 # Backup & Retention
 
-Postmill keeps all application state in PostgreSQL and uploaded media on local disk or object storage. Schema changes are applied through committed Prisma migrations (`pnpm run prisma-migrate-deploy`, or `prisma migrate deploy` inside the container — the container does not migrate on boot; see [Upgrading](./upgrading.md#_5-apply-migrations)). Backups are still essential: rollback is forward-only, and a failed or destructive migration is only recoverable from a snapshot.
+Postmill keeps all application state in PostgreSQL and uploaded media on local disk or object storage. Schema changes are applied through committed Prisma migrations (`pnpm run prisma-migrate-deploy`; the container applies them automatically before it serves traffic — see [Upgrading](./upgrading.md#_5-verify-migrations)). Backups are still essential: rollback is forward-only, and a failed or destructive migration is only recoverable from a snapshot.
 
 ## What to back up
 
@@ -45,7 +45,7 @@ These secrets encrypt OAuth tokens, AI provider credentials, storage credentials
 
 - **Redis** — cache only; data is rebuilt on restart. AOF/RDB persistence is useful for avoiding cold-cache latency but is not a backup.
 - **node_modules** or build artifacts.
-- **The organization-archive spool** (`ORG_PORTABILITY_SPOOL_DIR`, default `${TMPDIR}/postmill-org-archives`). It holds encrypted export and import archives only briefly: a completed export is kept for 24 hours after it finishes, and a running job is cleaned up only after 24 hours with no progress. The hourly `org-portability-expiry` function then marks the job expired and deletes the file. The spool is ephemeral by design. An owner who loses an in-flight archive just requests a new export. Do not copy it into backups, where an encrypted archive would outlive its expiry.
+- **The organization-archive spool** (`ORG_PORTABILITY_SPOOL_DIR`, default `${TMPDIR}/postmill-org-archives`). It holds encrypted export and import archives only briefly: a completed export is kept for 24 hours after it finishes, and a running job is cleaned up only after 24 hours with no progress. The hourly `org-portability-expiry` function marks expired jobs and deletes their files, and also deletes any unreferenced spool file older than 24 hours. Deleting an organization, or deleting the user who owns a portability job, removes that job's spooled archive as part of the deletion. The spool is ephemeral by design. An owner who loses an in-flight archive just requests a new export. Do not copy it into backups, where an encrypted archive would outlive its expiry.
 
 ## Automated data retention
 
@@ -61,12 +61,14 @@ Postmill prunes and rolls up data through Inngest scheduled functions. You do no
 | Notifications | 180 days | Hard-deleted by the retention-purge function | `NOTIFICATIONS_RETENTION_DAYS` |
 | Incomplete multipart uploads | 7 days | Hard-deleted by the retention-purge function | `MULTIPART_UPLOAD_RETENTION_DAYS` |
 | Mastra traces/scorers | 30 days | Hard-deleted by the retention-purge function | `MASTRA_TRACE_RETENTION_DAYS` |
-| Soft-deleted posts/files/design versions | 30 days | Hard-purged by the retention-purge function | `SOFT_DELETE_RETENTION_DAYS` |
+| `FileUsageEvent` rows (File Library usage idempotency ledger) | 30 days | Hard-deleted by the retention-purge function; usage counters on `File` are unaffected | `FILE_USAGE_EVENT_RETENTION_DAYS` |
+| Soft-deleted posts/files/design versions | 30 days | Hard-purged by the retention-purge function; a trashed file's storage object is deleted before its row, and a failed object delete keeps the row for the next sweep | `SOFT_DELETE_RETENTION_DAYS` |
 | AI Designer chat sessions | 90 days | Hard-deleted by the retention-purge function (which also soft-deletes the session's intermediate asset/reference files not referenced by a delivered design) | `AI_DESIGNER_SESSION_RETENTION_DAYS` |
-| Blank canvases | 1 day | Soft-deleted by the retention-purge function: never-customized `Untitled Design` rows whose doc is content-free, with their preview files | `BLANK_DESIGN_RETENTION_DAYS` |
+| Blank canvases | 1 day | Soft-deleted by the retention-purge function: content-free designs that were never renamed (`isUserNamed = false`, or legacy `Untitled Design` rows), with their preview files | `BLANK_DESIGN_RETENTION_DAYS` |
 | Designer version history | Newest 10 automatic + 20 named snapshots per design | Older snapshots trimmed when a new one is saved | `DESIGN_VERSIONS_KEEP_AUTO` / `DESIGN_VERSIONS_KEEP_NAMED` |
 | User/Session IP and agent | 90 days | Nulled by the retention-purge function | `IP_RETENTION_DAYS` |
-| Organization export/import archives | 24 hours after a completed export finishes; running jobs after 24 hours with no progress | Job marked `expired` and spooled archive deleted by the hourly `org-portability-expiry` function | — (fixed) |
+| Storage objects left behind by organization/account erasure | Retried until removed; exponential backoff capped at 7 days | `StorageCleanupTask` rows retried by the retention-purge function (up to 10 batches of 50 per run) | — (fixed) |
+| Organization export/import archives | 24 hours after a completed export finishes; running jobs after 24 hours with no progress | Job marked `expired` and spooled archive deleted by the hourly `org-portability-expiry` function, which also sweeps unreferenced spool files older than 24 hours. Deleting the organization or job owner removes its archives immediately | — (fixed) |
 
 See [Inngest & Cron](./inngest-and-cron.md) for how the functions operate.
 
@@ -77,7 +79,7 @@ Postmill's schema is managed with committed Prisma migrations:
 - `pnpm run prisma-migrate-deploy` applies migrations in order and is forward-only.
 - Adding a nullable or defaulted column is safe.
 - Renaming or dropping a column is destructive and should be done as a contract step in an expand/contract plan.
-- The destructive-diff guard (`tools/db/schema-destructive-guard.mjs`, run by `pnpm run prisma-schema-check` and the CI schema gate — not by `migrate deploy`) rejects `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT` and `ADD COLUMN … NOT NULL` without a default unless `ALLOW_DESTRUCTIVE_SCHEMA=true`.
+- The destructive-diff guard (`tools/db/schema-destructive-guard.mjs`, run by `pnpm run prisma-schema-check` and the CI schema gate — not by `migrate deploy`) rejects `DROP TABLE`/`DROP COLUMN`/`DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`/`RENAME CONSTRAINT`/`RENAME TO`), `ADD COLUMN … NOT NULL` without a default, and `ALTER COLUMN … SET NOT NULL` unless `ALLOW_DESTRUCTIVE_SCHEMA=true`. The `COLUMN` keyword is optional in PostgreSQL, so the equivalent `DROP "y"`, `ADD "y" …`, `ALTER "y" …`, and `RENAME "y" TO "z"` forms are rejected too.
 
 `prisma db push` is for local prototyping only. The `tools/db/postmill-migrate.sh` helper runs `prisma migrate deploy` inside a running container (never `db push`). Always back up before any manual schema operation or contract deploy.
 
@@ -120,4 +122,4 @@ find "$BACKUP_DIR" -name '*.sql' -mtime +7 -delete
 find "$BACKUP_DIR" -name '*.tar.gz' -mtime +7 -delete
 ```
 
-> Verified against v1.6.0
+> Verified against v1.7.0

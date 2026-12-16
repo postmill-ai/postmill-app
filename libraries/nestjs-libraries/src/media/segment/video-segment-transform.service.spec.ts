@@ -65,6 +65,7 @@ function makeService() {
   };
   const storage = {
     resolveAdapterForFolder: vi.fn(),
+    resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
   };
   const fileService = {
@@ -155,6 +156,7 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'make it anime',
       trimStartMs: 2000,
       trimEndMs: 5000,
+      userId: 'user-1',
     });
 
     expect(result).toBe('job-1');
@@ -173,8 +175,41 @@ describe('VideoSegmentTransformService', () => {
       'org-1',
       'make it anime',
       'https://cdn.example.com/uploads/segment.mp4',
+      { userId: 'user-1' },
     );
     expect(mockRmSync).toHaveBeenCalled();
+  });
+
+  it('threads options.userId to videoToVideo for trimmed and whole-source paths', async () => {
+    const { service, mocks } = makeService();
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'make it anime',
+      trimStartMs: 2000,
+      trimEndMs: 5000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'make it anime',
+      'https://cdn.example.com/uploads/segment.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'whole clip',
+      trimStartMs: 0,
+      trimEndMs: 10000,
+      userId: 'user-1',
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'whole clip',
+      'https://example.com/v.mp4',
+      expect.objectContaining({ userId: 'user-1' }),
+    );
   });
 
   it('clamps trimEndMs to the probed duration', async () => {
@@ -196,9 +231,15 @@ describe('VideoSegmentTransformService', () => {
       prompt: 'p',
       trimStartMs: 0,
       trimEndMs: 10000,
+      userId: 'user-1',
     });
     expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
-    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'p', 'https://example.com/v.mp4');
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenCalledWith(
+      'org-1',
+      'p',
+      'https://example.com/v.mp4',
+      { userId: 'user-1' },
+    );
   });
 
   it('deletes the stored intermediate segment when video-to-video throws', async () => {
@@ -239,7 +280,7 @@ describe('VideoSegmentTransformService', () => {
     const { service, mocks } = makeService();
     const adapter = { readFile: vi.fn().mockResolvedValue(Buffer.from('stored-video')) };
     mocks.fileService.getFileByPath.mockResolvedValue({ path: '/uploads/v.mp4', folderId: null });
-    mocks.storage.getLocalAdapterForOrg.mockResolvedValue(adapter);
+    mocks.storage.resolveAdapterForFile.mockResolvedValue({ adapter, configId: null });
 
     await service.transformSegment('org-1', {
       videoUrl: 'https://app.postmill.ai/uploads/v.mp4',

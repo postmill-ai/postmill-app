@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, isLocalRenderJob } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { VideoRenderService, NO_CREDIT, computeRenderTimeoutMs } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -12,12 +12,17 @@ import {
   DESIGN_EXPORT_EVENT,
   DESIGN_EXPORT_TIMEOUT_MS,
   designExportEventId,
-  DesignExportService,
 } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
+import { DesignExportActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/design-export.activity';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
+import { Organization } from '@prisma/client';
+import {
+  DESIGN_BULK_CREATE_OPERATION,
+  DesignBulkCreateService,
+} from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -34,7 +39,8 @@ export class MediaJobsActivity {
     private _videoRenderService: VideoRenderService,
     private _subscriptionService: SubscriptionService,
     private _organizationService: OrganizationService,
-    private _designExportService: DesignExportService,
+    private _designExportActivity: DesignExportActivity,
+    private _designBulkCreateService: DesignBulkCreateService,
     private _videoThumbnailService: VideoThumbnailService,
     @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
@@ -53,11 +59,7 @@ export class MediaJobsActivity {
   /** Grace on top of a render's own wall-clock budget before a stuck `processing` job is declared dead. */
   private static readonly STUCK_PROCESSING_GRACE_MS = 60_000;
 
-  /** True for the two local-compute render kinds (design timeline render + clip merge). */
-  private isLocalRender(job: { provider: string; model?: string | null }): boolean {
-    return job.provider === 'chromium-ffmpeg' || job.model === 'local/ffmpeg-merge';
-  }
-
+  /** True once a still-pending local render has waited past STALE_RENDER_MS. */
   private isStaleRender(job: { updatedAt?: Date | string | null; createdAt?: Date | string | null }): boolean {
     const ts = job.updatedAt ?? job.createdAt;
     if (!ts) return true;
@@ -118,11 +120,13 @@ export class MediaJobsActivity {
 
   /**
    * Process one local render job (invoked by the concurrency-limited `media-render`
-   * Inngest function). No-ops unless the job is still pending.
+   * Inngest function). Renders only a `pending` job; a `completed` job that still
+   * carries `creditDueAt` is metered idempotently so a retry after a failed credit
+   * insert repairs the missing credit instead of returning at a pending-only guard.
    */
   async processRenderJob(jobId: string): Promise<void> {
     const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-    if (!job) return;
+    if (!job || !isLocalRenderJob(job)) return;
 
     const org = await this._organizationService.getOrgById(job.organizationId);
     if (!org) {
@@ -130,26 +134,40 @@ export class MediaJobsActivity {
       return;
     }
 
-    // Idempotency guard (matches this method's contract): only the invocation that
-    // finds the job still `pending` performs the render and charges the export credit.
-    // A retried or re-dispatched already-terminal job (completed/processing/failed)
-    // no-ops here — otherwise `useCredit` would run, the inner render would no-op (it
-    // also gates on `pending`), the `after.status === 'completed'` check would pass on
-    // the PRIOR run's result, and a second `video_export` credit would be committed.
+    // A retried/re-dispatched job that already completed still needs to be metered:
+    // the completion write happens before the credit insert, so a failed insert (or
+    // a crash in that window) leaves the job `completed` with `creditDueAt` set. The
+    // insert is keyed by job id, so an already-metered job resolves to its existing
+    // credit row. Legacy jobs completed by an earlier build never carry the flag.
+    if (job.status === 'completed') {
+      await this.chargeCompletedRender(org, job);
+      return;
+    }
+
+    // A job that is processing (another runner owns it) or terminal-failed must not
+    // render or charge here.
     if (job.status !== 'pending') {
       return;
     }
 
+    // Set the durable debt before the render can complete. If the credit insert then
+    // fails (or the process dies in that window), the job stays `completed` with the
+    // flag set, so a retry or the minutely sweep repairs the missing credit.
+    if (job.creditType !== NO_CREDIT) {
+      await this._aiSettings.markMediaJobCreditDue(jobId);
+    }
+
+    let completionOwned = false;
     if (job.model === 'local/ffmpeg-merge') {
-      await this._videoRenderService.processMergeRender(jobId);
+      completionOwned = (await this._videoRenderService.processMergeRender(jobId)) === true;
     } else if (job.provider === 'chromium-ffmpeg') {
-      await this._videoRenderService.processVideoRender(jobId);
+      completionOwned = (await this._videoRenderService.processVideoRender(jobId)) === true;
     }
 
     const after = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
     // Already terminal-failed (the render recorded its own error): return
     // cleanly. Throwing here would burn every Inngest retry on a job whose
-    // retry no-ops at the pending guard and lands right back at this line.
+    // retry cannot render (the render gates on pending).
     if (after?.status === 'failed') {
       return;
     }
@@ -159,19 +177,38 @@ export class MediaJobsActivity {
       );
     }
 
-    // Charge one video_export credit AFTER a confirmed-completed render, as a plain insert.
-    // NOT the $transaction-wrapped useCredit: an interactive transaction's ~5s timeout would
-    // abort a multi-second/minute render and roll the charge back — the render would complete
-    // but never be metered (leaving the VIDEO_EXPORTS gate permanently bypassable). A failed
-    // render never reaches this line (we threw above), so there is nothing to roll back.
-    // Idempotency: the `status !== 'pending'` guard above no-ops sequential retries, so a
-    // completed job is charged exactly once.
-    // `creditType: 'none'` (NO_CREDIT — template animated previews) is never charged. The
-    // sentinel exists because merge jobs run with a NULL creditType and ARE charged: a
-    // null-means-free rule would silently unmeter them.
-    if (after.creditType !== NO_CREDIT) {
-      await this._subscriptionService.recordCredit(org, 'video_export');
+    // Only the caller that performed the terminal `landing → completed` compare-and-set
+    // charges. If the stale-landing sweep recovered this artifact while the live render
+    // was finishing, the render reports `completionOwned === false` and the sweep's
+    // recovery charge is the only one.
+    if (completionOwned) {
+      await this.chargeCompletedRender(org, after);
     }
+  }
+
+  /**
+   * Charge one video_export credit for a confirmed-completed render, then clear the
+   * credit-due flag. The insert is a plain write (NOT the $transaction-wrapped
+   * useCredit: an interactive transaction's ~5s timeout would abort a multi-second/
+   * minute render and roll the charge back). Idempotency comes from the Credits
+   * `(jobId, type)` unique key: a retry that races or follows a committed insert
+   * returns the existing row instead of charging twice. Clearing after the insert
+   * keeps the reconciliation sweep selecting the job until the credit is durably
+   * present.
+   *
+   * A job without `creditDueAt` was already metered or was completed by a legacy
+   * build, so it is never charged retroactively. `creditType: 'none'` (NO_CREDIT —
+   * template animated previews) is never charged. The sentinel exists because every
+   * other local render (design exports and merges, both `video_export`) IS charged:
+   * a null-means-free rule would silently unmeter them.
+   */
+  private async chargeCompletedRender(
+    org: Organization,
+    job: { id: string; creditType?: string | null; creditDueAt?: Date | null },
+  ): Promise<void> {
+    if (job.creditType === NO_CREDIT || !job.creditDueAt) return;
+    await this._subscriptionService.recordCredit(org, 'video_export', job.id);
+    await this._aiSettings.clearMediaJobCreditDue(org.id, job.id);
   }
 
   async processPendingMediaJobs(): Promise<{ processed: number; completed: number; failed: number }> {
@@ -202,7 +239,7 @@ export class MediaJobsActivity {
           } else if (this.isStaleRender(job)) {
             exportJobs.push(job);
           }
-        } else if (this.isLocalRender(job)) {
+        } else if (isLocalRenderJob(job)) {
           if (job.status === 'processing') {
             stuckJobs.push(job);
           } else if (this.isStaleRender(job)) {
@@ -218,6 +255,11 @@ export class MediaJobsActivity {
       // `pending` jobs, so the status poller would wait indefinitely. The
       // render itself is wall-clock capped, so anything past that budget +
       // grace is dead: fail it so the user sees the failure and can retry.
+      //
+      // Confirm-and-fail in one conditional write: the job sampled above may
+      // have completed (or been failed) since, and an unconditional update
+      // would overwrite a finished render — leaving a `failed` row pointing at
+      // a live artifact while the member was just told it is ready.
       for (const job of stuckJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         const budgetMs =
@@ -225,10 +267,19 @@ export class MediaJobsActivity {
           MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
         if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Render exceeded its wall-clock budget with no live runner',
-          });
+          const failed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            { error: 'Render exceeded its wall-clock budget with no live runner' },
+          );
+          if (failed !== 1) {
+            this.logger.log(
+              `Render ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+            );
+            continue;
+          }
           result.processed++;
           result.failed++;
           this.logger.warn(
@@ -243,26 +294,86 @@ export class MediaJobsActivity {
 
       // A crashed export runner strands the job in `processing` the same way —
       // fail it past the fixed export budget (no payload-derived budget here:
-      // exports are storage-I/O bound, not frame-scaled).
+      // exports are storage-I/O bound, not frame-scaled). The extra grace margin
+      // keeps a live-but-large export (or one that finished between this sweep's
+      // pending-row read and here) from being declared dead on the bare budget.
       for (const job of stuckExportJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
-        if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
+        const budgetMs =
+          DESIGN_EXPORT_TIMEOUT_MS + MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
+        if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
-          result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          const error = 'Export exceeded its wall-clock budget with no live runner';
+          if (job.operation === DESIGN_BULK_CREATE_OPERATION) {
+            // A Bulk Create runner that died owns designs/files written before
+            // the crash and never reaches its own catch. Fail the row and tell
+            // the initiator what is left in Files (KAN-1805); the dialog poll
+            // stopped with the runner. A lost claim means it finished (or was
+            // failed) while the sweep was deciding — do not overwrite that.
+            const failed =
+              await this._designBulkCreateService.failStuckBulkCreate(
+                job,
+                error
+              );
+            result.processed++;
+            if (failed) {
+              result.failed++;
+              this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+            }
+            continue;
+          }
+          // Atomic confirm-and-fail: the sampled row may have completed (or been
+          // failed by another sweep) since the pending read, so only a job that is
+          // STILL `processing` is dead. A conditional write — not a separate read
+          // then update — closes the race against a runner finishing right now, so
+          // the member gets exactly one outcome.
+          let claimedCleanup = false;
+          try {
+            const failed = await this._aiSettings.claimMediaJobStatus(
+              job.organizationId,
+              job.id,
+              ['processing'],
+              'failed',
+              { error, artifactUrl: null },
+            );
+            if (failed !== 1) {
+              this.logger.log(
+                `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+              );
+              continue;
+            }
+            claimedCleanup = true;
+            // The initiating member's poll is long gone by now; the sweep owns
+            // the user-facing outcome for a dead runner.
+            await this._designExportActivity.notifyExportFailed(job, error);
+            result.processed++;
+            result.failed++;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          } catch (err) {
+            // The conditional write may have committed before the client threw;
+            // cleanup re-reads the row, so it only removes a genuinely failed job.
+            claimedCleanup = true;
+            this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
+          }
+          if (claimedCleanup) {
+            await this._designExportActivity.discardArtifact(
+              job.organizationId,
+              job.id,
+            );
+          }
         } catch (err) {
-          this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
+          this.logger.warn(
+            `Failing stuck export ${job.id} failed: ${(err as Error).message}`,
+          );
         }
       }
 
       // Still-pending exports: re-enqueue via their own event (idempotent — the
       // activity no-ops once status != pending), or run inline through the same
-      // concurrency knob when Inngest is off.
+      // concurrency knob when Inngest is off. Route through DesignExportActivity
+      // even inline: it branches by operation, so a `design-bulk-create` job is
+      // processed from its own payload instead of being failed as an expired
+      // `.pdesign` export by `DesignExportService.processExport`.
       if (exportJobs.length > 0) {
         if (isInngestEnabled()) {
           for (const job of exportJobs) {
@@ -277,7 +388,7 @@ export class MediaJobsActivity {
           await mapWithConcurrency(exportJobs, getRenderConcurrency(), async (job) => {
             try {
               await this._withTimeout(
-                this._designExportService.processExport(job.id),
+                this._designExportActivity.processExportJob(job.id),
                 DESIGN_EXPORT_TIMEOUT_MS,
                 `Inline export timeout for ${job.id}`,
               );
@@ -346,6 +457,12 @@ export class MediaJobsActivity {
         }
       }
 
+      // Repair completed renders whose post-completion credit insert failed. This is
+      // the durable backstop for a retry whose event was lost/exhausted; the credit-due
+      // flag keeps only genuinely unmetered jobs in the set, and the per-job unique key
+      // makes the insert a no-op for an already-metered job.
+      await this.reconcileCompletedRenderMetering();
+
       if (this._templateStoreSubmissions) {
         await this._templateStoreSubmissions.processPending();
       }
@@ -360,6 +477,40 @@ export class MediaJobsActivity {
     }
 
     return result;
+  }
+
+  /**
+   * Charge completed chargeable renders that still carry `creditDueAt`. Never throws:
+   * a reconciliation failure must not crash the sweep, and the next minute retries.
+   */
+  private async reconcileCompletedRenderMetering(): Promise<void> {
+    let jobs: Array<{ id: string; organizationId: string }>;
+    try {
+      jobs = await this._aiSettings.getUnmeteredCompletedRenderJobs(100);
+    } catch (err) {
+      this.logger.warn(
+        `Unmetered completed render lookup failed: ${(err as Error).message}`,
+      );
+      return;
+    }
+
+    for (const job of jobs) {
+      try {
+        await this._subscriptionService.recordCredit(
+          job.organizationId,
+          'video_export',
+          job.id,
+        );
+        await this._aiSettings.clearMediaJobCreditDue(job.organizationId, job.id);
+        this.logger.warn(
+          `Recorded missing video_export credit for completed render ${job.id}`,
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Reconciling video_export credit for ${job.id} failed: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   private _withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {

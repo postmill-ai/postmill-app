@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 
 const mockFetchFn = vi.fn();
 
@@ -20,14 +20,17 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('dayjs', () => {
   const fromNow = vi.fn(() => '2 days ago');
-  const dayjsMock = vi.fn(() => ({ fromNow })) as any;
+  const instance = { fromNow, locale: vi.fn() } as any;
+  instance.locale.mockReturnValue(instance);
+  const dayjsMock = vi.fn(() => instance) as any;
   dayjsMock.extend = vi.fn();
+  dayjsMock.locale = vi.fn();
   return { default: dayjsMock };
 });
 
 vi.mock('./comment.composer', () => ({
-  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName }: any) => (
-    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName}>
+  CommentComposer: ({ onClose, onSubmitted, postId, replyToCommentId, integrationName, postContent, parentCommentText }: any) => (
+    <div data-testid="comment-composer" data-postid={postId} data-replyto={replyToCommentId || ''} data-integration={integrationName} data-post-content={postContent || ''} data-parent-comment={parentCommentText || ''}>
       CommentComposer
       <button data-testid="composer-close" onClick={onClose}>Close</button>
       <button data-testid="composer-submitted" onClick={onSubmitted}>Submit</button>
@@ -72,9 +75,40 @@ function buildComment(id: string, overrides?: Record<string, any>): Record<strin
   };
 }
 
+// CommentItem's depth is expressed as margin-inline-start on the row two levels
+// above the rendered content (content → body column → comment row).
+function commentRowFor(content: string): HTMLElement {
+  return screen.getByText(content).parentElement?.parentElement as HTMLElement;
+}
+
 describe('CommentThread', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('sends both cursor parts when loading more replies', async () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        nextCursor: '2024-01-01T12:00:00.000Z',
+        nextCursorId: 'c1',
+      },
+    });
+    mockFetchFn.mockResolvedValue({
+      ok: true,
+      json: async () => ({ comments: [], nextCursor: undefined }),
+    });
+    render(
+      <CommentThread postId="p1" integrationId="i1" releaseId="r1" integrationName="Twitter" />
+    );
+
+    fireEvent.click(screen.getByText('Load more replies'));
+
+    await waitFor(() => {
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments?cursor=2024-01-01T12%3A00%3A00.000Z&cursorId=c1'
+      );
+    });
   });
 
   it('shows "Loading comments..." when loading', () => {
@@ -173,6 +207,35 @@ describe('CommentThread', () => {
     expect(screen.getByText('Top level')).toBeTruthy();
   });
 
+  it("renders a direct reply whose parent is the post's release id at top level", () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('c1', {
+            parentPlatformCommentId: 'r1',
+            platformCommentId: 'pc-c1',
+            content: 'Direct reply',
+          }),
+          buildComment('c2', {
+            parentPlatformCommentId: 'pc-c1',
+            platformCommentId: 'pc-c2',
+            content: 'Nested reply',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Direct reply')).toBeTruthy();
+    expect(screen.getByText('Nested reply')).toBeTruthy();
+  });
+
   it('renders child comments below their parents', () => {
     stubSwr({
       data: {
@@ -196,6 +259,133 @@ describe('CommentThread', () => {
     );
     expect(screen.getByText('Parent')).toBeTruthy();
     expect(screen.getByText('Child reply')).toBeTruthy();
+  });
+
+  it('renders direct comments whose parent is the post anchor', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('c1', {
+            parentPlatformCommentId: 'pc-post',
+            platformCommentId: 'pc-c1',
+            content: 'Comment anchored to the post',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="pc-post"
+        integrationName="Telegram"
+      />
+    );
+    // The post itself is not a comment row, so this row must be re-rooted.
+    expect(screen.getByText('Comment anchored to the post')).toBeTruthy();
+    expect(commentRowFor('Comment anchored to the post').style.marginInlineStart).toBe('');
+  });
+
+  it('renders replies whose parent is not in the loaded page', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent-on-another-page',
+            platformCommentId: 'pc-child',
+            content: 'Reply without its parent',
+          }),
+          buildComment('top', { content: 'Unrelated top-level comment' }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Reply without its parent')).toBeTruthy();
+    expect(screen.getByText('Unrelated top-level comment')).toBeTruthy();
+    expect(commentRowFor('Reply without its parent').style.marginInlineStart).toBe('');
+  });
+
+  it('keeps replies of an orphaned reply visible under it', () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('orphan', {
+            parentPlatformCommentId: 'pc-missing',
+            platformCommentId: 'pc-orphan',
+            content: 'Orphaned parent reply',
+          }),
+          buildComment('grandchild', {
+            parentPlatformCommentId: 'pc-orphan',
+            platformCommentId: 'pc-grandchild',
+            content: 'Nested under the orphan',
+          }),
+        ],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.getByText('Orphaned parent reply')).toBeTruthy();
+    expect(screen.getByText('Nested under the orphan')).toBeTruthy();
+    expect(commentRowFor('Orphaned parent reply').style.marginInlineStart).toBe('');
+    expect(commentRowFor('Nested under the orphan').style.marginInlineStart).toBe('20px');
+  });
+
+  it('nests a reply under its parent when a later page loads that parent', async () => {
+    stubSwr({
+      data: {
+        comments: [
+          buildComment('child', {
+            parentPlatformCommentId: 'pc-parent',
+            platformCommentId: 'pc-child',
+            content: 'Reply waiting for its parent',
+          }),
+        ],
+        nextCursor: '2024-01-01T12:00:00.000Z',
+        nextCursorId: 'child',
+      },
+    });
+    mockFetchFn.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        comments: [
+          buildComment('parent', {
+            platformCommentId: 'pc-parent',
+            content: 'Parent from a later page',
+          }),
+        ],
+        nextCursor: undefined,
+      }),
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('');
+
+    fireEvent.click(screen.getByText('Load more replies'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Parent from a later page')).toBeTruthy();
+    });
+    expect(screen.getByText('Reply waiting for its parent')).toBeTruthy();
+    expect(commentRowFor('Reply waiting for its parent').style.marginInlineStart).toBe('20px');
   });
 
   it('renders author name and username for top-level comment', () => {
@@ -257,6 +447,59 @@ describe('CommentThread', () => {
     expect(screen.getByText('J')).toBeTruthy();
   });
 
+  it('hides the like button when the provider does not support likes', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canLike: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
+  it('hides the reply action when the provider does not support replies', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+        canReply: false,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Dev.to"
+      />
+    );
+    expect(screen.queryByLabelText('Reply')).toBeNull();
+  });
+
+  it('hides the like button when the provider capability is absent', () => {
+    stubSwr({
+      data: {
+        comments: [buildComment('c1')],
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+    expect(screen.queryByLabelText('Like')).toBeNull();
+  });
+
   it('like button triggers POST to like endpoint', async () => {
     mockFetchFn.mockResolvedValueOnce({ ok: true });
     stubSwr({
@@ -264,6 +507,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { id: 'c1', likeCount: 5, likedByMe: false }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -288,6 +532,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { id: 'c1', likedByMe: true }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -305,12 +550,67 @@ describe('CommentThread', () => {
     );
   });
 
+  it('shows a refusal when the server flags a legacy LinkedIn comment id', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ code: 'legacy_linkedin_comment_id' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+        canLike: true,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "can't be liked on LinkedIn"
+    );
+  });
+
+  it('keeps the localized fallback for other like failures', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ message: 'Internal server error' }),
+    });
+    stubSwr({
+      data: {
+        comments: [buildComment('c1', { id: 'c1', likedByMe: false })],
+        canLike: true,
+      },
+    });
+    render(
+      <CommentThread
+        postId="p1"
+        integrationId="i1"
+        releaseId="r1"
+        integrationName="Twitter"
+      />
+    );
+
+    screen.getByLabelText('Like').click();
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "Couldn't update like — please try again"
+    );
+  });
+
   it('displays like count when greater than zero', () => {
     stubSwr({
       data: {
         comments: [
           buildComment('c1', { likeCount: 5 }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -330,6 +630,7 @@ describe('CommentThread', () => {
         comments: [
           buildComment('c1', { likeCount: 0 }),
         ],
+        canLike: true,
       },
     });
     render(
@@ -365,6 +666,7 @@ describe('CommentThread', () => {
       screen.getByLabelText('Reply').click();
     });
     expect(screen.getByTestId('comment-composer')).toBeTruthy();
+    expect(screen.getByTestId('comment-composer').getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
   it('reply button hides CommentComposer on second click', async () => {
@@ -408,6 +710,7 @@ describe('CommentThread', () => {
         integrationId="i1"
         releaseId="r1"
         integrationName="Twitter"
+        postContent="Original post body"
       />
     );
     await act(async () => {
@@ -417,6 +720,8 @@ describe('CommentThread', () => {
     expect(composer.getAttribute('data-postid')).toBe('p1');
     expect(composer.getAttribute('data-replyto')).toBe('c1');
     expect(composer.getAttribute('data-integration')).toBe('Twitter');
+    expect(composer.getAttribute('data-post-content')).toBe('Original post body');
+    expect(composer.getAttribute('data-parent-comment')).toBe('Great post!');
   });
 
   it('shows time ago text for comment', () => {

@@ -22,6 +22,7 @@ describe('EmailLogService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    repoMock.applyStatus.mockResolvedValue({ count: 1 });
     service = new EmailLogService(repoMock as any);
   });
 
@@ -232,7 +233,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'delivered', occurredAt);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'delivered',
+        ['delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        occurredAt,
+      );
     });
 
     it('does NOT downgrade status (delivered → sent is no-op)', async () => {
@@ -247,6 +254,28 @@ describe('EmailLogService', () => {
       await service.applyWebhookEvent(provider, event);
 
       expect(repoMock.applyStatus).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite when a concurrent request advanced the row (guarded update matches 0 rows)', async () => {
+      const existing = { id: 'log-1', status: 'sent', providerMessageId: 'msg-1' };
+      repoMock.findByMessageId.mockResolvedValue(existing);
+      repoMock.applyStatus.mockResolvedValue({ count: 0 });
+      const event = {
+        providerMessageId: 'msg-1',
+        status: 'delivered' as const,
+        occurredAt,
+      };
+
+      await expect(service.applyWebhookEvent(provider, event)).resolves.toBeUndefined();
+
+      expect(repoMock.applyStatus).toHaveBeenCalledTimes(1);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'delivered',
+        ['delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        occurredAt,
+      );
     });
 
     it('does not replay a status equal to the current one', async () => {
@@ -274,7 +303,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'delivered', occurredAt);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'delivered',
+        ['delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        occurredAt,
+      );
     });
 
     it('upgrades from queued → sent', async () => {
@@ -288,7 +323,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'sent', undefined);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'sent',
+        ['sent', 'failed', 'delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        undefined,
+      );
     });
 
     it('does NOT upgrade past a terminal negative — bounced row ignores delivered', async () => {
@@ -330,7 +371,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'bounced', undefined);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'bounced',
+        ['bounced', 'complained'],
+        undefined,
+      );
     });
 
     it('terminal negatives always upgrade over non-terminal (delivered → complained is applied)', async () => {
@@ -344,7 +391,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'complained', undefined);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'complained',
+        ['bounced', 'complained'],
+        undefined,
+      );
     });
 
     it('applies status for unknown existing status (existing status not in STATUS_PRECEDENCE)', async () => {
@@ -358,7 +411,13 @@ describe('EmailLogService', () => {
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.applyStatus).toHaveBeenCalledWith('log-1', null, 'sent', undefined);
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        null,
+        'sent',
+        ['sent', 'failed', 'delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        undefined,
+      );
     });
   });
 

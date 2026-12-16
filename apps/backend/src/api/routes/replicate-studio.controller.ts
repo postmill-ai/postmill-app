@@ -2,14 +2,21 @@ import {
   Body,
   Controller,
   Get,
+  Logger,
   Param,
   Post,
+  UseFilters,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import {
+  AuthorizationActions,
+  Sections,
+  SubscriptionException,
+} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
@@ -17,18 +24,46 @@ import { ReplicateRunnerService } from '@postmill-ai/nestjs-libraries/media/repl
 import { ReplicateCatalogService } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.service';
 import { ReplicateEnhanceService } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-enhance.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { EstimateDto, RunSyncDto, RunAsyncDto, SaveUrlDto, MergeDto, EnhancePromptDto } from '@postmill-ai/nestjs-libraries/dtos/replicate';
 import { estimate } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 @ApiTags('Replicate Studio')
 @Controller('/media/replicate')
+@UseFilters(MediaBudgetFilter)
 export class ReplicateStudioController {
+  private readonly _logger = new Logger(ReplicateStudioController.name);
+
   constructor(
     private readonly _runner: ReplicateRunnerService,
     private readonly _catalog: ReplicateCatalogService,
     private readonly _enhance: ReplicateEnhanceService,
     private readonly _fileService: FileService,
+    private readonly _permissionsService: PermissionsService,
+    private readonly _notificationService: NotificationService,
   ) {}
+
+  // The run routes need operation-aware admission: run/async always persists
+  // an artifact, but run/sync's STT branch returns transcript text only (no
+  // File row, no media job). Mirror the PoliciesGuard storage check in-handler
+  // so a capped org is refused before the paid provider call only when the run
+  // will actually write media. Same pattern as StorageController's BYO gate.
+  private async _assertStorageHeadroom(org: Organization) {
+    const ability = await this._permissionsService.check(
+      org.id,
+      org.createdAt,
+      // The role argument is not consulted by the STORAGE branch.
+      'USER',
+      [[AuthorizationActions.Create, Sections.STORAGE]]
+    );
+    if (!ability.can(AuthorizationActions.Create, Sections.STORAGE)) {
+      throw new SubscriptionException({
+        section: Sections.STORAGE,
+        action: AuthorizationActions.Create,
+      });
+    }
+  }
 
   @Get('/status')
   @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
@@ -81,6 +116,12 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/sync')
+  // Sync image runs persist an artifact, so the hosted storage meter is part of
+  // their billing gate: an org with no storage headroom must be refused before
+  // the paid Replicate prediction, not later at the save-url import. The check
+  // is operation-aware because the STT branch returns transcript text only
+  // (no File row, no media job) and must not be blocked by a storage cap. MEDIA
+  // itself is never paywalled, but stays documented as part of the entitlement.
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -90,6 +131,7 @@ export class ReplicateStudioController {
     @GetUserFromRequest() user: User,
   ) {
     if (body.operation === 'image') {
+      await this._assertStorageHeadroom(org);
       return this._runner.runSync(org.id, user.id, {
         modelId: body.modelId,
         input: body.input,
@@ -97,7 +139,8 @@ export class ReplicateStudioController {
       });
     }
 
-    // STT: no credit gate, no credit consumption
+    // STT: no credit gate, no credit consumption, and no artifact write — so
+    // no storage admission either.
     return this._runner.runSync(org.id, user.id, {
       modelId: body.modelId,
       input: body.input,
@@ -106,7 +149,13 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/async')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Every async run (image, video, audio) persists an artifact, so the hosted
+  // storage meter is part of the billing gate: a capped org must not be billed
+  // for an artifact that completion would then refuse to store.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async runAsync(
@@ -117,17 +166,16 @@ export class ReplicateStudioController {
     if (body.operation === 'video' || body.operation === 'image') {
       return this._runner.runAsync(org.id, user.id, {
         modelId: body.modelId,
-        versionId: body.versionId,
         input: body.input,
         folderId: body.folderId,
         operation: body.operation,
       });
     }
 
-    // Audio: no gate, no credit consumption
+    // Audio: no credit consumption — the artifact still persists, so the
+    // route-level storage gate above applies.
     return this._runner.runAsync(org.id, user.id, {
       modelId: body.modelId,
-      versionId: body.versionId,
       input: body.input,
       folderId: body.folderId,
       operation: body.operation,
@@ -165,16 +213,60 @@ export class ReplicateStudioController {
   async saveUrl(
     @Body() body: SaveUrlDto,
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
   ) {
-    return this._fileService.importFromUrl(org.id, {
+    const saved = await this._fileService.importFromUrl(org.id, {
       url: body.url,
       name: body.name,
       folderId: body.folderId,
     });
+    await this._notifyReplicateSaved(org.id, user.id, saved);
+    return saved;
+  }
+
+  /**
+   * Sync Replicate runs resolve to a transient provider URL that the client
+   * persists through `/save-url`. The dialog or tab may be gone by the time the
+   * import finishes, so leave a persistent in-app notice for the initiating
+   * member pointing at Files. Best-effort: a failed notice must never discard
+   * the artifact that is already saved.
+   */
+  private async _notifyReplicateSaved(
+    orgId: string,
+    userId: string,
+    saved: { id: string; name: string; path: string; type?: string | null }
+  ): Promise<void> {
+    const operation =
+      saved.type === 'video' || saved.type === 'audio' || saved.type === 'document'
+        ? saved.type
+        : 'image';
+    try {
+      await this._notificationService.notify({
+        orgId,
+        category: 'media',
+        title: `Replicate ${operation} ready`,
+        message: `Your Replicate ${operation} "${saved.name}" was generated and saved to Files.`,
+        link: '/files',
+        metadata: {
+          fileId: saved.id,
+          path: saved.path,
+          operation,
+        },
+        targetUserIds: [userId],
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Replicate save notification failed: ${(err as Error).message}`
+      );
+    }
   }
 
   @Post('/merge')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.MEDIA],
+    [AuthorizationActions.Create, Sections.VIDEO_EXPORTS]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async merge(

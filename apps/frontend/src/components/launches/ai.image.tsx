@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useState } from 'react';
+import { FC, useCallback, useId, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -34,7 +34,9 @@ const AiImageModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const setLocked = useLaunchStore((p) => p.setLocked);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
+  const lockOwner = `ai-image:${useId()}`;
   const [prompt, setPrompt] = useState('');
   const [style, setStyle] = useState(list[0]);
 
@@ -49,7 +51,7 @@ const AiImageModal: FC<{
 
     setLoading(true);
     close();
-    setLocked(true);
+    acquireLock(lockOwner);
     try {
       const res = await fetch('/media/generate-image-with-prompt', {
         method: 'POST',
@@ -67,7 +69,19 @@ ${style}
         }),
       });
       if (!res.ok) {
-        toaster.show(t('failed_to_generate_image', 'Failed to generate image'), 'warning');
+        // 402 is the hosted-storage gate: the request is refused before the
+        // provider is billed (or, at the byte-level check, before anything is
+        // saved), so retrying the same prompt cannot help. Say why instead of
+        // offering the generic "failed" message.
+        toaster.show(
+          res.status === 402
+            ? t(
+                'image_generation_storage_full',
+                'Your storage is full, so the generated image cannot be saved. Free up space or add storage in Billing.'
+              )
+            : t('failed_to_generate_image', 'Failed to generate image'),
+          'warning'
+        );
         return;
       }
       const image = await res.json();
@@ -77,10 +91,10 @@ ${style}
     } catch (e) {
       toaster.show(t('failed_to_generate_image', 'Failed to generate image'), 'warning');
     } finally {
-      setLocked(false);
+      releaseLock(lockOwner);
       setLoading(false);
     }
-  }, [prompt, style, onChange, fetch, close, setLoading, setLocked, toaster, t]);
+  }, [prompt, style, onChange, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t]);
 
   return (
     <div className="flex flex-col gap-[16px]">
@@ -100,9 +114,11 @@ ${style}
         <div className="text-[14px]">{t('style', 'Style')}</div>
         <div className="flex flex-wrap gap-[8px]">
           {list.map((p) => (
-            <div
+            <button
+              type="button"
               key={p}
               onClick={() => setStyle(p)}
+              aria-pressed={style === p}
               className={clsx(
                 'cursor-pointer rounded-[4px] px-[10px] h-[30px] flex items-center text-[12px] border',
                 style === p
@@ -111,7 +127,7 @@ ${style}
               )}
             >
               {p}
-            </div>
+            </button>
           ))}
         </div>
       </div>
@@ -151,19 +167,24 @@ export const AiImage: FC<{
   }, [loading, disabled, onChange, modals, t]);
 
   return (
-    <div className="relative">
-      <div
+    <div
+      className="relative"
+      title={
+        disabled
+          ? t(
+              'configure_image_provider',
+              'Configure an image provider in Settings → Media'
+            )
+          : undefined
+      }
+    >
+      <button
+        type="button"
         onClick={openImageModal}
-        title={
-          disabled
-            ? t(
-                'configure_image_provider',
-                'Configure an image provider in Settings → Media'
-              )
-            : undefined
-        }
+        aria-label={t('ai_image_label', 'AI Image')}
+        disabled={disabled}
         className={clsx(
-          'h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
+          'border-0 h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
           disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
         )}
       >
@@ -206,7 +227,7 @@ export const AiImage: FC<{
             {t('ai_image_label', 'AI Image')}
           </div>
         </div>
-      </div>
+      </button>
     </div>
   );
 };
