@@ -657,6 +657,7 @@ export class AiSettingsService {
       version?: string | null;
       inputJson?: string | null;
       creditType?: string | null;
+      updatedAt?: Date;
     },
   ) {
     return this._repository.updateMediaJob(organizationId, id, data);
