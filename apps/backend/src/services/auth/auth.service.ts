@@ -503,25 +503,42 @@ export class AuthService {
     let addedOrg: UserOrganization | false = false;
     let registrationOrgId: string;
 
-    if (invited) {
-      const created = await this._organizationService.createInvitedUser(
-        registration,
-        ip,
-        userAgent,
-        invited,
-      );
-      newUser = created.user;
-      addedOrg = created.membership;
-      registrationOrgId = invited.orgId;
-    } else {
-      const created = await this._organizationService.createOrgAndUser(
-        registration,
-        ip,
-        userAgent,
-        { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
-      );
-      newUser = created.users[0].user;
-      registrationOrgId = created.id;
+    try {
+      if (invited) {
+        const created = await this._organizationService.createInvitedUser(
+          registration,
+          ip,
+          userAgent,
+          invited,
+        );
+        newUser = created.user;
+        addedOrg = created.membership;
+        registrationOrgId = invited.orgId;
+      } else {
+        const created = await this._organizationService.createOrgAndUser(
+          registration,
+          ip,
+          userAgent,
+          { enforceBootstrapLimit: this.isBootstrapRegistration(provider) }
+        );
+        newUser = created.users[0].user;
+        registrationOrgId = created.id;
+      }
+    } catch (error) {
+      // Two registrations for the same provider subject can both miss the
+      // lookup above. The unique (providerName, providerId) index lets exactly
+      // one insert win; converge the loser on that account instead of creating
+      // a duplicate user/organization (KAN-1027).
+      if ((error as { code?: string })?.code === 'P2002') {
+        const existingUser = await this._userService.getUserByProvider(
+          providerUser.id,
+          provider
+        );
+        if (existingUser) {
+          return { user: existingUser, addedOrg: false as const };
+        }
+      }
+      throw error;
     }
 
     this._track('register', email, body.datafast_visitor_id).catch(

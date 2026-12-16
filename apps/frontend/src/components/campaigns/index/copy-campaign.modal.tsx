@@ -65,14 +65,40 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
       // campaigns list when there is no new id instead of reporting a failure and
       // inviting a duplicate retry.
       let copiedId: string | undefined;
+      let draftsCopiedWithoutMedia = 0;
+      let draftsFailedToCopy = 0;
       try {
         const data = await res.json();
         copiedId = typeof data?.id === 'string' && data.id ? data.id : undefined;
+        draftsCopiedWithoutMedia = Number(data?.draftsCopiedWithoutMedia) || 0;
+        draftsFailedToCopy = Number(data?.draftsFailedToCopy) || 0;
       } catch {
         copiedId = undefined;
       }
 
       toast.show(t('campaign_copied', 'Campaign copied'), 'success');
+      const warnings: string[] = [];
+      if (draftsFailedToCopy > 0) {
+        warnings.push(
+          t(
+            'campaign_copy_failed_drafts',
+            '{{count}} drafts could not be copied',
+            { count: draftsFailedToCopy }
+          )
+        );
+      }
+      if (draftsCopiedWithoutMedia > 0) {
+        warnings.push(
+          t(
+            'campaign_copy_missing_media',
+            '{{count}} drafts were copied without images that no longer exist',
+            { count: draftsCopiedWithoutMedia }
+          )
+        );
+      }
+      if (warnings.length) {
+        toast.show(warnings.join('. '), 'warning');
+      }
       onDone();
       modals.closeAll();
       router.push(copiedId ? `/campaigns/${copiedId}` : '/campaigns');

@@ -41,7 +41,10 @@ import { TrackEnum } from '@postmill-ai/nestjs-libraries/user/track.enum';
 // layering: sanctioned leaf-read — PaymentEventRepository lives in the subscriptions
 // domain, but SubscriptionService does not depend on PaymentsService, and these are
 // narrow webhook idempotency/grace reads with no service-level cycle.
-import { PaymentEventRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import {
+  type PaymentEventClaimOutcome,
+  PaymentEventRepository,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { PaymentsConfigService } from './payments-config.service';
@@ -53,6 +56,14 @@ import { isWebhookVerificationError } from './payments.errors';
 
 /** A `Subscription.provider` value that no kernel module answers to (lifetime codes, admin grants). */
 export const MANUAL_PROVIDER = 'manual';
+
+/**
+ * How long a webhook processing claim stays owned. It must outlast the slowest
+ * apply — Google's 2 s activation retry, the Stripe card check, and every vendor
+ * commit call — so a stalled delivery is not taken over while it is still
+ * running. A crashed delivery is retried once the lease expires.
+ */
+const WEBHOOK_CLAIM_LEASE_MS = 10 * 60_000;
 
 interface Binding {
   providerId: string;
@@ -357,6 +368,13 @@ export class PaymentsService {
         userId,
         metadata: { ...metadata, returnUrl: (process.env.FRONTEND_URL || '') + '/billing' },
       });
+      // Any in-place plan change abandons a scheduled downgrade. Clear the
+      // local marker only after the provider rewrite succeeds (or hands off to
+      // an approval redirect): a portal fallback or a thrown vendor error leaves
+      // the downgrade scheduled at the vendor, so the marker must stay too.
+      if (result.kind !== 'portal') {
+        await this._subscriptionService.clearPendingTier(organizationId);
+      }
       return this._planChangeResponse(result, identifier);
     }
 
@@ -431,7 +449,6 @@ export class PaymentsService {
     }
     const isUpgrade = PaymentsService.TIER_RANK[tier] > PaymentsService.TIER_RANK[currentTier];
     if (isUpgrade) {
-      await this._subscriptionService.clearPendingTier(organizationId);
       return this.startCheckout(
         'hosted',
         makeId(10),
@@ -764,8 +781,11 @@ export class PaymentsService {
   // ---------------------------------------------------------------- webhooks
 
   /**
-   * Verify → translate → idempotency check → apply → record. Errors while
-   * applying stay unrecorded so the vendor's redelivery retries the transition.
+   * Verify → translate → claim (lease) → apply → complete. Exactly one delivery
+   * owns an event id at a time: a completed event is acknowledged, a duplicate
+   * of an in-flight apply answers a retryable 409 and runs nothing, and a
+   * delivery that finds an expired lease takes it over. A failed apply releases
+   * the claim so the vendor's redelivery retries the transition.
    */
   async handleWebhook(
     providerId: string,
@@ -794,20 +814,58 @@ export class PaymentsService {
     if (receipt.skipRecord) {
       return ack;
     }
-    // Idempotency (C1): vendors redeliver; an event id we already processed must
-    // not re-run the transition.
-    if (await this._paymentEventRepository.exists(receipt.eventId)) {
+    // Idempotency (C1): claim the event id with a lease BEFORE applying any side
+    // effect. Vendors redeliver concurrently; exactly one request runs the
+    // transitions and the rest observe the outcome instead of replaying card
+    // checks, tracking, pruning or provider commits.
+    const leaseUntil = new Date(Date.now() + WEBHOOK_CLAIM_LEASE_MS);
+    let claim: PaymentEventClaimOutcome;
+    try {
+      claim = await this._paymentEventRepository.claimForProcessing(
+        receipt.eventId,
+        receipt.eventType,
+        providerId,
+        leaseUntil
+      );
+    } catch (e) {
+      // A ledger outage is retryable; nothing ran, so nothing is released.
+      throw new HttpException(
+        { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+        500
+      );
+    }
+    if (claim === 'done') {
       return ack;
+    }
+    if (claim === 'in_progress') {
+      // Another delivery holds an unexpired lease. Do not run anything and do
+      // not acknowledge: a non-2xx makes the vendor retry after the lease (or
+      // the original delivery) settles.
+      throw new HttpException(
+        { statusCode: 409, message: 'Payment event is already being processed' },
+        409
+      );
     }
     try {
       let result: unknown = ack;
       for (const event of receipt.events) {
         result = await this.applyEvent(providerId, event, capability);
       }
-      // Record only after successful processing so a thrown error stays retryable.
-      await this._paymentEventRepository.record(receipt.eventId, receipt.eventType, providerId);
+      // Mark the claim done so later redeliveries are acknowledged without
+      // replaying the transition.
+      await this._paymentEventRepository.completeProcessing(receipt.eventId, leaseUntil);
       return receipt.ackBody ?? result ?? ack;
     } catch (e) {
+      // Release only our own claim so the vendor's redelivery can retry. A
+      // release failure must not mask the original processing error; the row
+      // stays leased and becomes retryable once the lease expires.
+      await this._paymentEventRepository.release(receipt.eventId, leaseUntil).catch((releaseError) => {
+        this._logger.error(
+          `Failed to release payment event claim ${receipt.eventId}: ${
+            (releaseError as Error)?.message ?? releaseError
+          }`
+        );
+      });
       // Sanitized: the vendor only needs a retryable status, never our stack.
       throw new HttpException(
         { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
@@ -940,9 +998,16 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previousCancelAt = state.cancelAt
-          ? (await this._subscriptionService.getSubscription(org.id))?.cancelAt
-          : null;
+        const previous = await this._subscriptionService.getSubscription(org.id);
+        const previousCancelAt = previous?.cancelAt ?? null;
+        // A snapshot that raises the tier means the customer upgraded. That
+        // abandons a scheduled downgrade — even when a stale provider snapshot
+        // still carries the old pending marker (upgrades unset it provider-side,
+        // but a queued event or another adapter may replay it).
+        const isUpgrade =
+          paid &&
+          !!previous &&
+          PaymentsService.TIER_RANK[state.tier] > PaymentsService.TIER_RANK[previous.subscriptionTier];
         await this._auditSubscriptionChanged(org.id, state.status);
         const result = await this._subscriptionService.createOrUpdateSubscription(
           state.isTrialing,
@@ -960,7 +1025,9 @@ export class PaymentsService {
             currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
           }
         );
-        if (state.pendingTier && state.pendingTier !== state.tier) {
+        if (isUpgrade) {
+          await this._subscriptionService.clearPendingTier(org.id);
+        } else if (state.pendingTier && state.pendingTier !== state.tier) {
           await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
         }
         if (state.cancelAt && !previousCancelAt) {
@@ -1021,15 +1088,19 @@ export class PaymentsService {
         }
         // Apply a scheduled downgrade now that the period has been paid for and
         // the new price is in effect — never from a stale sale processed after
-        // a suspension.
+        // a suspension. Commit at the vendor BEFORE touching the local row: if
+        // the vendor write fails, the event is not recorded and the durable
+        // `pendingTier` marker lets the redelivery finish the whole transition.
+        // Clearing it first would leave Stripe on stale billing/pendingTier
+        // metadata that no later delivery can repair.
         if (recovered && org && dbSub?.pendingTier) {
+          await cap.commitPendingTier?.(event.customerRef, dbSub.pendingTier, event.providerSubscriptionRef);
           await this._subscriptionService.modifySubscriptionByOrg(
             org.id,
             pricing[dbSub.pendingTier].channel,
             dbSub.pendingTier
           );
           await this._subscriptionService.clearPendingTier(org.id);
-          await cap.commitPendingTier?.(event.customerRef, dbSub.pendingTier, event.providerSubscriptionRef);
         }
         return { ok: true };
       }

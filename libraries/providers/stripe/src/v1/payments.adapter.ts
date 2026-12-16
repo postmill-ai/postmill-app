@@ -677,6 +677,11 @@ export class StripePaymentsAdapter implements PaymentsCapability {
             userId: request.userId,
             id: request.identifier,
             ud: request.identifier,
+            // An upgrade abandons any scheduled downgrade. Stripe metadata
+            // updates preserve unspecified keys, and an empty string deletes a
+            // key — without this the old `pendingTier` survives and the next
+            // subscription snapshot writes it back into Postmill.
+            pendingTier: '',
           },
           proration_behavior: 'always_invoice',
           items: [{ id: baseSub.items.data[0].id, price: price.id, quantity: 1 }],
@@ -753,8 +758,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!sub) {
       return;
     }
+    // Stripe metadata updates merge, so an existing `pendingTier` survives
+    // unless explicitly unset (an empty value removes the key). Leaving it
+    // behind lets a later subscription snapshot resurrect the downgrade we just
+    // committed.
     await this.stripe.subscriptions.update(sub.id, {
-      metadata: { ...sub.metadata, billing: tier },
+      metadata: { ...sub.metadata, billing: tier, pendingTier: '' },
     });
   }
 

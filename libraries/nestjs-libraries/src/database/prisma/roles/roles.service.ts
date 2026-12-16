@@ -69,9 +69,14 @@ export class RolesService {
       throw new HttpException('At least one permission is required', HttpStatus.BAD_REQUEST);
     }
 
+    // Repeated ids are valid client input for the same grant; normalize them
+    // before validation and persistence instead of failing on the join-table
+    // primary key.
+    const permissionIds = [...new Set(data.permissionIds)];
+
     const permissions = await this._repository.getPermissions();
     const validIds = new Set(permissions.map((p) => p.id));
-    const invalidIds = data.permissionIds.filter((id) => !validIds.has(id));
+    const invalidIds = permissionIds.filter((id) => !validIds.has(id));
     if (invalidIds.length > 0) {
       throw new HttpException(
         `Invalid permission IDs: ${invalidIds.join(', ')}`,
@@ -83,14 +88,14 @@ export class RolesService {
       orgId,
       actor,
       permissions
-        .filter((permission) => data.permissionIds.includes(permission.id))
+        .filter((permission) => permissionIds.includes(permission.id))
         .map((permission) => ({ permission })),
     );
 
     const created = await this._repository
       .createRole(orgId, {
         ...data,
-        permissionIds: [...new Set(data.permissionIds)],
+        permissionIds,
       })
       .catch((error: unknown) => {
         if ((error as { code?: string })?.code === 'P2002') {
@@ -104,7 +109,7 @@ export class RolesService {
       entity: 'role',
       entityId: created?.id,
       entityName: data.name,
-      details: JSON.stringify({ key: data.key, permissionIds: data.permissionIds }),
+      details: JSON.stringify({ key: data.key, permissionIds }),
     });
     return created;
   }
@@ -371,7 +376,9 @@ export class RolesService {
   // owner role and the proposed role is not owner, only an actual owner (or a
   // superadmin, who bypasses RBAC) may proceed. The last-owner guard is
   // unconditional (applies even to a superadmin actor) and checked first so
-  // stranding the org reports the stronger invariant.
+  // stranding the org reports the stronger invariant. This count is the fast
+  // path; the repository repeats it under a per-org lock so two concurrent
+  // demotions cannot both observe the pre-mutation owner count.
   private async _assertOwnerRoleChangeAuthorized(
     orgId: string,
     actor: User,

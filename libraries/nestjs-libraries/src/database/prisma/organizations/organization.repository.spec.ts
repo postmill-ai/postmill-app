@@ -15,6 +15,7 @@ const mockOrganization = {
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      appRole: mockAppRole.appRole,
       $executeRaw: mockExecuteRaw,
       $queryRaw: mockTxQueryRaw,
     })),
@@ -26,6 +27,8 @@ const mockUserOrg = {
     findUnique: vi.fn(),
     findFirst: vi.fn(),
     update: vi.fn(),
+    delete: vi.fn(),
+    count: vi.fn(),
   },
 };
 const mockUser = {
@@ -39,6 +42,7 @@ const mockUser = {
 const mockAppRole = {
   appRole: {
     findFirst: vi.fn(),
+    findMany: vi.fn(),
   },
 };
 
@@ -59,6 +63,11 @@ describe('OrganizationRepository', () => {
     userModel.findFirst.mockReset();
     orgModel.count.mockReset();
     mockTxQueryRaw.mockReset();
+    appRoleModel.findFirst.mockReset();
+    appRoleModel.findMany.mockReset();
+    appRoleModel.findMany.mockResolvedValue([]);
+    userOrgModel.findFirst.mockReset();
+    userOrgModel.count.mockReset();
     repository = new OrganizationRepository(
       mockPrismaRepository(mockOrganization) as any,
       mockPrismaRepository(mockUserOrg) as any,
@@ -341,6 +350,7 @@ describe('OrganizationRepository', () => {
           email: 'new@example.com',
           inviteId: 'invite-1',
           activated: true,
+          providerId: null,
         }),
         include: { profile: true },
       });
@@ -383,6 +393,52 @@ describe('OrganizationRepository', () => {
       ).rejects.toThrow('database failure');
       expect(orgModel.create).not.toHaveBeenCalled();
       expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createOrgAndUser provider identity', () => {
+    const providerSubjectOf = () =>
+      orgModel.create.mock.calls[0][0].data.users.create.user.create.providerId;
+
+    beforeEach(() => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-owner', key: 'owner' });
+      orgModel.create.mockResolvedValue({
+        id: 'org-1',
+        users: [{ user: { id: 'u-1', email: 'new@example.com' } }],
+      });
+    });
+
+    it('stores a provider subject as-is', async () => {
+      await repository.createOrgAndUser(
+        {
+          company: 'Acme',
+          email: 'new@example.com',
+          password: '',
+          provider: 'APPLE' as const,
+          providerId: 'apple-1',
+        },
+        false,
+        'ip',
+        'ua'
+      );
+
+      expect(providerSubjectOf()).toBe('apple-1');
+    });
+
+    it('stores a missing provider subject as NULL so unrelated accounts do not collide', async () => {
+      await repository.createOrgAndUser(
+        {
+          company: 'Acme',
+          email: 'new@example.com',
+          password: 'secret123',
+          provider: 'LOCAL' as const,
+        },
+        false,
+        'ip',
+        'ua'
+      );
+
+      expect(providerSubjectOf()).toBeNull();
     });
   });
 
@@ -747,6 +803,91 @@ describe('OrganizationRepository', () => {
         where: { userId_organizationId: { userId: 'u-1', organizationId: 'org-1' } },
         data: { roleId: 'role-editor' },
       });
+    });
+  });
+
+  describe('owner invariant inside the mutation transaction', () => {
+    const ownerRoleLookup = (ownerRoleId = 'role-owner') => {
+      appRoleModel.findMany.mockResolvedValue([{ id: ownerRoleId }]);
+      appRoleModel.findFirst.mockImplementation(async ({ where }: any) =>
+        where.key === 'owner'
+          ? { id: ownerRoleId }
+          : { id: where.id ?? 'role-admin', key: 'admin' }
+      );
+    };
+
+    it('rejects demoting the last enabled owner after re-reading inside the transaction', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-owner', disabled: false });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.changeTeamMemberRole('org-1', 'u-1', 'USER', 'role-admin')
+      ).rejects.toMatchObject({ message: 'Cannot remove the last owner', status: 403 });
+      expect(userOrgModel.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          disabled: false,
+          roleRef: { organizationId: null, key: 'owner', isSystem: true },
+        },
+      });
+      expect(userOrgModel.update).not.toHaveBeenCalled();
+    });
+
+    it('allows demoting an owner when another enabled owner remains', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-owner', disabled: false });
+      userOrgModel.count.mockResolvedValue(2);
+      userOrgModel.update.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.changeTeamMemberRole('org-1', 'u-1', 'USER', 'role-admin');
+
+      expect(userOrgModel.update).toHaveBeenCalled();
+    });
+
+    it('does not count owners when the target is not an enabled owner', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-member', disabled: false });
+      userOrgModel.update.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.changeTeamMemberRole('org-1', 'u-1', 'ADMIN');
+
+      expect(userOrgModel.count).not.toHaveBeenCalled();
+      expect(userOrgModel.update).toHaveBeenCalled();
+    });
+
+    it('rejects removing the last enabled owner', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-owner', disabled: false });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(repository.deleteTeamMember('org-1', 'u-1')).rejects.toMatchObject({
+        message: 'Cannot remove the last owner',
+        status: 403,
+      });
+      expect(userOrgModel.delete).not.toHaveBeenCalled();
+    });
+
+    it('allows removing an owner when another enabled owner remains', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-owner', disabled: false });
+      userOrgModel.count.mockResolvedValue(2);
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.deleteTeamMember('org-1', 'u-1');
+
+      expect(userOrgModel.delete).toHaveBeenCalled();
+    });
+
+    it('does not count owners when removing a non-owner', async () => {
+      ownerRoleLookup();
+      userOrgModel.findFirst.mockResolvedValue({ roleId: 'role-member', disabled: false });
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await repository.deleteTeamMember('org-1', 'u-1');
+
+      expect(userOrgModel.count).not.toHaveBeenCalled();
+      expect(userOrgModel.delete).toHaveBeenCalled();
     });
   });
 });

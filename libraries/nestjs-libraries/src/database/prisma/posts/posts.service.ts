@@ -116,6 +116,15 @@ export interface FindFreeDateTimeOptions {
   timezone?: string;
 }
 
+export interface CreatePostOptions {
+  /**
+   * Campaign copy only: drop a media item that no longer resolves to an owned
+   * File row instead of failing the whole draft. Callers that write a post
+   * from user input must not set this.
+   */
+  onUnresolvedMedia?: (item: any) => void;
+}
+
 const LEGACY_POSTING_TIMES = [120, 400, 700];
 const LOCAL_DAYTIME_POSTING_TIMES = [560, 850, 1140];
 
@@ -647,8 +656,17 @@ export class PostsService {
    * Resolve a client-supplied media item to an owned File row or an absolute
    * http(s) URL. A path that does not resolve to the caller's organization is
    * rejected — never read a filesystem path straight from the request body.
+   *
+   * `onUnresolvedMedia` is only supplied by the campaign-copy flow: a draft
+   * whose file was permanently deleted must still be copied, without that
+   * image, instead of being dropped silently. Every other caller omits it and
+   * keeps the strict 400.
    */
-  private async _resolveOwnedMedia(orgId: string, item: any) {
+  private async _resolveOwnedMedia(
+    orgId: string,
+    item: any,
+    onUnresolvedMedia?: (item: any) => void
+  ) {
     const rawPath = typeof item?.path === 'string' ? item.path : '';
     const fileId = typeof item?.id === 'string' ? item.id : '';
 
@@ -671,7 +689,7 @@ export class PostsService {
           if (file?.path) {
             return this._mediaFromFile(item, file);
           }
-          throw this._mediaNotOwnedError();
+          return this._unresolvedMedia(item, onUnresolvedMedia);
         }
       }
       return { ...item, path: rawPath, url: rawPath };
@@ -684,6 +702,17 @@ export class PostsService {
       }
     }
 
+    return this._unresolvedMedia(item, onUnresolvedMedia);
+  }
+
+  private _unresolvedMedia(
+    item: any,
+    onUnresolvedMedia?: (item: any) => void
+  ) {
+    if (onUnresolvedMedia) {
+      onUnresolvedMedia(item);
+      return null;
+    }
     throw this._mediaNotOwnedError();
   }
 
@@ -1118,6 +1147,57 @@ export class PostsService {
     return { error: count === 0 };
   }
 
+  /**
+   * Remove the active post groups attached to a channel before the channel is
+   * soft-deleted. Imported snapshots are read-only, so they are deliberately
+   * preserved instead of being routed through deletePost's guard. Every
+   * eligible group is attempted; if any cleanup fails, the caller receives an
+   * error so it cannot report a successful channel deletion over orphaned
+   * posts.
+   */
+  async deletePostsForChannel(orgId: string, integrationId: string) {
+    const groups = await this._integrationService.getPostsForChannel(
+      orgId,
+      integrationId
+    );
+    const failures: Array<{ group: string; error: unknown }> = [];
+
+    for (const { group } of groups) {
+      const posts = await this._postRepository.getPostsByGroup(orgId, group);
+      if (posts.some((post) => post.creationMethod === CreationMethod.IMPORT)) {
+        // Imported groups are intentionally preserved on channel deletion.
+        continue;
+      }
+
+      try {
+        const result = await this.deletePost(orgId, group);
+        if (result.error) {
+          failures.push({
+            group,
+            error: new Error('The post group was not deleted'),
+          });
+        }
+      } catch (error) {
+        failures.push({ group, error });
+      }
+    }
+
+    if (failures.length) {
+      for (const failure of failures) {
+        Logger.error(
+          `Failed to delete post group ${failure.group} while deleting channel ${integrationId}: ${
+            (failure.error as Error)?.message
+          }`
+        );
+      }
+
+      throw new HttpException(
+        `Failed to delete ${failures.length} associated post group(s) for channel ${integrationId}`,
+        HttpStatus.INTERNAL_SERVER_ERROR
+      );
+    }
+  }
+
   async countPostsFromDay(orgId: string, date: Date) {
     return this._postRepository.countPostsFromDay(orgId, date);
   }
@@ -1478,7 +1558,8 @@ export class PostsService {
     orgId: string,
     body: CreatePostDto,
     creationMethod: CreationMethod,
-    createdById?: string
+    createdById?: string,
+    options?: CreatePostOptions
   ): Promise<any[]> {
     if (body.type === 'schedule' || body.type === 'now') {
       const existingPostIds = billingEnabled()
@@ -1507,139 +1588,121 @@ export class PostsService {
       await this._brandsService.getBrandOwnedStrict(orgId, body.brandId);
     }
 
-    const prepared: { post: (typeof body.posts)[number]; channellessDraft: boolean }[] = [];
-    for (const post of body.posts) {
-      const channellessDraft = body.type === 'draft' && !post.integration?.id;
+    // Phase 1 — prepare every selected channel without touching the database.
+    // Provider resolution, UTM rewriting and short-linking can fail or take
+    // time; doing them all first means a failure here leaves no rows and no
+    // dispatched publishing work behind.
+    const prepared = await Promise.all(
+      body.posts.map(async (post) => {
+        const channellessDraft = body.type === 'draft' && !post.integration?.id;
 
-      // Every media item must resolve to a File row in this organization, or
-      // be an absolute http(s) URL. Persist the stored File path — never the
-      // client-supplied path — so a crafted `../` value can never reach a
-      // filesystem read at publish time.
-      if (post.value) {
-        post.value = await Promise.all(
-          post.value.map(async (value) => ({
-            ...value,
-            image: await Promise.all(
-              (value.image || []).map((item) =>
-                this._resolveOwnedMedia(orgId, item)
-              )
-            ),
-          }))
+        // Every media item must resolve to a File row in this organization, or
+        // be an absolute http(s) URL. Persist the stored File path — never the
+        // client-supplied path — so a crafted `../` value can never reach a
+        // filesystem read at publish time. This runs before provider
+        // resolution so an unowned file in any channel rejects before any
+        // channel is written.
+        if (post.value) {
+          post.value = await Promise.all(
+            post.value.map(async (value) => ({
+              ...value,
+              image: (
+                await Promise.all(
+                  (value.image || []).map((item) =>
+                    this._resolveOwnedMedia(
+                      orgId,
+                      item,
+                      options?.onUnresolvedMedia
+                    )
+                  )
+                )
+              ).filter(Boolean),
+            }))
+          );
+        }
+
+        const providerIdentifier = (post.settings as any)?.__type;
+        const provider = channellessDraft
+          ? undefined
+          : body.type === 'draft'
+            ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
+            : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
+        if (!channellessDraft && !provider) {
+          throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
+        }
+        const removeLinks = !!provider?.stripLinks?.();
+
+        let messages = (post.value || []).map((p) => p.content);
+        // Append campaign UTM params before short-linking so short links carry them.
+        messages = await this._appendUtmToMessages(
+          messages,
+          body.campaignId,
+          orgId,
+          providerIdentifier
         );
-      }
-      const providerIdentifier = (post.settings as any)?.__type;
-      const provider = channellessDraft
-        ? undefined
-        : body.type === 'draft'
-          ? this._integrationManager.getSocialIntegrationUnchecked(providerIdentifier)
-          : await this._integrationManager.getSocialIntegration(providerIdentifier, orgId);
-      if (!channellessDraft && !provider) {
-        throw new NotFoundException(`Unknown integration: ${providerIdentifier}`);
-      }
-      const removeLinks = !!provider?.stripLinks?.();
+        // No point shortlinking links on platforms that strip them out anyway
+        const updateContent =
+          channellessDraft || !body.shortLink || removeLinks
+            ? messages
+            : await this._shortLinkService.convertTextToShortLinks(
+                orgId,
+                messages
+              );
 
-      let messages = (post.value || []).map((p) => p.content);
-      // Append campaign UTM params before short-linking so short links carry them.
-      messages = await this._appendUtmToMessages(
-        messages,
-        body.campaignId,
-        orgId,
-        providerIdentifier
-      );
-      // No point shortlinking links on platforms that strip them out anyway
-      const updateContent =
-        channellessDraft || !body.shortLink || removeLinks
-          ? messages
-          : await this._shortLinkService.convertTextToShortLinks(
-              orgId,
-              messages
-            );
+        post.value = (post.value || []).map((p, i) => ({
+          ...p,
+          content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
+        }));
 
-      post.value = (post.value || []).map((p, i) => ({
-        ...p,
-        content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
-      }));
+        return { post, channellessDraft };
+      })
+    );
 
-      prepared.push({ post, channellessDraft });
-    }
-
+    // Phase 2 — persist all channels, threads, tags and old-group changes in
+    // one transaction. A failure rolls the whole request back.
     const persistDate =
       body.type === 'now'
         ? dayjs.utc().format('YYYY-MM-DDTHH:mm:00')
         : body.date;
 
-    // A group edit submits one body per channel. Persisting each body on its
-    // own mints a separate group and reconciles (soft-deletes) the old group
-    // after the first body, dropping every channel that has not been written
-    // yet. Keep each group's bodies together so the save is one atomic write.
-    const bodiesByGroup = new Map<string, (typeof body.posts)[number][]>();
-    for (const { post } of prepared) {
-      if (!post.group) {
-        continue;
-      }
-      const list = bodiesByGroup.get(post.group) || [];
-      list.push(post);
-      bodiesByGroup.set(post.group, list);
-    }
+    const results = await this._postRepository.createOrUpdatePosts(
+      body.type,
+      orgId,
+      persistDate,
+      prepared.map(({ post }) => post),
+      body.tags,
+      creationMethod,
+      body.inter,
+      body.campaignId,
+      body.brandId,
+      createdById,
+    );
 
-    const resultsByGroup = new Map<string, any[][]>();
-    for (const [group, posts] of bodiesByGroup) {
-      if (posts.length < 2) {
-        continue;
-      }
-      const { results } = await this._postRepository.createOrUpdatePostGroup(
-        body.type,
-        orgId,
-        persistDate,
-        posts,
-        body.tags,
-        creationMethod,
-        body.inter,
-        body.campaignId,
-        body.brandId,
-        createdById
-      );
-      resultsByGroup.set(group, results);
-    }
-
-    const resultIndexByGroup = new Map<string, number>();
+    // Phase 3 — only after commit, dispatch publishing work and side effects.
     const postList = [];
-    for (const { post, channellessDraft } of prepared) {
-      let posts: any[];
-      const groupedResults = post.group
-        ? resultsByGroup.get(post.group)
-        : undefined;
-      if (post.group && groupedResults) {
-        const index = resultIndexByGroup.get(post.group) || 0;
-        posts = groupedResults[index] || [];
-        resultIndexByGroup.set(post.group, index + 1);
-      } else {
-        ({ posts } = await this._postRepository.createOrUpdatePost(
-          body.type,
-          orgId,
-          persistDate,
-          post,
-          body.tags,
-          creationMethod,
-          body.inter,
-          body.campaignId,
-          body.brandId,
-          createdById
-        ));
-      }
-
+    for (let i = 0; i < results.length; i++) {
+      const { posts } = results[i];
+      const { post, channellessDraft } = prepared[i];
       if (!posts?.length) {
-        return [] as any[];
+        continue;
       }
 
       if (body.type !== 'update' && !channellessDraft) {
-        this.startWorkflow(
-          (post.settings as any)?.__type,
-          posts[0].id,
-          orgId,
-          posts[0].state,
-          posts[0].integration?.providerVersion ?? undefined
-        ).catch((err) => {});
+        try {
+          await this.startWorkflow(
+            (post.settings as any)?.__type,
+            posts[0].id,
+            orgId,
+            posts[0].state,
+            posts[0].integration?.providerVersion ?? undefined
+          );
+        } catch (err) {
+          Logger.error(
+            `Failed to start publishing workflow for post ${posts[0].id}: ${
+              (err as Error)?.message
+            }`
+          );
+        }
       }
 
       Sentry.metrics.count('post_created', 1);
@@ -2465,7 +2528,7 @@ export class PostsService {
   buildCreateDtoFromPost(post: any): any {
     // Read-only DTO snapshot suitable for creating a new draft clone.
     // Post.settings and Post.image are JSON strings in the DB — parse them
-    // before handing them back to createOrUpdatePost, which stringifies again.
+    // before handing them back to createOrUpdatePosts, which stringifies again.
     const settings = this._parsePostJson(post.settings, {});
     const values: Array<{ content: string; image: any; delay: number }> = [];
 

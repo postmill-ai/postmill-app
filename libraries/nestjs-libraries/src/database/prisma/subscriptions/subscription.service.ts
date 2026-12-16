@@ -250,9 +250,9 @@ export class SubscriptionService {
   ) {
     if (!code) {
       // Prune to the new plan BEFORE the upsert, and let every failure escape.
-      // The webhook pipeline records its idempotency ledger only after a
-      // successful apply, so swallowing a transient lookup/pruning error here
-      // would ack the vendor and permanently discard a paid activation. A
+      // The webhook pipeline claims its idempotency ledger before applying and
+      // releases the claim on failure, so swallowing a transient lookup/pruning
+      // error here would ack the vendor and permanently discard a paid activation. A
       // `false` result is the deliberate no-op (unknown customer ref or a
       // lifetime row) and is safe to acknowledge.
       const modified = await this.modifySubscription(
