@@ -27,6 +27,7 @@ export interface AuthCapability {
   generateLink(query?: unknown): Promise<string> | string;
   getToken(code: string, redirectUri?: string): Promise<string>;
   getUser(providerToken: string): Promise<AuthUserInfo | false> | false;
+  consumeToken?(providerToken: string): Promise<void>; // one-time credentials only
   postRegistration?(providerToken: string, orgId: string): Promise<void>;
 }
 ```
@@ -34,6 +35,7 @@ export interface AuthCapability {
 - `generateLink` — build the provider's authorization URL (redirect target is `${process.env.FRONTEND_URL}/settings` in the GitHub adapter).
 - `getToken` — exchange the OAuth `code` for an access token.
 - `getUser` — fetch the user's identity; must return at least `id`. May return `false`.
+- `consumeToken` — optional, for adapters whose provider token is a **one-time credential** rather than a reusable OAuth access token (Wallet). `AuthService` calls it immediately before issuing a session (`checkExists` for an existing account, `loginOrRegisterProvider` for the register/login path) and the adapter must throw when the credential is missing, expired, or already consumed. Wallet stores the challenge in Redis (`wallet:<publicKey>`, 60 s) and consumes it atomically with `GETDEL`, so the `checkExists` → `/auth/register` hop may still verify the same payload twice but the payload can authenticate at most once.
 - `postRegistration` — optional hook called after a new user/org is created (`AuthService` swallows its errors; a failure never fails registration — `postRegistration` is called in `apps/backend/src/services/auth/auth.service.ts`).
 
 **Token verification belongs to `getUser`.** The public `/auth/register` endpoint passes the browser-supplied `providerToken` straight into `getUser`, so an adapter that receives a signed token must validate it cryptographically before trusting any claim. Apple's `id_token` is verified against Apple's JWKS with the expected issuer, audience (`clientId`), RS256 algorithm, and expiry; forged/expired/wrong-audience/wrong-issuer tokens return `false` and never reach an identity lookup. Never use `jwt.decode` alone for a token that can originate from the client.
@@ -77,7 +79,7 @@ Each is gated by an opt-in flag: `FACEBOOK_SSO_ENABLED`, `X_SSO_ENABLED`, `LINKE
 
 ## Prisma enum quirk (required)
 
-The `provider` column is the Prisma `Provider` enum (`enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`): `LOCAL`, `GITHUB`, `GOOGLE`, `FARCASTER`, `WALLET`, `GENERIC` (the FACEBOOK/X/LINKEDIN dual-use providers add their own uppercase values via migration). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (enum alteration — follow the migration workflow in `agents/database.md`). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup. `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts:17`).
+The `provider` column is the Prisma `Provider` enum (`enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values). A new login provider **must** add a new uppercase value to this enum via a **committed migration** (`ALTER TYPE "Provider" ADD VALUE '<VALUE>';`), following the migration workflow in `agents/database.md`. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` (FACEBOOK/X/LINKEDIN) and `migrations/20260915120000_add_apple_auth_provider/migration.sql` (APPLE). The kernel `providerId` is the lowercase form; `AuthProviderManager.getProvider` normalizes callers' uppercase enum values with `provider.toLowerCase()` before kernel lookup. `AuthProviderRepository.findByProvider` takes the Prisma `Provider` enum (`libraries/nestjs-libraries/src/database/prisma/auth-providers/auth-provider.repository.ts`).
 
 ## Database: `AuthProviderConfig`
 
@@ -124,5 +126,5 @@ The full universal provider-package procedure (workspace package scaffold, `meta
 5. [ ] Implement `resolveConfig`: DB-first via `ctx.extras.authProviderRepo.findByProvider('<PROVIDER>')`, decrypt with `ctx.encryption.decrypt`, env fallback, throw when unconfigured; all HTTP via `ctx.fetch`.
 6. [ ] Export the module array from `src/index.ts` and register it (alphabetically) in `apps/backend/src/providers.generated.ts`, add the two path aliases (`"@postmill-ai/provider-<id>"` + `"@postmill-ai/provider-<id>/*"`) to `tsconfig.base.json`, and add the `workspace:*` dep to `apps/backend/package.json` (+ `pnpm install`). The aliases are what pull the sources into the tsc program so `dist/libraries/providers/<id>/src/*.js` exists for the `register-provider-paths` runtime shim — skip them and the built backend crashes on the raw-TS copy in node_modules (boot-guard's OpenAPI drift gate catches this).
 7. [ ] Add the env-presence gate for the new provider in `AuthProviderManager.getProviders()` (`apps/backend/src/services/auth/providers/auth-provider.manager.ts`) so the login page can advertise it. For a dual-use channel-app provider (FACEBOOK/X/LINKEDIN pattern) the gate is the `<P>_SSO_ENABLED` flag AND the channel app env vars — not a separate login credential set.
-8. [ ] Frontend: add the provider's button component to `providerComponents` (`apps/frontend/src/components/auth/login.tsx`) and its callback-path fragment to the redirect map in `apps/frontend/src/proxy.ts`.
+8. [ ] Frontend: add the provider's button component to `providerComponents` (`apps/frontend/src/components/auth/login.tsx`); if its OAuth callback lands outside `/auth`, add the callback pathname to the `callbackProvider` map in `apps/frontend/src/proxy.ts` (see `agents/skills/add-auth-provider/SKILL.md` step 7).
 9. [ ] Add/extend tests (`auth.adapter.spec.ts`, `auth-provider.manager.spec.ts`) and run `vitest run --root libraries/providers/kernel` + `vitest run --root apps/backend` — the conformance spec must pass with the new module registered.

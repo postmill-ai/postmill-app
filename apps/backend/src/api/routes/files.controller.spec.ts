@@ -5,6 +5,7 @@ import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/
 import { FilesController } from './files.controller';
 
 const mockImportFromPath = vi.fn();
+const mockDiscardUntrackedStorageObject = vi.fn();
 const mockSaveFile = vi.fn();
 const mockBulkSave = vi.fn();
 const mockGetByIds = vi.fn();
@@ -34,6 +35,7 @@ const mockImportFromUrl = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   FileService: class {
     importFromPath = mockImportFromPath;
+    discardUntrackedStorageObject = mockDiscardUntrackedStorageObject;
     saveFile = mockSaveFile;
     bulkSave = mockBulkSave;
     getByIds = mockGetByIds;
@@ -232,6 +234,18 @@ describe('FilesController', () => {
       expect(mockEnqueueGenerate).toHaveBeenCalledWith('org-1', 'file-1');
     });
 
+    it('meters provider quota with the converted file size supplied by the upload pipe', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'scan.png', mimetype: 'image/png', size: 4321 } as any,
+        {} as any
+      );
+
+      expect(mockAssertWithinProviderQuota).toHaveBeenCalledWith(adapter, 'org-1', 4321, null);
+    });
+
     it('does not enqueue for a non-video upload (uploadSimple)', async () => {
       const controller = makeController();
 
@@ -272,7 +286,39 @@ describe('FilesController', () => {
         'paint-image-1:outpaint.png',
         undefined,
         100,
-        { internal: 'design-asset' },
+        { internal: 'design-asset', mimeType: 'image/png' },
+      );
+    });
+
+    it.each([
+      ['uploadSimple', 'voice.m4a', 'audio/x-m4a'],
+      ['uploadServer', 'voice.m4a', 'audio/x-m4a'],
+      ['uploadSimple', 'notes.md', 'text/markdown'],
+      ['uploadServer', 'notes.md', 'text/markdown'],
+      ['uploadSimple', 'table.tsv', 'text/tab-separated-values'],
+      ['uploadServer', 'table.tsv', 'text/tab-separated-values'],
+    ])('forwards the detected MIME for a %s %s upload', async (method, originalname, mimetype) => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname,
+        mimetype,
+        path: `/uploads/org-1/${originalname}`,
+      });
+      const controller = makeController();
+
+      await controller[method](
+        org,
+        { originalname, mimetype, size: 100 } as any,
+        {} as any
+      );
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        originalname,
+        `/uploads/org-1/${originalname}`,
+        originalname,
+        undefined,
+        100,
+        expect.objectContaining({ mimeType: mimetype }),
       );
     });
 
@@ -312,7 +358,7 @@ describe('FilesController', () => {
       );
       expect(mockSaveFile).toHaveBeenNthCalledWith(
         2, 'org-1', 'vid.mp4', '/uploads/org-1/vid.mp4', 'feed.png', undefined, 100,
-        options,
+        { ...options, mimeType: 'image/png' },
       );
     });
 
@@ -367,6 +413,74 @@ describe('FilesController', () => {
       const result = await controller.saveMedia(org, { path: 'https://cdn.example.com/x.png' } as any);
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
+    });
+
+    describe('refused save leaves no untracked object (KAN-1864)', () => {
+      it('removes the exported object when the File row save is refused', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+            folderId: 'folder-1',
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/asset.png',
+          'folder-1',
+        );
+      });
+
+      it('removes the exported object when the probe refuses (quota on importFromPath)', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockRejectedValue(new HttpException('Storage object not found', 404));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+          } as any),
+        ).rejects.toMatchObject({ status: 404 });
+
+        expect(mockSaveFile).not.toHaveBeenCalled();
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/asset.png',
+          undefined,
+        );
+      });
+
+      it('surfaces the original refusal even when the cleanup itself fails', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+        mockDiscardUntrackedStorageObject.mockRejectedValue(new Error('provider down'));
+
+        await expect(
+          controller.saveMedia(org, {
+            name: 'asset.png',
+            path: 'https://cdn.example.com/uploads/asset.png',
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+      });
+
+      it('does not touch storage when a successful save returned the row', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockResolvedValue({ buffer: Buffer.from('data'), fileSize: 4 });
+        mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+        await controller.saveMedia(org, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any);
+
+        expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -499,6 +613,98 @@ describe('FilesController', () => {
       expect(mockImportContentPackAsset).not.toHaveBeenCalled();
       expect(mockImportFromUrl).not.toHaveBeenCalled();
     });
+
+    it('persists provider-disclosed attribution on the imported file', async () => {
+      const controller = makeController();
+      mockListManifests.mockReturnValue([{ providerId: 'vecteezy' }]);
+      mockImportContentPackAsset.mockResolvedValue({
+        url: 'https://premium.example/vecteezy/vector.svg',
+        capability: 'vectors',
+        attribution: {
+          provider: 'Vecteezy',
+          requiresAttribution: true,
+          attributionUrl: 'https://www.vecteezy.com/photo/123?utm_source=api',
+        },
+      });
+      mockImportFromUrl.mockResolvedValue({ id: 'file-4' });
+
+      await controller.importFromUrl(org, {
+        url: 'https://original.example/vector.svg',
+        name: 'vector.svg',
+        source: 'vecteezy',
+        downloadLocation: '123',
+        type: 'vector',
+        attribution: { client: 'spoofed' },
+      } as any);
+
+      expect(mockImportFromUrl).toHaveBeenCalledWith('org-1', {
+        url: 'https://premium.example/vecteezy/vector.svg',
+        name: 'vector.svg',
+        source: 'vecteezy',
+        downloadLocation: '123',
+        type: 'vector',
+        attribution: {
+          client: 'spoofed',
+          provider: 'Vecteezy',
+          requiresAttribution: true,
+          attributionUrl: 'https://www.vecteezy.com/photo/123?utm_source=api',
+        },
+        rasterizeSvg: true,
+      });
+    });
+    it.each([415, 422])(
+      'maps a rejected content-pack file import with status %i to a generic 502',
+      async (status) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(
+          new HttpException('Sensitive upstream response body', status),
+        );
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({
+          status: 502,
+          message: 'Could not retrieve the licensed asset',
+        });
+      },
+    );
+
+    it.each([
+      [402, 'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'],
+      [413, 'Storage quota exceeded for this provider. Free up space or increase your quota.'],
+    ])(
+      'passes through a storage-limit rejection with status %i instead of remapping it',
+      async (status, message) => {
+        const controller = makeController();
+        mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+        mockImportContentPackAsset.mockResolvedValue({
+          url: 'https://premium.example/magnific/photo.jpg',
+          capability: 'photos',
+        });
+        mockImportFromUrl.mockRejectedValue(new HttpException(message, status));
+
+        await expect(
+          controller.importFromUrl(org, {
+            url: 'https://original.example/photo.jpg',
+            name: 'photo.jpg',
+            source: 'magnific',
+            downloadLocation: 'asset-123',
+            type: 'photo',
+          } as any),
+        ).rejects.toMatchObject({ status, message });
+      },
+    );
 
     it('returns 402 for ContentPackDailyCapError', async () => {
       const controller = makeController();

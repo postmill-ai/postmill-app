@@ -5,6 +5,7 @@ import React, {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -73,7 +74,33 @@ export const ToolbarDropdown: FC<{
     setPos({ left, bottom: window.innerHeight - r.top + 8 });
   }, [width]);
 
-  const close = useCallback(() => setOpen(false), []);
+  const close = useCallback(() => {
+    triggerRef.current?.querySelector('button')?.focus();
+    setOpen(false);
+  }, []);
+
+  const getMenuItems = useCallback(() => {
+    const menu = popoverRef.current;
+    if (!menu) return [];
+    const items = Array.from(
+      menu.querySelectorAll<HTMLElement>(
+        '.tb-menu-item > button:not([disabled]), .tb-menu-item[data-nested="true"] > div > button:not([disabled])'
+      )
+    );
+    for (const item of items) {
+      item.setAttribute('role', 'menuitem');
+      item.tabIndex = -1;
+    }
+    return items;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const first = getMenuItems()[0];
+    if (!first) return;
+    first.tabIndex = 0;
+    first.focus();
+  }, [open, getMenuItems]);
 
   const toggle = useCallback(() => {
     setOpen((o) => {
@@ -104,22 +131,26 @@ export const ToolbarDropdown: FC<{
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        const trigger = triggerRef.current?.querySelector('button');
-        setOpen(false);
-        requestAnimationFrame(() => trigger?.focus());
+        event.preventDefault();
+        close();
       }
     };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKeyDown);
+    // Capture phase: the modal's Escape hotkey is a document bubble listener
+    // registered when the modal mounts. A bubble listener here would run after
+    // it (the menu's listener registers later), so the modal would close before
+    // this handler could prevent the event. Capturing runs first and marks the
+    // event handled wherever focus is, including outside the portaled menu.
+    document.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('resize', onReflow);
     window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onReflow);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open, place]);
+  }, [open, place, close]);
 
   return (
     <div ref={triggerRef} className="relative shrink-0">
@@ -128,7 +159,7 @@ export const ToolbarDropdown: FC<{
         onClick={toggle}
         aria-label={label}
         aria-expanded={open}
-        aria-haspopup="true"
+        aria-haspopup="menu"
         className={clsx(
           'cursor-pointer h-[30px] rounded-[6px] justify-center items-center flex px-[8px] gap-[6px] select-none',
           open ? 'bg-newBgColor' : 'bg-newColColor'
@@ -150,8 +181,23 @@ export const ToolbarDropdown: FC<{
             onClick={closeOnSelect ? close : undefined}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
                 close();
+                return;
               }
+              const items = getMenuItems();
+              const current = items.indexOf(document.activeElement as HTMLElement);
+              let next: number | undefined;
+              if (event.key === 'ArrowDown') next = (current + 1 + items.length) % items.length;
+              if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length;
+              if (event.key === 'Home') next = 0;
+              if (event.key === 'End') next = items.length - 1;
+              if (next === undefined || !items.length) return;
+              event.preventDefault();
+              for (const item of items) item.tabIndex = -1;
+              items[next].tabIndex = 0;
+              items[next].focus();
             }}
             style={{
               position: 'fixed',

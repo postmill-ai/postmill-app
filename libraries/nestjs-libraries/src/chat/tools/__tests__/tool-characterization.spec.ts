@@ -72,6 +72,7 @@ describe('agent tool characterization', () => {
 
   it('IntegrationValidationTool returns a validation schema', async () => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x', 'linkedin']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
         identifier: 'x',
@@ -112,6 +113,7 @@ describe('agent tool characterization', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi.fn().mockReturnValue({
         x: [{ methodName: 'search', description: 'Search', dataSchema: [] }],
@@ -247,6 +249,7 @@ describe('agent tool characterization', () => {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/image.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
       }),
     };
     const fileService = {
@@ -255,10 +258,14 @@ describe('agent tool characterization', () => {
         path: '/uploads/image.png',
       }),
     };
+    const notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+    };
     const tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
-      storageService as any
+      storageService as any,
+      notificationService as any
     );
 
     const result = await executeTool(tool, {
@@ -280,9 +287,7 @@ describe('agent tool characterization', () => {
     const storageService = {
       assertWithinQuota: vi
         .fn()
-        .mockRejectedValueOnce(
-          Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
-        ),
+        .mockRejectedValueOnce(new HttpException('Hosted storage limit reached', 402)),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
     };
     const fileService = {
@@ -291,10 +296,14 @@ describe('agent tool characterization', () => {
         path: '/uploads/image.png',
       }),
     };
+    const notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+    };
     const tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
-      storageService as any
+      storageService as any,
+      notificationService as any
     );
 
     await expect(

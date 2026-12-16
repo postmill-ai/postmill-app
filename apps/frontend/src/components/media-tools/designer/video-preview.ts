@@ -168,7 +168,12 @@ export function composeClipsAtPlayhead(vo: VideoOutput, playheadMs: number): Com
     for (let i = 0; i < sorted.length; i++) {
       const clip = sorted[i];
       const effectiveEnd = getEffectiveClipEnd(clip);
-      let visible = playheadMs >= clip.startMs && playheadMs <= effectiveEnd;
+      // Half-open [startMs, effectiveEnd): at a hard cut only the incoming clip
+      // draws. The one exception is the output's final timestamp, where every
+      // non-looping playback and scrub stops: holding the last frame there
+      // keeps the editor canvas from going blank at the end of the timeline.
+      let visible = playheadMs >= clip.startMs
+        && (playheadMs < effectiveEnd || (playheadMs >= vo.durationMs && playheadMs <= effectiveEnd));
       let transitionProgress: number | undefined;
       let isIncoming = false;
 

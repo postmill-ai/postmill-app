@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(utc);
 
@@ -48,7 +49,8 @@ export class IntegrationService {
     @Inject(forwardRef(() => RefreshIntegrationService))
     private _refreshIntegrationService: RefreshIntegrationService,
     private _storageService: StorageService,
-    private _auditService: AuditService
+    private _auditService: AuditService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
 
   // Best-effort audit (B4): a logging failure must never break the channel action.
@@ -209,7 +211,7 @@ export class IntegrationService {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const uploadedPicture = picture
@@ -332,6 +334,10 @@ export class IntegrationService {
     return this._integrationRepository.existsByInternalId(org, internalId);
   }
 
+  getProviderVersion(org: string, internalId: string) {
+    return this._integrationRepository.getProviderVersion(org, internalId);
+  }
+
   getIntegrationsByIds(org: string, ids: string[]) {
     return this._integrationRepository.getIntegrationsByIds(org, ids);
   }
@@ -394,6 +400,10 @@ export class IntegrationService {
 
   async refreshNeeded(org: string, id: string) {
     return this._integrationRepository.refreshNeeded(org, id);
+  }
+
+  async commentsRefreshNeeded(org: string, id: string) {
+    return this._integrationRepository.commentsRefreshNeeded(org, id);
   }
 
   async setBetweenRefreshSteps(id: string, orgId: string) {
@@ -552,9 +562,9 @@ export class IntegrationService {
       );
     }
 
-    const getIntegrationInformation = await provider.fetchPageInformation(
-      getIntegration.token,
-      data
+    const getIntegrationInformation = await this._runWithChannelEgress(
+      getIntegration,
+      () => provider.fetchPageInformation!(getIntegration.token, data)
     );
 
     await this.checkForDeletedOnceAndUpdate(
@@ -642,8 +652,8 @@ export class IntegrationService {
       dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) ||
       forceRefresh
     ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+      const data = await this._runWithChannelEgress(getIntegration, () =>
+        this._refreshIntegrationService.refresh(getIntegration)
       );
       if (!data) {
         return fail(new Error('Failed to refresh integration token'));
@@ -688,11 +698,15 @@ export class IntegrationService {
           ).catch(() => undefined)
         );
 
-        const loadAnalytics = await integrationProvider.analytics(
-          getIntegration.internalId,
-          getIntegration.token,
-          +date,
-          clientInformation
+        const loadAnalytics = await this._runWithChannelEgress(
+          getIntegration,
+          () =>
+            integrationProvider.analytics(
+              getIntegration.internalId,
+              getIntegration.token,
+              +date,
+              clientInformation
+            )
         );
         await ioRedis.set(
           `integration:${org.id}:${integration}:${date}`,
@@ -726,6 +740,15 @@ export class IntegrationService {
       org,
       integrationId
     );
+  }
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
   }
 
   async processInternalPlug(
@@ -780,12 +803,14 @@ export class IntegrationService {
       data.orgId
     );
 
-    // @ts-ignore
-    await getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
-      getIntegration,
-      originalIntegration,
-      data.post,
-      data.information
+    await this._runWithChannelEgress(getIntegration, () =>
+      // @ts-ignore
+      getSocialIntegration?.[getAllInternalPlugs.methodName]?.(
+        getIntegration,
+        originalIntegration,
+        data.post,
+        data.information
+      )
     );
 
     return;
@@ -818,14 +843,18 @@ export class IntegrationService {
       getPlugById.integration.organizationId
     );
 
-    // @ts-ignore
-    const process = await integration[getPlugById.plugFunction](
+    const process = await this._runWithChannelEgress(
       getPlugById.integration,
-      data.postId,
-      JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
-        all[current.name] = current.value;
-        return all;
-      }, {})
+      () =>
+        // @ts-ignore
+        integration[getPlugById.plugFunction](
+          getPlugById.integration,
+          data.postId,
+          JSON.parse(getPlugById.data).reduce((all: any, current: any) => {
+            all[current.name] = current.value;
+            return all;
+          }, {})
+        )
     );
 
     if (process) {

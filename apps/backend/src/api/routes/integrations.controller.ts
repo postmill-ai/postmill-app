@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -24,6 +25,7 @@ import { IntegrationFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/integ
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -31,6 +33,7 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { ConnectProviderDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/connect-provider.dto';
+import { PrepareChannelCredentialsDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/prepare-channel-credentials.dto';
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 
@@ -44,7 +47,7 @@ import { MoltbookRegisterDto } from '@postmill-ai/nestjs-libraries/dtos/integrat
 import { MoltbookStatusQueryDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/moltbook-status-query.dto';
 
 
-import { TelegramProvider } from '@postmill-ai/provider-telegram';
+import { isTelegramWebhookConflict, TelegramProvider } from '@postmill-ai/provider-telegram';
 import { MoltbookProvider } from '@postmill-ai/provider-moltbook';
 import { setCredentials } from '@postmill-ai/nestjs-libraries/integrations/credentials';
 import {
@@ -55,6 +58,7 @@ import {
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -66,8 +70,18 @@ export class IntegrationsController {
     private _integrationService: IntegrationService,
     private _postService: PostsService,
     private _campaignsService: CampaignsService,
-    private _subscriptionService: SubscriptionService
+    private _subscriptionService: SubscriptionService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Get('/')
   // The composer's "New Channel" dialog source. Authenticated so the org's own
@@ -153,22 +167,42 @@ export class IntegrationsController {
       throw new Error('Invalid integration');
     }
 
-    const { url } = manager.changeProfilePicture
-      ? await manager.changeProfilePicture(
-          integration.internalId,
-          integration.token,
-          body.picture
-        )
-      : { url: '' };
+    const { url, name } = await this._runWithChannelEgress(
+      integration,
+      async () => {
+        const { url } = manager.changeProfilePicture
+          ? await manager.changeProfilePicture(
+              integration.internalId,
+              integration.token,
+              body.picture
+            )
+          : { url: '' };
 
-    const { name } = manager.changeNickname
-      ? await manager.changeNickname(
-          integration.internalId,
-          integration.token,
-          body.name,
-          integration
-        )
-      : { name: '' };
+        // Resolve the bot token from the channel's bound config, the same way
+        // posting does — the org's primary Discord app may be a different bot.
+        const clientInformation = manager.changeNickname
+          ? await this._integrationManager
+              .requireClientInformation(
+                integration.providerIdentifier,
+                org.id,
+                integration.providerConfigId
+              )
+              .catch(() => undefined)
+          : undefined;
+
+        const { name } = manager.changeNickname
+          ? await manager.changeNickname(
+              integration.internalId,
+              integration.token,
+              body.name,
+              integration,
+              clientInformation
+            )
+          : { name: '' };
+
+        return { url, name };
+      }
+    );
 
     const result = await this._integrationService.updateNameAndUrl(
       org.id,
@@ -178,6 +212,32 @@ export class IntegrationsController {
     );
     await this._integrationManager.invalidateIntegrationListCache(org.id);
     return result;
+  }
+
+  @Post('/social/:integration/credentials')
+  @RequirePermission('channels', 'create')
+  @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
+  async prepareChannelCredentials(
+    @Param('integration') integration: string,
+    @Body() body: PrepareChannelCredentialsDto,
+    @GetOrgFromRequest() org: Organization
+  ) {
+    if (
+      !this._integrationManager
+        .getAllowedSocialsIntegrations()
+        .includes(integration)
+    ) {
+      throw new BadRequestException('Integration not allowed');
+    }
+
+    await this._integrationManager.prepareChannelCredentials(
+      integration,
+      org.id,
+      body.state,
+      body.credentials
+    );
+
+    return { ok: true };
   }
 
   @Get('/social/:integration')
@@ -257,7 +317,7 @@ export class IntegrationsController {
     }
 
     if (integrationProvider.externalUrl && !resolvedExternalUrl) {
-      throw new Error('Missing external url');
+      throw new BadRequestException('Missing external url');
     }
 
     try {
@@ -310,6 +370,11 @@ export class IntegrationsController {
       // User-supplied instance URL failed request-shape validation → 400.
       if (err instanceof InvalidExternalUrlError) {
         throw new BadRequestException(err.message);
+      }
+      // A missing external URL must stay a 400 instead of being degraded to the
+      // generic `{ err: true }` envelope below.
+      if (err instanceof BadRequestException) {
+        throw err;
       }
       // Was a silent `{ err: true }` — a provider misconfig (e.g. disabled org
       // channel config, X app without a whitelisted callback) was invisible in
@@ -377,13 +442,19 @@ export class IntegrationsController {
   ) {
     // Effective channel cap: plan + channel add-ons + limitOverrides. The
     // request-scoped org.subscription select is intentionally narrow (no
-    // extra*/limitOverrides), so fetch the full row; with no subscription the
-    // merge returns the STARTER plan's base channel limit.
+    // extra*/limitOverrides), so fetch the full row; with no live subscription
+    // the merge returns the STARTER plan's base channel limit. A row whose
+    // dunning grace (or period-end cancellation) has lapsed must not keep the
+    // old paid-tier cap.
     const subscription =
       await this._subscriptionService.getSubscriptionByOrganizationId(org.id);
+    const effectiveSubscription = isSubscriptionLive(subscription)
+      ? subscription
+      : null;
     const plan =
-      pricing[subscription?.subscriptionTier || 'STARTER'] ?? pricing.STARTER;
-    const channelLimit = mergeEffectiveLimits(plan, subscription).channel;
+      pricing[effectiveSubscription?.subscriptionTier || 'STARTER'] ??
+      pricing.STARTER;
+    const channelLimit = mergeEffectiveLimits(plan, effectiveSubscription).channel;
     const result = await this._integrationService.enableChannel(
       org.id,
       channelLimit,
@@ -470,12 +541,23 @@ export class IntegrationsController {
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg),
+        provider.getBotId(query, boundOrg, info ?? undefined),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);
       return { ...updates, ...(me ? { bot: me } : {}) };
     } catch (err) {
+      // A webhook on the bot (another workspace/deployment's comms route, or a
+      // BYO app) is not ours to detach: stop the poll loop with a visible 409
+      // so the connect dialog can tell the user to use a separate bot instead
+      // of polling forever with no feedback.
+      if (isTelegramWebhookConflict(err)) {
+        throw new ConflictException({
+          code: 'telegram_webhook_conflict',
+          message:
+            'This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.',
+        });
+      }
       // Telegram bot not configured for this org (no org token and no platform
       // env app) or a transient getUpdates error. The frontend polls this while
       // waiting for the user's /connect message, so a 500 here just spams

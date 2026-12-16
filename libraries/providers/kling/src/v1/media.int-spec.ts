@@ -233,3 +233,46 @@ describe('kling media adapter (official Kling AI API)', () => {
     await expect(adapter.generateImage('x', {})).rejects.toThrow('Kling AI API key is required');
   });
 });
+
+describe('kling video orientation', () => {
+  it('maps the requested orientation to settings.aspect_ratio and beats a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ code: 0, data: { id: 'task-1' } }));
+    const adapter: any = klingMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'kling-key', model: 'kling-3.0', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'kling-key', model: 'kling-3.0', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).settings.aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).settings.aspect_ratio).toBe('16:9');
+  });
+
+  it('does not send an aspect_ratio for image-to-video and reports orientation not applicable', async () => {
+    const { recs, ctx } = makeCtx(() => res({ code: 0, data: { id: 'task-i2v-1' } }));
+    const adapter: any = klingMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ model: 'kling-3.0' })).toBe(true);
+    expect(
+      adapter.videoOrientationApplies({
+        model: 'kling-3.0',
+        input: { image: 'https://cdn.example/first.png' },
+      }),
+    ).toBe(false);
+    expect(
+      adapter.videoOrientationApplies({
+        model: 'kling-3.0',
+        sourceUrl: 'https://cdn.example/first.png',
+      }),
+    ).toBe(false);
+
+    await adapter.generateVideo('she turns and waves', {
+      apiKey: 'kling-key',
+      model: 'kling-3.0',
+      aspectRatio: '9:16',
+      sourceUrl: 'https://cdn.example/first.png',
+      input: { image: 'https://cdn.example/first.png', aspect_ratio: '16:9' },
+    });
+    expect(JSON.parse(recs[0].body).settings.aspect_ratio).toBeUndefined();
+  });
+});

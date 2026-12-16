@@ -130,7 +130,7 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     [doc, brandEnforcement, brandAdminOverride, palette, brandFontList]
   );
 
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
 
   const referencedFileIds = useMemo(() => [...new Set([
     ...logoFileIds,
@@ -277,14 +277,18 @@ export const BrandPanel: FC<BrandPanelProps> = ({ store }) => {
     onSelect: handleModalSelect,
   });
 
+  // `requireFile` mints every stock pick (content packs and free stock alike)
+  // before `onSelect`, so a real File id is always available to save.
   const introPicker = useMediaPicker({
     title: t('designer_brand_intro', 'Intro video'),
     kinds: ['video'],
+    requireFile: true,
     onSelect: (item) => setBrandVideo('introFileId', item.fileId || null),
   });
   const outroPicker = useMediaPicker({
     title: t('designer_brand_outro', 'Outro video'),
     kinds: ['video'],
+    requireFile: true,
     onSelect: (item) => setBrandVideo('outroFileId', item.fileId || null),
   });
 

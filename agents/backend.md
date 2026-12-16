@@ -129,6 +129,12 @@ Before the import transaction may write, it locks the destination `Organization`
 importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
 ordinary write or membership change that committed during staging fails the import instead of
 merging with it, and writes that arrive after the lock wait until the import commits.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written. Every user reference is remapped to the destination
+organization owner, so `_importModel` deduplicates mapped rows on each model's Prisma unique keys
+before insert (user-keyed rows such as note reactions and recent opens collapse to one).
+`CommsUserLink` is deliberately never imported: per-user external chat identities cannot be safely
+collapsed onto the owner, so members re-link after import.
 
 ---
 
@@ -253,7 +259,10 @@ Invariants:
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
   External vector stores persist and filter brand metadata natively. Brand backfills include only
-  posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
+  posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
+  submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
+  version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
+  a slower older batch. Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
   chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
@@ -281,6 +290,12 @@ Invariants:
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
   `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
   `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
+  or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
+  as the Postmill session logout — and never a Sentry capture.
+  `ProviderExceptionFilter` also maps `BadBodyError` (the connected platform rejected the request
+  body — bad content, or a like/reply permission error) to a quiet **422** carrying only the
+  provider's sanitized message, never the raw upstream/request body and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
@@ -337,7 +352,7 @@ Invariants:
 8. `helmet(...)` — skipped under `NOT_SECURED` (+ dev); CSP/HSTS/frameguard/noSniff otherwise.
 9. Global filters (see §6).
 10. `ConfigurationChecker` fail-fast — fatal-missing secrets exit non-zero before `listen` in
-    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses).
+    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` never bypasses it).
 
 ---
 
