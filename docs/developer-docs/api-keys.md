@@ -71,7 +71,8 @@ Response:
 }
 ```
 
-`expiresAt` is optional and must be a valid ISO 8601 string.
+`expiresAt` is optional and must be a valid ISO 8601 string. When provided, it must be in the
+future; an `expiresAt` at or before the current time returns `400 Bad Request` and creates no key.
 
 ### Rotate a key
 

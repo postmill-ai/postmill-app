@@ -18,9 +18,21 @@ export class ApiKeysService {
     return { plaintext, hashedKey, prefix };
   }
 
+  private parseFutureExpiresAt(expiresAt?: string): Date | null {
+    if (!expiresAt) return null;
+    const expiresAtDate = new Date(expiresAt);
+    if (
+      Number.isNaN(expiresAtDate.getTime()) ||
+      expiresAtDate.getTime() <= Date.now()
+    ) {
+      throw new BadRequestException('Choose a future expiry for the API key');
+    }
+    return expiresAtDate;
+  }
+
   async createKey(userId: string, orgId: string, name: string, expiresAt?: string) {
+    const expiresAtDate = this.parseFutureExpiresAt(expiresAt);
     const { plaintext, hashedKey, prefix } = this.generateKey();
-    const expiresAtDate = expiresAt ? new Date(expiresAt) : null;
     await this.repo.create({ organizationId: orgId, userId, name, hashedKey, prefix, expiresAt: expiresAtDate });
     return { plaintext, prefix, name };
   }
@@ -61,7 +73,12 @@ export class ApiKeysService {
     // Only validate the expiry when the key is actually active. A missing row
     // (revoked, foreign, or nonexistent) falls through to the conditional
     // revoke, which answers 404 without minting a replacement.
-    if (current && replacementExpiry && replacementExpiry.getTime() <= Date.now()) {
+    if (
+      current &&
+      replacementExpiry &&
+      (Number.isNaN(replacementExpiry.getTime()) ||
+        replacementExpiry.getTime() <= Date.now())
+    ) {
       throw new BadRequestException('Choose a future expiry for the replacement key');
     }
     const { plaintext, hashedKey, prefix } = this.generateKey();
