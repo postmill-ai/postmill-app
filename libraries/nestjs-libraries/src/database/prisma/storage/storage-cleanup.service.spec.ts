@@ -106,7 +106,8 @@ describe('StorageCleanupService', () => {
     const result = await service.queueOrganizationObjects(tx, 'org-1');
 
     expect(result).toEqual({ queued: 3, unreachable: [] });
-    expect(storage.snapshotForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+    expect(storage.snapshotForBase).toHaveBeenCalledWith('org-1');
+    expect(storage.snapshotForFolder).not.toHaveBeenCalled();
     expect(storage.snapshotForConfig).toHaveBeenCalledWith(
       'provider-1',
       'org-1',
@@ -131,6 +132,50 @@ describe('StorageCleanupService', () => {
     );
     // Queueing never touches the objects; that happens after commit.
     expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('queues each File row path, thumbnail, and generated poster on its provenance adapter', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: 's3/org-1/video.mp4',
+          thumbnail: 's3/org-1/video-thumb.jpg',
+          metadata: { generatedPosterUrl: 's3/org-1/video-poster.jpg' },
+          storageProviderId: 'provider-1',
+          folderId: 'folder-1',
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage();
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(storage.snapshotForConfig).toHaveBeenCalledWith('provider-1', 'org-1');
+    expect(storage.snapshotForFolder).not.toHaveBeenCalled();
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: 's3/org-1/video.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: 's3/org-1/video-thumb.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: 's3/org-1/video-poster.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+      ],
+      expect.anything(),
+    );
   });
 
   it('does not abort erasure when an adapter snapshot is unreachable', async () => {
@@ -172,31 +217,33 @@ describe('StorageCleanupService', () => {
     );
   });
 
-  it('resolves each folder adapter once, not once per file', async () => {
+  it('resolves each file storage provider adapter once, not once per file', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
-        { id: 'f1', path: 'a/1.png', folderId: 'folder-a' },
-        { id: 'f2', path: 'a/2.png', folderId: 'folder-a' },
-        { id: 'f3', path: 'root/3.png', folderId: null },
-        { id: 'f4', path: 'root/4.png', folderId: null },
-        { id: 'f5', path: 'b/5.png', folderId: 'folder-b' },
-        { id: 'f6', path: 'b/6.png', folderId: 'folder-b' },
+        { id: 'f1', path: 'a/1.png', storageProviderId: 'provider-a' },
+        { id: 'f2', path: 'a/2.png', storageProviderId: 'provider-a' },
+        { id: 'f3', path: 'root/3.png', storageProviderId: null },
+        { id: 'f4', path: 'root/4.png', storageProviderId: null },
+        { id: 'f5', path: 'b/5.png', storageProviderId: 'provider-b' },
+        { id: 'f6', path: 'b/6.png', storageProviderId: 'provider-b' },
       ]),
       createTasks: vi.fn().mockResolvedValue(4),
     });
     const storage = makeStorage({
-      snapshotForFolder: vi.fn(async (folderId: string | null) => {
-        if (folderId === 'folder-b') {
+      snapshotForConfig: vi.fn(async (providerId: string) => {
+        if (providerId === 'provider-b') {
           throw new Error('Storage config not found');
         }
-        return baseSnapshot;
+        return configSnapshot;
       }),
     });
     const service = new StorageCleanupService(repository, storage);
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
-    expect(storage.snapshotForFolder).toHaveBeenCalledTimes(3);
+    expect(storage.snapshotForConfig).toHaveBeenCalledTimes(2);
+    expect(storage.snapshotForBase).toHaveBeenCalledTimes(1);
+    expect(storage.snapshotForFolder).not.toHaveBeenCalled();
     expect(result).toEqual({
       queued: 4,
       unreachable: ['b/5.png', 'b/6.png'],
