@@ -158,6 +158,28 @@ describe('Autopost Validate RSS — HTTP and network failures are surfaced', () 
     expect(mocks.toasterShow).not.toHaveBeenCalledWith('RSS valid!', 'success');
   });
 
+  it('leaves the shared 429 rate-limit notice alone on a throttled request', async () => {
+    mockBackend(() =>
+      Promise.resolve(
+        response(429, {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'ThrottlerException: Too Many Requests',
+        })
+      )
+    );
+
+    await openEditForm();
+    validateRss();
+
+    await waitFor(() => expect(mocks.fetchFn).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/autopost\/send\?/),
+      expect.objectContaining({ method: 'POST' })
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.toasterShow).not.toHaveBeenCalled();
+  });
+
   it('still reports a valid feed on success', async () => {
     mockBackend(() =>
       Promise.resolve(

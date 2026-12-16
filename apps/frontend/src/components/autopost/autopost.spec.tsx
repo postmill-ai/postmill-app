@@ -222,8 +222,67 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
     expect(mocks.closeAll).toHaveBeenCalled();
     await waitFor(() => expect(listRequests).toBe(2));
   });
-});
 
+  it('keeps the create form open and shows the server refusal when POST /autopost is refused', async () => {
+    let createListRequests = 0;
+    mocks.fetchFn.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/autopost' && !options?.method) {
+        createListRequests += 1;
+        return Promise.resolve(response(200, []));
+      }
+      if (url === '/autopost' && options?.method === 'POST') {
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: WEBHOOK_CAP_MESSAGE,
+          })
+        );
+      }
+      if (url.startsWith('/autopost/send')) {
+        return Promise.resolve(
+          response(200, { success: true, url: 'https://example.test/new.xml?p=1' })
+        );
+      }
+      if (url === '/integrations/list') {
+        return Promise.resolve(response(200, { integrations: [] }));
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    render(<Autopost />, { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Auto Post Rule' }));
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalled());
+    const { children } = mocks.openModal.mock.calls[0][0];
+    render(<>{children}</>, { wrapper });
+
+    const textboxes = screen
+      .getAllByRole('textbox')
+      .filter((input) => !(input as HTMLInputElement).placeholder);
+    fireEvent.change(textboxes[0], { target: { value: 'New blog' } });
+    fireEvent.change(textboxes[1], { target: { value: 'https://example.test/new.xml' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate RSS' }));
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith('RSS valid!', 'success')
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith(WEBHOOK_CAP_MESSAGE, 'warning')
+    );
+    expect(mocks.fetchFn).toHaveBeenCalledWith(
+      '/autopost',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith(
+      'Autopost added successfully',
+      'success'
+    );
+    expect(mocks.closeAll).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('New blog')).toBeTruthy();
+    expect(createListRequests).toBe(1);
+  });
+});
 
 describe('Autopost list — a failed read renders the error state', () => {
   it('shows "Failed to load auto post rules" instead of crashing on the envelope', async () => {

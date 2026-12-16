@@ -343,7 +343,9 @@ describe('useUppyUploader save-media settlement (KAN-2097)', () => {
 
     h.locked = true;
     await act(async () => {
-      await uppy.emit('complete', completeBatch(['a.png']));
+      await expect(
+        uppy.emit('complete', completeBatch(['a.png']))
+      ).rejects.toBeInstanceOf(Error);
     });
 
     expect(h.toast).toHaveBeenCalledWith(

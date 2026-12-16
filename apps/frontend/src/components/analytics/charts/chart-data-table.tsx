@@ -176,7 +176,10 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
 
   return (
     <div className={`flex h-full min-h-0 w-full flex-col ${className ?? ''}`}>
-      <div className="relative min-h-0 w-full flex-1">
+      {/* Keep the disclosure before the panel in DOM/tab order so Tab enters the
+          opened table's row actions; CSS order keeps it below the plot visually. */}
+      {showToggle && <div className="order-2 shrink-0">{toggle}</div>}
+      <div className="order-1 relative min-h-0 w-full flex-1">
         {children}
         <div
           id={panelId}
@@ -189,7 +192,6 @@ export const ChartDataTable: FC<ChartDataTableProps> = ({
           {table}
         </div>
       </div>
-      {showToggle && <div className="shrink-0">{toggle}</div>}
     </div>
   );
 };

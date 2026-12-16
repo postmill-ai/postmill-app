@@ -850,6 +850,26 @@ export const Editor: FC<{
     [appendImages, draftIntegrationId, postId]
   );
 
+  // Record the durable in-app notification for rows that persisted after the
+  // editor unmounted. The uploader already showed the sticky Files toast with
+  // the destination folder, so this only owns the persistent notification row.
+  const recordLateSavedMediaNotice = useCallback(
+    async (saved: any[]) => {
+      const files = saved.filter((file) => file?.id);
+      if (!files.length) return;
+      try {
+        await fetch('/files/saved-notice', {
+          method: 'POST',
+          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
+        });
+      } catch {
+        // Best-effort: the uploader's toast still points at Files, so a failed
+        // notice must not surface an upload error.
+      }
+    },
+    [fetch]
+  );
+
   const notifyLateUpload = useCallback(
     async (saved: any[]) => {
       const files = saved.filter((file) => file?.id);
@@ -868,17 +888,9 @@ export const Editor: FC<{
 
       // The toast is immediate; the notification row keeps the completed upload
       // discoverable after it fades (or after a reload) in the header bell.
-      try {
-        await fetch('/files/saved-notice', {
-          method: 'POST',
-          body: JSON.stringify({ fileIds: files.map((file) => file.id) }),
-        });
-      } catch {
-        // Best-effort: the upload already succeeded and the toast still points
-        // at Files, so a failed notice must not surface an upload error.
-      }
+      await recordLateSavedMediaNotice(files);
     },
-    [t, toaster, fetch]
+    [t, toaster, recordLateSavedMediaNotice]
   );
 
   // The Uppy instance outlives this editor, so a batch can complete after the
@@ -998,6 +1010,9 @@ export const Editor: FC<{
       // The uploader removes only the completed batch's successful files.
       // Clearing the whole queue here would delete a second batch that is
       // still queued or uploading.
+    },
+    onLateSavedMedia: (saved: any[]) => {
+      void recordLateSavedMediaNotice(saved);
     },
     allowedFileTypes: 'image/*,video/mp4',
     // A failed file must not clear the siblings the upload endpoint already

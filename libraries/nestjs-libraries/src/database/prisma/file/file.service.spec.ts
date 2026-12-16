@@ -477,30 +477,34 @@ describe('FileService — retention hard-purge', () => {
 
   function makePurgeService(
     removeFile: ReturnType<typeof vi.fn>,
-    resolveAdapterForFolder = vi.fn().mockResolvedValue({ removeFile })
+    resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: null })
   ) {
     const { fileRepo, model } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
-    const storageService = { resolveAdapterForFolder };
+    const storageService = { resolveAdapterForFile };
     const service = new FileService(fileRepo, storageService as any);
-    return { service, model, resolveAdapterForFolder };
+    return { service, model, resolveAdapterForFile };
   }
 
   it('removes each storage object before hard-deleting the expired row', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
-    const { service, model, resolveAdapterForFolder } = makePurgeService(removeFile);
+    const { service, model, resolveAdapterForFile } = makePurgeService(removeFile);
     model.file.findMany
       .mockResolvedValueOnce([
         {
           id: 'f1',
           organizationId: 'org-1',
           folderId: 'folder-1',
+          storageProviderId: 'r2-1',
           path: 'org-1/a.png',
         },
         {
           id: 'f2',
           organizationId: 'org-2',
           folderId: null,
+          storageProviderId: null,
           path: 'https://cdn.example.com/b.png',
         },
       ])
@@ -509,8 +513,16 @@ describe('FileService — retention hard-purge', () => {
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
 
-    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(1, 'folder-1', 'org-1');
-    expect(resolveAdapterForFolder).toHaveBeenNthCalledWith(2, null, 'org-2');
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ storageProviderId: 'r2-1' }),
+      'org-1'
+    );
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ storageProviderId: null }),
+      'org-2'
+    );
     expect(removeFile).toHaveBeenNthCalledWith(1, 'org-1/a.png');
     expect(removeFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/b.png');
     expect(model.file.deleteMany).toHaveBeenNthCalledWith(1, {
@@ -527,6 +539,48 @@ describe('FileService — retention hard-purge', () => {
         deletedAt: { not: null, lt: cutoff },
       },
     });
+  });
+
+  it('resolves provenance from File.storageProviderId when the row is unfiled', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'r2-1',
+          path: 'https://cdn.example.com/org-1/a.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'f1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/a.png');
   });
 
   it('keeps the row when the storage delete fails so the next sweep can retry', async () => {
@@ -583,7 +637,7 @@ describe('FileService — retention hard-purge', () => {
 
   it('skips a row restored before its object is touched', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
-    const { service, model, resolveAdapterForFolder } =
+    const { service, model, resolveAdapterForFile } =
       makePurgeService(removeFile);
     model.file.findMany
       .mockResolvedValueOnce([
@@ -594,7 +648,7 @@ describe('FileService — retention hard-purge', () => {
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
 
-    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
     expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
@@ -1983,6 +2037,60 @@ describe('FileService — importFromUrl download error mapping', () => {
     expect((err as HttpException).message).toBe('Could not download the file');
   });
 
+  it('forwards the folder BYO config id to the hosted-quota check on save', async () => {
+    mockSafeFetch.mockResolvedValue(responseWithBody([Buffer.from('image')]));
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({
+      id: 'byo-folder',
+      organizationId: 'org-1',
+    });
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const writeBuffer = vi.fn().mockResolvedValue('https://byo.example.com/img.png');
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const storageService = {
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({
+          adapter: { writeBuffer, removeFile },
+          configId: 's3-1',
+        }),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation(async (_org: string, id: string | null) => id ?? null),
+      resolveFolderBinding: vi
+        .fn()
+        .mockResolvedValue({ configId: 's3-1', mounted: true }),
+    };
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/byo.png',
+      name: 'byo.png',
+      folderId: 'byo-folder',
+      type: 'image',
+    });
+
+    expect(
+      storageService.resolveAdapterForFolderWithConfigId
+    ).toHaveBeenCalledWith('byo-folder', 'org-1', { forWrite: true });
+    expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1',
+      5,
+      's3-1'
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      's3-1'
+    );
+  });
+
   it('logs the download host without leaking signed URL tokens', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     mockSafeFetch.mockResolvedValue(
@@ -2527,6 +2635,30 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps an object referenced by another org when two orgs share a custom-provider public URL', async () => {
+    const sharedPrefix = 'https://shared-cdn.example.com/uploads/';
+    const sharedPath = `${sharedPrefix}export.png`;
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue({ id: 'file-org-2' }),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([sharedPrefix]),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', sharedPath),
+    ).resolves.toBe(false);
+
+    // The reference lookup is path-global, not scoped to org-1, so org-2's row
+    // protects the bytes both organizations address through the same URL.
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([sharedPath]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it("skips another organization's upload path under a permissive prefix list", async () => {
     const originalFrontendUrl = process.env.FRONTEND_URL;
     process.env.FRONTEND_URL = 'https://app.example.com';
@@ -2885,6 +3017,58 @@ describe('FileService — discarding a refused import', () => {
     ).resolves.toBe(false);
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes an object through its path owner instead of the destination folder adapter', async () => {
+    const owner = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter: owner, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(storage.resolveAdapterForPathWithConfigId).toHaveBeenCalledWith(
+      filePath,
+      'org-1',
+    );
+    expect(owner.removeFile).toHaveBeenCalledWith(filePath);
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(false);
+
+    expect(folder.removeFile).not.toHaveBeenCalled();
   });
 });
 
@@ -3445,6 +3629,61 @@ describe('FileService — failed design export cleanup', () => {
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'artifact-file-1', organizationId: 'org-1' },
     });
+  });
+
+  it('removes the thumbnail through the File storage provider when its folder is unfiled', async () => {
+    const { fileRepo, model } = makeRepo();
+    const file = {
+      id: 'artifact-file-1',
+      path: '/r2/org-1/artifact.zip',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+      folderId: null,
+      storageProviderId: 'r2-1',
+    };
+    // Project the mock row through the repository's real select so this test
+    // fails if findDesignExportFilesByJob stops fetching storageProviderId.
+    model.file.findMany.mockImplementation(async (args: any) =>
+      [file].map((row) =>
+        Object.fromEntries(
+          Object.keys(args.select)
+            .filter((key) => args.select[key] && key in row)
+            .map((key) => [key, (row as Record<string, unknown>)[key]])
+        )
+      )
+    );
+    model.file.findUnique.mockResolvedValue(file);
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(
+      service.discardDesignExportArtifacts('org-1', 'job-1')
+    ).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ storageProviderId: true }),
+      })
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'artifact-file-1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/thumb.png');
   });
 
   it('can restrict cleanup to one runner’s file id', async () => {

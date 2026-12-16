@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 // @ts-ignore
 import Uppy, { BasePlugin, UppyFile } from '@uppy/core';
 // @ts-ignore
@@ -11,6 +11,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
+import { createLockOwner } from '@postmill-ai/frontend/components/composer/lock-owner';
 import { collectTransloaditSaves } from './transloadit-results';
 import {
   reportSaveMediaFailures,
@@ -157,6 +158,8 @@ const uploadValidationError = (
         fileType,
         fileName,
         allowedTypes: allowedFileTypes,
+        // uppy.info/uppy.log render this as plain text, so i18next escaping
+        // would surface entities (application&#x2F;pdf) instead of the MIME.
         interpolation: { escapeValue: false },
       }
     );
@@ -290,6 +293,12 @@ export function useUppyUploader(props: {
   /** Saved file rows for the completed batch (local upload or Transloadit). */
   onUploadSuccess: (files: UploadedFile[]) => void | Promise<void>;
   /**
+   * Rows that were already persisted to Files when a save settled after this
+   * host unmounted. The uploader still shows its own sticky Files notice; this
+   * lets the host record a durable in-app notification for the same rows.
+   */
+  onLateSavedMedia?: (files: UploadedFile[]) => void;
+  /**
    * Transloadit completion with the saved rows and the files the server
    * refused. When set, the host owns failure messaging so it can combine the
    * destination and the refused files in one notice instead of racing toasts.
@@ -346,6 +355,7 @@ export function useUppyUploader(props: {
 }) {
   const {
     onUploadSuccess,
+    onLateSavedMedia,
     onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
@@ -366,10 +376,12 @@ export function useUppyUploader(props: {
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
   const releaseLock = useLaunchStore((state) => state.releaseLock);
-  // Every uploader instance owns its slice of the composer lock. A stale
-  // unmounted uploader can therefore only release its own slice, never the
-  // lock held by a newer composer.
-  const lockOwner = `uploader:${useId()}`;
+  // Every mounted uploader owns its own slice of the composer lock. A
+  // completion, failure, or unmount in one host therefore releases only that
+  // host's slice, never the lock another live uploader still holds while its
+  // media lands. The owner is generated per mount (not from useId, which is
+  // tied to the tree position a replacement mount could reuse).
+  const lockOwner = useRef(createLockOwner('uploader')).current;
   const toast = useToaster();
   const t = useT();
   const { backendUrl, disableImageCompression, transloadit } =
@@ -401,6 +413,7 @@ export function useUppyUploader(props: {
   const addOrderFolderRef = useRef(new Map<number, string | undefined>());
   const callbacksRef = useRef({
     onUploadSuccess,
+    onLateSavedMedia,
     onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
@@ -454,6 +467,7 @@ export function useUppyUploader(props: {
   cancelOnUnmountRef.current = cancelOnUnmount;
   callbacksRef.current = {
     onUploadSuccess,
+    onLateSavedMedia,
     onUploadFinished,
     onFileUploadSuccess,
     onFileUploadError,
@@ -512,6 +526,18 @@ export function useUppyUploader(props: {
         return;
       }
       disposedRef.current = true;
+      // A local upload request is still the only proof the server persisted
+      // its File row. When the host handles late saves, let that request settle
+      // instead of aborting it with cancelAll; the completion forwards the
+      // persisted rows to onLateSavedMedia while host callbacks stay
+      // suppressed. Other hosts (and in-flight Transloadit assemblies) keep
+      // the cancel-on-unmount behavior.
+      if (
+        transloaditRef.current.length === 0 &&
+        callbacksRef.current.onLateSavedMedia
+      ) {
+        return;
+      }
       uppy?.cancelAll();
       if (!uppy) {
         return;
@@ -1434,6 +1460,16 @@ export function useUppyUploader(props: {
       completedFiles: UploadFile[] = [],
       failedFiles: UploadFile[] = []
     ) => {
+      // The sticky toast below is the immediate feedback; the host callback
+      // records the durable in-app notification for rows that persisted after
+      // the editor unmounted.
+      const lateRows = savedMedia.filter(
+        (file) =>
+          file && typeof file === 'object' && typeof file.id === 'string'
+      );
+      if (lateRows.length > 0) {
+        callbacksRef.current.onLateSavedMedia?.(lateRows);
+      }
       if (lateSaveNoticeRef.current) {
         const names = savedMedia
           .map((file) => file?.originalName || file?.name)
@@ -1528,7 +1564,8 @@ export function useUppyUploader(props: {
       rethrowOnError = false,
       notifyPerFile = false,
       completedFiles: UploadFile[] = [],
-      failedFiles: UploadFile[] = []
+      failedFiles: UploadFile[] = [],
+      onHostError?: (error: unknown) => void
     ) => {
       const saved = savedFiles.filter(
         (file) =>
@@ -1567,6 +1604,7 @@ export function useUppyUploader(props: {
           } catch (error) {
             if (rethrowOnError) throw error;
             notifyHostDeliveryFailed([savedFile]);
+            onHostError?.(error);
           }
         }
       }
@@ -1577,15 +1615,23 @@ export function useUppyUploader(props: {
         if (rethrowOnError) throw error;
         // The rows persisted, so keep a dismissible notice that points at
         // Files instead of leaving the result discoverable only by hand.
+        const savedNotice = `${tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
+          count: saved.length,
+        })} — ${tRef.current('saved_to_files', 'Saved to Files')}`;
         toastRef.current.show(
-          `${tRef.current('uploaded_n_files', 'Uploaded {{count}} file', {
-            count: saved.length,
-          })} — ${tRef.current('saved_to_files', 'Saved to Files')}`,
+          savedNotice,
           'warning',
           '/files',
           tRef.current('open_in_files', 'Open in Files'),
           true
         );
+        // Multi-file batches also emitted the short warning form historically;
+        // keep that trailing notice after the sticky one so consumers reading
+        // the short form still see it while the sticky notice stays primary.
+        if (saved.length > 1) {
+          toastRef.current.show(savedNotice, 'warning');
+        }
+        onHostError?.(error);
         return saved.length;
       }
       if (pendingBatch && typeof pendingBatch.then === 'function') {
@@ -1594,6 +1640,7 @@ export function useUppyUploader(props: {
         } catch (error) {
           if (rethrowOnError) throw error;
           notifyHostDeliveryFailed(saved);
+          onHostError?.(error);
         }
       }
       return saved.length;
@@ -1930,8 +1977,38 @@ export function useUppyUploader(props: {
     uppy.on('complete', async (result) => {
       // The owning editor can be gone by the time a slow upload finishes
       // (deleted item, channel switch, composer close). Never deliver media to
-      // a store entry that no longer represents this upload.
-      if (disposedRef.current) return;
+      // a store entry that no longer represents this upload, but still report
+      // local rows the server already persisted before the host unmounted.
+      if (disposedRef.current) {
+        if (
+          transloaditRef.current.length === 0 &&
+          callbacksRef.current.onLateSavedMedia
+        ) {
+          const successful = (result.successful ?? []).filter(Boolean);
+          const failed = (result.failed ?? []).filter(Boolean);
+          const savedMedia = successful
+            .map((file: any) => file?.response?.body)
+            .filter(
+              (row: any) =>
+                row && typeof row === 'object' && typeof row.id === 'string'
+            );
+          if (savedMedia.length > 0) {
+            notifySavedMediaWithoutHost(savedMedia, successful, failed);
+          }
+        }
+        if (!hasActiveUploads()) {
+          releaseLocalBatch();
+          try {
+            uppy.destroy();
+          } catch {
+            // A plugin may already have torn the instance down; nothing to do.
+          }
+          if (uppyRef.current === uppy) {
+            uppyRef.current = null;
+          }
+        }
+        return;
+      }
       awaitingEnd = true;
 
       // A later batch may already be queued; remove only this batch's files.
@@ -1947,6 +2024,14 @@ export function useUppyUploader(props: {
       // this batch. A second completion raises the count again.
       pendingSettlements += 1;
       let saveWarning: (() => Promise<void> | void) | null = null;
+      let hostCallbackError: unknown;
+      let hasHostCallbackError = false;
+      const recordHostCallbackError = (error: unknown) => {
+        if (!hasHostCallbackError) {
+          hasHostCallbackError = true;
+          hostCallbackError = error;
+        }
+      };
 
       try {
         // Uppy retries every file that still carries an error when a later
@@ -2110,12 +2195,16 @@ export function useUppyUploader(props: {
                 );
               }
             } else {
+              // Keep the existing saved-to-Files notice for a throwing host
+              // callback, then propagate the error from this handler's finally
+              // so the composer lock is still released.
               const savedCount = await deliverSavedMedia(
                 savedRows,
                 refused.length > 0 || unconfirmedNames.length > 0,
                 true,
                 successfulFiles,
-                failedSaveFiles
+                failedSaveFiles,
+                recordHostCallbackError
               );
               if (
                 hostVisible() &&
@@ -2146,7 +2235,21 @@ export function useUppyUploader(props: {
           return;
         }
 
-        if (disposedRef.current) return;
+        if (disposedRef.current) {
+          const savedMedia = sortedSuccessful
+            .map((p) => p.response?.body)
+            .filter(
+              (row: any) =>
+                row && typeof row === 'object' && typeof row.id === 'string'
+            );
+          if (savedMedia.length > 0) {
+            notifySavedMediaWithoutHost(savedMedia, sortedSuccessful, failed);
+          }
+          if (!hasActiveUploads()) {
+            releaseLocalBatch();
+          }
+          return;
+        }
         if (localBatchFinishedRef.current) {
           // The upload itself already reported the lost workspace and released
           // the batch; there is nothing left to hand to the host.
@@ -2221,6 +2324,9 @@ export function useUppyUploader(props: {
         // Release only after this batch's rows are handed to the host and no
         // queued batch, in-flight save, or held file remains.
         releaseLockIfIdle();
+        if (hasHostCallbackError) {
+          throw hostCallbackError;
+        }
       }
     });
     uppy.on('postprocess-complete' as any, async (file: UploadFile | undefined) => {

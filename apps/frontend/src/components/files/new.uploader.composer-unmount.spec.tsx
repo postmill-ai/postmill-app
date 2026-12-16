@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   locked: false,
   lockOwners: new Set<string>(),
   toasts: [] as any[][],
+  cancelAllCalls: 0,
 }));
 
 vi.mock('@uppy/core', () => {
@@ -43,7 +44,9 @@ vi.mock('@uppy/core', () => {
     use() {}
     setOptions() {}
     setFileMeta() {}
-    cancelAll() {}
+    cancelAll() {
+      h.cancelAllCalls += 1;
+    }
     setFileState(id: string, patch: Record<string, any>) {
       if (this.files[id]) this.files[id] = { ...this.files[id], ...patch };
     }
@@ -196,9 +199,11 @@ const multiTransloaditComplete = (
 });
 
 const rendered = (
-  lateSaveNotice: { key: string; fallback: string } | null = COMPOSER_NOTICE
+  lateSaveNotice: { key: string; fallback: string } | null = COMPOSER_NOTICE,
+  options: { onLateSavedMedia?: ReturnType<typeof vi.fn> } = {}
 ) => {
   const onUploadSuccess = vi.fn();
+  const onLateSavedMedia = options.onLateSavedMedia;
   const onFileUploadSuccess = vi.fn();
   const onFileUploadError = vi.fn();
   const onEnd = vi.fn();
@@ -206,6 +211,7 @@ const rendered = (
   const hook = renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
+      ...(onLateSavedMedia ? { onLateSavedMedia } : {}),
       onFileUploadSuccess,
       onFileUploadError,
       onStart,
@@ -219,6 +225,7 @@ const rendered = (
     ...hook,
     uppy: h.instances[0],
     onUploadSuccess,
+    onLateSavedMedia,
     onFileUploadSuccess,
     onFileUploadError,
     onEnd,
@@ -287,6 +294,7 @@ beforeEach(() => {
   h.locked = false;
   h.lockOwners = new Set();
   h.toasts = [];
+  h.cancelAllCalls = 0;
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') {
       return Promise.resolve({ ok: true, json: async () => uploadLimits });
@@ -532,7 +540,9 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
 
     const id = queue(uppy, 'a.png');
     await act(async () => {
-      await uppy.emit('complete', transloaditComplete(id, 'a.png'));
+      await expect(
+        uppy.emit('complete', transloaditComplete(id, 'a.png'))
+      ).rejects.toBeInstanceOf(Error);
     });
 
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
@@ -559,10 +569,47 @@ describe('useUppyUploader when the composer unmounts mid-batch', () => {
       await uppy.emit('complete', localComplete(id, 'a.png'));
     });
 
+    expect(h.cancelAllCalls).toBe(1);
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.fetch).not.toHaveBeenCalledWith('/files/save-media', expect.anything());
     expect(h.toasts).toEqual([]);
     expect(h.locked).toBe(false);
+  });
+
+  it('keeps a local upload alive after unmount and forwards persisted rows to onLateSavedMedia', async () => {
+    const onLateSavedMedia = vi.fn();
+    const {
+      uppy,
+      onUploadSuccess,
+      onFileUploadSuccess,
+      unmount,
+    } = rendered(COMPOSER_NOTICE, { onLateSavedMedia });
+    await act(async () => {});
+
+    const id = queue(uppy, 'late.png');
+    unmount();
+    // The in-flight local request must not be cancelled: its response is what
+    // proves the server persisted the File row.
+    expect(h.cancelAllCalls).toBe(0);
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'late.png'));
+    });
+
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      { id: 'media-late.png', name: 'late.png' },
+    ]);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(h.toasts).toEqual([
+      [
+        `${NOTICE_PREFIX}late.png`,
+        'success',
+        '/files',
+        'Open in Files',
+        true,
+      ],
+    ]);
   });
 
   it('surfaces a failed upload as a warning once the host is gone', async () => {

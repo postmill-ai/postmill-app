@@ -469,11 +469,27 @@ describe('FilesController', () => {
       );
     });
 
-    it('returns false when name is missing', async () => {
+    it('returns false and discards the stored object when name is missing', async () => {
       const controller = makeController();
-      const result = await controller.saveMedia(org, user, { path: 'https://cdn.example.com/x.png' } as any);
+      const result = await controller.saveMedia(org, user, {
+        path: 'https://cdn.example.com/x.png',
+        folderId: 'folder-1',
+      } as any);
       expect(result).toBe(false);
       expect(mockImportFromPath).not.toHaveBeenCalled();
+      expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+        'org-1',
+        'https://cdn.example.com/x.png',
+        'folder-1',
+      );
+    });
+
+    it('does not throw when discarding a nameless save fails', async () => {
+      const controller = makeController();
+      mockDiscardUntrackedStorageObject.mockRejectedValueOnce(new Error('provider down'));
+      await expect(
+        controller.saveMedia(org, user, { path: 'https://cdn.example.com/x.png' } as any),
+      ).resolves.toBe(false);
     });
 
     it('surfaces the hosted-quota 402 and does not save the file', async () => {
