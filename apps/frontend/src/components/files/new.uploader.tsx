@@ -12,6 +12,7 @@ import Compressor from '@uppy/compressor';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { collectTransloaditSaves } from './transloadit-results';
+import { reportSaveMediaFailures } from './save-media-batch';
 import type { UploadedFile } from './upload.types';
 import {
   checkUploadLimit,
@@ -938,6 +939,7 @@ export function useUppyUploader(props: {
                 path,
                 order,
                 response,
+                httpStatus: response.status,
                 requestedFolderId: folderId,
               };
             }
@@ -952,13 +954,14 @@ export function useUppyUploader(props: {
                 name: label,
                 path,
                 order,
+                httpStatus: response.status,
                 requestedFolderId: folderId,
               };
             }
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { status: 'refused' as const, name: label, order, requestedFolderId: folderId };
+              return { status: 'refused' as const, name: label, order, httpStatus: response.status, requestedFolderId: folderId };
             }
             // The server falls back to the owning provider's root when it
             // cannot copy an export into the selected folder; surface its
@@ -1078,6 +1081,7 @@ export function useUppyUploader(props: {
           path?: string;
           order: number;
           response?: any;
+          httpStatus?: number;
         } => outcome.status === 'refused'
       );
       const unconfirmedNames = confirmed.flatMap((outcome) =>
@@ -1095,6 +1099,36 @@ export function useUppyUploader(props: {
             : []
         )
       );
+
+      const failedForReport = [
+        ...refused.map((outcome) => ({
+          name: outcome.name,
+          ...(outcome.httpStatus !== undefined
+            ? { status: outcome.httpStatus }
+            : {}),
+        })),
+        ...confirmed.flatMap((outcome) =>
+          outcome.status === 'unconfirmed'
+            ? [
+                {
+                  name: outcome.name,
+                  ...((outcome as any).httpStatus !== undefined
+                    ? { status: (outcome as any).httpStatus }
+                    : {}),
+                },
+              ]
+            : []
+        ),
+      ];
+      if (failedForReport.length > 0) {
+        // Report before the disposed check: a navigation or remount while the
+        // save was in flight must still leave the durable notice.
+        void reportSaveMediaFailures(
+          fetchRef.current,
+          failedForReport,
+          toSave.length
+        );
+      }
 
       const lostWorkspace =
         isNoWorkspaceRedirectPending() ||

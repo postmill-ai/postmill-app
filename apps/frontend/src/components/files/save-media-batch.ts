@@ -111,3 +111,37 @@ export async function saveMediaBatch(
 
   return { saved, failed };
 }
+
+/**
+ * Persist a media-save failure as a notification. This is what survives a
+ * reload or another toast. Best-effort: a failure to report must never turn a
+ * completed upload into an unhandled rejection.
+ */
+export async function reportSaveMediaFailures(
+  fetchImpl: FetchLike,
+  failures: SaveMediaFailure[],
+  total = failures.length
+): Promise<void> {
+  if (failures.length === 0) return;
+
+  const files = failures
+    .slice(0, 50)
+    .map((failure) => failure.name.slice(0, 255));
+  const boundedTotal = Math.min(Math.max(total, files.length), 10_000);
+  const status = failures.find((failure) => failure.status !== undefined)?.status;
+
+  try {
+    await fetchImpl('/notifications/media-save-failed', {
+      method: 'POST',
+      body: JSON.stringify({
+        files,
+        total: boundedTotal,
+        ...(status !== undefined ? { status } : {}),
+      }),
+      // Let the report survive the reload/navigation that follows a failed save.
+      keepalive: true,
+    });
+  } catch {
+    // The toast still tells the user; there is nothing else safe to do here.
+  }
+}

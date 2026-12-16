@@ -81,8 +81,8 @@ Convenience senders already on the service — use them when they fit instead of
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
 (digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
-`notifyMediaSaveFailed`, `notifyAnalyticsAnomaly` (digest),
+`notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
 `notifyUploadComplete` (personal, `inAppTargetUserId` + `media` category, in-app only,
@@ -163,6 +163,13 @@ public API (`POST /public/v1/generate-video`): the middleware stamps the API-key
 the request and the route threads it through. Jobs with no initiating user (template previews,
 template-store submissions, system renders) skip the notice rather than falling back to an
 org-wide fan-out.
+
+`notifyMediaSaveFailed(orgId, userId, files, total?, status?)` records the uploader's
+client-observed `/files/save-media` refusals as one durable in-app `media` notification
+for that user (link `/files`; email/push/comms off). The uploader calls it after a
+non-2xx, a body without a persisted File row, or a dropped connection — failures the
+server never sees, such as the billing guard's 402. The short toast is immediate
+feedback only; this row is what survives a reload or a later toast.
 
 `notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed? })` is the
 durable record for a refused `POST /files/save-media`. The assembly was already produced (and paid

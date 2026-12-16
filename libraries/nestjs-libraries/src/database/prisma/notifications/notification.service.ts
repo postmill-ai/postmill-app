@@ -985,27 +985,62 @@ export class NotificationService {
   }
 
   /**
-   * Durable record of a `/files/save-media` refusal.
+   * Durable record of a /files/save-media failure.
    *
-   * The assembled artifact has already been produced (and paid for), but no
-   * File row was written — before this, the only trace was a server warn log,
-   * so the user had to notice the missing library item by themselves. One
-   * in-app `media` row names the file, the refusal reason, and where the object
-   * remains (or that best-effort cleanup removed it). Email/push/comms are off:
-   * this is library state for the requester, not an alert campaign.
+   * Two callers share this sender:
+   * - the backend files controller reports a single refused save after it has
+   *   already produced and paid for the artifact (params carry fileName/path);
+   * - the uploader reports client-observed failures the server never saw (a
+   *   billing 402, a dropped connection, an unreadable body) via params.files.
+   * Both are in-app `media` notices addressed to the requester; email, push
+   * and comms are off because this is library state, not a campaign.
    */
   async notifyMediaSaveFailed(params: {
     orgId: string;
     userId?: string;
-    fileName: string;
-    path: string;
+    files?: string[];
+    total?: number;
     status?: number;
+    fileName?: string;
+    path?: string;
     detail?: string;
     removed?: boolean;
   }): Promise<void> {
+    if (Array.isArray(params.files)) {
+      if (params.files.length === 0) return;
+      const total = Math.max(
+        params.total ?? params.files.length,
+        params.files.length
+      );
+      const visible = params.files
+        .slice(0, 3)
+        // Escape markup and defuse URL schemes: the notification list linkifies
+        // bare URLs, and a file name must never turn into a clickable phish.
+        .map((name) => this._escapeHtml(name).replace(/:\/\//g, '&#58;//'))
+        .join(', ');
+      const files = total > 3 ? `${visible} +${total - 3}` : visible;
+      await this.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: 'Files were not added to your media library',
+        message: `These files were uploaded but could not be added to your media library: ${files}. Re-upload them if you still need them in Files.`,
+        link: '/files',
+        metadata: {
+          source: 'save-media',
+          files: params.files,
+          total,
+          ...(params.status !== undefined ? { status: params.status } : {}),
+        },
+        targetUserIds: params.userId ? [params.userId] : undefined,
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      return;
+    }
+
     const { orgId, userId, status, removed } = params;
     const fileName = (params.fileName || 'file').slice(0, 255);
-    const path = params.path.slice(0, 1024);
+    const path = (params.path || '').slice(0, 1024);
     const detail = (params.detail || 'the save request was refused').slice(0, 300);
 
     await this.notify({

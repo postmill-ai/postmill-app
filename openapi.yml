@@ -4998,6 +4998,21 @@ paths:
           description: ""
       tags:
         - Notifications
+  /notifications/media-save-failed:
+    post:
+      operationId: NotificationsController_mediaSaveFailed
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportSaveMediaFailureDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Notifications
   /notifications/{id}/read:
     patch:
       operationId: NotificationsController_markAsRead
@@ -13829,6 +13844,29 @@ components:
       required:
         - provider
         - payload
+    ReportSaveMediaFailureDto:
+      type: object
+      properties:
+        files:
+          minItems: 1
+          maxItems: 50
+          description: Names of the uploaded files that were not saved.
+          type: array
+          items:
+            type: string
+            maxLength: 255
+        total:
+          type: number
+          minimum: 1
+          maximum: 10000
+          description: Total failed files when the client sent only the first 50.
+        status:
+          type: number
+          minimum: 0
+          maximum: 599
+          description: HTTP status of the refused save (200 when the body had no saved row).
+      required:
+        - files
     DesignerExportCompleteDto:
       type: object
       properties:

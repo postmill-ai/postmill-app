@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  reportSaveMediaFailures,
   saveMediaBatch,
   type SaveMediaRequest,
 } from './save-media-batch';
@@ -155,5 +156,50 @@ describe('saveMediaBatch', () => {
     expect(result.failed).toEqual([
       { name: 'flaky.png', reason: 'The save request failed' },
     ]);
+  });
+});
+
+describe('reportSaveMediaFailures', () => {
+  it('posts the failed names with total and status so the notice survives a reload', async () => {
+    const fetchImpl = vi.fn(async () => response({ success: true }));
+
+    await reportSaveMediaFailures(
+      fetchImpl,
+      [
+        { name: 'a.png', status: 402 },
+        { name: 'b.png' },
+      ],
+      5
+    );
+
+    expect(fetchImpl).toHaveBeenCalledWith('/notifications/media-save-failed', {
+      method: 'POST',
+      body: JSON.stringify({ files: ['a.png', 'b.png'], total: 5, status: 402 }),
+      keepalive: true,
+    });
+  });
+
+  it('caps names at the API limit and never throws when reporting fails', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('offline');
+    });
+    const failures = Array.from({ length: 60 }, (_, index) => ({
+      name: `file-${index}.png`,
+      status: 500,
+    }));
+
+    await expect(reportSaveMediaFailures(fetchImpl, failures)).resolves.toBeUndefined();
+
+    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]?.body));
+    expect(body.files).toHaveLength(50);
+    expect(body.total).toBe(60);
+  });
+
+  it('does not call the API when there is nothing to report', async () => {
+    const fetchImpl = vi.fn();
+
+    await reportSaveMediaFailures(fetchImpl, []);
+
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
