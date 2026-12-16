@@ -259,6 +259,26 @@ describe('appleAuthModule', () => {
       expect(user).toEqual({
         id: '000123.abc',
         email: 'user@example.com',
+        emailVerified: false,
+        name: '',
+      });
+    });
+
+    it('reports emailVerified only when Apple asserted the claim', async () => {
+      const fetchMock = jwksFetch();
+      const { ctx } = makeCtx({ fetch: fetchMock });
+      const idToken = signIdToken({
+        sub: '000123.abc',
+        email: 'user@example.com',
+        email_verified: true,
+      });
+
+      const user = await appleAuthModule.create(ctx).getUser(idToken);
+
+      expect(user).toEqual({
+        id: '000123.abc',
+        email: 'user@example.com',
+        emailVerified: true,
         name: '',
       });
       expect(fetchMock).toHaveBeenCalledWith(
@@ -274,7 +294,12 @@ describe('appleAuthModule', () => {
 
       const user = await appleAuthModule.create(ctx).getUser(idToken);
 
-      expect(user).toEqual({ id: '000123.abc', email: undefined, name: '' });
+      expect(user).toEqual({
+        id: '000123.abc',
+        email: undefined,
+        emailVerified: false,
+        name: '',
+      });
     });
 
     it('returns false for a malformed id_token', async () => {
@@ -458,6 +483,7 @@ describe('appleAuthModule', () => {
         expect(await appleAuthModule.create(ctx).getUser(rotated())).toEqual({
           id: '000123.abc',
           email: undefined,
+          emailVerified: false,
           name: '',
         });
         expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -520,6 +546,7 @@ describe('appleAuthModule', () => {
       ).toEqual({
         id: '000123.abc',
         email: undefined,
+        emailVerified: false,
         name: '',
       });
     });

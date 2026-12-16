@@ -626,7 +626,7 @@ export class OrganizationRepository {
   }
 
   async createInvitedUser(
-    body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
+    body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string; emailVerified?: boolean },
     hasEmail: boolean,
     ip: string,
     userAgent: string,
@@ -657,6 +657,8 @@ export class OrganizationRepository {
       const user = await tx.user.create({
         data: {
           activated: body.provider !== 'LOCAL' || !hasEmail,
+          // Only an explicit provider assertion marks the address verified.
+          emailVerified: body.emailVerified === true,
           email: body.email,
           password: body.password ? AuthService.hashPassword(body.password) : '',
           providerName: body.provider,
@@ -688,7 +690,7 @@ export class OrganizationRepository {
   }
 
   async createOrgAndUser(
-    body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string },
+    body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string; name?: string; lastName?: string; emailVerified?: boolean },
     hasEmail: boolean,
     ip: string,
     userAgent: string,
@@ -708,6 +710,8 @@ export class OrganizationRepository {
           user: {
             create: {
               activated: body.provider !== 'LOCAL' || !hasEmail,
+              // Only an explicit provider assertion marks the address verified.
+              emailVerified: body.emailVerified === true,
               email: body.email,
               password: body.password
                 ? AuthService.hashPassword(body.password)

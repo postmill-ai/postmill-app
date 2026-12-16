@@ -179,7 +179,7 @@ async function verifyIdToken(
   ctx: ProviderRuntimeContext,
   idToken: string,
   clientId: string
-): Promise<{ sub: string; email?: string } | null> {
+): Promise<{ sub: string; email?: string; emailVerified?: boolean } | null> {
   let header: jwt.JwtHeader;
   try {
     header = jwt.decode(idToken, { complete: true })?.header as jwt.JwtHeader;
@@ -220,6 +220,10 @@ async function verifyIdToken(
   return {
     sub: payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
+    // Apple asserts this claim for the address it returns. It can arrive as
+    // a boolean or the string "true" depending on the issuer version.
+    emailVerified:
+      payload.email_verified === true || payload.email_verified === 'true',
   };
 }
 
@@ -333,7 +337,7 @@ class AppleAuthCapability implements AuthCapability {
   // through, so `name` stays empty.
   async getUser(idToken: string): Promise<AuthUserInfo | false> {
     const { clientId } = await resolveConfig(this.ctx);
-    let claims: { sub: string; email?: string } | null;
+    let claims: { sub: string; email?: string; emailVerified?: boolean } | null;
     try {
       claims = await verifyIdToken(this.ctx, idToken, clientId);
     } catch (err) {
@@ -352,6 +356,7 @@ class AppleAuthCapability implements AuthCapability {
     return {
       id: claims.sub,
       email: claims.email,
+      emailVerified: claims.emailVerified,
       name: '',
     };
   }

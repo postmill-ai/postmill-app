@@ -106,6 +106,7 @@ class GoogleAuthCapability implements AuthCapability {
     return {
       id: data.id!,
       email: data.email!,
+      emailVerified: data.verified_email === true,
       picture: data.picture || null,
       name: data.name || null,
     };

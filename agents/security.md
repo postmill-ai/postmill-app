@@ -282,6 +282,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   password update succeeds.
 - IDs/secrets use CSPRNG (`crypto.randomBytes`, `crypto.randomUUID`) — never
   `Math.random` for tokens.
+- OAuth login exchanges the provider code server-side and hands the browser a
+  short-lived, provider-bound, **single-use signed ticket**
+  (`issueProviderLoginTicket`), not a raw provider access token. Its `jti` is
+  burned from Redis on redemption, so a replay is rejected. `/auth/register` and
+  `/auth/login` verify that ticket and never call a provider adapter with a
+  client-supplied token, so a token minted for another OAuth app on the same
+  provider cannot be replayed as a login
+  (`apps/backend/src/services/auth/auth.service.ts`).
+
 - Refresh fails closed for deactivated accounts. `AuthService.refreshAccessToken`
   resolves the session owner *before* rotating and rejects `activated === false`, so a
   deactivated account gets no login success, no JWT and no fresh refresh token. The
@@ -376,6 +385,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a read-only member
   cannot grant it and a later role downgrade or removed/disabled membership closes existing tokens
   (`403 access_denied`).
+  (`FederationRepository.findByAccessToken`).
+- `email_verified` is an **explicit stored proof** (`User.emailVerified`), never
+  `User.activated`: OAuth users are created activated, LOCAL users auto-activate when email
+  delivery is off, and an email-less provider lets the user type any address. True only after
+  an activation-link click or a provider-asserted verified address; placeholder
+  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints

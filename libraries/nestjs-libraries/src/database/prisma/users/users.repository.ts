@@ -192,7 +192,8 @@ export class UsersRepository {
   // account, so it must be the moment the password is chosen. Replacing (not
   // merely verifying) whatever was stored at registration closes the
   // pre-registration takeover: a password chosen by whoever created the pending
-  // account can never survive activation.
+  // account can never survive activation. Clicking the emailed activation link
+  // also proves address ownership, so mark the address verified atomically.
   async activateUserWithPassword(id: string, password: string) {
     const { count } = await this._user.model.user.updateMany({
       where: {
@@ -203,9 +204,21 @@ export class UsersRepository {
       data: {
         activated: true,
         password: AuthService.hashPassword(password),
+        emailVerified: true,
       },
     });
     return count === 1;
+  }
+
+  verifyUserEmail(id: string) {
+    return this._user.model.user.update({
+      where: {
+        id,
+      },
+      data: {
+        emailVerified: true,
+      },
+    });
   }
 
   getUserByProvider(providerId: string, provider: Provider) {

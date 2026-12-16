@@ -39,6 +39,24 @@ function nonceOf(state: string): string {
   return state.split(':')[2];
 }
 
+function mockResponse(body: any) {
+  return { json: async () => body } as any;
+}
+
+function fetchFor(emails: unknown[]) {
+  return vi.fn(async (url: string) => {
+    if (url === 'https://api.github.com/user/emails') {
+      return mockResponse(emails);
+    }
+    return mockResponse({
+      id: 123,
+      login: 'ann',
+      name: 'Ann Example',
+      avatar_url: 'https://pic.example.com/ann.jpg',
+    });
+  });
+}
+
 beforeEach(() => {
   process.env.FRONTEND_URL = 'https://app.example.com';
   process.env.GITHUB_CLIENT_ID = 'github-id';
@@ -120,4 +138,37 @@ describe('githubAuthModule callback provider tag', () => {
       expect(ctx.extras.redis.getdel).toHaveBeenCalledTimes(claims ? 1 : 0);
     }
   );
+});
+
+describe('githubAuthModule getUser', () => {
+  it('chooses a verified primary address over an unverified emails[0]', async () => {
+    const ctx = makeCtx();
+    ctx.fetch = fetchFor([
+      { email: 'unverified@example.com', primary: false, verified: false },
+      { email: 'ann@example.com', primary: true, verified: true },
+    ]);
+
+    const user = await githubAuthModule.create(ctx).getUser('gh-token');
+
+    expect(user).toEqual({
+      email: 'ann@example.com',
+      emailVerified: true,
+      id: '123',
+      picture: 'https://pic.example.com/ann.jpg',
+      name: 'Ann Example',
+    });
+  });
+
+  it('reports an unverified address as not verified when no entry is verified', async () => {
+    const ctx = makeCtx();
+    ctx.fetch = fetchFor([
+      { email: 'unverified@example.com', primary: false, verified: false },
+      { email: 'primary@example.com', primary: true, verified: false },
+    ]);
+
+    const user = await githubAuthModule.create(ctx).getUser('gh-token');
+
+    expect(user.email).toBe('primary@example.com');
+    expect(user.emailVerified).toBe(false);
+  });
 });

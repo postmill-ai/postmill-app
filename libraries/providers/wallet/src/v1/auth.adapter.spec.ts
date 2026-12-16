@@ -95,6 +95,7 @@ describe('walletAuthModule', () => {
     expect(await adapter.getUser(code)).toEqual({
       id: `wallet_${publicKey}`,
       email: `wallet_${publicKey}`,
+      emailVerified: false,
     });
   });
 

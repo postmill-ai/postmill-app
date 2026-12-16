@@ -209,6 +209,7 @@ describe('facebookAuthModule', () => {
       expect(url).toContain('access_token=fb-token');
       expect(user).toEqual({
         email: 'ann@example.com',
+        emailVerified: false,
         id: '123',
         picture: 'https://pic.example.com/ann.jpg',
         name: 'Ann Example',

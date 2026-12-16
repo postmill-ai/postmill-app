@@ -20,7 +20,7 @@ describe('UsersRepository.activateUserWithPassword', () => {
     await expect(repository.activateUserWithPassword('user-1', 'new-password')).resolves.toBe(true);
     expect(updateMany).toHaveBeenCalledWith({
       where: { id: 'user-1', activated: false, providerName: 'LOCAL' },
-      data: { activated: true, password: expect.any(String) },
+      data: { activated: true, password: expect.any(String), emailVerified: true },
     });
   });
 

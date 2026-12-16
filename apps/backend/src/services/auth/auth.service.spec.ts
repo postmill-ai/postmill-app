@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as crypto from 'crypto';
 import dayjs from 'dayjs';
+import jwt from 'jsonwebtoken';
 import { Provider } from '@prisma/client';
 import { BadRequestException, Logger } from '@nestjs/common';
 
@@ -68,7 +69,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   },
 }));
 
-import { AuthService, DUMMY_PASSWORD_HASH } from './auth.service';
+import { AuthService, DUMMY_PASSWORD_HASH, issueProviderLoginTicket } from './auth.service';
 import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
@@ -111,6 +112,19 @@ function makeLoginBody(overrides: Partial<LoginUserDto> = {}) {
   });
 }
 
+async function providerTicket(
+  provider: Provider,
+  user: {
+    id: string;
+    email?: string;
+    emailVerified?: boolean;
+    name?: string | null;
+    picture?: string | null;
+  }
+) {
+  return issueProviderLoginTicket(String(provider), user);
+}
+
 const ENV_KEYS = [
   'DISABLE_REGISTRATION',
   'DISALLOW_PLUS',
@@ -135,6 +149,7 @@ describe('AuthService (backend)', () => {
       delete process.env[key];
     }
     process.env.FRONTEND_URL = 'https://app.example.com';
+    process.env.JWT_SECRET = 'test-jwt-secret';
 
     usersService = {
       createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
@@ -143,6 +158,7 @@ describe('AuthService (backend)', () => {
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
       activateUserWithPassword: vi.fn().mockResolvedValue(true),
+      verifyUserEmail: vi.fn().mockResolvedValue({ id: 'user-1', emailVerified: true }),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
@@ -1313,7 +1329,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1343,7 +1359,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua',
         invite
@@ -1374,41 +1390,6 @@ describe('AuthService (backend)', () => {
       ).rejects.toThrow('Invalid provider token');
     });
 
-    it('consumes a single-use provider credential before resolving the account', async () => {
-      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
-
-      await service.routeAuth(
-        Provider.WALLET,
-        makeRegisterBody({ providerToken: 'wallet-payload' }),
-        'ip',
-        'ua'
-      );
-
-      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
-        'wallet-payload'
-      );
-    });
-
-    it('rejects a replayed provider credential without opening a session', async () => {
-      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
-      providerInstance.consumeToken.mockRejectedValueOnce(
-        new Error('Wallet login challenge was already used or expired')
-      );
-
-      await expect(
-        service.routeAuth(
-          Provider.WALLET,
-          makeRegisterBody({ providerToken: 'wallet-payload' }),
-          'ip',
-          'ua'
-        )
-      ).rejects.toMatchObject({ status: 400 });
-      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
-      expect(usersService.createSession).not.toHaveBeenCalled();
-    });
-
     it('does not require consumeToken for reuse-based providers', async () => {
       delete (providerInstance as any).consumeToken;
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
@@ -1416,7 +1397,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1433,7 +1414,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.GITHUB,
-          makeRegisterBody({ providerToken: 'token-1' }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
           'ip',
           'ua'
         )
@@ -1441,21 +1422,22 @@ describe('AuthService (backend)', () => {
     });
 
     it('registers a new provider user: org created, newsletter, postRegistration, provider picture', async () => {
-      providerInstance.getUser.mockResolvedValue({
-        id: 'gh-1',
-        email: 'gh@example.com',
-        name: 'GH User',
-        picture: 'https://avatars.example.com/gh-1.png',
-      });
       usersService.getUserByProvider.mockResolvedValue(null);
       organizationService.createOrgAndUser.mockResolvedValue({
         id: 'org-2',
         users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
       });
 
+      const ticket = await providerTicket(Provider.GITHUB, {
+        id: 'gh-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+        picture: 'https://avatars.example.com/gh-1.png',
+      });
+
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1', preferredLanguage: 'fr' }),
+        makeRegisterBody({ providerToken: ticket, preferredLanguage: 'fr' }),
         'ip',
         'ua'
       );
@@ -1474,7 +1456,7 @@ describe('AuthService (backend)', () => {
       );
       expect(newsletterRegister).toHaveBeenCalledWith('gh@example.com');
       expect(providerInstance.postRegistration).toHaveBeenCalledWith(
-        'token-1',
+        ticket,
         'org-2'
       );
       expect(usersService.updateUserAvatar).toHaveBeenCalledWith(
@@ -1499,7 +1481,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1527,7 +1509,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'oidc-1', email: 'sso@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1546,20 +1528,21 @@ describe('AuthService (backend)', () => {
     it('registers an invited provider user without creating a personal org', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       const invite = { orgId: 'org-9', role: 'USER' as const, id: 'invite-1', roleId: 'role-member' };
-      providerInstance.getUser.mockResolvedValue({
-        id: 'google-1',
-        email: 'gh@example.com',
-        name: 'GH User',
-      });
       usersService.getUserByProvider.mockResolvedValue(null);
       organizationService.createInvitedUser.mockResolvedValue({
         user: { id: 'user-2', email: 'gh@example.com' },
         membership: { id: 'uo-1', organizationId: 'org-9' },
       });
 
+      const ticket = await providerTicket(Provider.GOOGLE, {
+        id: 'google-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+      });
+
       const result = await service.routeAuth(
         Provider.GOOGLE,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: ticket }),
         'ip',
         'ua',
         invite
@@ -1573,7 +1556,7 @@ describe('AuthService (backend)', () => {
       );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
-      expect(providerInstance.postRegistration).toHaveBeenCalledWith('token-1', 'org-9');
+      expect(providerInstance.postRegistration).toHaveBeenCalledWith(ticket, 'org-9');
       expect(notificationService.sendEmail).not.toHaveBeenCalledWith(
         'admin@example.com',
         expect.any(String),
@@ -1605,7 +1588,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GOOGLE,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GOOGLE, { id: 'google-1', email: 'gh@example.com', name: 'GH User' }) }),
         'ip',
         'ua',
         invite
@@ -1644,7 +1627,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'generic-1', email: 'sso@example.com', name: 'SSO User' }) }),
         'ip',
         'ua',
         invite
@@ -1676,7 +1659,7 @@ describe('AuthService (backend)', () => {
       const result = await service.routeAuth(
         Provider.APPLE,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }),
           email: 'loser@example.com',
           company: 'Loser Co',
         }),
@@ -1710,7 +1693,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.APPLE,
-          makeRegisterBody({ providerToken: 'token-1' }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.APPLE, { id: 'apple-2', email: 'taken@example.com' }) }),
           'ip',
           'ua'
         )
@@ -1733,7 +1716,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1761,7 +1744,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1792,7 +1775,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1', company: 'Acme' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }), company: 'Acme' }),
         'ip',
         'ua'
       );
@@ -1825,7 +1808,7 @@ describe('AuthService (backend)', () => {
       await service.routeAuth(
         Provider.GITHUB,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }),
           company:
             '<img src="https://attacker.example/pixel"> & <a href="https://phish.example">click</a>',
         }),
@@ -1852,7 +1835,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1876,7 +1859,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'x-1', email: 'x_123@x.login.postmill.local' }) }),
         'ip',
         'ua'
       );
@@ -1897,7 +1880,7 @@ describe('AuthService (backend)', () => {
       const result = await service.routeAuth(
         Provider.APPLE,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }),
           email: 'prompted@example.com',
         }),
         'ip',
@@ -1907,6 +1890,7 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
         expect.objectContaining({
           email: 'prompted@example.com',
+          emailVerified: false,
           provider: Provider.APPLE,
           providerId: 'apple-1',
           password: '',
@@ -1926,7 +1910,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.APPLE,
-          makeRegisterBody({ providerToken: 'token-1', email: undefined }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }), email: undefined }),
           'ip',
           'ua'
         )
@@ -1934,7 +1918,232 @@ describe('AuthService (backend)', () => {
         'An email address is required to complete registration'
       );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });    it.each([
+      Provider.GOOGLE,
+      Provider.GENERIC,
+      Provider.GITHUB,
+      Provider.FACEBOOK,
+      Provider.LINKEDIN,
+      Provider.X,
+    ])(
+      'rejects a raw %s access token issued to another OAuth app',
+      async (provider) => {
+        await expect(
+          service.routeAuth(
+            provider,
+            makeRegisterBody({ providerToken: 'foreign-app-access-token' }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toThrow('Invalid provider token');
+        expect(providerInstance.getUser).not.toHaveBeenCalled();
+      }
+    );
+
+    it('upgrades an existing account on sign-in when the provider asserts a verified matching address', async () => {
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: false,
+      });
+      usersService.verifyUserEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: true,
+      });
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GITHUB, {
+            id: 'gh-1',
+            email: 'Gh@Example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+      expect(result.jwt).toBe('jwt:user-1');
     });
+
+    it('never upgrades an existing account from a provider-asserted address that differs from the stored one', async () => {
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GITHUB, {
+            id: 'gh-1',
+            email: 'attacker@example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
+    it('rejects a ticket minted for a different provider', async () => {
+      await expect(
+        service.routeAuth(
+          Provider.GOOGLE,
+          makeRegisterBody({
+            providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }),
+          }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('rejects a tampered ticket', async () => {
+      const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: `${ticket}x` }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('redeems a wallet ticket without touching the provider credential again', async () => {
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      const ticket = await providerTicket(Provider.WALLET, {
+        id: 'wallet_pk',
+      });
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: ticket }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-1');
+      // checkExists already burned the wallet challenge before minting the
+      // ticket; the register/login hop must not replay it through the adapter.
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
+    });
+
+    it('rejects a replayed ticket', async () => {
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: ticket }),
+        'ip',
+        'ua'
+      );
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: ticket }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+      expect(usersService.getUserByProvider).toHaveBeenCalledTimes(1);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an expired ticket', async () => {
+      vi.useFakeTimers();
+      try {
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+        const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+        vi.setSystemTime(Date.now() + 11 * 60 * 1000);
+
+        await expect(
+          service.routeAuth(
+            Provider.GITHUB,
+            makeRegisterBody({ providerToken: ticket }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toThrow('Invalid provider token');
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stores a provider-asserted verified address as emailVerified', async () => {
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-5',
+        users: [{ user: { id: 'user-5', email: 'verified@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GOOGLE,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GOOGLE, {
+            id: 'google-1',
+            email: 'verified@example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'verified@example.com',
+          emailVerified: true,
+        }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
+    });
+
+    it('never stores a synthetic provider address as verified, even if the adapter claims it', async () => {
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-6',
+        users: [
+          { user: { id: 'user-6', email: 'x_123@x.login.postmill.local' } },
+        ],
+      });
+
+      await service.routeAuth(
+        Provider.GENERIC,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GENERIC, {
+            id: 'x-1',
+            email: 'x_123@x.login.postmill.local',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerified: false }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
+    });
+
+
   });
 
   // ── Org cookie ──
@@ -2760,6 +2969,59 @@ describe('AuthService (backend)', () => {
       });
     });
 
+    it('checkExists upgrades an existing account when the provider asserts a verified matching address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'Gh@Example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: false,
+      });
+      usersService.verifyUserEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: true,
+      });
+
+      expect(await service.checkExists('GITHUB', 'code')).toMatchObject({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+      });
+      expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+    });
+
+    it('checkExists never upgrades an existing account from a different or unverified address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'attacker@example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.checkExists('GITHUB', 'code');
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.checkExists('GITHUB', 'code');
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
     it('checkExists joins the inviting org for an existing invited account', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
@@ -2889,7 +3151,7 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
-    it('checkExists leaves the credential for the register hop when the account is new', async () => {
+    it('checkExists burns the credential before issuing a ticket when the account is new', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({
         id: 'wallet_pk',
@@ -2897,13 +3159,16 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('WALLET', 'code')).toEqual({
-        token: 'wallet-payload',
-        userId: undefined,
-        addedOrg: false,
-      });
-      // /auth/register consumes it when it creates the account.
-      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
+      const result = (await service.checkExists('WALLET', 'code')) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(result.userId).toBeUndefined();
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+      expect(result.token).not.toBe('wallet-payload');
     });
 
     it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {
@@ -2916,7 +3181,7 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
-    it('checkExists returns the provider token when no account exists yet', async () => {
+    it('checkExists returns a signed provider login ticket when no account exists yet', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',
@@ -2924,10 +3189,22 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('GITHUB', 'code')).toEqual({
-        token: 'token-1',
-        userId: undefined,
-        addedOrg: false,
+      const result = (await service.checkExists('GITHUB', 'code')) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(result.userId).toBeUndefined();
+      expect(result.token).not.toBe('token-1');
+      const payload = jwt.verify(
+        result.token!,
+        process.env.JWT_SECRET!
+      ) as jwt.JwtPayload;
+      expect(payload).toMatchObject({
+        purpose: 'provider-login',
+        provider: 'GITHUB',
+        providerId: 'gh-1',
+        email: 'gh@example.com',
       });
     });
 
@@ -2991,17 +3268,20 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 
-    it('checkExists flags emailRequired when the provider user has no email', async () => {
+    it('checkExists flags emailRequired and still returns a ticket when the provider user has no email', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'apple-1' });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('APPLE', 'code')).toEqual({
-        token: 'token-1',
-        userId: undefined,
-        emailRequired: true,
-        addedOrg: false,
-      });
+      const result = (await service.checkExists('APPLE', 'code')) as {
+        token?: string;
+        userId?: string;
+        emailRequired?: boolean;
+      };
+
+      expect(result).toMatchObject({ userId: undefined, emailRequired: true });
+      expect(result.token).not.toBe('token-1');
+      expect(result.token?.split('.')).toHaveLength(3);
     });
   });
 });

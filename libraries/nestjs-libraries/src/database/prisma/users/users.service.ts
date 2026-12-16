@@ -49,6 +49,10 @@ export class UsersService {
     return this._usersRepository.activateUserWithPassword(id, password);
   }
 
+  verifyUserEmail(id: string) {
+    return this._usersRepository.verifyUserEmail(id);
+  }
+
   updatePassword(id: string, password: string) {
     return this._usersRepository.updatePassword(id, password);
   }

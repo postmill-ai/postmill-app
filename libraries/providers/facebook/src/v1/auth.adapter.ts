@@ -123,6 +123,9 @@ class FacebookAuthCapability implements AuthCapability {
 
     return {
       email,
+      // Graph /me exposes no verification flag, so even a real address is not
+      // provider-asserted proof here (and the fallback is synthetic).
+      emailVerified: false,
       id: String(userData.id),
       picture: userData.picture?.data?.url || null,
       name: userData.name || null,
