@@ -87,7 +87,9 @@ Per-section enforcement inside `check()`:
   with its real action, so the cap never blocks it; campaign creation and copy use `CAMPAIGNS`.
   Bulk create re-checks the whole batch (rows × channels) against the same effective cap in
   `enforcePostsBudget`, so one request cannot blow past the monthly allowance.
-- `TEAM_MEMBERS` — only **enabled** seats count (disabled pruned members don't).
+- `TEAM_MEMBERS` — seat capacity gates only `Create` (adding a member). `Read`, `Update`, and
+  `Delete` stay available at and above the cap so an admin can still load the team/role catalog and
+  remove seats; only **enabled** seats count (disabled pruned members don't).
 - `WEBHOOKS`, `BRANDS`, `COMPETITORS` — row counts vs. plan numbers.
 - `CAMPAIGNS`, `API`, `MCP`, `BYO_STORAGE` — boolean plan flags. `CAMPAIGNS` also gates Pro+ management of client calendar-share links; existing valid public links expire or are disabled explicitly.
 - `MEDIA` — never paywalled (always granted; guard still enforces auth/org).
