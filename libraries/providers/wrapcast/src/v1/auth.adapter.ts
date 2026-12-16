@@ -26,6 +26,26 @@ interface AuthProviderRepoLike {
   ): Promise<AuthProviderConfigRow | null>;
 }
 
+/**
+ * Neynar answers a lookup for an unknown or malformed `signer_uuid` with a
+ * 4xx. That is an unverifiable caller, not a Postmill failure: callers fail
+ * closed so the login endpoints answer 400 (KAN-1602). A rejected API key
+ * (401), plan or credit limit (402/403) or rate limit (429) is Postmill's own
+ * failure, so it propagates with server and network failures instead of
+ * masquerading as an invalid signer.
+ */
+const NEYNAR_ACCOUNT_STATUSES = new Set([401, 402, 403, 429]);
+function isNeynarClientError(error: unknown): boolean {
+  const status = (error as { response?: { status?: unknown } })?.response
+    ?.status;
+  return (
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    !NEYNAR_ACCOUNT_STATUSES.has(status)
+  );
+}
+
 async function resolveApiKey(ctx: ProviderRuntimeContext): Promise<string> {
   const repo = (ctx.extras as { authProviderRepo?: AuthProviderRepoLike })
     ?.authProviderRepo;
@@ -68,13 +88,48 @@ class FarcasterAuthCapability implements AuthCapability {
   }
 
   async getToken(code: string): Promise<string> {
-    const client = await this.getClient();
-    const data = JSON.parse(Buffer.from(code, 'base64').toString());
-    const status = await client.lookupSigner({ signerUuid: data.signer_uuid });
-    if (status.status === 'approved') {
-      return data.signer_uuid;
+    // A callback payload is attacker-controlled: non-base64/non-JSON input,
+    // JSON null/primitives and objects missing the callback identity fields
+    // must fail closed as '' (a recoverable 400 in checkExists), never escape
+    // as a SyntaxError/TypeError/500 to Sentry (KAN-1522).
+    let payload: unknown;
+    try {
+      payload = JSON.parse(Buffer.from(code, 'base64').toString());
+    } catch {
+      return '';
     }
-    return '';
+
+    // JSON.parse accepts `null` and primitives; reading fields off those would
+    // throw a TypeError (another 500). Only an object can carry the fields.
+    if (!payload || typeof payload !== 'object') {
+      return '';
+    }
+
+    const { fid, signer_uuid } = payload as {
+      fid?: unknown;
+      signer_uuid?: unknown;
+    };
+    if (
+      fid === undefined ||
+      fid === null ||
+      typeof signer_uuid !== 'string' ||
+      !signer_uuid.trim()
+    ) {
+      return '';
+    }
+
+    const client = await this.getClient();
+    let status: Awaited<ReturnType<typeof client.lookupSigner>>;
+    try {
+      status = await client.lookupSigner({ signerUuid: signer_uuid });
+    } catch (error) {
+      // An unknown/non-UUID signer is a recoverable 400, not a 500.
+      if (isNeynarClientError(error)) {
+        return '';
+      }
+      throw error;
+    }
+    return status.status === 'approved' ? signer_uuid : '';
   }
 
   async getUser(providerToken: string): Promise<AuthUserInfo | false> {
@@ -86,8 +141,23 @@ class FarcasterAuthCapability implements AuthCapability {
     }
 
     const client = await this.getClient();
-    const status = await client.lookupSigner({ signerUuid: providerToken });
-    if (status.status !== 'approved') {
+    let status: Awaited<ReturnType<typeof client.lookupSigner>>;
+    try {
+      status = await client.lookupSigner({ signerUuid: providerToken });
+    } catch (error) {
+      // An unknown/non-UUID signer is a recoverable 400, not a 500.
+      if (isNeynarClientError(error)) {
+        return false;
+      }
+      throw error;
+    }
+    // An approved signer without an fid would otherwise mint the shared
+    // `farcaster_undefined` identity (Neynar types fid as optional).
+    if (
+      status.status !== 'approved' ||
+      status.fid === undefined ||
+      status.fid === null
+    ) {
       return false;
     }
 

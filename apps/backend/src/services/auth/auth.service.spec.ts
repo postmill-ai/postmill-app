@@ -35,6 +35,13 @@ vi.mock('@postmill-ai/nestjs-libraries/newsletter/newsletter.service', () => ({
   },
 }));
 
+const { lookupSigner } = vi.hoisted(() => ({ lookupSigner: vi.fn() }));
+vi.mock('@neynar/nodejs-sdk', () => ({
+  NeynarAPIClient: class {
+    lookupSigner = lookupSigner;
+  },
+}));
+
 const authCheckerMock = {
   signJWT: vi.fn(
     (payload: { id: string }, _expiresIn?: string) => `jwt:${payload.id}`
@@ -72,6 +79,7 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
 import { AuthService, DUMMY_PASSWORD_HASH, issueProviderLoginTicket } from './auth.service';
 import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
 import walletProviderModules from '@postmill-ai/provider-wallet';
+import { wrapcastAuthModule } from '@postmill-ai/provider-wrapcast';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -1432,6 +1440,47 @@ describe('AuthService (backend)', () => {
         )
       ).rejects.toThrow('Invalid provider token');
     });
+
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'rejects an unknown Farcaster signer %j with a 400 on register (KAN-1602)',
+      async (signerUuid) => {
+        const originalKey = process.env.NEYNAR_SECRET_KEY;
+        process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+        try {
+          providerManager.getProvider.mockReturnValue(
+            wrapcastAuthModule.create({ extras: {} } as never)
+          );
+          lookupSigner.mockRejectedValueOnce(
+            Object.assign(new Error('Signer not found'), {
+              response: { status: 404 },
+            })
+          );
+
+          await expect(
+            service.routeAuth(
+              Provider.FARCASTER,
+              makeRegisterBody({
+                providerToken: signerUuid,
+                email: 'new@example.com',
+              }),
+              'ip',
+              'ua'
+            )
+          ).rejects.toBeInstanceOf(BadRequestException);
+
+          expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+          expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+          expect(usersService.createSession).not.toHaveBeenCalled();
+          expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+        } finally {
+          if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+          else process.env.NEYNAR_SECRET_KEY = originalKey;
+        }
+      }
+    );
 
     it('rejects an empty provider identity before any lookup and issues no session (KAN-1332)', async () => {
       // Farcaster and Wallet adapters used to return the truthy { id: '',
@@ -3513,6 +3562,65 @@ describe('AuthService (backend)', () => {
       expect(usersService.getUserByProvider).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
+
+    it('checkExists turns an undecodable Farcaster callback into a 400, not a 500 (KAN-1522)', async () => {
+      const originalKey = process.env.NEYNAR_SECRET_KEY;
+      process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+      try {
+        providerManager.getProvider.mockReturnValue(
+          wrapcastAuthModule.create({ extras: {} } as never)
+        );
+
+        await expect(
+          service.checkExists('FARCASTER', 'bnVsbA==')
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.checkExists('FARCASTER', '%%%')
+        ).rejects.toMatchObject({ status: 400 });
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      } finally {
+        if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+        else process.env.NEYNAR_SECRET_KEY = originalKey;
+      }
+    });
+
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'checkExists turns an unknown Farcaster signer %j into a 400, not a 500 (KAN-1602)',
+      async (signerUuid) => {
+        const originalKey = process.env.NEYNAR_SECRET_KEY;
+        process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+        try {
+          providerManager.getProvider.mockReturnValue(
+            wrapcastAuthModule.create({ extras: {} } as never)
+          );
+          lookupSigner.mockRejectedValueOnce(
+            Object.assign(new Error('Signer not found'), {
+              response: { status: 404 },
+            })
+          );
+
+          await expect(
+            service.checkExists(
+              'FARCASTER',
+              Buffer.from(
+                JSON.stringify({ fid: 1, signer_uuid: signerUuid })
+              ).toString('base64')
+            )
+          ).rejects.toMatchObject({ status: 400 });
+
+          expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+          expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+        } finally {
+          if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+          else process.env.NEYNAR_SECRET_KEY = originalKey;
+        }
+      }
+    );
 
     it('checkExists refuses an empty provider identity before any account lookup', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
