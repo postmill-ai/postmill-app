@@ -440,6 +440,46 @@ describe('ApiKeysSection list load', () => {
     });
   });
 
+  it('does not automatically retry a permanent 403 list failure', async () => {
+    let listCalls = 0;
+    mockFetchFn.mockImplementation((url: string) => {
+      if (url === '/user/api-keys') {
+        listCalls += 1;
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: async () => ({ statusCode: 403, error: 'Forbidden', message: 'Forbidden' }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+    });
+
+    const retryWrapper = ({ children }: { children: ReactNode }) => (
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          dedupingInterval: 0,
+          errorRetryCount: 3,
+          errorRetryInterval: 1,
+        }}
+      >
+        {children}
+      </SWRConfig>
+    );
+
+    render(<ApiKeysSection />, { wrapper: retryWrapper });
+
+    expect(await screen.findByText('Failed to load API keys')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(listCalls).toBe(1);
+    expect(
+      screen.getByRole('button', { name: 'Try again' })
+    ).toBeTruthy();
+    expect(
+      screen.queryByText('No API keys yet. Create one to get started.')
+    ).toBeNull();
+  });
+
   it('renders the key list when loading succeeds', async () => {
     mockList({
       ok: true,
