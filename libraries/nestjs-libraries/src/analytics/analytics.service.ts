@@ -58,10 +58,11 @@ const DEFAULT_DAILY_RETENTION_DAYS = 548; // ~18 months
 const DEFAULT_POST_RETENTION_DAYS = 90;
 // R1.8: the post rollup only re-reads/deletes/re-creates rows within this
 // window below the post-retention cutoff each sweep (instead of the org's entire
-// pre-cutoff history). Chronological aging guarantees every week receiving newly
-// aged dailies has its weekly row (dated startOf('isoWeek')) inside the window,
-// so bounded delete+recreate stays correct and — with R1.7 latest-wins —
-// idempotent. Rows that miss the window after a >30-day sweep outage stay daily.
+// pre-cutoff history). The floor is rounded down to the start of its ISO week so
+// no weekly row can precede it: every weekly row is dated inside
+// [floor, cutoff), which the bounded range delete clears, so delete+recreate
+// stays correct and — with R1.7 latest-wins — idempotent. Rows that miss the
+// window after a >30-day sweep outage stay daily.
 const POST_ROLLUP_LOOKBACK_DAYS = 30;
 
 // Float env reader (for ANALYTICS_ANOMALY_Z) — invalid/≤0 falls back.
@@ -352,7 +353,7 @@ export class AnalyticsService {
     date: string,
     metric: string,
     integrationIds: string[],
-    opts: { campaignIds?: string[] } = {}
+    opts: { campaignIds?: string[]; from?: string; to?: string } = {}
   ) {
     if (isMetricGroup(metric)) {
       const from = dayjs(date).format('YYYY-MM-DD');
@@ -516,7 +517,7 @@ export class AnalyticsService {
       const clicks = Math.max(0, snap.clicks - previous);
       previousByLink.set(snap.shortLinkId, snap.clicks);
 
-      const dateKey = dayjs(snap.date).format('YYYY-MM-DD');
+      const dateKey = dayjs.utc(snap.date).format('YYYY-MM-DD');
       const current = dateMap.get(dateKey) || 0;
       dateMap.set(dateKey, current + clicks);
     }
@@ -587,19 +588,21 @@ export class AnalyticsService {
     return this.analyticsRepository.getSnapshots(orgId, integrationIds, from, to);
   }
 
-  async getMetricDetailTopPosts(
+  async getTopPostContributions(
     orgId: string,
     integrationIds: string[],
     metric: string,
     from: Date,
     to: Date,
+    take = 10,
   ) {
-    return this.analyticsRepository.getMetricDetailTopPosts(
+    return this.detailService.getTopPostContributions(
       orgId,
       integrationIds,
       metric,
       from,
       to,
+      take,
     );
   }
 
@@ -634,6 +637,7 @@ export class AnalyticsService {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this.analyticsRepository.getDayPostSnapshots(
       orgId,
@@ -641,6 +645,7 @@ export class AnalyticsService {
       metric,
       dateStart,
       dateEnd,
+      campaignIds,
     );
   }
 
@@ -742,13 +747,14 @@ export class AnalyticsService {
   }
 
   async pruneAndRollupSnapshots(orgId: string): Promise<void> {
+    // Hours subtract as exact milliseconds; `day` rounds 0.5 to zero.
     const dailyCutoff = dayjs()
       .subtract(
         getRetentionDays(
           'ANALYTICS_DAILY_RETENTION_DAYS',
           DEFAULT_DAILY_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -757,8 +763,8 @@ export class AnalyticsService {
         getRetentionDays(
           'ANALYTICS_POST_RETENTION_DAYS',
           DEFAULT_POST_RETENTION_DAYS
-        ),
-        'day'
+        ) * 24,
+        'hour'
       )
       .startOf('day')
       .toDate();
@@ -772,9 +778,10 @@ export class AnalyticsService {
     //    cases. Bounded below by `postFloor` (R1.8) so the sweep only compacts a
     //    fixed recent window, not the org's whole pre-cutoff history. Same atomic
     //    delete+createMany-in-$transaction machinery as the channel rollup below.
-    const postFloor = dayjs(postCutoff)
+    const postFloor = dayjs
+      .utc(postCutoff)
       .subtract(POST_ROLLUP_LOOKBACK_DAYS, 'day')
-      .startOf('day')
+      .startOf('isoWeek')
       .toDate();
 
     // No silent truncation: report rows aging past the bounded window (they stay
@@ -809,8 +816,10 @@ export class AnalyticsService {
       >();
 
       for (const row of oldPostRows) {
-        const weekStart = dayjs
-          .utc(row.date)
+        // Snapshot rows are UTC days; bucket by the UTC ISO week so a Monday row
+        // never falls into the previous local week (west of UTC) and the weekly
+        // row is stamped with the same UTC day the daily row would have had.
+        const weekStart = dayjs.utc(row.date)
           .startOf('isoWeek')
           .startOf('day')
           .toDate();
@@ -853,7 +862,19 @@ export class AnalyticsService {
 
     // 2. Roll up channel snapshots older than the daily-retention window into
     //    a single weekly row per (integration, metric, ISO week): flow metrics
-    //    are summed, stock metrics keep the latest value in the week.
+    //    are summed, percent-format flow metrics are averaged, and stock metrics
+    //    keep the latest value in the week.
+    //
+    //    Only complete ISO weeks are compacted. A row does not record how many
+    //    daily observations it represents, so folding newly-aged days into an
+    //    already-compacted partial week would average a stored mean with raw
+    //    percentages and irreversibly skew the week. The boundary week stays
+    //    daily until all of its days are older than the cutoff.
+    const rollupEnd = dayjs
+      .utc(dailyCutoff)
+      .startOf('isoWeek')
+      .startOf('day')
+      .toDate();
     const oldRows = await this.analyticsRepository.findChannelSnapshotsBefore(
       orgId,
       dailyCutoff
@@ -869,12 +890,14 @@ export class AnalyticsService {
         metric: string;
         weekStart: Date;
         sum: number;
+        count: number;
         latestDate: Date;
         latestValue: number;
       }
     >();
 
     for (const row of oldRows) {
+      if (!dayjs.utc(row.date).isBefore(rollupEnd)) continue;
       const weekStart = dayjs
         .utc(row.date)
         .startOf('isoWeek')
@@ -888,21 +911,34 @@ export class AnalyticsService {
           metric: row.metric,
           weekStart,
           sum: row.value,
+          count: 1,
           latestDate: row.date,
           latestValue: row.value,
         });
         continue;
       }
       existing.sum += row.value;
+      existing.count++;
       if (dayjs(row.date).isAfter(dayjs(existing.latestDate))) {
         existing.latestDate = row.date;
         existing.latestValue = row.value;
       }
     }
 
+    if (!groups.size) {
+      return;
+    }
+
     const weeklyRows = Array.from(groups.values()).map((g) => {
       const def = METRIC_REGISTRY[g.metric];
-      const value = def?.kind === 'stock' ? g.latestValue : g.sum;
+      let value: number;
+      if (def?.kind === 'stock') {
+        value = g.latestValue;
+      } else if (def?.format === 'percent') {
+        value = g.sum / g.count;
+      } else {
+        value = g.sum;
+      }
       return {
         organizationId: orgId,
         integrationId: g.integrationId,
@@ -912,12 +948,12 @@ export class AnalyticsService {
       };
     });
 
-    // Replace the rolled-up daily rows with their weekly aggregates atomically.
-    // Re-running is idempotent: a weekly row dated on its own week-start
-    // collapses to itself, and newly-aged days fold into the existing weekly row.
+    // Replace the completed weeks' daily rows with their weekly aggregates
+    // atomically. Re-running is idempotent: a weekly row dated on its own
+    // week-start collapses to itself; the partial boundary week is untouched.
     await this.analyticsRepository.replaceRolledUpSnapshots(
       orgId,
-      dailyCutoff,
+      rollupEnd,
       weeklyRows
     );
   }
@@ -934,11 +970,13 @@ export class AnalyticsService {
       // for flow metrics, and testing that partial against a 28-full-day
       // baseline systematically fires false "drop" alerts. Yesterday is the
       // newest complete day — it becomes the candidate for the detector AND for
-      // alert-rule evaluation (both read the series' last point).
-      const todayStart = dayjs().startOf('day');
+      // alert-rule evaluation (both read the series' last point). Snapshot rows
+      // are UTC days, so compare against the UTC day; a local midnight would let
+      // today's partial through west of UTC.
+      const todayStart = dayjs.utc().startOf('day');
       const yesterdayStart = todayStart.subtract(1, 'day');
       const snapshots = loaded.filter((s) =>
-        dayjs(s.date).isBefore(todayStart)
+        dayjs.utc(s.date).isBefore(todayStart)
       );
       if (snapshots.length === 0) return;
 
@@ -966,7 +1004,7 @@ export class AnalyticsService {
       }
 
       const cooldownFrom = dayjs()
-        .subtract(cooldownDays, 'day')
+        .subtract(cooldownDays * 24, 'hour')
         .startOf('day')
         .toDate();
 
@@ -1025,9 +1063,9 @@ export class AnalyticsService {
         // the duplicate insert dispatches nothing. Alert rules use the same gate
         // via `freshGroupKeys`.
         const isFreshCandidate =
-          dayjs(candidate.date).isSame(yesterdayStart, 'day') ||
+          dayjs.utc(candidate.date).isSame(yesterdayStart, 'day') ||
           (candidate.createdAt !== undefined &&
-            !dayjs(candidate.createdAt).isBefore(yesterdayStart));
+            !dayjs.utc(candidate.createdAt).isBefore(yesterdayStart));
         if (!isFreshCandidate) continue;
 
         const groupKey = `${g.integrationId}::${g.metric}`;

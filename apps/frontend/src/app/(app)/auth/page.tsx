@@ -10,8 +10,9 @@ export const metadata: Metadata = {
   title: `Postmill Register`,
   description: '',
 };
-export default async function Auth(params: {searchParams: Promise<{provider: string}>}) {
+export default async function Auth(params: {searchParams: Promise<{provider?: string; error?: string}>}) {
   const t = await getT();
+  const { provider, error } = await params.searchParams;
   if (
     process.env.DISABLE_REGISTRATION === 'true' &&
     !(await cookies()).has('org')
@@ -19,7 +20,7 @@ export default async function Auth(params: {searchParams: Promise<{provider: str
     const canRegister = (
       await (await internalFetch('/auth/can-register')).json()
     ).register;
-    if (!canRegister && !(await params?.searchParams)?.provider) {
+    if (!canRegister && !provider) {
       return (
         <>
           <LoginWithOidc />
@@ -34,5 +35,5 @@ export default async function Auth(params: {searchParams: Promise<{provider: str
       );
     }
   }
-  return <Register />;
+  return <Register initialError={error} />;
 }

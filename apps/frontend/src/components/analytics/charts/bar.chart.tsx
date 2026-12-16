@@ -2,7 +2,9 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
 interface BarChartProps {
   labels: string[];
@@ -23,6 +25,7 @@ export const BarChart: FC<BarChartProps> = ({
   horizontal = false,
   onBarClick,
 }) => {
+  const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   const resolvedColor = useCSSToken(color, resolveCSSVar(color));
@@ -43,6 +46,29 @@ export const BarChart: FC<BarChartProps> = ({
   useEffect(() => {
     onBarClickRef.current = onBarClick;
   }, [onBarClick]);
+
+  const formatValue = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return '—';
+    if (format === 'percent') return value.toFixed(1) + '%';
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = labels.map((label, index) => {
+    const row: ChartTableRow = {
+      label,
+      values: [formatValue(values[index])],
+    };
+    if (onBarClick) {
+      row.action = {
+        label: t('chart_open_row_details', 'Open details for {{label}}', {
+          label,
+          interpolation: { escapeValue: false },
+        }),
+        onClick: () => onBarClickRef.current?.(index),
+      };
+    }
+    return row;
+  });
 
   useEffect(() => {
     if (!ref.current) return;
@@ -145,5 +171,26 @@ export const BarChart: FC<BarChartProps> = ({
     };
   }, [labels, values, color, height, format, countFormat, horizontal, bgColor, textColor, tableText, gridColor, borderColor, resolvedColor, gridDottedColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <ChartDataTable
+      caption={t('chart_bar_caption', 'Bar chart data by category')}
+      labelHeader={t('chart_category_column', 'Category')}
+      columns={[t('chart_value_column', 'Value')]}
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={t('chart_bar_aria_label', 'Bar chart with {{count}} bars', {
+          count: labels.length,
+        })}
+        style={{ width: '100%', height: '100%' }}
+      />
+    </ChartDataTable>
+  );
 };
