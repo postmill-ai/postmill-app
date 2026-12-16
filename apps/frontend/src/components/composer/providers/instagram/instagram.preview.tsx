@@ -5,6 +5,7 @@ import { PostPreviewDate } from '@postmill-ai/frontend/components/launches/helpe
 import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
+import { alignSliceEndToMentions, renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { FC } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
@@ -24,21 +25,16 @@ export const InstagramPreview: FC<{
       props.maximumCharacters || 10000,
       newContent
     );
+    const sliceEnd = alignSliceEndToMentions(newContent, end);
 
     const finalValue =
       `<strong class="text-[15px] font-[600]">${integration?.name} </strong>` +
-      newContent
-        .slice(start, end)
-        .replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-          return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-        }) +
+      renderMentionPlaceholders(newContent.slice(start, sliceEnd)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      newContent.slice(end).replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-        return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-      }) +
+      renderMentionPlaceholders(newContent.slice(sliceEnd)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image, id: p.id };

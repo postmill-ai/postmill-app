@@ -6,8 +6,9 @@ const internalFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/helpers/utils/internal.fetch', () => ({
   internalFetch: internalFetchMock,
 }));
-
 import { proxy } from './proxy';
+
+const mockedInternalFetch = internalFetchMock;
 
 const savedEnv = { ...process.env };
 
@@ -17,6 +18,7 @@ beforeEach(() => {
   internalFetchMock.mockResolvedValue({
     json: async () => ({ id: 'org-9' }),
   });
+  process.env.FRONTEND_URL = 'https://app.example.com';
 });
 
 afterEach(() => {
@@ -41,6 +43,9 @@ describe('proxy federation discovery', () => {
   it.each([
     '/.well-known/postmill-identity/other',
     '/dashboard',
+    // The orphaned `/p/[id]` preview page was removed (KAN-1987); its path is no
+    // longer a public pass-through, so it falls back to the login redirect.
+    '/p/post-1',
   ])('turns the cold request for %s into a login redirect that remembers it', async (pathname) => {
     const response = await proxy(
       new NextRequest(`https://app.example.com${pathname}`)
@@ -125,6 +130,134 @@ describe('proxy federation discovery', () => {
 
     expect(returnUrl).toBe(target);
     expect(returnUrl).not.toContain('localhost');
+  });
+});
+
+describe('proxy shared /settings login callback', () => {
+  it('exchanges a GitHub callback as GitHub even when generic OAuth is enabled', async () => {
+    process.env.POSTMILL_GENERIC_OAUTH = 'true';
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/settings?code=gh-code&state=postmill:github:nonce-1'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GITHUB');
+    expect(location.searchParams.get('code')).toBe('gh-code');
+    expect(location.searchParams.get('state')).toBe('postmill:github:nonce-1');
+  });
+
+  it('exchanges a generic OIDC callback as generic when only a DB config enables it', async () => {
+    delete process.env.POSTMILL_GENERIC_OAUTH;
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/settings?code=oidc-code&state=postmill:generic:nonce-2'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GENERIC');
+    expect(location.searchParams.get('code')).toBe('oidc-code');
+    expect(location.searchParams.get('state')).toBe('postmill:generic:nonce-2');
+  });
+
+  it.each([
+    [undefined, 'GITHUB'],
+    ['true', 'GENERIC'],
+  ])(
+    'routes an untagged callback through the env fallback (the adapter then refuses it) when generic OAuth is %s',
+    async (generic, expected) => {
+      if (generic === undefined) {
+        delete process.env.POSTMILL_GENERIC_OAUTH;
+      } else {
+        process.env.POSTMILL_GENERIC_OAUTH = generic;
+      }
+      const response = await proxy(
+        new NextRequest('https://app.example.com/settings?code=legacy-code')
+      );
+      const location = new URL(response.headers.get('location')!);
+
+      expect(location.pathname).toBe('/auth');
+      expect(location.searchParams.get('provider')).toBe(expected);
+    }
+  );
+});
+
+describe('proxy invite cookie', () => {
+  it.each([false, true])(
+    'sets SameSite=Lax when NOT_SECURED is %s',
+    async (notSecured) => {
+      process.env.FRONTEND_URL = 'https://app.example.com';
+      if (notSecured) {
+        process.env.NOT_SECURED = 'true';
+      } else {
+        delete process.env.NOT_SECURED;
+      }
+
+      const response = await proxy(
+        new NextRequest('https://app.example.com/auth/login?org=pending-invite')
+      );
+
+      expect(response.cookies.get('org')).toMatchObject({
+        value: 'pending-invite',
+        sameSite: 'lax',
+      });
+    }
+  );
+});
+
+describe('proxy dual-use login callbacks', () => {
+  it('routes a provider-tagged Google login callback to /auth with provider=GOOGLE', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/youtube?code=google-code&state=postmill%3Agoogle%3Aabcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GOOGLE');
+    expect(location.searchParams.get('state')).toBe(
+      'postmill:google:abcdefghijklmnop'
+    );
+  });
+
+  it('routes a provider-tagged Facebook login callback to /auth with provider=FACEBOOK', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/facebook?code=fb-code&state=postmill%3Afacebook%3Aabcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('FACEBOOK');
+  });
+
+  it('still routes X state=login.<nonce> callbacks to /auth', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/x?code=x-code&state=login.abcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('X');
+  });
+
+  it('passes a channel-connect callback without a login state through unchanged', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/youtube?code=channel-code&state=channel-random-state'
+      )
+    );
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
   });
 });
 
@@ -347,5 +480,94 @@ describe('proxy invite join', () => {
     expect(location.pathname).toBe('/');
     expect(location.searchParams.get('added')).toBe('true');
     expect(response.cookies.get('showorg')?.value).toBe('org-9');
+  });
+});
+
+describe('proxy NOT_SECURED cookie hardening', () => {
+  const setEnv = (nodeEnv: string, notSecured: string) => {
+    process.env.NODE_ENV = nodeEnv;
+    process.env.NOT_SECURED = notSecured;
+  };
+
+  it('keeps Secure/HttpOnly on the logout cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/logout')
+    );
+    const cookie = response.cookies.get('auth');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the logout cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth/logout')
+    );
+    const cookie = response.cookies.get('auth');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
+  });
+
+  it('keeps Secure/HttpOnly on the invite org cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth?org=invite-org')
+    );
+    const cookie = response.cookies.get('org');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the invite org cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    const response = await proxy(
+      new NextRequest('https://app.example.com/auth?org=invite-org')
+    );
+    const cookie = response.cookies.get('org');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
+  });
+
+  it('keeps Secure/HttpOnly on the showorg cookie in production even when NOT_SECURED is set', async () => {
+    setEnv('production', 'true');
+    mockedInternalFetch.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'org-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?org=invite-org'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+    const cookie = response.cookies.get('showorg');
+
+    expect(cookie?.secure).toBe(true);
+    expect(cookie?.httpOnly).toBe(true);
+  });
+
+  it('relaxes the showorg cookie only in development with NOT_SECURED', async () => {
+    setEnv('development', 'true');
+    mockedInternalFetch.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'org-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const request = new NextRequest(
+      'https://app.example.com/dashboard?org=invite-org'
+    );
+    request.cookies.set('auth', 'session');
+    const response = await proxy(request);
+    const cookie = response.cookies.get('showorg');
+
+    expect(cookie?.secure).toBeFalsy();
+    expect(cookie?.httpOnly).toBeFalsy();
   });
 });

@@ -7,7 +7,18 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: { get: vi.fn(), set: vi.fn(), keys: vi.fn(), del: vi.fn() },
 }));
 
-import { BadRequestException, HttpStatus } from '@nestjs/common';
+// The STT routes fetch the audio URL before paying for a transcription. Stub it
+// so the budget-refusal test reaches AiMediaService without a network call.
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: vi.fn(async () => ({
+    ok: true,
+    headers: { get: () => null },
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })),
+}));
+
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
+import { EXCEPTION_FILTERS_METADATA } from '@nestjs/common/constants';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import {
@@ -15,13 +26,11 @@ import {
   Sections,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { MediaController } from './media.controller';
+import { MediaCapabilityFilter } from './media-capability.filter';
+import { MediaBudgetFilter } from './media-budget.filter';
 // Import from the SAME module the controller catches against so `instanceof` holds.
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
-import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
-import {
-  AuthorizationActions,
-  Sections,
-} from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 
 const org = { id: 'org-1' } as any;
 const user = { id: 'user-1' } as any;
@@ -29,7 +38,8 @@ const user = { id: 'user-1' } as any;
 function build(
   defaultsOverride: Record<string, any> = {},
   serviceOverride: Record<string, any> = {},
-  assistantOverride: Record<string, any> = {}
+  assistantOverride: Record<string, any> = {},
+  notificationOverride: Record<string, any> = {}
 ) {
   const aiDefaults = {
     imageToImage: vi.fn().mockResolvedValue('https://cdn/out.png'),
@@ -70,6 +80,9 @@ function build(
   };
   const notificationService = {
     notify: vi.fn().mockResolvedValue(undefined),
+    notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+    notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
+    ...notificationOverride,
   };
   const controller = new MediaController(
     aiDefaults as any,
@@ -95,42 +108,76 @@ describe('MediaController — Designer AI-media routes', () => {
   describe('transform family', () => {
     it('image-to-image delegates (org, prompt, imageUrl) and returns { url }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.imageToImage(org, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
-      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png');
+      const res = await controller.imageToImage(org, user, { imageUrl: 'https://x/a.png', prompt: 'make it blue' } as any);
+      expect(aiDefaults.imageToImage).toHaveBeenCalledWith('org-1', 'make it blue', 'https://x/a.png', 'user-1');
       expect(res).toEqual({ url: 'https://cdn/out.png' });
     });
 
     it('upscale-video delegates (org, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.upscaleVideo(org, { videoUrl: 'https://x/v.mp4' } as any);
-      expect(aiDefaults.videoUpscale).toHaveBeenCalledWith('org-1', 'https://x/v.mp4');
+      const res = await controller.upscaleVideo(org, user, { videoUrl: 'https://x/v.mp4' } as any);
+      expect(aiDefaults.videoUpscale).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-up', status: 'pending' });
     });
 
     it('remove-video-background delegates (org, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.removeVideoBackground(org, { videoUrl: 'https://x/v.mp4' } as any);
-      expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', { model: undefined });
+      const res = await controller.removeVideoBackground(org, user, {
+        videoUrl: 'https://x/v.mp4',
+      } as any);
+      expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
+        model: undefined,
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-bg', status: 'pending' });
     });
 
     it('remove-video-background forwards an explicit model choice', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.removeVideoBackground(org, {
+      const res = await controller.removeVideoBackground(org, user, {
         videoUrl: 'https://x/v.mp4',
         model: 'lucataco/rembg-video',
       } as any);
       expect(aiDefaults.videoBackground).toHaveBeenCalledWith('org-1', 'https://x/v.mp4', {
         model: 'lucataco/rembg-video',
+        userId: 'user-1',
       });
       expect(res).toEqual({ id: 'job-bg', status: 'pending' });
     });
 
     it('video-to-video delegates (org, prompt, videoUrl) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.videoToVideo(org, { videoUrl: 'https://x/v.mp4', prompt: 'noir' } as any);
-      expect(aiDefaults.videoToVideo).toHaveBeenCalledWith('org-1', 'noir', 'https://x/v.mp4');
+      const res = await controller.videoToVideo(
+        org,
+        user,
+        { videoUrl: 'https://x/v.mp4', prompt: 'noir' } as any,
+      );
+      expect(aiDefaults.videoToVideo).toHaveBeenCalledWith(
+        'org-1',
+        'noir',
+        'https://x/v.mp4',
+        { userId: 'user-1' },
+      );
       expect(res).toEqual({ id: 'job-v2v', status: 'pending' });
+    });
+
+    it('video-segment-transform records the authenticated initiator', async () => {
+      const { controller } = build();
+      const transformSegment = vi.fn().mockResolvedValue('job-segment');
+      (controller as any)._videoSegmentTransform = { transformSegment };
+      const body = {
+        videoUrl: 'https://x/v.mp4',
+        prompt: 'noir',
+        trimStartMs: 0,
+        trimEndMs: 1000,
+      };
+
+      const res = await controller.videoSegmentTransform(org, user, body as any);
+
+      expect(transformSegment).toHaveBeenCalledWith('org-1', { ...body, userId: 'user-1' });
+      expect(res).toEqual({ id: 'job-segment', status: 'pending' });
     });
 
     it('maps DefaultNotConfiguredError to HTTP 409 CONFLICT', async () => {
@@ -138,7 +185,7 @@ describe('MediaController — Designer AI-media routes', () => {
         videoUpscale: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('video-upscale')),
       });
       await expect(
-        controller.upscaleVideo(org, { videoUrl: 'https://x/v.mp4' } as any)
+        controller.upscaleVideo(org, user, { videoUrl: 'https://x/v.mp4' } as any)
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
   });
@@ -164,18 +211,41 @@ describe('MediaController — Designer AI-media routes', () => {
   describe('generative family', () => {
     it('generate-video passes the original prompt unchanged when output is present', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateVideo(org, {
+      const res = await controller.generateVideo(org, user, {
         prompt: 'a rocket launch',
         output: 'vertical',
       } as any);
 
-      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch');
+      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-t2v', status: 'pending' });
+    });
+
+    it('generate-video forwards designer timeline ownership to the job', async () => {
+      const { controller, aiDefaults } = build();
+      const designTarget = {
+        kind: 'clip' as const,
+        outputIndex: 0,
+        trackId: 'track-1',
+        clipId: 'clip-1',
+      };
+      await controller.generateVideo(org, user, {
+        prompt: 'a rocket launch',
+        designId: 'design-1',
+        designTarget,
+      } as any);
+
+      expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a rocket launch', {
+        designId: 'design-1',
+        designTarget,
+        userId: 'user-1',
+      });
     });
 
     it('generate-video does not pad an image-to-video prompt with output aspect prose', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateVideo(org, {
+      const res = await controller.generateVideo(org, user, {
         prompt: 'animate this scene',
         output: 'horizontal',
         imageUrl: 'https://x/first.png',
@@ -184,29 +254,42 @@ describe('MediaController — Designer AI-media routes', () => {
       expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
         'org-1',
         'animate this scene',
-        'https://x/first.png'
+        'https://x/first.png',
+        { userId: 'user-1' }
       );
       expect(res).toEqual({ id: 'job-i2v', status: 'pending' });
     });
 
     it('generate-music delegates (org, prompt) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateMusic(org, { prompt: 'lofi beat' } as any);
-      expect(aiDefaults.textToMusic).toHaveBeenCalledWith('org-1', 'lofi beat');
+      const res = await controller.generateMusic(org, user, { prompt: 'lofi beat' } as any);
+      expect(aiDefaults.textToMusic).toHaveBeenCalledWith('org-1', 'lofi beat', {
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-music', status: 'pending' });
     });
 
     it('generate-avatar delegates (org, script, { imageUrl }) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateAvatar(org, { script: 'hi there', imageUrl: 'https://x/p.png' } as any);
-      expect(aiDefaults.videoAvatar).toHaveBeenCalledWith('org-1', 'hi there', { imageUrl: 'https://x/p.png' });
+      const res = await controller.generateAvatar(org, user, {
+        script: 'hi there',
+        imageUrl: 'https://x/p.png',
+      } as any);
+      expect(aiDefaults.videoAvatar).toHaveBeenCalledWith('org-1', 'hi there', {
+        imageUrl: 'https://x/p.png',
+        userId: 'user-1',
+      });
       expect(res).toEqual({ id: 'job-avatar', status: 'pending' });
     });
 
     it('generate-slide delegates (org, prompt, imageUrls) and returns { id, status:pending }', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, { prompt: 'trip', imageUrls: ['https://x/1.png'] } as any);
+      const res = await controller.generateSlide(org, user, {
+        prompt: 'trip',
+        imageUrls: ['https://x/1.png'],
+      } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith('org-1', 'trip', ['https://x/1.png'], {
+        userId: 'user-1',
         fitMode: undefined,
         aspect: undefined,
         width: undefined,
@@ -217,7 +300,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('generate-slide forwards the fit/aspect/canvas fields', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, {
+      const res = await controller.generateSlide(org, user, {
         prompt: 'trip',
         fitMode: 'contain',
         aspect: 'wide',
@@ -225,6 +308,7 @@ describe('MediaController — Designer AI-media routes', () => {
         height: 1080,
       } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith('org-1', 'trip', undefined, {
+        userId: 'user-1',
         fitMode: 'contain',
         aspect: 'wide',
         width: 1920,
@@ -235,19 +319,29 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('generate-slide substitutes a default topic for an images-only slideshow', async () => {
       const { controller, aiDefaults } = build();
-      const res = await controller.generateSlide(org, { imageUrls: ['https://x/1.png'] } as any);
+      const res = await controller.generateSlide(org, user, {
+        imageUrls: ['https://x/1.png'],
+      } as any);
       expect(aiDefaults.imageSlide).toHaveBeenCalledWith(
         'org-1',
         'A short slideshow showcasing the provided images.',
         ['https://x/1.png'],
-        { fitMode: undefined, aspect: undefined, width: undefined, height: undefined },
+        {
+          userId: 'user-1',
+          fitMode: undefined,
+          aspect: undefined,
+          width: undefined,
+          height: undefined,
+        },
       );
       expect(res).toEqual({ id: 'https://cdn/slide.mp4', status: 'pending' });
     });
 
     it('generate-slide 400s when neither prompt nor images are given', async () => {
       const { controller, aiDefaults } = build();
-      await expect(controller.generateSlide(org, {} as any)).rejects.toThrow(BadRequestException);
+      await expect(controller.generateSlide(org, user, {} as any)).rejects.toThrow(
+        BadRequestException,
+      );
       expect(aiDefaults.imageSlide).not.toHaveBeenCalled();
     });
 
@@ -256,7 +350,7 @@ describe('MediaController — Designer AI-media routes', () => {
         imageSlide: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('image-slide')),
       });
       await expect(
-        controller.generateSlide(org, { prompt: 'x' } as any)
+        controller.generateSlide(org, user, { prompt: 'x' } as any)
       ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
     });
 
@@ -298,7 +392,7 @@ describe('MediaController — Designer AI-media routes', () => {
           background: { url: '/uploads/org/background.png', fileId: 'background-file' },
         }),
       });
-      const res = await controller.magicGrab(org, {
+      const res = await controller.magicGrab(org, user, {
         imageUrl: 'https://x/original.png',
         cutoutUrl: 'https://x/cutout.png',
         maskUrl: '/uploads/org/mask.png',
@@ -307,7 +401,7 @@ describe('MediaController — Designer AI-media routes', () => {
         'https://x/original.png',
         'https://x/cutout.png',
         '/uploads/org/mask.png',
-        { orgId: 'org-1' }
+        { orgId: 'org-1', userId: 'user-1' }
       );
       expect(res).toEqual({
         background: { url: '/uploads/org/background.png', fileId: 'background-file' },
@@ -333,23 +427,24 @@ describe('MediaController — Designer AI-media routes', () => {
     it('generate-image returns { output: <base64 dataUrl> }', async () => {
       const { controller, aiDefaults, aiMediaService } = build();
 
-      const res = await controller.generateImage(org, { body: {} } as any, 'a cat');
+      const res = await controller.generateImage(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
       expect(aiMediaService.urlToBase64Image).toHaveBeenCalledWith('https://cdn/gen.png');
       expect(res).toEqual({ output: 'data:image/png;base64,abc' });
     });
 
     it('generate-image-with-prompt persists and returns { id, path, name }', async () => {
-      const { controller, aiMediaService } = build();
+      const { controller, aiMediaService, notificationService } = build();
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiMediaService.saveUrlToFile).toHaveBeenCalledWith(
         'org-1',
         'data:image/png;base64,abc',
         'generated'
       );
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
       expect(res).toEqual({
         id: 'file-1',
         path: 'http://localhost/uploads/file-1.png',
@@ -357,34 +452,28 @@ describe('MediaController — Designer AI-media routes', () => {
       });
     });
 
-    it('records a persistent in-app notice for the requesting user after saving', async () => {
+    it('leaves a persistent in-app notification linking to the saved image', async () => {
       const { controller, notificationService } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({
-          orgId: 'org-1',
-          category: 'media',
-          title: 'AI image ready',
-          message: expect.stringContaining('generated-123.png'),
-          link: '/files',
-          metadata: {
-            fileId: 'file-1',
-            path: 'http://localhost/uploads/file-1.png',
-            operation: 'image',
-          },
-          targetUserIds: ['user-1'],
-          channels: { email: false, push: false, inApp: true, comms: false },
-        })
+      expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        {
+          id: 'file-1',
+          path: 'http://localhost/uploads/file-1.png',
+          name: 'generated-123.png',
+        }
       );
     });
 
-    it('still returns the saved image when the notification fails', async () => {
-      const { controller, notificationService } = build();
-      notificationService.notify.mockRejectedValue(new Error('notification store down'));
+    it('still returns the saved image when the ready notification fails', async () => {
+      const { controller } = build({}, {}, {}, {
+        notifyGeneratedImageSaved: vi.fn().mockRejectedValue(new Error('notification down')),
+      });
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
       expect(res).toEqual({
         id: 'file-1',
@@ -393,36 +482,83 @@ describe('MediaController — Designer AI-media routes', () => {
       });
     });
 
-    it('records no notice when generation is blocked', async () => {
-      const { controller, notificationService } = build();
-      vi.spyOn(controller, 'generateImage').mockResolvedValue(false as any);
-
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
-
-      expect(res).toBe(false);
-      expect(notificationService.notify).not.toHaveBeenCalled();
-    });
-
-    it('records no notice when saving the image to Files fails', async () => {
+    it('records no success notice when saving the image to Files fails', async () => {
       const { controller, aiMediaService, notificationService } = build();
       aiMediaService.saveUrlToFile.mockRejectedValue(new Error('storage down'));
 
       await expect(
-        controller.generateImageFromText(org, user, { body: {} } as any, 'a cat')
+        controller.generateImageFromText(org, user, 'a cat')
       ).rejects.toThrow('storage down');
 
-      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
+    });
+
+    it('leaves a requester-targeted notice when the paid image cannot be saved over quota', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(
+          new HttpException('Hosted storage limit reached.', HttpStatus.PAYMENT_REQUIRED)
+        ),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Hosted storage limit reached.');
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'storage-quota'
+      );
+    });
+
+    it('leaves the same notice when a save fails for a non-quota reason', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('storage down')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('storage down');
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed'
+      );
+    });
+
+    it('still surfaces the save error when the loss notice itself fails', async () => {
+      const { controller } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('storage down')),
+      }, {}, {
+        notifyGeneratedImageNotSaved: vi.fn().mockRejectedValue(new Error('notifications down')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('storage down');
+    });
+
+    it('records no loss notice when generation is refused before it is billed', async () => {
+      const { controller, notificationService } = build();
+      vi.spyOn(controller as any, '_generateImageUrl').mockRejectedValue(
+        new Error('refused before billing')
+      );
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('refused before billing');
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
     });
 
     it('rewrites a terse prompt but keeps the original request alongside', async () => {
       const { controller, aiDefaults } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      await controller.generateImageFromText(org, user, 'a cat');
 
       expect(aiDefaults.lowReasoningText).toHaveBeenCalled();
       expect(aiDefaults.textToImage).toHaveBeenCalledWith(
         'org-1',
-        'a vivid cat\nOriginal request: a cat'
+        'a vivid cat\nOriginal request: a cat',
+        { userId: 'user-1' },
       );
     });
 
@@ -431,10 +567,10 @@ describe('MediaController — Designer AI-media routes', () => {
         'A ginger cat wearing a tiny knitted sweater, sitting on a windowsill in warm evening light, shallow depth of field, photorealistic, 85mm lens';
       const { controller, aiDefaults } = build();
 
-      await controller.generateImageFromText(org, user, { body: {} } as any, detailed);
+      await controller.generateImageFromText(org, user, detailed);
 
       expect(aiDefaults.lowReasoningText).not.toHaveBeenCalled();
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed);
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', detailed, { userId: 'user-1' });
     });
 
     it('falls back to the original prompt when the rewrite fails', async () => {
@@ -442,12 +578,68 @@ describe('MediaController — Designer AI-media routes', () => {
         lowReasoningText: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('low-reasoning')),
       });
 
-      const res = await controller.generateImageFromText(org, user, { body: {} } as any, 'a cat');
+      const res = await controller.generateImageFromText(org, user, 'a cat');
 
-      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat');
+      expect(aiDefaults.textToImage).toHaveBeenCalledWith('org-1', 'a cat', { userId: 'user-1' });
       expect(res).toEqual(
         expect.objectContaining({ id: 'file-1', name: 'generated-123.png' })
       );
+    });
+
+    it('records a requester-targeted loss notice when the result download fails after billing', async () => {
+      const { controller, aiMediaService, notificationService } = build({}, {
+        urlToBase64Image: vi.fn().mockRejectedValue(new Error('Image download failed (502)')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Image download failed (502)');
+
+      expect(aiMediaService.saveUrlToFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'download-failed'
+      );
+    });
+
+    it('still surfaces the download failure when the loss notice cannot be persisted', async () => {
+      const { controller, notificationService } = build({}, {
+        urlToBase64Image: vi.fn().mockRejectedValue(new Error('Image download failed (502)')),
+      });
+      notificationService.notifyGeneratedImageNotSaved.mockRejectedValueOnce(new Error('notify down'));
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('Image download failed (502)');
+    });
+
+    it('records a loss notice when saving the downloaded image fails', async () => {
+      const { controller, notificationService } = build({}, {
+        saveUrlToFile: vi.fn().mockRejectedValue(new Error('write failed')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toThrow('write failed');
+
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'save-failed'
+      );
+    });
+
+    it('does not record a loss notice when the provider call fails before billing', async () => {
+      const { controller, notificationService } = build({
+        textToImage: vi.fn().mockRejectedValue(new DefaultNotConfiguredError('text-to-image')),
+      });
+
+      await expect(
+        controller.generateImageFromText(org, user, 'a cat')
+      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+
+      expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
     });
   });
 
@@ -495,10 +687,11 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      const res = await controller.textToSpeech(org, 'hello world', 'coral', 'warm and slow');
+      const res = await controller.textToSpeech(org, user, 'hello world', 'coral', 'warm and slow');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: 'warm and slow',
       });
@@ -509,10 +702,11 @@ describe('MediaController — Designer AI-media routes', () => {
       const { controller, aiMediaService } = build();
       aiMediaService.textToSpeechAndSave = vi.fn().mockResolvedValue({ id: 'f1', path: '/u/f1.mp3', name: 'voiceover-1.mp3' });
 
-      await controller.textToSpeech(org, 'hello world', 'coral', undefined, 'elevenlabs');
+      await controller.textToSpeech(org, user, 'hello world', 'coral', undefined, 'elevenlabs');
 
       expect(aiMediaService.textToSpeechAndSave).toHaveBeenCalledWith('hello world', {
         orgId: 'org-1',
+        userId: 'user-1',
         voice: 'coral',
         instructions: undefined,
         provider: 'elevenlabs',
@@ -521,7 +715,7 @@ describe('MediaController — Designer AI-media routes', () => {
 
     it('rejects an empty script', async () => {
       const { controller } = build();
-      await expect(controller.textToSpeech(org, '   ')).rejects.toMatchObject({
+      await expect(controller.textToSpeech(org, user, '   ')).rejects.toMatchObject({
         status: HttpStatus.BAD_REQUEST,
       });
     });
@@ -639,6 +833,58 @@ describe('MediaController — Designer AI-media routes', () => {
       await expect(controller.getMediaJob(org, 'job-3')).rejects.toMatchObject({
         status: HttpStatus.NOT_FOUND,
       });
+    });
+  });
+});
+
+// KAN-1650: AiMediaService checks the budget before the adapter try/catch, so
+// BudgetExceeded escapes the service. A classic media route that only carried
+// MediaCapabilityFilter handed it to the global SentryReportFilter — a 500 and
+// a Sentry issue. It must answer the same 429 BudgetExceeded envelope as the
+// other budget-aware AI surfaces.
+describe('MediaController — budget refusal wiring', () => {
+  const makeHost = () => {
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+    const response = { status, json };
+    return {
+      host: {
+        switchToHttp: () => ({ getResponse: () => response }),
+      } as any,
+      status,
+      json,
+    };
+  };
+
+  it('attaches the budget-refusal filter to the controller', () => {
+    const filters =
+      Reflect.getMetadata(EXCEPTION_FILTERS_METADATA, MediaController) ?? [];
+
+    expect(filters).toContain(MediaCapabilityFilter);
+    expect(filters).toContain(MediaBudgetFilter);
+  });
+
+  it('answers a budget refusal from the classic STT route with 429', async () => {
+    const refusal = new BudgetExceeded('org_budget_exceeded', 'media', 'org-1');
+    const { controller } = build(
+      {},
+      { speechToText: vi.fn().mockRejectedValue(refusal) },
+    );
+
+    // The refusal escapes the handler untouched — no route-level wrapping — so
+    // the registered filter is what decides the response.
+    await expect(
+      controller.speechToText(org, user, 'https://cdn.example/a.mp3'),
+    ).rejects.toBe(refusal);
+
+    const { host, status, json } = makeHost();
+    new MediaBudgetFilter().catch(refusal, host);
+
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      statusCode: 429,
+      error: 'BudgetExceeded',
+      message: 'org_budget_exceeded',
     });
   });
 });

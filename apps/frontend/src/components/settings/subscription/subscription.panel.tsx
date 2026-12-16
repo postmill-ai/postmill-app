@@ -14,6 +14,7 @@ import {
   type PlanInterface,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useDecisionModal } from '@postmill-ai/frontend/components/layout/new-modal';
@@ -21,6 +22,7 @@ import { useCancellationFeedbackModal } from '@postmill-ai/frontend/components/b
 import { useBillingConfig } from '@postmill-ai/frontend/components/billing/use-billing-config';
 import { BillingContact } from '@postmill-ai/frontend/components/billing/billing-contact';
 import { billingErrorMessage } from '@postmill-ai/frontend/components/billing/billing-error';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import {
   refreshSubscriptionData,
   useSubscription,
@@ -143,7 +145,7 @@ const tierRank = (tier?: string | null) =>
 
 const formatDate = (value: string | Date | null | undefined) => {
   if (!value) return '';
-  return newDayjs(value).format('D MMM, YYYY');
+  return formatDateForLanguage(newDayjs(value), 'D MMM, YYYY');
 };
 
 const bytesToGb = (bytes: number) => bytes / 1024 / 1024 / 1024;
@@ -283,6 +285,9 @@ const Stepper: React.FC<{
 
 export const SubscriptionPanel: React.FC = () => {
   const t = useT();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const fetch = useFetch();
   const toaster = useToaster();
   const user = useUser();
@@ -411,6 +416,7 @@ export const SubscriptionPanel: React.FC = () => {
       feedbackDeepLinkHandled.current = false;
       return;
     }
+    if (!permissions.isResolved || !canManageBilling) return;
     if (feedbackDeepLinkHandled.current) return;
     feedbackDeepLinkHandled.current = true;
 
@@ -431,7 +437,7 @@ export const SubscriptionPanel: React.FC = () => {
         router.replace('/settings/subscription');
       }
     })();
-  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router]);
+  }, [searchParams, openCancellationFeedback, fetch, toaster, t, router, permissions.isResolved, canManageBilling]);
 
   const handleUndoPending = useCallback(async () => {
     setChangeLoading(true);
@@ -448,8 +454,23 @@ export const SubscriptionPanel: React.FC = () => {
         );
         return;
       }
+      if (body.url) {
+        window.location.href = body.url;
+        return;
+      }
+      if (body.portal) {
+        window.location.href = body.portal;
+        return;
+      }
+      const [updated] = await refreshSubscriptionData();
+      if (updated?.pendingTier) {
+        toaster.show(
+          t('undo_pending_failed', 'Failed to undo pending change'),
+          'warning'
+        );
+        return;
+      }
       toaster.show(t('pending_change_cleared', 'Pending change cleared'), 'success');
-      refreshSubscriptionData();
     } catch (err) {
       toaster.show(t('undo_pending_failed', 'Failed to undo pending change'), 'warning');
     } finally {
@@ -622,17 +643,15 @@ export const SubscriptionPanel: React.FC = () => {
               </div>
             )}
           </div>
-          {managedByStore ? (
+          {manualOrLifetime ? (
+            <span className="text-[13px] text-newTableText">
+              {t('billing_managed_by_admin', 'Managed by your administrator')}
+            </span>
+          ) : !canManageBilling ? null : managedByStore ? (
             manageUrl ? (
               <a href={manageUrl} target="_blank" rel="noreferrer">
                 <Button secondary>{t('billing_manage_in_store', 'Manage subscription')}</Button>
               </a>
-            ) : null
-          ) : manualOrLifetime ? (
-            subscription?.provider === 'manual' && !subscription.isLifetime ? (
-              <span className="text-[13px] text-newTableText">
-                {t('billing_managed_by_admin', 'Managed by your administrator')}
-              </span>
             ) : null
           ) : !configReady ? null : subscription?.cancelAt && !can('periodEndCancel') ? (
             <span className="text-[13px] text-newTableText">
@@ -651,7 +670,7 @@ export const SubscriptionPanel: React.FC = () => {
             </Button>
           )}
         </div>
-        {managedByStore && (
+        {managedByStore && !manualOrLifetime && (
           <div className="text-[13px] text-newTableText">
             {t('billing_managed_by_store', 'Your subscription is managed through the app store on your phone.')}
           </div>
@@ -675,7 +694,7 @@ export const SubscriptionPanel: React.FC = () => {
                     }
                   )}
             </span>
-            {!subscription.cancelAt && (
+            {canManageBilling && !subscription.cancelAt && can('planChange') && !managedByStore && (
               <Button
                 loading={changeLoading}
                 secondary
@@ -713,9 +732,8 @@ export const SubscriptionPanel: React.FC = () => {
             <UsageBar
               label={t('storage_gb_label', 'Storage')}
               used={bytesToGb(usageData.storageBytes)}
-              limit={usage?.byoStorageActive ? 0 : limits.storageGb}
+              limit={limits.storageGb}
               unit="GB"
-              unlimited={usage?.byoStorageActive}
             />
             <UsageBar
               label={t('channels', 'Channels')}
@@ -752,8 +770,8 @@ export const SubscriptionPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow) */}
-      {can('planChange') && !managedByStore && (
+      {/* Change plan (the store owns plan changes for native providers; PayPal revises through its own approval flow; hidden while a cancellation is scheduled — plans change only after an explicit resume) */}
+      {canManageBilling && can('planChange') && !managedByStore && !subscription?.cancelAt && (
       <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
         <h3 className="text-[16px] font-semibold text-textColor">
           {t('change_plan', 'Change plan')}
@@ -783,8 +801,8 @@ export const SubscriptionPanel: React.FC = () => {
       )}
       <BillingContact />
 
-      {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — and for providers without them) */}
-      {!subscription?.isLifetime && subscription?.provider !== 'manual' && can('addons') && (
+      {/* Add-ons (hidden for lifetime and manual grants — no base vendor subscription to ride on — for providers without them, and while a cancellation is scheduled: the base and its add-ons end at the period end) */}
+      {canManageBilling && !subscription?.isLifetime && subscription?.provider !== 'manual' && !subscription?.cancelAt && can('addons') && (
         <div className="bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[20px] flex flex-col gap-[16px]">
           <h3 className="text-[16px] font-semibold text-textColor">
             {t('addons', 'Add-ons')}

@@ -35,54 +35,49 @@ import { metadata as providerMetadata } from './metadata';
 // the type from the publicly exported `GaxiosOptions`.
 type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 
-let _clientAndYoutube: {
-  client: OAuth2Client;
-  youtube: (newClient: OAuth2Client) => ReturnType<typeof google.youtube>;
-  oauth2: (newClient: OAuth2Client) => ReturnType<typeof google.oauth2>;
-  youtubeAnalytics: (newClient: OAuth2Client) => ReturnType<typeof google.youtubeAnalytics>;
-} | undefined;
+// Hard stop for selector pagination: a provider that keeps issuing fresh
+// cursors must not hold the request open forever.
+const MAX_SELECTOR_PAGES = 100;
 
-const clientAndYoutube = (
+// Credential isolation (KAN-1082): google-auth-library's OAuth2Client keeps the
+// active credentials on the client INSTANCE, and googleapis reads them from that
+// same instance when it authorizes a request. A module-level (or otherwise
+// shared) client therefore lets one channel's `setCredentials` overwrite
+// another's while its request is still in flight — e.g. channel A sets token A,
+// awaits its media download, channel B replaces the token with B, and A's
+// videos.insert then uploads through B's account. Every entry point below builds
+// a request-scoped client bound to the access token (and per-org OAuth app
+// credentials, when supplied) of the channel that initiated the request. Never
+// cache or share an OAuth2Client across calls.
+const oauthClient = (
   fetchImplementation: FetchImplementation,
   clientId?: string,
   clientSecret?: string
-) => {
-  const useClientId = clientId || '';
-  const useClientSecret = clientSecret || '';
-
-  if (!clientId && !clientSecret && _clientAndYoutube) return _clientAndYoutube;
-
-  const client = new google.auth.OAuth2({
-    clientId: useClientId,
-    clientSecret: useClientSecret,
+) =>
+  new google.auth.OAuth2({
+    clientId: clientId || '',
+    clientSecret: clientSecret || '',
     redirectUri: `${process.env.FRONTEND_URL}/integrations/social/youtube`,
     transporterOptions: { fetchImplementation },
   });
 
-  const youtube = (newClient: OAuth2Client) =>
-    google.youtube({
-      version: 'v3',
-      auth: newClient,
-    });
+const youtubeFor = (auth: OAuth2Client) =>
+  google.youtube({
+    version: 'v3',
+    auth,
+  });
 
-  const youtubeAnalytics = (newClient: OAuth2Client) =>
-    google.youtubeAnalytics({
-      version: 'v2',
-      auth: newClient,
-    });
+const youtubeAnalyticsFor = (auth: OAuth2Client) =>
+  google.youtubeAnalytics({
+    version: 'v2',
+    auth,
+  });
 
-  const oauth2 = (newClient: OAuth2Client) =>
-    google.oauth2({
-      version: 'v2',
-      auth: newClient,
-    });
-
-  if (!clientId && !clientSecret) {
-    _clientAndYoutube = { client, youtube, oauth2, youtubeAnalytics };
-  }
-
-  return { client, youtube, oauth2, youtubeAnalytics };
-};
+const oauth2For = (auth: OAuth2Client) =>
+  google.oauth2({
+    version: 'v2',
+    auth,
+  });
 
 @Rules('YouTube must have on video attachment, it cannot be empty')
 export class YoutubeProvider extends SocialAbstract implements SocialProvider {
@@ -157,6 +152,24 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   };
 
   private readonly logger = new Logger(YoutubeProvider.name);
+
+  /**
+   * Request-scoped OAuth client for one channel. See the credential-isolation
+   * note above: sharing an OAuth2Client across calls lets concurrent channels
+   * overwrite each other's access token.
+   */
+  private channelClient(
+    accessToken: string,
+    clientInformation?: ClientInformation
+  ): OAuth2Client {
+    const client = oauthClient(
+      this.googleFetch,
+      clientInformation?.client_id,
+      clientInformation?.client_secret
+    );
+    client.setCredentials({ access_token: accessToken });
+    return client;
+  }
 
   editor = 'normal' as const;
   maxLength() {
@@ -348,7 +361,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async refreshToken(refresh_token: string, clientInformation?: ClientInformation): Promise<AuthTokenDetails> {
-    const { client, oauth2 } = clientAndYoutube(
+    const client = oauthClient(
       this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
@@ -361,7 +374,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     if (!credentials.expiry_date) {
       throw new Error('Failed to get YouTube token expiry date');
     }
-    const user = oauth2(client);
+    const user = oauth2For(client);
     const expiryDate = new Date(credentials.expiry_date);
     const unixTimestamp =
       Math.floor(expiryDate.getTime() / 1000) -
@@ -382,7 +395,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const state = makeOauthState();
-    const { client } = clientAndYoutube(
+    const client = oauthClient(
       this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
@@ -408,7 +421,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     },
     clientInformation?: ClientInformation
   ) {
-    const { client, oauth2 } = clientAndYoutube(
+    const client = oauthClient(
       this.googleFetch,
       clientInformation?.client_id,
       clientInformation?.client_secret
@@ -424,7 +437,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const { scopes } = await client.getTokenInfo(tokens.access_token);
     this.checkScopes(this.scopes, scopes);
 
-    const user = oauth2(client);
+    const user = oauth2For(client);
     const { data } = await user.userinfo.get();
 
     const expiryDate = new Date(tokens.expiry_date);
@@ -444,18 +457,43 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async pages(accessToken: string) {
-    const { client, youtube } = clientAndYoutube(this.googleFetch);
-    client.setCredentials({ access_token: accessToken });
-    const youtubeClient = youtube(client);
+    const youtubeClient = youtubeFor(this.channelClient(accessToken));
 
     try {
-      // Get all channels the user has access to
-      const response = await youtubeClient.channels.list({
-        part: ['snippet', 'contentDetails', 'statistics'],
-        mine: true,
-      });
+      // channels.list defaults to five results per page and exposes a
+      // nextPageToken. Follow every page so channels after the first one are
+      // not hidden from the connect selector.
+      const channels: youtube_v3.Schema$Channel[] = [];
+      const seenPageTokens = new Set<string>();
+      const seenChannelIds = new Set<string>();
+      let pageToken: string | undefined;
+      let pages = 0;
 
-      const channels = response.data.items || [];
+      do {
+        const response = await youtubeClient.channels.list({
+          part: ['snippet', 'contentDetails', 'statistics'],
+          mine: true,
+          maxResults: 50,
+          ...(pageToken ? { pageToken } : {}),
+        });
+
+        for (const channel of response.data.items || []) {
+          if (!channel.id || seenChannelIds.has(channel.id)) continue;
+          seenChannelIds.add(channel.id);
+          channels.push(channel);
+        }
+        if (++pages >= MAX_SELECTOR_PAGES) break;
+        const nextPageToken = response.data.nextPageToken || undefined;
+        if (
+          !nextPageToken ||
+          nextPageToken === pageToken ||
+          seenPageTokens.has(nextPageToken)
+        ) {
+          break;
+        }
+        seenPageTokens.add(nextPageToken);
+        pageToken = nextPageToken;
+      } while (pageToken);
 
       return channels.map((channel) => ({
         id: channel.id!,
@@ -478,9 +516,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   }
 
   async fetchPageInformation(accessToken: string, data: { id: string }) {
-    const { client, youtube } = clientAndYoutube(this.googleFetch);
-    client.setCredentials({ access_token: accessToken });
-    const youtubeClient = youtube(client);
+    const youtubeClient = youtubeFor(this.channelClient(accessToken));
 
     try {
       const response = await youtubeClient.channels.list({
@@ -538,11 +574,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   async deletePost(
     _id: string,
     accessToken: string,
-    postDetails: DeletePostDetails
+    postDetails: DeletePostDetails,
+    _integration?: Integration,
+    clientInformation?: ClientInformation
   ) {
-    const { client, youtube } = clientAndYoutube(this.googleFetch);
-    client.setCredentials({ access_token: accessToken });
-    const youtubeClient = youtube(client);
+    const youtubeClient = youtubeFor(
+      this.channelClient(accessToken, clientInformation)
+    );
     return runSocialDelete(() =>
       postDetails.parentReleaseId
         ? youtubeClient.comments.delete({ id: postDetails.releaseId })
@@ -553,13 +591,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   async post(
     id: string,
     accessToken: string,
-    postDetails: PostDetails[]
+    postDetails: PostDetails[],
+    _integration?: Integration,
+    clientInformation?: ClientInformation
   ): Promise<PostResponse[]> {
     const [firstPost, ...comments] = postDetails;
-
-    const { client, youtube } = clientAndYoutube(this.googleFetch);
-    client.setCredentials({ access_token: accessToken });
-    const youtubeClient = youtube(client);
 
     const { settings }: { settings: YoutubeSettingsDto } = firstPost;
 
@@ -570,6 +606,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         `Failed to fetch media: ${mediaResponse.status} ${mediaResponse.statusText}`
       );
     }
+
+    // Build the client after the download wait so it is scoped to this call and
+    // cannot be replaced by a concurrent channel while the upload is in flight.
+    const youtubeClient = youtubeFor(
+      this.channelClient(accessToken, clientInformation)
+    );
 
     const all: GaxiosResponse<Schema$Video> = await this.runInConcurrent(
       async () =>
@@ -601,25 +643,37 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
 
     if (settings?.thumbnail?.path) {
-      const thumbnailResponse = await safeFetch(settings.thumbnail.path, {
-        timeoutMs: 300_000,
-      });
-      if (!thumbnailResponse.ok) {
-        throw new Error(
-          `Failed to fetch thumbnail: ${thumbnailResponse.status} ${thumbnailResponse.statusText}`
+      // The video is already live. A thumbnail is best-effort: fetching or
+      // setting it must never throw a retriable error, or Inngest would re-run
+      // this step and upload the whole video again.
+      try {
+        const thumbnailResponse = await safeFetch(settings.thumbnail.path, {
+          timeoutMs: 300_000,
+        });
+        if (!thumbnailResponse.ok) {
+          this.logger.warn(
+            `YouTube uploaded video ${all?.data?.id} but its thumbnail could not be fetched (${thumbnailResponse.status})`
+          );
+        } else {
+          await this.runInConcurrent(async () =>
+            youtubeClient.thumbnails.set(
+              {
+                videoId: all?.data?.id!,
+                media: {
+                  body: Readable.fromWeb(thumbnailResponse.body as any),
+                },
+              },
+              { timeout: 300_000 }
+            )
+          );
+        }
+      } catch {
+        // Do not log the raw error: a transport failure includes the thumbnail
+        // URL, which can carry a token.
+        this.logger.warn(
+          `YouTube uploaded video ${all?.data?.id} but its thumbnail could not be set`
         );
       }
-      await this.runInConcurrent(async () =>
-        youtubeClient.thumbnails.set(
-          {
-            videoId: all?.data?.id!,
-            media: {
-              body: Readable.fromWeb(thumbnailResponse.body as any),
-            },
-          },
-          { timeout: 300_000 }
-        )
-      );
     }
 
     return [
@@ -635,16 +689,16 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   async analytics(
     id: string,
     accessToken: string,
-    date: number
+    date: number,
+    clientInformation?: ClientInformation
   ): Promise<AnalyticsData[]> {
     try {
       const endDate = dayjs().format('YYYY-MM-DD');
       const startDate = dayjs().subtract(date, 'day').format('YYYY-MM-DD');
 
-      const { client, youtubeAnalytics } = clientAndYoutube(this.googleFetch);
-      client.setCredentials({ access_token: accessToken });
-
-      const youtubeClient = youtubeAnalytics(client);
+      const youtubeClient = youtubeAnalyticsFor(
+        this.channelClient(accessToken, clientInformation)
+      );
       const { data } = await youtubeClient.reports.query({
         ids: 'channel==MINE',
         startDate,
@@ -732,14 +786,15 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     integrationId: string,
     accessToken: string,
     postId: string,
-    date: number
+    date: number,
+    clientInformation?: ClientInformation
   ): Promise<AnalyticsData[]> {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      const { client, youtube } = clientAndYoutube(this.googleFetch);
-      client.setCredentials({ access_token: accessToken });
-      const youtubeClient = youtube(client);
+      const youtubeClient = youtubeFor(
+        this.channelClient(accessToken, clientInformation)
+      );
 
       // Fetch video statistics
       const response = await youtubeClient.videos.list({
@@ -803,45 +858,170 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    _integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
-      const { client, youtube } = clientAndYoutube(this.googleFetch);
-      client.setCredentials({ access_token: accessToken });
-      const youtubeClient = youtube(client);
+      const youtubeClient = youtubeFor(
+        this.channelClient(accessToken, clientInformation)
+      );
 
       const response = await youtubeClient.commentThreads.list({
         part: ['snippet', 'replies'],
         videoId: postId,
-        maxResults: 50,
+        maxResults: 100,
         pageToken: cursor,
       });
 
-      const comments: SocialCommentDTO[] = (response.data.items || []).map(
-        (item: any) => {
-          const snippet = item.snippet?.topLevelComment?.snippet;
-          return {
-            platformCommentId: item.id,
-            author: {
-              id: snippet?.authorChannelId?.value || '',
-              name: snippet?.authorDisplayName || '',
-              username: snippet?.authorChannelUrl || '',
-              picture: snippet?.authorProfileImageUrl || '',
-            },
-            content: snippet?.textOriginal || '',
-            createdAt: snippet?.publishedAt || '',
-            likeCount: snippet?.likeCount || 0,
-            replyCount: item.snippet?.totalReplyCount || 0,
-          };
+      const mapComment = (
+        comment: any,
+        parentPlatformCommentId?: string,
+        replyCount?: number
+      ): SocialCommentDTO => {
+        const snippet = comment?.snippet;
+        return {
+          platformCommentId: comment?.id || '',
+          parentPlatformCommentId,
+          author: {
+            id: snippet?.authorChannelId?.value || '',
+            name: snippet?.authorDisplayName || '',
+            username: snippet?.authorChannelUrl || '',
+            picture: snippet?.authorProfileImageUrl || '',
+          },
+          content: snippet?.textOriginal || '',
+          createdAt: snippet?.publishedAt || '',
+          likeCount: snippet?.likeCount || 0,
+          ...(replyCount !== undefined ? { replyCount } : {}),
+        };
+      };
+
+      const comments: SocialCommentDTO[] = [];
+      const seenIds = new Set<string>();
+      const pushComment = (comment: SocialCommentDTO) => {
+        if (!comment.platformCommentId || seenIds.has(comment.platformCommentId)) {
+          return;
         }
-      );
+        seenIds.add(comment.platformCommentId);
+        comments.push(comment);
+      };
+      let complete = true;
+      // commentThreads.list embeds at most five replies per thread. The rest
+      // must be paged through comments.list(parentId) or they vanish from the
+      // authoritative set and get soft-deleted by reconciliation. The request
+      // budget is per fetchComments call so one large thread cannot consume the
+      // shared YouTube quota for every thread on the page.
+      const MAX_REPLY_REQUESTS = 20;
+      const REPLY_PAGE_SIZE = 100;
+      let replyRequests = 0;
 
-      const nextCursor =
-        response.data.nextPageToken || undefined;
+      for (const item of response.data.items || []) {
+        const topLevel = item.snippet?.topLevelComment;
+        const topLevelId = topLevel?.id || item.id || '';
+        if (!topLevelId) continue;
 
-      return { comments, nextCursor };
+        const totalReplies = Number(item.snippet?.totalReplyCount || 0);
+        pushComment(
+          mapComment({ ...topLevel, id: topLevelId }, undefined, totalReplies)
+        );
+
+        const inlineReplies: any[] = Array.isArray(item.replies?.comments)
+          ? item.replies.comments
+          : [];
+        for (const reply of inlineReplies) {
+          pushComment(mapComment(reply, topLevelId));
+        }
+
+        if (inlineReplies.length < totalReplies) {
+          let replyPageToken: string | undefined;
+          do {
+            if (replyRequests >= MAX_REPLY_REQUESTS) {
+              // The page is not a complete thread set, so reconciliation must
+              // be skipped rather than deleting replies we never fetched.
+              complete = false;
+              break;
+            }
+            replyRequests += 1;
+
+            const repliesResponse = await youtubeClient.comments.list({
+              part: ['snippet'],
+              parentId: topLevelId,
+              maxResults: REPLY_PAGE_SIZE,
+              pageToken: replyPageToken,
+            });
+
+            for (const reply of repliesResponse.data.items || []) {
+              pushComment(mapComment(reply, topLevelId));
+            }
+
+            replyPageToken = repliesResponse.data.nextPageToken || undefined;
+          } while (replyPageToken);
+        }
+      }
+
+      const nextCursor = response.data.nextPageToken || undefined;
+
+      return { comments, nextCursor, complete };
     } catch (err) {
       throw err;
+    }
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    try {
+      const youtubeClient = youtubeFor(
+        this.channelClient(accessToken, clientInformation)
+      );
+
+      // A root comment is created as a new thread; comments.insert only accepts
+      // a real parent comment ID and is reserved for replies.
+      const response = await youtubeClient.commentThreads.insert({
+        part: ['snippet'],
+        requestBody: {
+          snippet: {
+            videoId: postId,
+            topLevelComment: {
+              snippet: {
+                textOriginal: message,
+              },
+            },
+          },
+        },
+      });
+
+      const snippet = response.data.snippet?.topLevelComment?.snippet;
+
+      return {
+        platformCommentId: response.data.id || '',
+        author: {
+          id: snippet?.authorChannelId?.value || '',
+          name: snippet?.authorDisplayName || '',
+          username: snippet?.authorChannelUrl || '',
+          picture: snippet?.authorProfileImageUrl || '',
+        },
+        content: snippet?.textOriginal || message,
+        createdAt: snippet?.publishedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      this.logger.error(
+        `YouTube createComment error: ${(err as Error)?.message || 'unknown'}`
+      );
+      return {
+        platformCommentId: '',
+        author: {
+          id: '',
+          name: '',
+          username: '',
+        },
+        content: message,
+        createdAt: new Date().toISOString(),
+      };
     }
   }
 
@@ -851,12 +1031,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _postId: string,
     parentCommentId: string,
     message: string,
-    _integration: Integration
+    _integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     try {
-      const { client, youtube } = clientAndYoutube(this.googleFetch);
-      client.setCredentials({ access_token: accessToken });
-      const youtubeClient = youtube(client);
+      const youtubeClient = youtubeFor(
+        this.channelClient(accessToken, clientInformation)
+      );
 
       const response = await youtubeClient.comments.insert({
         part: ['snippet'],

@@ -16,6 +16,15 @@ const STATUS_PRECEDENCE: Record<EmailStatus, number> = {
 
 const TERMINAL_NEGATIVES: Set<EmailStatus> = new Set(['bounced', 'complained']);
 
+// Statuses that must not be overwritten by `incoming`: anything at or above its
+// precedence (including both terminal negatives, which rank highest).
+function blockedStatusesFor(incoming: EmailStatus): string[] {
+  const incomingRank = STATUS_PRECEDENCE[incoming] ?? -1;
+  return Object.keys(STATUS_PRECEDENCE).filter(
+    (status) => STATUS_PRECEDENCE[status as EmailStatus] >= incomingRank,
+  );
+}
+
 @Injectable()
 export class EmailLogService {
   private readonly _logger = new Logger(EmailLogService.name);
@@ -75,6 +84,7 @@ export class EmailLogService {
         existing.id,
         existing.organizationId ?? null,
         event.status,
+        blockedStatusesFor(event.status),
         event.status === 'delivered' ? event.occurredAt : undefined,
       );
     } else {

@@ -1,6 +1,6 @@
 'use client';
 import { Button } from '@postmill-ai/react/form/button';
-import { FC, useCallback, useEffect, useState } from 'react';
+import { FC, useCallback, useId, useState } from 'react';
 import clsx from 'clsx';
 import Loading from '@postmill-ai/frontend/components/layout/loading';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -26,16 +26,11 @@ const AiVideoModal: FC<{
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const setLocked = useLaunchStore((p) => p.setLocked);
+  const acquireLock = useLaunchStore((p) => p.acquireLock);
+  const releaseLock = useLaunchStore((p) => p.releaseLock);
+  const lockOwner = `ai-video:${useId()}`;
   const [prompt, setPrompt] = useState('');
   const [polling, setPolling] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      setLocked(false);
-      setLoading(false);
-    };
-  }, [setLocked, setLoading]);
 
   const pollJob = useCallback(
     async (jobId: string): Promise<{ id: string; path: string } | null> => {
@@ -84,7 +79,7 @@ const AiVideoModal: FC<{
     }
 
     setLoading(true);
-    setLocked(true);
+    acquireLock(lockOwner);
     setPolling(true);
     close();
 
@@ -121,11 +116,11 @@ const AiVideoModal: FC<{
         'warning'
       );
     } finally {
-      setLocked(false);
+      releaseLock(lockOwner);
       setLoading(false);
       setPolling(false);
     }
-  }, [prompt, fetch, close, setLoading, setLocked, toaster, t, onChange, pollJob]);
+  }, [prompt, fetch, close, setLoading, acquireLock, releaseLock, lockOwner, toaster, t, onChange, pollJob]);
 
   return (
     <div className="flex flex-col gap-[16px]">
@@ -182,19 +177,24 @@ export const AiVideo: FC<{
   }, [loading, disabled, onChange, modals, t]);
 
   return (
-    <div className="relative">
-      <div
+    <div
+      className="relative"
+      title={
+        disabled
+          ? t(
+              'configure_video_provider',
+              'Configure a video provider in Settings → Media'
+            )
+          : undefined
+      }
+    >
+      <button
+        type="button"
         onClick={openVideoModal}
-        title={
-          disabled
-            ? t(
-                'configure_video_provider',
-                'Configure a video provider in Settings → Media'
-              )
-            : undefined
-        }
+        aria-label={t('ai_video_label', 'AI Video')}
+        disabled={disabled}
         className={clsx(
-          'h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
+          'border-0 h-[30px] rounded-[6px] justify-center items-center flex bg-newColColor px-[8px]',
           disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
         )}
       >
@@ -234,7 +234,7 @@ export const AiVideo: FC<{
             {t('ai_video_label', 'AI Video')}
           </div>
         </div>
-      </div>
+      </button>
     </div>
   );
 };

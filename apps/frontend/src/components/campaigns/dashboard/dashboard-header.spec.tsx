@@ -1,6 +1,6 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mockFetch = vi.fn();
 const mockShow = vi.fn();
@@ -12,6 +12,12 @@ let permissionsResolved = true;
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
+}));
+
+vi.mock('next/link', () => ({
+  default: ({ children, href }: { children: React.ReactNode; href: string }) => (
+    <a href={href}>{children}</a>
+  ),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
@@ -112,7 +118,7 @@ describe('campaign DashboardHeader permissions', () => {
     for (const label of ['Edit', 'Copy', 'Archive', 'Delete']) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
-    for (const label of ['Replies', 'Download CSV', 'Download PDF']) {
+    for (const label of ['Inbox', 'Download CSV', 'Download PDF']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy();
     }
   });
@@ -135,6 +141,13 @@ describe('campaign DashboardHeader permissions', () => {
     expect(screen.getByRole('button', { name: 'Share report' })).toBeTruthy();
   });
 
+  it('uses the translated teammate fallback instead of creator email', () => {
+    renderHeader({ createdBy: { id: 'u1', name: null, email: 'private@example.com' } });
+
+    expect(screen.getByRole('link', { name: 'Team member' })).toBeTruthy();
+    expect(screen.queryByText(/private@example.com/)).toBeNull();
+  });
+
   it('retains controls while permissions are unresolved', () => {
     permissions = {};
     permissionsResolved = false;
@@ -144,6 +157,14 @@ describe('campaign DashboardHeader permissions', () => {
     expect(screen.getByRole('button', { name: 'New post' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeTruthy();
+  });
+
+  it('labels the campaign inbox action Inbox and keeps it pointed at /replies', () => {
+    renderHeader();
+
+    const inbox = menuItems.find((item) => item.label === 'Inbox');
+    expect(inbox.href).toBe('/replies?campaignId=c1');
+    expect(menuItems.some((item) => item.label === 'Replies')).toBe(false);
   });
 });
 
@@ -189,5 +210,88 @@ describe('DashboardHeader mutation failures', () => {
     await action('Delete')();
     expect(mockShow).toHaveBeenCalledWith('Campaign deleted', 'success');
     expect(mockMutate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DashboardHeader share control', () => {
+  it('ignores a second click while the enable request is in flight', async () => {
+    let resolveFetch: (value: unknown) => void = () => undefined;
+    mockFetch.mockReturnValue(new Promise((resolve) => { resolveFetch = resolve; }));
+
+    renderHeader();
+    const button = screen.getByRole('button', { name: 'Share report' });
+
+    fireEvent.click(button);
+    fireEvent.click(button);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('true'));
+
+    resolveFetch({ ok: true, json: async () => ({ shareToken: 'minted-token' }) });
+
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull());
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockShow).toHaveBeenCalledWith('Public share link created', 'success');
+  });
+});
+
+let clickSpy: ReturnType<typeof vi.spyOn>;
+
+describe('DashboardHeader report downloads', () => {
+  beforeEach(() => {
+    (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:report');
+    (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn();
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    clickSpy.mockRestore();
+    cleanup();
+  });
+
+  it('downloads CSV through the authenticated fetch wrapper', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['date,views']),
+    });
+
+    renderHeader();
+    await action('Download CSV')();
+
+    expect(mockFetch).toHaveBeenCalledWith('/campaigns/c1/report?format=csv');
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(mockShow).toHaveBeenCalledWith('Report downloaded', 'success');
+  });
+
+  it('downloads PDF through the authenticated fetch wrapper', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['%PDF-1.7']),
+    });
+
+    renderHeader();
+    await action('Download PDF')();
+
+    expect(mockFetch).toHaveBeenCalledWith('/campaigns/c1/report?format=pdf');
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(mockShow).toHaveBeenCalledWith('Report downloaded', 'success');
+  });
+
+  it('shows a failure message and downloads nothing when the report request fails', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 404,
+      blob: async () => new Blob(['not found']),
+    });
+
+    renderHeader();
+    await action('Download CSV')();
+
+    expect(mockShow).toHaveBeenCalledWith('Download failed', 'warning');
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+    expect(mockShow).not.toHaveBeenCalledWith('Report downloaded', 'success');
   });
 });

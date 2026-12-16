@@ -32,6 +32,15 @@ export class MediaJobsQueryDto {
   provider?: string;
 
   /**
+   * Designer remount re-attach: return only the jobs owned by this design.
+   * Null-design jobs (dashboard/API/legacy) never match.
+   */
+  @IsOptional()
+  @IsString()
+  @Length(1, 64)
+  designId?: string;
+
+  /**
    * Id of the last job on the previous page. Prisma ids here are cuids, not
    * uuids — validating as a uuid rejected every real cursor with a 400.
    */
