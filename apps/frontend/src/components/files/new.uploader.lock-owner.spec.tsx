@@ -1,4 +1,5 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import React, { useEffect } from 'react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -152,6 +153,41 @@ const addFile = (uppy: any, name: string) => {
   return id;
 };
 
+type CaptureUppy = (uppy: any) => void;
+
+const SlotUploader = ({ onUppy }: { onUppy: CaptureUppy }) => {
+  const uppy = useUppyUploader({
+    onUploadSuccess: vi.fn(),
+    onStart: vi.fn(),
+    onEnd: vi.fn(),
+    allowedFileTypes: 'image/*',
+  });
+  useEffect(() => {
+    onUppy(uppy);
+  }, [onUppy, uppy]);
+  return null;
+};
+
+const UploaderSlot = ({
+  show,
+  onUppy,
+}: {
+  show: boolean;
+  onUppy: CaptureUppy;
+}) => <div>{show ? <SlotUploader onUppy={onUppy} /> : null}</div>;
+
+const complete = async (uppy: any, id: string, name: string) => {
+  await act(async () => {
+    await uppy.emit('complete', localComplete([{ id, name }]));
+  });
+};
+
+const settle = async () => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+};
+
 beforeEach(() => {
   useLaunchStore.getState().reset();
   h.instances = [];
@@ -210,6 +246,50 @@ describe('useUppyUploader composer lock ownership', () => {
     expect(useLaunchStore.getState().lockedBy).toEqual([]);
   });
 
+  it('gives a remounted editor at the same tree position a fresh lock owner', async () => {
+    const props = {
+      onUploadSuccess: vi.fn(),
+      onStart: vi.fn(),
+      onEnd: vi.fn(),
+      allowedFileTypes: 'image/*',
+    };
+    const Child = () => {
+      useUppyUploader(props);
+      return null;
+    };
+    const Host = ({ show }: { show: boolean }) => (show ? <Child /> : null);
+
+    const view = render(<Host show={true} />);
+    await act(async () => {});
+    const firstUppy = h.instances[h.instances.length - 1];
+    const firstFileId = addFile(firstUppy, 'a.png');
+    const firstOwner = useLaunchStore.getState().lockedBy[0];
+
+    view.rerender(<Host show={false} />);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
+
+    view.rerender(<Host show={true} />);
+    await act(async () => {});
+    const secondUppy = h.instances[h.instances.length - 1];
+    addFile(secondUppy, 'b.png');
+    const secondOwner = useLaunchStore.getState().lockedBy[0];
+
+    expect(secondOwner).not.toBe(firstOwner);
+
+    // A stale completion from the replaced mount at the same tree position
+    // must not release the new mount's lock either.
+    await act(async () => {
+      await firstUppy.emit(
+        'complete',
+        localComplete([{ id: firstFileId, name: 'a.png' }])
+      );
+    });
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toEqual([secondOwner]);
+    view.unmount();
+  });
+
   it('stays locked until every live uploader settles', async () => {
     const first = renderUploader();
     await act(async () => {});
@@ -234,5 +314,135 @@ describe('useUppyUploader composer lock ownership', () => {
       );
     });
     expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('stays locked when one of two live uploads completes', async () => {
+    const first = renderUploader();
+    await settle();
+    const firstFileId = addFile(first.uppy, 'a.png');
+
+    const second = renderUploader();
+    await settle();
+    const secondFileId = addFile(second.uppy, 'b.png');
+    expect(useLaunchStore.getState().lockedBy).toHaveLength(2);
+
+    await complete(first.uppy, firstFileId, 'a.png');
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toHaveLength(1);
+
+    await complete(second.uppy, secondFileId, 'b.png');
+    expect(useLaunchStore.getState().locked).toBe(false);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
+  });
+
+  it('does not let an error in one host unlock another in-flight host', async () => {
+    const first = renderUploader();
+    await settle();
+    addFile(first.uppy, 'a.png');
+
+    const second = renderUploader();
+    await settle();
+    const secondFileId = addFile(second.uppy, 'b.png');
+
+    await act(async () => {
+      await first.uppy.emit('error');
+    });
+    await settle();
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toHaveLength(1);
+
+    await complete(second.uppy, secondFileId, 'b.png');
+    expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('does not let a host unmount release a lock another in-flight upload holds', async () => {
+    const first = renderUploader();
+    await settle();
+    addFile(first.uppy, 'a.png');
+
+    const second = renderUploader();
+    await settle();
+    const secondFileId = addFile(second.uppy, 'b.png');
+
+    first.unmount();
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toHaveLength(1);
+
+    await complete(second.uppy, secondFileId, 'b.png');
+    expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('ignores a completion from a host that already unmounted', async () => {
+    const first = renderUploader();
+    await settle();
+    const firstFileId = addFile(first.uppy, 'a.png');
+
+    const second = renderUploader();
+    await settle();
+    const secondFileId = addFile(second.uppy, 'b.png');
+
+    first.unmount();
+    await complete(first.uppy, firstFileId, 'a.png');
+
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toHaveLength(1);
+
+    await complete(second.uppy, secondFileId, 'b.png');
+    expect(useLaunchStore.getState().locked).toBe(false);
+  });
+
+  it('gives a remounted uploader at the same position a fresh owner', async () => {
+    let slotUppy: any = null;
+    const captureUppy = (uppy: any) => {
+      slotUppy = uppy;
+    };
+    const view = render(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    addFile(slotUppy, 'a.png');
+    const firstOwner = useLaunchStore.getState().lockedBy[0];
+
+    view.rerender(<UploaderSlot show={false} onUppy={captureUppy} />);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
+
+    view.rerender(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    addFile(slotUppy, 'b.png');
+    const secondOwner = useLaunchStore.getState().lockedBy[0];
+
+    expect(secondOwner).not.toBe(firstOwner);
+  });
+
+  it('keeps a replacement uploader locked when an old deferred request settles at the same position', async () => {
+    let slotUppy: any = null;
+    const captureUppy = (uppy: any) => {
+      slotUppy = uppy;
+    };
+    const view = render(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    const oldUppy = slotUppy;
+    const oldFileId = addFile(oldUppy, 'a.png');
+    expect(useLaunchStore.getState().locked).toBe(true);
+
+    view.rerender(<UploaderSlot show={false} onUppy={captureUppy} />);
+    expect(useLaunchStore.getState().locked).toBe(false);
+
+    view.rerender(<UploaderSlot show onUppy={captureUppy} />);
+    await settle();
+    const newUppy = slotUppy;
+    expect(newUppy).not.toBe(oldUppy);
+    const newFileId = addFile(newUppy, 'b.png');
+    const replacementOwners = [...useLaunchStore.getState().lockedBy];
+    expect(replacementOwners).toHaveLength(1);
+
+    // The old deferred request settles after the replacement acquired its lock.
+    await complete(oldUppy, oldFileId, 'a.png');
+    expect(useLaunchStore.getState().locked).toBe(true);
+    expect(useLaunchStore.getState().lockedBy).toEqual(replacementOwners);
+
+    await complete(newUppy, newFileId, 'b.png');
+    expect(useLaunchStore.getState().locked).toBe(false);
+    expect(useLaunchStore.getState().lockedBy).toEqual([]);
   });
 });

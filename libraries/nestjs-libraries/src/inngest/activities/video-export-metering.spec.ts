@@ -68,6 +68,7 @@ describe('MediaJobsActivity — video export metering', () => {
     const lifecycle = {
       processJob: vi.fn().mockResolvedValue(undefined),
       reclaimStaleLandingJobs: vi.fn().mockResolvedValue(undefined),
+      resumePendingExtraArtifactBatches: vi.fn().mockResolvedValue(0),
       completeJobWithBuffer: vi.fn().mockResolvedValue(undefined),
       ...((overrides.lifecycle as any) || {}),
     };

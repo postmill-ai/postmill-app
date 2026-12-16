@@ -571,9 +571,11 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
 
   function repoForMigrate(page: any[]) {
     return makeRepo({
-      findById: vi.fn().mockImplementation((id: string) =>
-        Promise.resolve(id === 'src' ? source : target)
-      ),
+      findById: vi
+        .fn()
+        .mockImplementation((_orgId: string, id: string) =>
+          Promise.resolve(id === 'src' ? source : target)
+        ),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
   }
@@ -745,6 +747,99 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.nextCursor).toBe('m1');
   });
 
+  // KAN-1244: a descendant folder with no direct storageProviderId inherits its
+  // mount root at runtime. Migration selects those rows by File provenance, so a
+  // page can contain files outside the mount root's immediate folder; every page
+  // must be drained before `done` and each moved row stamped with the destination.
+  it('migrates descendant-folder files across pages before reporting done', async () => {
+    const cloudTarget = {
+      ...target,
+      id: 'tgt-cloud',
+      name: 'Target S3',
+      type: StorageProviderType.S3,
+      credentials: 'enc:{}',
+      region: 'us-east-1',
+      bucket: 'tgt-bucket',
+    };
+    const pages = [
+      [{ id: 'm1', name: 'root.png', path: 'p1', type: 'image', fileSize: 10 }],
+      [{ id: 'm2', name: 'nested.png', path: 'p2', type: 'image', fileSize: 10 }],
+      [] as any[],
+    ];
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'src' ? source : cloudTarget)
+      ),
+      findSourceMediaPage: vi
+        .fn()
+        .mockImplementation(() => Promise.resolve(pages.shift())),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+    });
+    adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+    adapterMock.writeBuffer
+      .mockResolvedValueOnce('new-p1')
+      .mockResolvedValueOnce('new-p2');
+    const service = makeStorageService(repo);
+
+    const first = await service.migrate('src', 'tgt-cloud', 'org-1', undefined, 1);
+    expect(first).toMatchObject({ migrated: 1, done: false, nextCursor: 'm1' });
+
+    const second = await service.migrate(
+      'src',
+      'tgt-cloud',
+      'org-1',
+      first.nextCursor,
+      1
+    );
+    expect(second).toMatchObject({ migrated: 1, done: false, nextCursor: 'm2' });
+
+    const last = await service.migrate(
+      'src',
+      'tgt-cloud',
+      'org-1',
+      second.nextCursor,
+      1
+    );
+    expect(last).toMatchObject({ migrated: 0, done: true });
+
+    expect(repo.findSourceMediaPage).toHaveBeenNthCalledWith(
+      1,
+      'org-1',
+      source,
+      undefined,
+      1
+    );
+    expect(repo.findSourceMediaPage).toHaveBeenNthCalledWith(
+      2,
+      'org-1',
+      source,
+      'm1',
+      1
+    );
+    expect(repo.findSourceMediaPage).toHaveBeenNthCalledWith(
+      3,
+      'org-1',
+      source,
+      'm2',
+      1
+    );
+    expect(repo.updateMediaLocation).toHaveBeenNthCalledWith(
+      1,
+      'org-1',
+      'm1',
+      'new-p1',
+      'target-folder',
+      'tgt-cloud'
+    );
+    expect(repo.updateMediaLocation).toHaveBeenNthCalledWith(
+      2,
+      'org-1',
+      'm2',
+      'new-p2',
+      'target-folder',
+      'tgt-cloud'
+    );
+  });
   it('migrates every file across 25-file batch boundaries', async () => {
     const files = Array.from({ length: 60 }, (_, index) => ({
       id: `m-${String(index).padStart(3, '0')}`,
@@ -852,7 +947,6 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(failed).toBe(1);
     expect(remaining.map((file) => file.id)).toEqual(['m-002']);
   });
-
   it('rejects migrating a provider onto itself', async () => {
     const auditService = { create: vi.fn() } as unknown as AuditService;
     const service = makeStorageService(makeRepo(), auditService);

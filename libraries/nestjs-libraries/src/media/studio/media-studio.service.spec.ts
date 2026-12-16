@@ -657,7 +657,13 @@ describe('MediaStudioService', () => {
         'https://provider.test/a.png',
         metadata,
         undefined,
-        { rethrowStorageQuota: true },
+        {
+          rethrowStorageQuota: true,
+          extraArtifactUrls: [
+            'https://provider.test/b.png',
+            'https://provider.test/c.png',
+          ],
+        },
       );
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledTimes(1);
       expect(lifecycle.landExtraArtifacts).toHaveBeenCalledWith(

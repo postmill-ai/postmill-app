@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -19,8 +19,13 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
 
-const acquireLock = vi.fn();
-const releaseLock = vi.fn();
+const heldLocks = new Set<string>();
+const acquireLock = vi.fn((owner: string) => {
+  heldLocks.add(owner);
+});
+const releaseLock = vi.fn((owner: string) => {
+  heldLocks.delete(owner);
+});
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (
     selector: (state: {
@@ -44,8 +49,24 @@ const openImageModal = async () => {
   fireEvent.click(screen.getByText('AI Image'));
   await waitFor(() => expect(openModal).toHaveBeenCalledTimes(1));
   const config = openModal.mock.calls[0][0] as ModalConfig;
-  render(<>{config.children(vi.fn())}</>);
+  const modal = render(<>{config.children(vi.fn())}</>);
+  return { config, modal };
 };
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+};
+
+const imageResponse = (id: string) =>
+  ({
+    ok: true,
+    status: 200,
+    json: async () => ({ id, path: `/${id}.png` }),
+  }) as Response;
 
 const submitPrompt = async () => {
   fireEvent.change(
@@ -64,6 +85,7 @@ beforeEach(() => {
   openModal.mockClear();
   acquireLock.mockClear();
   releaseLock.mockClear();
+  heldLocks.clear();
 });
 
 afterEach(cleanup);
@@ -93,6 +115,47 @@ describe('AiImage generation failures', () => {
     await waitFor(() =>
       expect(toastShow).toHaveBeenCalledWith('Failed to generate image', 'warning')
     );
+  });
+});
+
+describe('AiImage lock ownership across modal replacements', () => {
+  it('keeps a replacement operation locked when a deferred request at the same position settles', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    fetchMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const { config, modal } = await openImageModal();
+    await submitPrompt();
+
+    const firstOwner = acquireLock.mock.calls[0][0];
+    expect(heldLocks.has(firstOwner)).toBe(true);
+
+    // Close the old modal, then mount a replacement at the same tree position.
+    modal.rerender(<>{null}</>);
+    modal.rerender(<>{config.children(vi.fn())}</>);
+    await submitPrompt();
+
+    const secondOwner = acquireLock.mock.calls[1][0];
+    expect(secondOwner).not.toBe(firstOwner);
+    expect(heldLocks.has(secondOwner)).toBe(true);
+
+    await act(async () => {
+      first.resolve(imageResponse('first'));
+      await first.promise;
+    });
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(firstOwner));
+
+    // The old request settled, but the replacement request is still in flight.
+    expect(heldLocks.has(secondOwner)).toBe(true);
+
+    await act(async () => {
+      second.resolve(imageResponse('second'));
+      await second.promise;
+    });
+    await waitFor(() => expect(releaseLock).toHaveBeenCalledWith(secondOwner));
+    expect(heldLocks.size).toBe(0);
   });
 });
 

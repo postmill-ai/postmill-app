@@ -10,6 +10,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
 import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { redactError } from '@postmill-ai/provider-kernel';
 import {
   heyGenHeaders,
@@ -449,7 +450,8 @@ export class HeyGenService {
           model: 'heygen',
           version,
           folderId: params.folderId,
-          inputJson: JSON.stringify({ source: sourceUrl, language }),
+          // Persisted job metadata must not retain URL userinfo, path, query credentials, or fragment.
+          inputJson: JSON.stringify({ source: redactUrlForTelemetry(sourceUrl), language }),
         });
         try {
           const webhook = this._lifecycle.webhookUrlFor(job.id, orgId);

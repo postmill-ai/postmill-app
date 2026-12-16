@@ -1,6 +1,6 @@
 'use client';
 
-import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage, Layer, Rect, Group } from 'react-konva';
 import type Konva from 'konva';
@@ -570,7 +570,9 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   // Bumped when a fresh batch is enqueued so the poller starts on the new jobs
   // immediately (a retry happens while the rendering step is already open).
   const [pollTick, setPollTick] = useState(0);
-  useEffect(() => {
+  // Layout effect so Retry/Back handlers fired right after Render Failed
+  // renders see the committed jobs, never the previous render's list.
+  useLayoutEffect(() => {
     renderJobsRef.current = renderJobs;
   }, [renderJobs]);
   // Settings the enqueued batch was started with. Coming Back and starting a
