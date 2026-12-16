@@ -963,6 +963,7 @@
   "no_templates": "Nog geen berichtsjablonen gemaakt",
   "templates_empty_hint": "Met berichtsjablonen sla je groepen kanalen, content en media samen op, zodat je ze snel kunt hergebruiken bij het maken van nieuwe berichten.",
   "failed_loading_templates": "Sjablonen laden mislukt",
+  "failed_loading_integrations": "Integraties laden mislukt",
   "template_saved": "Sjabloon opgeslagen",
   "template_save_failed": "Sjabloon opslaan mislukt",
   "template_deleted": "Sjabloon verwijderd",

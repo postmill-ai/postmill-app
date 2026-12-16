@@ -85,10 +85,26 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
   const syncLast = useWatch({ name: 'syncLast', control: form.control });
   const integrations = useWatch({ name: 'integrations', control: form.control });
 
-  const integration = useCallback(async () => (await fetch('/integrations/list')).json(), [fetch]);
-  const { data: dataList, isLoading } = useSWR('integrations', integration, {
+  const integration = useCallback(async () => {
+    const res = await fetch('/integrations/list');
+    // The shared fetch returns the response instead of throwing on 4xx/5xx.
+    // PickPlatforms calls integrations.filter(...), so an error envelope (or a
+    // 2xx without the integrations array) must not reach it as data.
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({} as any));
+      const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+      throw Object.assign(
+        new Error(message || t('failed_loading_integrations', 'Failed to load integrations')),
+        { status: res.status }
+      );
+    }
+    const data = await res.json().catch(() => null);
+    return { integrations: Array.isArray(data?.integrations) ? data.integrations : [] };
+  }, [fetch, t]);
+  const { data: dataList, isLoading, error: integrationsError } = useSWR('integrations', integration, {
     revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false,
     revalidateOnMount: true, refreshWhenHidden: false, refreshWhenOffline: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 
   const changeIntegration = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -134,9 +150,22 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
       return;
     }
     try {
-      const { success, url: newUrl } = await (await fetch(`/autopost/send?url=${encodeURIComponent(u)}`, {
+      const res = await fetch(`/autopost/send?url=${encodeURIComponent(u)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-      })).json();
+      });
+      // The shared fetch returns the response on 4xx/5xx instead of throwing.
+      // A refusal envelope has no `success`, so parsing it unconditionally
+      // reported an invalid RSS feed instead of the server's refusal (or threw
+      // into an empty catch when the 402 dialog had already spent the body).
+      if (!res.ok) {
+        setValid('');
+        toast.show(
+          await readErrorMessage(res, t('error_occurred', 'An error occurred. Please try again.')),
+          'warning'
+        );
+        return;
+      }
+      const { success, url: newUrl } = await res.json();
       if (!success) {
         setValid('');
         toast.show(t('rss_feed_invalid', 'Could not use this RSS feed'), 'warning');
@@ -146,7 +175,8 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
       setValid(u);
       setLastUrl(newUrl);
     } catch {
-      /** empty **/
+      setValid('');
+      toast.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
     }
   }, [fetch, form, toast, t]);
 
@@ -190,7 +220,13 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
               {options.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
             </Select>
 
-            {allIntegrations.value === 'specific' && dataList && !isLoading && (
+            {allIntegrations.value === 'specific' && integrationsError && (
+              <div role="alert" className="text-dangerText text-[13px] mb-[12px]">
+                {integrationsError.message || t('failed_loading_integrations', 'Failed to load integrations')}
+              </div>
+            )}
+
+            {allIntegrations.value === 'specific' && dataList && !isLoading && !integrationsError && (
               <PickPlatforms
                 integrations={dataList.integrations}
                 selectedIntegrations={integrations as any[]}

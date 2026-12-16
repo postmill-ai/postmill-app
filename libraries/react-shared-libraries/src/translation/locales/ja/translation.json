@@ -963,6 +963,7 @@
   "no_templates": "投稿テンプレートはまだ作成されていません",
   "templates_empty_hint": "投稿テンプレートを使うと、チャンネル・コンテンツ・メディアの組み合わせをまとめて保存し、新しい投稿を作成する際にすばやく再利用できます。",
   "failed_loading_templates": "テンプレートの読み込みに失敗しました",
+  "failed_loading_integrations": "連携の読み込みに失敗しました",
   "template_saved": "テンプレートを保存しました",
   "template_save_failed": "テンプレートの保存に失敗しました",
   "template_deleted": "テンプレートを削除しました",

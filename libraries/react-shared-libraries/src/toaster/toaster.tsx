@@ -107,6 +107,16 @@ export const Toaster = () => {
           ];
           return;
         }
+        if (visible && hideTimer.current) {
+          // Let a transient toast already on screen keep its full slot (e.g. a
+          // partial-save warning shown just before the late-save notice); the
+          // sticky notice takes over as soon as that transient auto-hides.
+          queueRef.current = [
+            ...queueRef.current.slice(-(MAX_QUEUED_TOASTS - 1)),
+            next,
+          ];
+          return;
+        }
         // A durable notice outranks a transient one.
         clearHideTimer();
         applyActive(next);

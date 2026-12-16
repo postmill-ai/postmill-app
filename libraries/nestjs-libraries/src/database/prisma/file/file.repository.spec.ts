@@ -197,6 +197,25 @@ describe('FileRepository — design export artifacts', () => {
   });
 });
 
+describe('FileRepository — findExpiredTrashedFiles', () => {
+  it('selects thumbnail and metadata for purge cleanup', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findExpiredTrashedFiles(new Date('2026-09-01T00:00:00Z'), undefined, 10);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          path: true,
+          thumbnail: true,
+          metadata: true,
+        }),
+      })
+    );
+  });
+});
+
 describe('FileRepository — findAnyByPath', () => {
   it('scopes by org and includes trashed rows when checking path ownership', async () => {
     const { repo, model } = makeRepo();

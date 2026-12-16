@@ -966,6 +966,7 @@
   "no_templates": "Aún no se han creado plantillas de publicaciones",
   "templates_empty_hint": "Las plantillas de publicaciones te permiten guardar grupos de canales, contenido y multimedia juntos para reutilizarlos rápidamente al crear nuevas publicaciones.",
   "failed_loading_templates": "Error al cargar las plantillas",
+  "failed_loading_integrations": "Error al cargar las integraciones",
   "template_saved": "Plantilla guardada correctamente",
   "template_save_failed": "Error al guardar la plantilla",
   "template_deleted": "Plantilla eliminada correctamente",
