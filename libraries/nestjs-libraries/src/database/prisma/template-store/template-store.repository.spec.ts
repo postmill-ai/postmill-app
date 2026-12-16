@@ -61,7 +61,7 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     });
   });
 
-  it('selects only queued submissions older than the handler-progress cutoff', async () => {
+  it('selects queued and rendering submissions older than the handler-progress cutoff', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new TemplateStoreRepository(
       {} as any,
@@ -70,10 +70,10 @@ describe('TemplateStoreRepository active submission dedupe', () => {
     );
     const cutoff = new Date(Date.now() - 30 * 60_000);
 
-    await repository.stalledQueuedSubmissions(cutoff);
+    await repository.stalledSubmissions(cutoff);
 
     expect(findMany).toHaveBeenCalledWith({
-      where: { status: 'queued', updatedAt: { lte: cutoff } },
+      where: { status: { in: ['queued', 'rendering'] }, updatedAt: { lte: cutoff } },
       orderBy: { updatedAt: 'asc' },
       take: 50,
     });

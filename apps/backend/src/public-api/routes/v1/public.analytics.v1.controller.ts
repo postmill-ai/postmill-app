@@ -36,7 +36,10 @@ import { Response } from 'express';
 import dayjs from 'dayjs';
 import { WatchlistService } from '@postmill-ai/nestjs-libraries/database/prisma/watchlist/watchlist.service';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
-import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
+import {
+  CheckIntegratorPolicies,
+  CheckPolicies,
+} from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { IsString, IsOptional, IsIn, Matches, isUUID } from 'class-validator';
@@ -117,8 +120,11 @@ export class AddWatchlistDto {
 // `/public/v1/analytics/*` is consumed by the dashboard (session cookie),
 // integrators (API key), and MCP clients (pos_ OAuth token) via the dual-auth
 // PublicAuthMiddleware. Cookie callers keep the app-route posture (RBAC +
-// entitlement + CSRF); API-key/OAuth callers use the granting user's current
-// RBAC permissions without the entitlement gate.
+// entitlement + CSRF). API-key/OAuth callers use the granting user's current
+// RBAC permissions; reads retain throttled parity with the entitlement waived,
+// and every mutating route additionally requires the API plan entitlement
+// (@CheckIntegratorPolicies) without gating the dashboard on plans that lack
+// API access. See the guards' authSource handling.
 @ApiTags('Analytics')
 // Every route here is behind PublicAuthMiddleware: integrators use an API key or
 // OAuth bearer token, and the dashboard reuses the route with its session cookie.
@@ -355,6 +361,7 @@ export class PublicAnalyticsV1Controller {
   // ThrottlerBehindProxyGuard returns 429; provider failures surface as 502.
   @Throttle({ default: { limit: 6, ttl: 3600000 } })
   @Post('/refresh/:integrationId')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async refreshChannel(
     @GetOrgFromRequest() org: Organization,
@@ -374,6 +381,7 @@ export class PublicAnalyticsV1Controller {
   // The no-provider rule is enforced in the service (standard "AI not
   // configured" error, no env-key fallback).
   @Post('/narrate')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'read')
   async narrate(
     @GetOrgFromRequest() org: Organization,
@@ -444,6 +452,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/anomalies/:id/dismiss')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async dismissAnomaly(
     @GetOrgFromRequest() org: Organization,
@@ -460,6 +469,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/alert-rules')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async createAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -469,6 +479,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Put('/alert-rules/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async updateAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -479,6 +490,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/alert-rules/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async deleteAlertRule(
     @GetOrgFromRequest() org: Organization,
@@ -499,6 +511,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/share')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async mintShare(
     @GetOrgFromRequest() org: Organization,
@@ -512,6 +525,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/share')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async disableShare(@GetOrgFromRequest() org: Organization) {
     return this._shareService.disableShare(org.id);
@@ -554,6 +568,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Post('/watchlist')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   @CheckPolicies([AuthorizationActions.Create, Sections.COMPETITORS])
   async addWatchlistEntry(
@@ -569,6 +584,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Put('/watchlist/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async updateWatchlistEntry(
     @GetOrgFromRequest() org: Organization,
@@ -582,6 +598,7 @@ export class PublicAnalyticsV1Controller {
   }
 
   @Delete('/watchlist/:id')
+  @CheckIntegratorPolicies([AuthorizationActions.Create, Sections.API])
   @RequirePermission('analytics', 'update')
   async deleteWatchlistEntry(
     @GetOrgFromRequest() org: Organization,

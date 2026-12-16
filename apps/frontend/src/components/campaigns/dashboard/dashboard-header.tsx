@@ -13,6 +13,7 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
+import { useCampaignReportDownload } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { CreateEditCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/create-edit-campaign.modal';
 import { CopyCampaignModal } from '@postmill-ai/frontend/components/campaigns/index/copy-campaign.modal';
 import type { Campaign } from '@postmill-ai/frontend/components/campaigns/campaign-types';
@@ -60,6 +61,7 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
   const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
   const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const canDelete = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
+  const { download: downloadReport } = useCampaignReportDownload(campaign);
   const [shareEnabled, setShareEnabled] = useState(!!campaign.shareEnabled);
   const [shareToken, setShareToken] = useState(campaign.shareToken || '');
   const [shareBusy, setShareBusy] = useState(false);
@@ -189,8 +191,6 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
     }
   }, [publicUrl, toast, t]);
 
-  const exportUrl = useCallback((format: string) => `/campaigns/${campaign.id}/report?format=${format}`, [campaign.id]);
-
   const createdByName = campaign.createdBy?.name || t('team_member_fallback', 'Team member');
   const createdByElement = campaign.createdBy?.id ? (
     <Link
@@ -240,8 +240,8 @@ export const DashboardHeader: FC<DashboardHeaderProps> = ({
               ? [{ label: t('delete_share', 'Delete Share'), onClick: deleteShare }]
               : []),
             { divider: true },
-            { label: t('download_csv', 'Download CSV'), href: exportUrl('csv'), download: true },
-            { label: t('download_pdf', 'Download PDF'), href: exportUrl('pdf'), download: true },
+            { label: t('download_csv', 'Download CSV'), onClick: () => downloadReport('csv') },
+            { label: t('download_pdf', 'Download PDF'), onClick: () => downloadReport('pdf') },
             { divider: true },
             ...(canDelete
               ? [{ label: t('delete', 'Delete'), onClick: removeCampaign, danger: true }]

@@ -61,6 +61,7 @@ model Organization {
   brandHashtagSets    BrandHashtagSet[]
   aiPromptTemplates   AIPromptTemplate[]
   aiSpendLogs         AISpendLog[]     // only includes rows where organizationId IS NOT null (nullable FK means null-org rows are excluded from back-relation)
+  aiBudgetReservations AIBudgetReservation[]
   aiMediaJobs         AIMediaJob[]
   aiPromptLibraryItems AIPromptLibraryItem[]
   aiContentIndexes    AIContentIndex[]
@@ -148,6 +149,7 @@ model User {
   lastReadNotifications DateTime             @default(now())
   inviteId              String?
   activated             Boolean              @default(true)
+  emailVerified         Boolean              @default(false)
   lastOnline            DateTime             @default(now())
   ip                    String?
   agent                 String?
@@ -182,6 +184,7 @@ model User {
   pausedOrganizations   Organization[]     @relation("organizationPausedBy")
 
   @@unique([email, providerName])
+  @@unique([providerName, providerId])
   @@index([lastReadNotifications])
   @@index([inviteId])
   @@index([lastOnline])
@@ -196,6 +199,13 @@ model UsedCodes {
   organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([code])
+}
+
+/// Every lifetime code ever redeemed. It has no organization link, so it
+/// outlives the redeeming organization and the code can never be redeemed again.
+model RedeemedLifetimeCode {
+  code      String   @id
+  createdAt DateTime @default(now())
 }
 
 model UserOrganization {
@@ -222,6 +232,7 @@ model File {
   name               String
   originalName       String?
   path               String
+  storageIdentityKeys String[]           @default([])
   organizationId     String
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -232,12 +243,17 @@ model File {
   alt                String?
   thumbnailTimestamp Int?
   folderId           String?
+  // StorageProviderConfig holding the stored bytes; null = platform base storage.
+  // This is the File's own provenance, independent of where `folderId` points —
+  // folder ancestry may detach or be re-parented, the bytes do not move with it.
+  storageProviderId  String?
   tags               String?    // JSON: string[]
   description        String?
   metadata           Json?
   lastUsedAt         DateTime?
   usageCount         Int                 @default(0)
   folder             FileFolder? @relation(fields: [folderId], references: [id])
+  storageProvider    StorageProviderConfig? @relation(fields: [storageProviderId], references: [id])
   organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   userProfiles       UserProfile[]
   oauthApps          OAuthApp[]
@@ -250,8 +266,12 @@ model File {
   @@index([organizationId])
   @@index([type])
   @@index([folderId])
+  @@index([path])
+  @@index([thumbnail])
+  @@index([storageIdentityKeys], type: Gin)
   @@index([organizationId, lastUsedAt])
   @@index([organizationId, usageCount])
+  @@index([storageProviderId])
 }
 
 model FileUsageEvent {
@@ -295,6 +315,10 @@ model Subscription {
   organizationId    String           @unique
   subscriptionTier  SubscriptionTier
   identifier        String?
+  // Vendor subscription ref (Stripe sub_…, PayPal I-…, Apple originalTransactionId,
+  // Google purchaseToken). Null on rows created before this was stored; the next
+  // event backfills it. Used to ignore delayed events for a replaced subscription.
+  providerSubscriptionRef String?
   cancelAt          DateTime?
   trialEndsAt       DateTime?
   currentPeriodEnd  DateTime?
@@ -348,10 +372,14 @@ model SubscriptionCancellationFeedback {
 // Webhook idempotency ledger for every payment provider. Mapped onto the
 // historical StripeEvent table; `id` is the raw vendor event id.
 model PaymentEvent {
-  id          String   @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
+  id          String    @id // vendor event id (Stripe evt_…, PayPal WH-…, Apple notificationUUID, Pub/Sub messageId)
   type        String
-  provider    String   @default("stripe")
-  processedAt DateTime @default(now())
+  provider    String    @default("stripe")
+  processedAt DateTime  @default(now())
+  // Webhook processing lease. `null` means done (a completed apply, a reminder
+  // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
+  // that a duplicate must not replay; an expired lease may be taken over.
+  leaseUntil  DateTime?
 
   @@map("StripeEvent")
 }
@@ -580,6 +608,7 @@ model Post {
   parentPostId               String?
   releaseId                  String?
   releaseURL                 String?
+  additionalReleases         Json?
   settings                   String?
   image                      String?
   creationMethod             CreationMethod            @default(UNKNOWN)
@@ -591,6 +620,14 @@ model Post {
   updatedAt                  DateTime                  @updatedAt
   deletedAt                  DateTime?
   pausedAt                   DateTime?
+  // KAN-948: durable publish markers. `publishClaimedAt`/`publishRunId` are
+  // written atomically with the QUEUE -> PUBLISHING claim; `publishAttemptedAt`
+  // is stamped immediately before the provider call. Recovery only re-queues a
+  // stale row that was claimed but never attempted — anything that may have
+  // published is flagged for review instead.
+  publishClaimedAt           DateTime?
+  publishRunId               String?
+  publishAttemptedAt         DateTime?
   comments                   Comments[]
   errors                     Errors[]
   integration                Integration?              @relation(fields: [integrationId], references: [id], onDelete: Restrict)
@@ -789,19 +826,27 @@ model NotificationPreference {
 }
 
 model NotificationDigestQueue {
-  id             String   @id @default(uuid())
-  userId         String
-  organizationId String
-  title          String
-  message        String
-  html           String?
-  category       String
-  createdAt      DateTime @default(now())
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  id                  String    @id @default(uuid())
+  userId              String
+  organizationId      String
+  title               String
+  message             String
+  html                String?
+  category            String
+  createdAt           DateTime  @default(now())
+  // Non-null while a digest batch owns this row. A retry reuses the same
+  // deliveryId (and therefore the same provider idempotency key) instead of
+  // sending the consumed batch again.
+  deliveryId          String?
+  // Set once the provider accepted this delivery's digest email. Retries that
+  // only need to finish cleanup must not send it again.
+  deliveryEnqueuedAt  DateTime?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([organizationId, createdAt])
+  @@index([deliveryId])
 }
 
 model PushToken {
@@ -984,6 +1029,7 @@ model StorageProviderConfig {
   updatedAt        DateTime            @updatedAt
   organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   folders          FileFolder[]
+  files            File[]
   mediaProviderConfigs MediaProviderConfig[]
 
   @@unique([organizationId, accountFingerprint])
@@ -1298,6 +1344,26 @@ model AISpendLog {
   @@index([organizationId, provider, scope, createdAt])
 }
 
+// In-flight budget admission leases. A row reserves a conservative slice of an
+// organization's remaining cap for the duration of one provider call, so
+// concurrent callers (on any instance) cannot all spend the same headroom.
+// `recordSpend` settles the lease when the real spend is written; abandoned
+// leases expire after AI_BUDGET_RESERVATION_TTL_MS.
+model AIBudgetReservation {
+  id             String   @id @default(cuid())
+  organizationId String
+  provider       String?
+  scope          String
+  amountUsd      Float
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, provider, expiresAt])
+  @@index([expiresAt])
+}
+
 // Per-org provider config (BYOK scaffold — v3.4.0 stub, v3.5 active, v3.6 full)
 model AIOrgProviderConfig {
   id                     String   @id @default(cuid())
@@ -1497,6 +1563,37 @@ model TemplateStoreSubmission {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, designId, createdAt])
   @@index([status, updatedAt])
+}
+
+// Durable cleanup record for a storage object whose removal failed during an
+// organization/account erasure (KAN-1168). Deliberately has NO foreign key to
+// Organization: the org row (and its StorageProviderConfig rows) are deleted as
+// soon as erasure succeeds, while this row must survive until the object is
+// actually gone. `credentials` is the same AES-GCM ciphertext stored on the
+// provider config, so the retention sweep can rebuild the adapter after erasure.
+// `baseStorage` rows use the deployment's platform/base adapter for
+// `organizationId` instead of the snapshot fields.
+model StorageCleanupTask {
+  id              String              @id @default(cuid())
+  organizationId  String
+  dedupeKey       String              @unique
+  path            String
+  baseStorage     Boolean             @default(false)
+  providerType    StorageProviderType
+  providerVersion String              @default("v1")
+  credentials     String?
+  region          String?
+  bucket          String?
+  endpoint        String?
+  publicUrl       String?
+  attempts        Int                 @default(0)
+  lastError       String?
+  nextAttemptAt   DateTime            @default(now())
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([organizationId])
+  @@index([nextAttemptAt])
 }
 
 model TemplateStoreRegistration {
@@ -1801,6 +1898,12 @@ model AIMediaJob {
   provider       String
   operation      String
   status         String       @default("pending")
+  // Designer timeline ownership. Jobs started from a timeline carry the open
+  // design id — and, for target-based transforms, the clip they must resume
+  // into — so a remount only re-attaches jobs that belong to that document.
+  // Nullable: dashboard/API/legacy jobs have no design.
+  designId       String?
+  designTarget   String?
   artifactUrl    String?
   provenance     String?
   costUsd        Float        @default(0)
@@ -1830,6 +1933,7 @@ model AIMediaJob {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
+  @@index([organizationId, designId, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
@@ -2034,6 +2138,14 @@ model Campaign {
   shareToken     String?  @unique     // CSPRNG token for the public read-only client report link
   shareEnabled   Boolean  @default(false)
   utmEnabled     Boolean  @default(false) // auto-append utm_campaign/source to links in this campaign's posts
+  // SHA-256 of the source campaign id + the client's X-Idempotency-Key. Present
+  // only on campaigns created by POST /campaigns/:id/copy; makes a retried copy
+  // (e.g. the response was lost after commit) replay instead of duplicating.
+  copyIdempotencyKey String?
+  // Set only after the copied campaign's tags, drafts and audit row commit. A
+  // same-key retry replays the campaign only once it is complete; until then it
+  // is reported as in progress so a partial copy is never presented as finished.
+  copyCompletedAt    DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   deletedAt      DateTime?
@@ -2045,6 +2157,7 @@ model Campaign {
   items          CampaignItem[]
   notes          CampaignNote[]
 
+  @@unique([organizationId, copyIdempotencyKey])
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])

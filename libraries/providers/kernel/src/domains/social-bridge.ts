@@ -72,6 +72,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   comment?: SocialCapability['comment'];
   deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
+  fetchCommentUpdates?: SocialCapability['fetchCommentUpdates'];
+  createComment?: SocialCapability['createComment'];
   replyToComment?: SocialCapability['replyToComment'];
   likeComment?: SocialCapability['likeComment'];
   externalUrl?: SocialCapability['externalUrl'];
@@ -203,6 +205,40 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           postSettings
         );
     }
+    if (_provider.fetchCommentUpdates) {
+      this.fetchCommentUpdates = (
+        id,
+        accessToken,
+        integration,
+        cursor,
+        clientInformation
+      ) =>
+        _provider.fetchCommentUpdates!(
+          id,
+          accessToken,
+          integration,
+          cursor,
+          this._creds(clientInformation)
+        );
+    }
+    if (_provider.createComment) {
+      this.createComment = (
+        id,
+        accessToken,
+        postId,
+        message,
+        integration,
+        clientInformation
+      ) =>
+        _provider.createComment!(
+          id,
+          accessToken,
+          postId,
+          message,
+          integration,
+          this._creds(clientInformation)
+        );
+    }
     if (_provider.replyToComment) {
       this.replyToComment = (
         id,
@@ -212,7 +248,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         message,
         integration,
         clientInformation,
-        postSettings
+        postSettings,
+        replyContext
       ) =>
         _provider.replyToComment!(
           id,
@@ -222,7 +259,8 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           message,
           integration,
           this._creds(clientInformation),
-          postSettings
+          postSettings,
+          replyContext
         );
     }
     if (_provider.likeComment) {
@@ -340,7 +378,12 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   }
 
   get commentsCapabilities():
-    | { read: boolean; reply: boolean; like: boolean }
+    | {
+        read: boolean;
+        reply: boolean;
+        like: boolean;
+        reconcileDeletions?: boolean;
+      }
     | undefined {
     return this._provider.commentsCapabilities;
   }

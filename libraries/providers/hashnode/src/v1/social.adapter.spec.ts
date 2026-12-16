@@ -79,6 +79,33 @@ describe('HashnodeProvider.authenticate (S-19)', () => {
   });
 });
 
+describe('HashnodeProvider.createComment', () => {
+  it('creates a root comment without a parentId', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: { addComment: { comment: { id: 'comment-1', createdAt: 'now' } } },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.createComment(
+      'id',
+      'token',
+      'post-id',
+      'hello',
+      { internalId: 'i', name: 'N' } as any,
+    );
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.variables.input).toEqual({
+      postId: 'post-id',
+      contentMarkdown: 'hello',
+    });
+    expect(result.platformCommentId).toBe('comment-1');
+  });
+});
+
 describe('HashnodeProvider.fetchComments', () => {
   it('throws for an HTTP-200 GraphQL error payload', async () => {
     const provider = new HashnodeProvider();
@@ -223,5 +250,106 @@ describe('HashnodeProvider.fetchComments', () => {
     );
 
     expect(result.comments[0].content).toBe('Markdown **body**');
+  });
+});
+
+describe('HashnodeProvider reply and root comments', () => {
+  const integration = {
+    internalId: 'user-1',
+    name: 'Postmill',
+    profile: 'postmill',
+    picture: 'https://example.com/avatar.png',
+  } as any;
+
+  it('sends addReply with commentId when replying to a comment', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          addReply: {
+            reply: {
+              id: 'reply-1',
+              content: { html: '<p>Thanks!</p>', markdown: 'Thanks!' },
+              dateAdded: '2026-12-12T10:00:00.000Z',
+            },
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.replyToComment(
+      'integration-id',
+      'token',
+      'post-1',
+      'comment-1',
+      'Thanks!',
+      integration,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as any).body);
+    expect(body.query).toContain('addReply');
+    expect(body.query).toContain('AddReplyInput');
+    expect(body.query).toContain('dateAdded');
+    expect(body.query).not.toContain('addComment');
+    expect(body.query).not.toContain('parentId');
+    expect(body.variables).toEqual({
+      input: { commentId: 'comment-1', contentMarkdown: 'Thanks!' },
+    });
+    expect(result).toMatchObject({
+      platformCommentId: 'reply-1',
+      parentPlatformCommentId: 'comment-1',
+      createdAt: '2026-12-12T10:00:00.000Z',
+    });
+  });
+
+  it('sends addComment without a parent when creating a top-level comment', async () => {
+    const provider = new HashnodeProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        data: {
+          addComment: {
+            comment: {
+              id: 'comment-1',
+              content: { html: '<p>Hi</p>', markdown: 'Hi' },
+              dateAdded: '2026-12-12T09:00:00.000Z',
+            },
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.createComment(
+      'integration-id',
+      'token',
+      'post-1',
+      'Hi',
+      integration,
+    );
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as any).body);
+    expect(body.query).toContain('addComment');
+    expect(body.query).toContain('dateAdded');
+    expect(body.query).not.toContain('parentId');
+    expect(body.variables).toEqual({
+      input: { postId: 'post-1', contentMarkdown: 'Hi' },
+    });
+    expect(result.platformCommentId).toBe('comment-1');
+    expect(result.createdAt).toBe('2026-12-12T09:00:00.000Z');
+  });
+});
+
+describe('HashnodeProvider comment likes capability', () => {
+  it('advertises likes as unsupported and exposes no likeComment stub', () => {
+    const provider = new HashnodeProvider();
+
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+    expect((provider as any).likeComment).toBeUndefined();
   });
 });

@@ -4,6 +4,8 @@ Postmill exposes an MCP (Model Context Protocol) server with multiple entrypoint
 
 MCP startup is gated by feature flags: `DEV_DISABLE_MCP` skips mounting the surface entirely. `DEV_DISABLE_AGENT` keeps every MCP endpoint mounted and only skips advertising the Mastra agents on the MCP server.
 
+Runtime governance is separate from the boot-time mount: `mcpsettings.enabled` and `mcpsettings.allowedScopes` are read from `AiSettingsManager` on every request, so a governance save takes effect without restarting the backend (the manager refreshes locally and invalidates other replicas). Disabling MCP makes every mounted entrypoint return `403 mcp_disabled`; removing a scope from `allowedScopes` strips it from the next authentication.
+
 ## Entrypoints
 
 ### Primary MCP entrypoints
@@ -14,7 +16,7 @@ MCP startup is gated by feature flags: `DEV_DISABLE_MCP` skips mounting the surf
 | `/mcp` | Bearer token | Streamable HTTP | `Authorization: Bearer <token>` |
 | `/mcp/:id` | API key in path | Streamable HTTP | `GET /mcp/<apiKey>` |
 | `/sse/:id` + `/message/:id` | API key in path | SSE | Server-Sent Events transport |
-| `/media-mcp` | Bearer token | Streamable HTTP | Media operations; gated by `mediaEnabled` in MCP settings |
+| `/media-mcp` | Bearer token | Streamable HTTP | Media operations; mounted when `mediaEnabled` is on at boot. Reverse-proxied to the pinned media server on a loopback port — see [Media MCP server](#media-mcp-server) |
 
 ### Supporting infrastructure endpoints
 
@@ -49,7 +51,7 @@ Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a
 
 ## Subscription gating
 
-Every MCP request checks `SubscriptionService` for the org's tier. If billing is enabled (`billingEnabled()` — at least one payment provider is configured) and the org's plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
+Every MCP request reads the org's subscription through `SubscriptionService`. If billing is enabled (`billingEnabled()` — at least one payment provider is configured), a subscription that is not live (soft-deleted, dunning grace lapsed, or more than 24 hours past its scheduled cancellation) counts as `STARTER`. If the resulting plan does not include MCP (`plan.mcp: false`), the request returns `402 PaymentRequired`. Self-hosted instances without a payment provider configured allow MCP for all orgs.
 
 ## Rate limiting
 
@@ -78,14 +80,20 @@ The MCP server is linked to the AI provider system via the `mcp` scope (`AIScope
 
 ## Media MCP server
 
-When `mediaEnabled` is `true` in MCP settings, a second MCP server is mounted at `/media-mcp`. This uses `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
+When `mediaEnabled` is `true` in MCP settings at boot, Postmill mounts a second MCP surface at `/media-mcp`. The mount is boot-time, but each request re-reads `mediaEnabled`: disabling media after boot makes an already-mounted `/media-mcp` return `403 media_mcp_disabled` immediately. Enabling media when it was off at boot still requires a restart because the route was not mounted. The surface uses `@reaatech/media-pipeline-mcp-server` and `@reaatech/media-pipeline-mcp-security` for:
 
 - RBAC middleware (`pipeline:run`, `pipeline:define`, `artifact:read`, `cost:read`)
 - Rate limiting (60s window, 30 requests max)
-- Audit logging to `MEDIA_MCP_AUDIT_LOG_PATH` (default `/tmp/media-mcp-audit.log`)
+- Audit logging (buffered: 100 events / 10s) of authentication, authorization and rate-limit events to `<cwd>/logs/audit/audit-<date>.jsonl` (the pinned package's fixed destination; it has no configurable path). Postmill never deletes these files, and they contain client IP addresses — rotate or remove them yourself.
 - Multi-tenant resolution and budget caps
 
 Postmill remains the authenticator: `pos_` OAuth tokens and API keys are opaque, so they are resolved by Postmill first and the resolved principal is adapted into the pinned security package's `AuthContext` (see `libraries/nestjs-libraries/src/chat/media-mcp-security.ts`). The pinned middleware never parses the Postmill token as a JWT, so `JWT_SECRET` is not required for `/media-mcp`. `/media-mcp` applies the same MCP scope ceiling as `/mcp` and requires both `mcp:read` and `mcp:posts:write` because pipelines spend money. Organization `owner`/`admin` roles receive the four media permissions above; any other role is read-only (`artifact:read`, `cost:read`) and is rejected by the route-level `pipeline:run` check.
+
+### Transport
+
+The pinned `@reaatech/media-pipeline-mcp-server` (0.3.x) has no `startHTTP(req, res)` entrypoint; its supported API is `start()`/`stop()` over a `ServerConfig` built with `validateConfig()`. Postmill therefore starts it on an ephemeral `127.0.0.1` port at boot and reverse-proxies `/media-mcp` to it after its own authentication, scope, RBAC, rate-limit, audit and entitlement gates have run. The proxy forwards the MCP session headers and the request body unchanged, so Streamable HTTP and SSE transports both work. The pinned server runs with its own auth and rate limiter disabled — Postmill is the single gate — and its per-tenant resolver reads the authenticated organization id from a proxy-only header (`x-postmill-media-tenant`), never from a client-supplied value. That header is deliberately not `x-tenant-id`, because the pinned server copies a client-supplied `params.arguments._meta.tenantId` into `x-tenant-id` before resolving the tenant. Request bodies are capped at 50 MB by default (`MEDIA_MCP_MAX_BODY_BYTES`) and oversized requests get `413` before they reach the pinned server's in-memory parser.
+
+Local artifacts are written under `MEDIA_MCP_ARTIFACTS_PATH` (default `./artifacts`, must be relative). The loopback listener is not exposed outside the backend process.
 
 ## OAuth server metadata
 
@@ -111,7 +119,7 @@ Common MCP error responses:
 
 - `401 unauthorized` — missing or invalid token.
 - `403 insufficient_scope` — token lacks the required scope.
-- `402 PaymentRequired` — MCP not included in the org's subscription plan.
+- `402 PaymentRequired` — MCP not included in the org's subscription plan, or the subscription is no longer live.
 - `429 too_many_requests` — rate limit exceeded.
 - `409 idempotency_conflict` — duplicate idempotency key.
 - `403 mcp_disabled` — MCP or agent surface is disabled by feature flag.

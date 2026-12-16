@@ -60,8 +60,8 @@ export const initializeSentryClient = (environment: string, dsn: string) => {
               maskAllText: true,
               maskAllInputs: true,
               // Replay frames are not events, so beforeSend/beforeBreadcrumb
-              // never see them. Scrub OAuth code/state/token query values from
-              // the navigation and resource frames here.
+              // never see them. Scrub credential and signed-URL query values
+              // from the navigation, resource and breadcrumb frames here.
               beforeAddRecordingEvent: scrubReplayEvent,
             }),
           ]

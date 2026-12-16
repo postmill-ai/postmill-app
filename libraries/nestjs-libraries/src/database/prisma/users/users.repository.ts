@@ -188,17 +188,44 @@ export class UsersRepository {
     });
   }
 
-  async activateUser(id: string) {
+  // Activation is the first moment the mailbox owner proves they control the
+  // account, so it must be the moment the password is chosen. Replacing (not
+  // merely verifying) whatever was stored at registration closes the
+  // pre-registration takeover: a password chosen by whoever created the pending
+  // account can never survive activation. Clicking the emailed activation link
+  // also proves address ownership, so mark the address verified atomically.
+  async activateUserWithPassword(id: string, password: string) {
     const { count } = await this._user.model.user.updateMany({
       where: {
         id,
         activated: false,
+        providerName: Provider.LOCAL,
       },
       data: {
         activated: true,
+        password: AuthService.hashPassword(password),
+        emailVerified: true,
       },
     });
     return count === 1;
+  }
+
+  async activateUser(id: string) {
+    return this._user.model.user.update({
+      where: { id },
+      data: { activated: true },
+    });
+  }
+
+  verifyUserEmail(id: string) {
+    return this._user.model.user.update({
+      where: {
+        id,
+      },
+      data: {
+        emailVerified: true,
+      },
+    });
   }
 
   getUserByProvider(providerId: string, provider: Provider) {

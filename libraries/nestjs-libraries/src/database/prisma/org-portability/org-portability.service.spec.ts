@@ -123,6 +123,7 @@ const makeService = () => {
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => adapter),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter, configId: null })),
     getLocalAdapterForOrg: vi.fn(async () => adapter),
   };
   const encryption = {

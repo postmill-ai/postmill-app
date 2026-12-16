@@ -17,6 +17,7 @@ import {
 } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { resolveTemplateContent } from '@postmill-ai/frontend/components/composer/template.content';
 import { createRoot } from 'react-dom/client';
 import { EditorContent, useEditor } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -394,6 +395,9 @@ describe('ManageModal', () => {
       ],
       setSelectedIntegrations: vi.fn(),
       locked: false,
+      hasPendingOperations: () => false,
+      submissionPending: false,
+      setSubmissionPending: vi.fn(),
       activateExitButton: false,
       setActivateExitButton: vi.fn(),
       setGlobalValueMedia: vi.fn(),
@@ -700,6 +704,54 @@ describe('ManageModal', () => {
       width: 800,
       height: 600,
     });
+  });
+
+  // KAN-1519 — Settings → Templates stores the `addEditSets` payload verbatim.
+  // It must carry the v2 envelope, or editing a template loses the shared draft
+  // and turns every channel's effective content into a per-channel override.
+  it('saves Settings → Templates payloads with the v2 shared/per-channel split', async () => {
+    h.state.global = [
+      { id: 'g1', content: '<p>Shared</p>', delay: 0, media: [] },
+    ];
+    h.state.internal = [
+      {
+        integration: { id: 'int1', providerName: 'X' },
+        integrationValue: [
+          { id: 'i1', content: '<p>Only X</p>', delay: 5, media: [] },
+        ],
+      },
+    ];
+    const addEditSets = vi.fn();
+
+    renderModal({ addEditSets });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Set' }));
+    });
+
+    await waitFor(() => expect(addEditSets).toHaveBeenCalledTimes(1));
+    const payload = addEditSets.mock.calls[0][0];
+
+    expect(payload.version).toBe(2);
+    expect(payload.global).toEqual([
+      expect.objectContaining({ content: '<p>Shared</p>', delay: 0 }),
+    ]);
+    expect(payload.internal).toEqual([
+      expect.objectContaining({
+        integration: { id: 'int1' },
+        value: [
+          expect.objectContaining({ content: '<p>Only X</p>', delay: 5 }),
+        ],
+      }),
+    ]);
+
+    const plan = resolveTemplateContent(JSON.stringify(payload));
+    expect(plan.global.map((value) => value.content)).toEqual(['<p>Shared</p>']);
+    expect(
+      plan.internal.map((entry) => [
+        entry.integrationId,
+        entry.values[0].content,
+      ])
+    ).toEqual([['int1', '<p>Only X</p>']]);
   });
 
   it('saves global content without a channel or fallback date', async () => {
@@ -1127,6 +1179,70 @@ describe('ManageModal', () => {
     expect(postCalls()).toBe(1);
     expect(mutate).toHaveBeenCalled();
     expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // KAN-1810 — once the payload is frozen, a late upload can no longer be
+  // attached; the editor relies on this flag to surface it instead.
+  it('freezes the submission before the payload snapshot and keeps it frozen after a successful save', async () => {
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    expect(h.state.setSubmissionPending).toHaveBeenCalledWith(true);
+    expect(h.state.setSubmissionPending).not.toHaveBeenCalledWith(false);
+  });
+
+  it('clears the frozen submission when validation keeps the modal open', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(false, 500, { message: 'nope' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(h.toasterShow).toHaveBeenCalled());
+
+    expect(h.state.setSubmissionPending).toHaveBeenNthCalledWith(1, true);
+    expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
+  });
+
+  it('does not submit while a Composer upload or media generation is pending', async () => {
+    h.state.hasPendingOperations = () => true;
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect((h.runPreflightImpl as any)).not.toHaveBeenCalled();
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
+  });
+
+  it('re-checks pending media after preflight and before building the payload', async () => {
+    let pending = false;
+    h.state.hasPendingOperations = () => pending;
+    h.runPreflightImpl = vi.fn(async () => {
+      // Simulate a second editor starting an upload while preflight is in flight.
+      pending = true;
+      return PASSING_PREFLIGHT;
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    expect(postCalls()).toBe(0);
+    expect(h.toasterShow.mock.calls.flat()).toContain(
+      'Upload current in progress, please wait and then try again.'
+    );
   });
 
   // 3.8 — double-submit window before setLoading(true).

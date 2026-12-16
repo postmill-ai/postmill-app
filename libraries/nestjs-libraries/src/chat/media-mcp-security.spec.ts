@@ -4,6 +4,7 @@ import {
   createRateLimiter,
 } from '@reaatech/media-pipeline-mcp-security';
 import {
+  MEDIA_MCP_AUDIT_CONFIG,
   MEDIA_MCP_RATE_LIMIT,
   MEDIA_MCP_RBAC_CONFIG,
   MEDIA_MCP_REQUIRED_PERMISSION,
@@ -170,5 +171,22 @@ describe('media MCP rate limiter configuration (KAN-1165)', () => {
 
     expect(result.allowed).toBe(false);
     expect(Number.isNaN(result.remaining)).toBe(true);
+  });
+});
+
+describe('media MCP audit logger configuration (KAN-1418)', () => {
+  it('uses finite buffering settings the pinned AuditLogger understands', () => {
+    expect(MEDIA_MCP_AUDIT_CONFIG.retentionDays).toBeGreaterThan(0);
+    expect(MEDIA_MCP_AUDIT_CONFIG.bufferSize).toBeGreaterThan(0);
+    expect(MEDIA_MCP_AUDIT_CONFIG.flushInterval).toBeGreaterThan(0);
+    expect(Number.isFinite(MEDIA_MCP_AUDIT_CONFIG.bufferSize)).toBe(true);
+    expect(Number.isFinite(MEDIA_MCP_AUDIT_CONFIG.flushInterval)).toBe(true);
+  });
+
+  it('does not use the unsupported exporters/path shape that never flushed', () => {
+    // Regression guard: { exporters: [...] } left bufferSize/flushInterval
+    // undefined, so log() never flushed and the process had no flush timer.
+    expect(MEDIA_MCP_AUDIT_CONFIG).not.toHaveProperty('exporters');
+    expect(MEDIA_MCP_AUDIT_CONFIG).not.toHaveProperty('path');
   });
 });

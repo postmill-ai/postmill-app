@@ -271,7 +271,10 @@ const undatedFilterCases = [
   { label: 'Errors', matchingPost: { state: 'ERROR' } },
   { label: 'Views at least 1', matchingPost: { lastViews: 1 } },
   { label: 'API creation method', matchingPost: { creationMethod: 'API' } },
-  { label: 'Approved', matchingPost: { approvalStatus: 'approved' } },
+  {
+    label: 'Approved',
+    matchingPost: { campaignId: 'campaign-1', approvalStatus: 'approved' },
+  },
   { label: 'Video media', matchingPost: { mediaType: 'video' } },
   { label: 'Recurring only', matchingPost: { intervalInDays: 7 } },
   { label: 'Unread only', matchingPost: { unreadComments: 1 } },
@@ -306,6 +309,20 @@ describe('CalendarWeekProvider undated draft shared filters', () => {
       expect(screen.getByTestId('undated-posts').textContent).toBe('undated-1');
     },
   );
+
+  it('excludes detached non-campaign drafts with a stale approved status', () => {
+    mocks.undatedPosts = [
+      makeUndatedPost({ campaignId: null, approvalStatus: 'approved' }),
+    ];
+    render(
+      <CalendarWeekProvider integrations={[]}>
+        <Consumer />
+      </CalendarWeekProvider>,
+    );
+
+    fireEvent.click(screen.getByText('Approved'));
+    expect(screen.getByTestId('undated-posts').textContent).toBe('');
+  });
 
   it('sorts undated drafts by engagement for Top performers', () => {
     mocks.undatedPosts = [

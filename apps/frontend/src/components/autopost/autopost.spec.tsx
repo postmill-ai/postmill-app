@@ -2,10 +2,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
 import type { ReactNode } from 'react';
 
-// KAN-1722 — POST/PUT /autopost is billing-gated (WEBHOOKS). The shared fetch
-// returns the 402 instead of throwing, so the save callback used to toast
-// "Autopost added/updated successfully", close the modal and reload even when
-// the server refused. It must keep the form open and show the refusal.
+// KAN-1897 — POST/PUT /autopost is billing-gated (WEBHOOKS) and the save
+// callback never checked `res.ok`. The shared fetch returns the 402/403/406
+// instead of throwing, so the callback used to toast success and close the
+// modal even though the server refused the write.
 
 const WEBHOOK_CAP_MESSAGE =
   'You have reached the maximum number of webhooks for your subscription. Please upgrade your subscription to add more webhooks.';
@@ -70,10 +70,27 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </SWRConfig>
 );
 
-let listRequests = 0;
+// The app-wide SWRConfig uses errorRetryCount: 3; a handled 402 must not be
+// retried, or the dismissed payment dialog re-opens on every backoff.
+const retryWrapper = ({ children }: { children: ReactNode }) => (
+  <SWRConfig
+    value={{
+      provider: () => new Map(),
+      dedupingInterval: 0,
+      errorRetryCount: 3,
+      errorRetryInterval: 1,
+    }}
+  >
+    {children}
+  </SWRConfig>
+);
 
-const mockBackend = (saveResponse: () => Promise<Response>) => {
+let listRequests = 0;
+let saveResponse: () => Promise<Response>;
+
+const mockBackend = (responseFactory: () => Promise<Response>) => {
   listRequests = 0;
+  saveResponse = responseFactory;
   mocks.fetchFn.mockImplementation((url: string, options?: RequestInit) => {
     if (url === '/autopost' && !options?.method) {
       listRequests += 1;
@@ -105,7 +122,7 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe('Autopost save — a handled 402 refusal is not reported as success', () => {
+describe('Autopost save — a handled refusal is not reported as success', () => {
   it('keeps the form open and shows the server refusal when the webhook cap is hit', async () => {
     mockBackend(() =>
       Promise.resolve(
@@ -133,7 +150,7 @@ describe('Autopost save — a handled 402 refusal is not reported as success', (
     expect(listRequests).toBe(1);
   });
 
-  it('still refuses the success toast when the 402 body was already spent by the dialog', async () => {
+  it('still refuses the success toast when the refusal body was already spent by the dialog', async () => {
     mockBackend(() =>
       Promise.resolve({
         ok: false,
@@ -160,6 +177,36 @@ describe('Autopost save — a handled 402 refusal is not reported as success', (
     expect(mocks.closeAll).not.toHaveBeenCalled();
   });
 
+  it('does not duplicate the shared rate-limit notice on a throttled save', async () => {
+    mockBackend(() =>
+      Promise.resolve(
+        response(429, {
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'ThrottlerException: Too Many Requests',
+        })
+      )
+    );
+
+    await openEditForm();
+    save();
+
+    await waitFor(() =>
+      expect(mocks.fetchFn).toHaveBeenCalledWith(
+        `/autopost/${rule.id}`,
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+    // Let the save callback settle before asserting that it stayed silent.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mocks.toasterShow).not.toHaveBeenCalled();
+    expect(mocks.closeAll).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Company blog')).toBeTruthy();
+    expect(listRequests).toBe(1);
+  });
+
   it('closes the modal and reloads the list on a successful save', async () => {
     mockBackend(() => Promise.resolve(response(200, { id: rule.id })));
 
@@ -174,5 +221,105 @@ describe('Autopost save — a handled 402 refusal is not reported as success', (
     );
     expect(mocks.closeAll).toHaveBeenCalled();
     await waitFor(() => expect(listRequests).toBe(2));
+  });
+
+  it('keeps the create form open and shows the server refusal when POST /autopost is refused', async () => {
+    let listRequests = 0;
+    mocks.fetchFn.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/autopost' && !options?.method) {
+        listRequests += 1;
+        return Promise.resolve(response(200, []));
+      }
+      if (url === '/autopost' && options?.method === 'POST') {
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: WEBHOOK_CAP_MESSAGE,
+          })
+        );
+      }
+      if (url.startsWith('/autopost/send')) {
+        return Promise.resolve(
+          response(200, { success: true, url: 'https://example.test/new.xml?p=1' })
+        );
+      }
+      if (url === '/integrations/list') {
+        return Promise.resolve(response(200, { integrations: [] }));
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    render(<Autopost />, { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Auto Post Rule' }));
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalled());
+    const { children } = mocks.openModal.mock.calls[0][0];
+    render(<>{children}</>, { wrapper });
+
+    const textboxes = screen
+      .getAllByRole('textbox')
+      .filter((input) => !(input as HTMLInputElement).placeholder);
+    fireEvent.change(textboxes[0], { target: { value: 'New blog' } });
+    fireEvent.change(textboxes[1], { target: { value: 'https://example.test/new.xml' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Validate RSS' }));
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith('RSS valid!', 'success')
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith(WEBHOOK_CAP_MESSAGE, 'warning')
+    );
+    expect(mocks.fetchFn).toHaveBeenCalledWith(
+      '/autopost',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith(
+      'Autopost added successfully',
+      'success'
+    );
+    expect(mocks.closeAll).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('New blog')).toBeTruthy();
+    expect(listRequests).toBe(1);
+  });
+});
+
+describe('Autopost list — a failed read renders the error state', () => {
+  it('shows "Failed to load auto post rules" instead of crashing on the envelope', async () => {
+    mocks.fetchFn.mockResolvedValue(
+      response(500, {
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'boom',
+      })
+    );
+
+    render(<Autopost />, { wrapper });
+
+    expect(await screen.findByText('Failed to load auto post rules')).toBeTruthy();
+    expect(screen.queryByText('No auto post rules yet')).toBeNull();
+  });
+
+  it('does not re-request a handled 402 under the app-wide retry budget', async () => {
+    let requests = 0;
+    mocks.fetchFn.mockImplementation((url: string) => {
+      if (url === '/autopost') {
+        requests += 1;
+        return Promise.resolve(
+          response(402, {
+            statusCode: 402,
+            error: 'Payment Required',
+            message: WEBHOOK_CAP_MESSAGE,
+          })
+        );
+      }
+      return Promise.resolve(response(200, {}));
+    });
+
+    render(<Autopost />, { wrapper: retryWrapper });
+
+    expect(await screen.findByText('Failed to load auto post rules')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(requests).toBe(1);
   });
 });

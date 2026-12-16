@@ -214,7 +214,7 @@ const serializeValues = (
     image: (value.media || []).map(serializeComposerMedia),
   }));
 
-export const buildTemplateContent = (params: {
+export interface TemplateBuildParams {
   inter?: number;
   posts: TemplatePost[];
   global: { content: string; delay: number; media?: ComposerMedia[] }[];
@@ -226,17 +226,25 @@ export const buildTemplateContent = (params: {
       media?: ComposerMedia[];
     }[];
   }[];
-}) =>
-  JSON.stringify({
-    ...(params.inter ? { inter: params.inter } : {}),
-    version: 2,
-    posts: params.posts,
-    global: serializeValues(params.global),
-    internal: params.internal.map((entry) => ({
-      integration: { id: entry.integration.id },
-      value: serializeValues(entry.integrationValue),
-    })),
-  });
+}
+
+/**
+ * The v2 envelope on its own. Settings → Templates stores the composer payload
+ * object verbatim, so it merges these fields instead of a serialized string.
+ */
+export const buildTemplatePayload = (params: TemplateBuildParams) => ({
+  ...(params.inter ? { inter: params.inter } : {}),
+  version: 2,
+  posts: params.posts,
+  global: serializeValues(params.global),
+  internal: params.internal.map((entry) => ({
+    integration: { id: entry.integration.id },
+    value: serializeValues(entry.integrationValue),
+  })),
+});
+
+export const buildTemplateContent = (params: TemplateBuildParams) =>
+  JSON.stringify(buildTemplatePayload(params));
 
 export const applyTemplateContent = (
   raw: string | undefined,

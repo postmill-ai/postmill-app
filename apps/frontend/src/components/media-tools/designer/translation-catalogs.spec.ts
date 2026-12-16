@@ -131,7 +131,11 @@ describe('Designer title and status translation catalogs', () => {
   });
 });
 
-const missingKeys = ['caption_optional', 'designer_bg_result_outdated'];
+const missingKeys = [
+  'caption_optional',
+  'designer_bg_result_outdated',
+  'voiceover_saved_to_files_design_switched',
+];
 
 const uploadKeys = [
   'add_more',
@@ -554,6 +558,13 @@ describe('Designer generated action label catalogs (KAN-1910)', () => {
 });
 
 describe('pending-tool hint translation catalogs', () => {
+  it('uses a fixed-gender wrapper in Russian and Polish', () => {
+    // The predicate must agree with a fixed-gender noun because the tool name
+    // interpolated into {{tool}} can be neuter (e.g. Perspective Crop).
+    expect(readCatalog('ru').tool_pending_hint).toBe('Инструмент «{{tool}}» пока недоступен');
+    expect(readCatalog('pl').tool_pending_hint).toBe('Narzędzie „{{tool}}” nie jest jeszcze dostępne');
+  });
+
   it('ships tool_pending_hint in every locale with matching placeholders', () => {
     expect(english.tool_pending_hint).toBeTruthy();
     expect(placeholders(english.tool_pending_hint)).toEqual(['tool']);
@@ -739,6 +750,80 @@ describe('Missing i18n keys translation catalogs', () => {
         expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
           .toEqual(placeholders(english[key]));
         if (locale !== 'en') {
+          expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
+        }
+      }
+    }
+  });
+});
+
+// KAN-256 residual slice: arrow-head, dash-preset, per-corner radius and
+// timeline shortcut labels are held in data tables and rendered through
+// `t(entry.labelKey, entry.label)`, so the literal t()/labelKey sweep in the
+// ticket list is the only place they showed up. They were absent from all 16
+// catalogs, so every locale rendered the English fallback verbatim.
+const LABEL_TABLE_KEYS = [
+  'designer_arrow_none',
+  'designer_arrow_arrow',
+  'designer_arrow_triangle',
+  'designer_arrow_circle',
+  'designer_arrow_square',
+  'designer_arrow_bar',
+  'designer_dash_solid',
+  'designer_dash_dashed',
+  'designer_dash_dotted',
+  'designer_corner_top_left',
+  'designer_corner_top_right',
+  'designer_corner_bottom_right',
+  'designer_corner_bottom_left',
+  'designer_color_50_gray',
+  'designer_clone_stamp_set_source',
+  'designer_video_play_pause',
+  'designer_video_remove_clip',
+  'designer_video_ruler_step',
+  'designer_video_frame_step',
+  'designer_video_scrub',
+];
+// "Triangle" is the correct French term for the arrow-head shape, so the
+// translation legitimately matches English there.
+const LABEL_TABLE_TRANSLATION_TWINS = new Set(['fr:designer_arrow_triangle']);
+// The solid dash preset is a stroke style, not a fill type. In these locales
+// the fill label is a colour term (de "Einfarbig" = monochrome, it "Tinta
+// unita" = solid colour, …), so reusing it would mislabel the stroke control
+// next to the dashed/dotted options. Spanish, Portuguese, Russian and Turkish
+// legitimately use the same word for a solid fill and a solid line.
+const SOLID_DASH_MUST_NOT_REUSE_FILL_LABEL = [
+  'ar',
+  'de',
+  'fr',
+  'it',
+  'ja',
+  'ko',
+  'nl',
+  'pl',
+  'vi',
+  'zh',
+];
+
+describe('Designer label-table translation catalogs (KAN-256)', () => {
+  it('uses a stroke-style term for the solid dash preset, not the fill colour label', () => {
+    for (const locale of SOLID_DASH_MUST_NOT_REUSE_FILL_LABEL) {
+      const catalog = readCatalog(locale);
+      expect(catalog.designer_dash_solid, `${locale} solid dash preset`)
+        .not.toBe(catalog.designer_fill_solid);
+    }
+  });
+
+  it('carries the shape and shortcut labels, translated, in every locale', () => {
+    expect(LABEL_TABLE_KEYS).toHaveLength(20);
+
+    for (const locale of locales) {
+      const catalog = readCatalog(locale);
+      for (const key of LABEL_TABLE_KEYS) {
+        expect(catalog[key], `${locale} ${key}`).toBeTruthy();
+        expect(placeholders(catalog[key]), `${locale} ${key} placeholders`)
+          .toEqual(placeholders(english[key]));
+        if (locale !== 'en' && !LABEL_TABLE_TRANSLATION_TWINS.has(`${locale}:${key}`)) {
           expect(catalog[key], `${locale} ${key} is translated`).not.toBe(english[key]);
         }
       }

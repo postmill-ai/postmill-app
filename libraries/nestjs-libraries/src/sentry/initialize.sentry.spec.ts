@@ -258,8 +258,9 @@ describe('initializeSentry callbacks', () => {
     expect(scrubbed!.message).not.toContain('oauth-state');
     expect(scrubbed!.message).toContain('[REDACTED]');
     expect(scrubbed!.attributes!['x-api-key']).toBe('[REDACTED]');
-    expect(scrubbed!.attributes!['http.url']).not.toContain('attribute-code');
-    expect(scrubbed!.attributes!['http.url']).toContain('keep=visible');
+    expect(scrubbed!.attributes!['http.url']).toBe(
+      'https://app.example.test/callback?code=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts query secrets from breadcrumb URLs before delivery', () => {
@@ -274,8 +275,51 @@ describe('initializeSentry callbacks', () => {
       {}
     );
 
-    expect(scrubbed!.data!.url).not.toContain('oauth-code');
-    expect(scrubbed!.data!.url).not.toContain('oauth-state');
-    expect(scrubbed!.data!.url).toContain('[REDACTED]');
+    expect(scrubbed!.data!.url).toBe(
+      'https://app.example.test/auth/callback?code=[REDACTED]&state=[REDACTED]'
+    );
+  });
+
+  it('redacts OAuth query secrets from transaction trace and span data', () => {
+    const options = vi.mocked(Sentry.init).mock.calls[0][0]!;
+    const scrubbed = options.beforeSendTransaction!(
+      {
+        type: 'transaction',
+        contexts: {
+          trace: {
+            data: {
+              'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+              'http.query': 'code=abc&state=def&keep=visible',
+              url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.full':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+              'http.url':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+            },
+          },
+        },
+        spans: [
+          {
+            data: {
+              'http.target': '/auth/callback?code=abc&state=def',
+              'http.query': 'code=abc&state=def&keep=visible',
+              url: 'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.full':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+              'url.query': '?code=abc&state=def&keep=visible',
+              'http.url':
+                'https://app.example.test/auth/callback?code=abc&state=def',
+            },
+          },
+        ],
+      },
+      {}
+    );
+
+    const serialized = JSON.stringify(scrubbed);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('[REDACTED]');
+    expect(serialized).toContain('keep=visible');
   });
 });

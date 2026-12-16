@@ -411,6 +411,7 @@ export class CollaborationGateway {
       socket.on('message', handleMessage);
       for (const data of pendingMessages) {
         handleMessage(data);
+        if (socket.readyState !== WebSocket.OPEN) break;
       }
 
       socket.on('close', () => {
