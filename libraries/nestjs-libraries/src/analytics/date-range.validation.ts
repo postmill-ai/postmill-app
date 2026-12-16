@@ -35,3 +35,23 @@ export function validateWindowCap(
     throw new BadRequestException(`date range must not exceed ${maxDays} days`);
   }
 }
+
+// Clamp — rather than reject — a window to the same shared cap. This is for
+// analytics windows derived from stored data (e.g. a campaign start date), where
+// there is no caller-supplied query to fix: an old record still gets a report,
+// but only over its most recent bounded window. Query-string date routes keep
+// using validateWindowCap so an excessive user-supplied range stays a 400.
+export function clampWindowToCap(
+  from: string,
+  to: string,
+  maxDays: number = MAX_RANGE_DAYS
+): { from: string; to: string } {
+  if (!from || !to) return { from, to };
+  const start = dayjs(from);
+  const end = dayjs(to);
+  if (!start.isValid() || !end.isValid()) return { from, to };
+  const earliest = end.subtract(maxDays, 'day');
+  return start.isBefore(earliest)
+    ? { from: earliest.format('YYYY-MM-DD'), to }
+    : { from, to };
+}

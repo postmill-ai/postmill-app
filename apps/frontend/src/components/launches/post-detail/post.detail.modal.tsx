@@ -33,6 +33,7 @@ import { usePermissions } from '@postmill-ai/frontend/components/layout/use-perm
 import { isUSCitizen } from '@postmill-ai/frontend/components/launches/helpers/isuscitizen.utils';
 import { DatePicker } from '@postmill-ai/frontend/components/launches/helpers/date.picker';
 import type { Dayjs } from 'dayjs';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import {
   KebabMenu,
   KebabMenuItem,
@@ -59,6 +60,12 @@ interface PostDetailModalProps {
   // through ModalManager, outside CalendarContext, so the context default is
   // the user's zone.
   timezone?: string;
+  // Calendar occurrence date. Recurring occurrences are synthetic calendar
+  // entries that share the root post id, so the `/posts/:id` payload only
+  // knows the series root date. The calendar forwards the selected
+  // occurrence's date here so the header, details and preview stay in sync
+  // with the card the user opened.
+  occurrenceDate?: string | Date;
   // Calendar card actions, wired through openPostDetail. All optional so the
   // modal also renders standalone (tests, future call sites).
   onEdit?: (post: Post) => void;
@@ -226,9 +233,10 @@ const formatDateTime = (
   timezone: string = getTimezone()
 ) =>
   value
-    ? newDayjs(value, timezone)
-        .local()
-        .format(isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm')
+    ? formatDateForLanguage(
+        newDayjs(value, timezone).local(),
+        isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
+      )
     : null;
 
 const StatePill: FC<{ state: string; error?: string | null }> = ({
@@ -425,7 +433,7 @@ const ChannelPreview: FC<{
   integration: any;
   thread: any[];
   allIntegrations: any[];
-  publishDate?: string;
+  publishDate?: string | Date;
   postState?: Post['state'];
 }> = ({ integration, thread, allIntegrations, publishDate, postState }) => {
   // The previews read `current` from the launch store to decide global vs.
@@ -562,6 +570,7 @@ const PostDetailSkeleton: FC = () => (
 
 export const PostDetailModal: FC<PostDetailModalProps> = ({
   postId,
+  occurrenceDate,
   onEdit,
   onEditTags,
   onDuplicate,
@@ -912,6 +921,10 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   // actions, analytics and replies; otherwise it's the clicked post.
   const activePost =
     (channels.length > 1 ? activeChannel?.root : null) || mainPost;
+  // The root post payload holds the series date for recurring posts. When the
+  // calendar opened a synthetic occurrence, prefer that occurrence's date for
+  // every date shown as the post's schedule.
+  const displayPublishDate = occurrenceDate ?? activePost?.publishDate;
   const state = activePost?.state || 'QUEUE';
   const isPublished = state === 'PUBLISHED';
   const integration = activePost?.integration || mainPost?.integration;
@@ -987,6 +1000,8 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
     activePost?.approvalStatus ||
     (isDraft && activePost?.campaignId ? 'pending' : '');
   const approval = approvalStyles[approvalStatus] || null;
+  // The draft rail schedules the stored post, not the synthetic calendar
+  // occurrence, so it must show the date Schedule will actually queue.
   const selectedDraftDateValue =
     draftDateSelection && draftDateSelection.postId === activePost?.id
       ? draftDateSelection.date
@@ -997,12 +1012,15 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
   const bestTimeSlots = bestTimeData?.bestSlots?.slice(0, 3) || [];
   const needsApproval =
     !!activePost?.campaignId && activePost?.approvalStatus !== 'approved';
+  const draftDateInPast =
+    !!selectedDraftDateValue && selectedDraftDate.isBefore(newDayjs());
   const scheduleDisabled =
     !canUpdate ||
     !!pendingAction ||
     !selectedDraftDateValue ||
     !integration?.id ||
-    needsApproval;
+    needsApproval ||
+    draftDateInPast;
   const accountName = integration?.name || null;
   const channelPlatform = platformLabel(integration?.providerIdentifier);
   const headerTitle =
@@ -1106,8 +1124,19 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         body: JSON.stringify({ status: 'schedule' }),
       });
       if (!res.ok) {
+        const data =
+          typeof res.json === 'function'
+            ? await res.json().catch(() => null)
+            : null;
+        const serverMessage = Array.isArray(data?.message)
+          ? data.message.join('; ')
+          : typeof data?.message === 'string'
+          ? data.message
+          : typeof data?.error === 'string'
+          ? data.error
+          : null;
         toaster.show(
-          t('schedule_failed', 'Failed to schedule draft'),
+          serverMessage || t('schedule_failed', 'Failed to schedule draft'),
           'warning',
         );
         return;
@@ -1254,17 +1283,17 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
           <div className="text-[15px] font-[500] leading-[20px] truncate">
             {headerTitle}
           </div>
-          {!isDraft && activePost?.publishDate && (
+          {!isDraft && displayPublishDate && (
             <div className="text-[12px] opacity-80 leading-[16px]">
               <div>
-                {newDayjs(activePost.publishDate, timezone).format(
+                {newDayjs(displayPublishDate, timezone).format(
                   isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                 )}
               </div>
               {timezone !== userTimezone && (
                 <div>
                   {t('your_time', '{{time}} your time', {
-                    time: newDayjs(activePost.publishDate, userTimezone).format(
+                    time: newDayjs(displayPublishDate, userTimezone).format(
                       isUSCitizen() ? 'MMM D, YYYY hh:mm A' : 'MMM D, YYYY HH:mm'
                     ),
                   })}
@@ -1374,7 +1403,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               <DetailRow label={t('when', 'When')}>
                 <span className="flex items-center gap-[6px]">
                   <LockIcon />
-                  {formatDateTime(activePost?.publishDate)}
+                  {formatDateTime(displayPublishDate)}
                 </span>
               </DetailRow>
               <DetailRow label={t('channel', 'Channel')}>
@@ -1410,7 +1439,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
             variant="pill"
             ariaLabel={t('more_channels', 'More channels')}
             listAriaLabel={t('channels', 'Channels')}
-            renderItem={(item, { active, slotProps }) => {
+            renderItem={(item, { active, slotProps, tabProps }) => {
               const channel = channels.find((c) => c.root.id === item.key);
               return (
                 <button
@@ -1424,6 +1453,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                       channels.findIndex((c) => c.root.id === item.key),
                     )
                   }
+                  {...tabProps}
                   className={clsx(
                     'flex items-center gap-[6px] shrink-0 ps-[4px] pe-[10px] py-[3px] rounded-full border text-[12px] whitespace-nowrap transition-colors',
                     slotProps.className,
@@ -1465,7 +1495,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
               allIntegrations={channels
                 .map((c) => c.integration)
                 .filter(Boolean)}
-              publishDate={activePost?.publishDate}
+              publishDate={displayPublishDate}
               postState={activePost?.state}
             />
           </div>
@@ -1561,6 +1591,17 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                     {t(
                       'approve_before_schedule',
                       'Approve this draft before scheduling.',
+                    )}
+                  </div>
+                )}
+                {draftDateInPast && !needsApproval && (
+                  <div
+                    className="text-[12px] text-newTableText"
+                    data-testid="draft-date-in-past"
+                  >
+                    {t(
+                      'choose_future_date',
+                      'Choose a future date before scheduling.',
                     )}
                   </div>
                 )}
@@ -1867,7 +1908,7 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 )}
               </DetailRow>
             )}
-            {!!activePost?.intervalInDays && (
+            {(activePost?.intervalInDays ?? 0) > 0 && (
               <DetailRow label={t('recurring', 'Recurring')}>
                 {t('repeats_every_n_days', 'Repeats every {{count}} days', {
                   count: activePost.intervalInDays,
@@ -1950,6 +1991,12 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
                 releaseId={activePost?.releaseId || ''}
                 integrationName={activePost?.integration?.name || ''}
                 postContent={activePost?.content || ''}
+                channel={activePost?.integration}
+                onReconnect={reconnectChannel}
+                reconnecting={
+                  !!activePost?.integration?.id &&
+                  reconnectingChannelId === activePost.integration.id
+                }
               />
             )}
           </div>

@@ -131,6 +131,59 @@ describe('updateElementEphemeral', () => {
     unsubscribe();
   });
 
+  it('ignores gesture frames and commits for members of a locked group', () => {
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addElement({
+      id: 'group', type: 'group', x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().addElement({ ...textElement(), id: 'member', parentId: 'group' } as never);
+    store.getState().addElement({ ...textElement(), id: 'free' } as never);
+    store.getState().updateElement('group', { locked: true });
+
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    const frames = [
+      { id: 'member', updates: { x: 99 } },
+      { id: 'free', updates: { x: 77 } },
+    ];
+
+    // Only the unlocked layer moves during the gesture; the locked member is
+    // untouched, so the frame still writes the free layer.
+    expect(store.getState().updateElementsEphemeral(frames)).toBe(true);
+    const afterFrame = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(afterFrame.find((el) => el.id === 'member')?.x).toBe(10);
+    expect(afterFrame.find((el) => el.id === 'free')?.x).toBe(77);
+
+    // Revert the free layer's frame, then commit both: the locked member must
+    // not be patched and must not create a history entry of its own.
+    store.getState().updateElementEphemeral('free', { x: 10 });
+    const committedBefore = store.getState().doc;
+    store.getState().commitElementGesture([
+      { id: 'member', updates: { x: 99 } },
+      { id: 'free', updates: { x: 77 } },
+    ]);
+    const afterCommit = (store.getState().doc.outputs[0] as DesignerOutput).children;
+    expect(afterCommit.find((el) => el.id === 'member')?.x).toBe(10);
+    expect(afterCommit.find((el) => el.id === 'free')?.x).toBe(77);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(store.getState().doc).not.toBe(committedBefore);
+
+    // A commit containing only locked members is a true no-op.
+    const noopBefore = store.getState().doc;
+    store.getState().commitElementGesture([{ id: 'member', updates: { x: 200 } }]);
+    expect(store.getState().doc).toBe(noopBefore);
+    expect(store.getState().history).toHaveLength(historyBefore + 1);
+    expect(store.getState().doc).not.toBe(before);
+
+    // Unlocking the parent restores gesture writes and commits.
+    store.getState().updateElement('group', { locked: false });
+    store.getState().updateElementEphemeral('member', { x: 42 });
+    expect(
+      (store.getState().doc.outputs[0] as DesignerOutput).children.find((el) => el.id === 'member')?.x
+    ).toBe(42);
+  });
+
   it('is a no-op in video mode, matching updateElement', () => {
     const store = createDesignerStore(1080, 1080);
     store.getState().setMode('video');
