@@ -867,7 +867,7 @@ describe('cancel', () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         base({ status: 'past_due' }),
-        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+        { id: 'sub_a', status: 'past_due', metadata: { service: 'postmill', addon: 'storage' } },
       ],
     });
     const r = await adapter.setCancelAtPeriodEnd('cus_1', true);
@@ -880,7 +880,7 @@ describe('cancel', () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         base(),
-        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
+        { id: 'sub_a', status: 'past_due', metadata: { service: 'postmill', addon: 'storage' } },
       ],
     });
     mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
@@ -896,8 +896,8 @@ describe('cancel', () => {
     mockStripe.subscriptions.list.mockResolvedValue({
       data: [
         base(),
-        { id: 'sub_a', status: 'past_due', metadata: { addon: 'storage' } },
-        { id: 'sub_i', status: 'incomplete', metadata: { addon: 'storage' } },
+        { id: 'sub_a', status: 'past_due', metadata: { service: 'postmill', addon: 'storage' } },
+        { id: 'sub_i', status: 'incomplete', metadata: { service: 'postmill', addon: 'storage' } },
       ],
     });
     mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
@@ -1058,7 +1058,11 @@ describe('discounts, add-ons, charges', () => {
 
     await adapter.cancelAddons('cus_1');
 
-    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({ customer: 'cus_1', status: 'all' });
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith({
+      customer: 'cus_1',
+      status: 'all',
+      limit: 100,
+    });
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(2);
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_active');
     expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_past_due');
@@ -1129,6 +1133,83 @@ describe('discounts, add-ons, charges', () => {
     expect(await adapter.refund('cus_1', ['ch_1', 'ch_2', 'ch_foreign'])).toEqual({ refunded: ['ch_1'], failed: ['ch_2', 'ch_foreign'] });
     expect(mockStripe.refunds.create).toHaveBeenCalledTimes(2);
     expect(mockStripe.refunds.create).not.toHaveBeenCalledWith({ charge: 'ch_foreign' });
+  });
+
+  it('pages past the first 10 subscriptions so a live add-on on page 2 is counted and cancelled (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_old_${i}`,
+      status: 'canceled',
+      metadata: { service: 'postmill', addon: 'storage' },
+      items: { data: [{ quantity: 1 }] },
+    }));
+    const liveAddon = {
+      id: 'sub_live_addon',
+      status: 'active',
+      metadata: { service: 'postmill', addon: 'channels' },
+      items: { data: [{ quantity: 3 }] },
+    };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) => {
+      if (params.status === 'trialing') {
+        return { data: [], has_more: false };
+      }
+      return params.starting_after
+        ? { data: [liveAddon], has_more: false }
+        : { data: terminalPage, has_more: true };
+    });
+
+    // The only live add-on is on page 2; the first page is full of terminal rows.
+    expect(await adapter.listAddonQuantities('cus_1')).toEqual({ channels: 3 });
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'active', limit: 100 }),
+    );
+    expect(mockStripe.subscriptions.list).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'active',
+        limit: 100,
+        starting_after: 'sub_old_9',
+      }),
+    );
+
+    await adapter.cancelAddons('cus_1');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_live_addon');
+  });
+
+  it('finds a base plan and add-on on the second page when scheduling cancellation (KAN-884)', async () => {
+    const terminalPage = Array.from({ length: 10 }, (_, i) => ({
+      id: `sub_canceled_${i}`,
+      status: 'canceled',
+      metadata: { service: 'postmill' },
+    }));
+    const base = {
+      id: 'sub_base',
+      status: 'active',
+      cancel_at_period_end: false,
+      latest_invoice: null,
+      items: { data: [{ id: 'si' }] },
+      metadata: { service: 'postmill' },
+    };
+    const addon = {
+      id: 'sub_addon',
+      status: 'active',
+      metadata: { service: 'postmill', addon: 'storage' },
+    };
+    mockStripe.subscriptions.list.mockImplementation(async (params: any) =>
+      params.starting_after
+        ? { data: [base, addon], has_more: false }
+        : { data: terminalPage, has_more: true },
+    );
+    mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });
+
+    await adapter.setCancelAtPeriodEnd('cus_1', true);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_base', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill' },
+    });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('sub_addon', {
+      cancel_at_period_end: true,
+    });
   });
 
   it('listCharges keeps charges when they have no payment intent or the invoice lookup fails', async () => {
@@ -1309,9 +1390,9 @@ describe('orchestrator hooks', () => {
     expect(await adapter.checkoutStatus({ customerRef: null, identifier: 'u1' })).toBe('unknown');
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
     expect(await adapter.checkoutStatus({ customerRef: 'cus_1', identifier: 'u1' })).toBe('unknown');
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ metadata: { uniqueId: 'u1' }, canceled_at: 123 }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ metadata: { service: 'postmill', uniqueId: 'u1' }, canceled_at: 123 }] });
     expect(await adapter.checkoutStatus({ customerRef: 'cus_1', identifier: 'u1' })).toBe('canceled');
-    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ metadata: { uniqueId: 'u1' }, canceled_at: null }] });
+    mockStripe.subscriptions.list.mockResolvedValue({ data: [{ metadata: { service: 'postmill', uniqueId: 'u1' }, canceled_at: null }] });
     expect(await adapter.checkoutStatus({ customerRef: 'cus_1', identifier: 'u1' })).toBe('pending');
   });
 
