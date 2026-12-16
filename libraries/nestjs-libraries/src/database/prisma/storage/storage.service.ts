@@ -927,12 +927,41 @@ export class StorageService {
     incomingBytes: number,
     configId?: string | null
   ) {
+    await this.#assertWithinHostedQuota(orgId, incomingBytes, configId);
+  }
+
+  /**
+   * Hosted-cap check for moving an existing `File` row to a new backend.
+   *
+   * A metered row's bytes are already part of the org total; the move removes
+   * them from the source backend as it copies them to the destination, so net
+   * usage is unchanged. Discounting the row makes the comparison reflect
+   * post-move usage — otherwise a file at the cap is refused as if it were a
+   * second write (#KAN-1900).
+   */
+  async assertWithinQuotaForMove(
+    orgId: string,
+    incomingBytes: number,
+    fileId: string,
+    configId?: string | null
+  ) {
+    await this.#assertWithinHostedQuota(orgId, incomingBytes, configId, fileId);
+  }
+
+  async #assertWithinHostedQuota(
+    orgId: string,
+    incomingBytes: number,
+    configId?: string | null,
+    excludeFileId?: string
+  ) {
     const capBytes = await this.#hostedStorageCap(orgId, configId);
     if (capBytes === null) {
       return;
     }
 
-    const used = await this._fileRepository.getStorageBytes(orgId);
+    const used = excludeFileId
+      ? await this._fileRepository.getStorageBytes(orgId, { excludeFileId })
+      : await this._fileRepository.getStorageBytes(orgId);
     if (used + incomingBytes > capBytes) {
       throw this.#hostedQuotaError();
     }
@@ -1024,15 +1053,27 @@ export class StorageService {
     adapter: IStorageAdapter,
     orgId: string,
     incomingBytes: number,
-    configId?: string | null
+    configId?: string | null,
+    options?: { excludeFileId?: string }
   ) {
     if (!configId || adapter.type === StorageProviderType.LOCAL) {
       // LOCAL (and root/platform) writes are hosted writes: always metered.
-      return this.assertWithinQuota(
-        orgId,
-        incomingBytes,
-        adapter.type === StorageProviderType.LOCAL ? null : configId,
-      );
+      const hostedConfigId =
+        adapter.type === StorageProviderType.LOCAL ? null : configId;
+      return options?.excludeFileId
+        ? hostedConfigId
+          ? this.assertWithinQuotaForMove(
+              orgId,
+              incomingBytes,
+              options.excludeFileId,
+              hostedConfigId
+            )
+          : this.assertWithinQuotaForMove(
+              orgId,
+              incomingBytes,
+              options.excludeFileId
+            )
+        : this.assertWithinQuota(orgId, incomingBytes, hostedConfigId);
     }
 
     const config = (await this._storageRepository.findById(
@@ -1147,7 +1188,8 @@ export class StorageService {
           targetAdapter,
           orgId,
           buffer.length,
-          targetQuotaConfigId
+          targetQuotaConfigId,
+          { excludeFileId: media.id }
         );
 
         // `media.type` is a category ('document'), not a MIME. Carry the stored

@@ -59,6 +59,26 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       });
     });
 
+    it('excludes one row when a migration discounts its own file (KAN-1900)', async () => {
+      const { repository, fileModel } = buildFileRepository({
+        _sum: { fileSize: 1234 },
+      });
+
+      const result = await repository.getStorageBytes('org-1', {
+        excludeFileId: 'file-1',
+      });
+
+      expect(result).toBe(1234);
+      expect(fileModel.aggregate).toHaveBeenCalledWith({
+        _sum: { fileSize: true },
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          id: { not: 'file-1' },
+        },
+      });
+    });
+
     it('excludes soft-deleted files via deletedAt: null', async () => {
       const { repository, fileModel } = buildFileRepository({
         _sum: { fileSize: 0 },

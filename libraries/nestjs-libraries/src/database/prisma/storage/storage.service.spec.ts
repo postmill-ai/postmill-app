@@ -877,6 +877,8 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
 
   afterEach(() => {
     delete (adapterMock as any).type;
+    mockFileRepository.getStorageBytes.mockReset();
+    mockFileRepository.getStorageBytes.mockResolvedValue(0);
     if (originalStripe === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
     else process.env.STRIPE_PUBLISHABLE_KEY = originalStripe;
   });
@@ -937,6 +939,79 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
     });
     mockFileRepository.getStorageBytes.mockResolvedValue(
       2 * 1024 * 1024 * 1024
+    );
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : localTarget)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'local-tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('Hosted storage limit reached');
+    expect(adapterMock.writeBuffer).not.toHaveBeenCalled();
+    expect(repo.updateMediaLocation).not.toHaveBeenCalled();
+  });
+
+  // #KAN-1900: the File row being migrated is already part of the org's
+  // metered total, so its bytes must be discounted before the incoming copy is
+  // added — a move that leaves net usage unchanged is not a new write.
+  it('does not count the file being migrated twice against the hosted quota', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const gb = 1024 * 1024 * 1024;
+    (adapterMock as any).type = StorageProviderType.LOCAL;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    // The org is exactly at its 1 GB cap with the migrating row included, so
+    // only the double count would tip the check over.
+    mockFileRepository.getStorageBytes.mockImplementation(
+      (_org: string, options?: { excludeFileId?: string }) =>
+        Promise.resolve(options?.excludeFileId === 'm1' ? gb - 10 : gb)
+    );
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'src' ? source : localTarget)
+      ),
+      findSourceMediaPage: vi.fn().mockResolvedValue(page),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'local-tgt', 'org-1');
+
+    expect(mockFileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
+      excludeFileId: 'm1',
+    });
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(adapterMock.writeBuffer).toHaveBeenCalled();
+    expect(repo.updateMediaLocation).toHaveBeenCalled();
+  });
+
+  it('still rejects a hosted migration when net usage would exceed the cap', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test_123';
+    const gb = 1024 * 1024 * 1024;
+    (adapterMock as any).type = StorageProviderType.LOCAL;
+    adapterMock.readFile.mockResolvedValue(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    mockSubscriptionService.getSubscriptionByOrganizationId.mockResolvedValue({
+      subscriptionTier: 'STARTER',
+      extraStorageGb: 0,
+    });
+    // Discounting the migrating row still leaves the org over its cap once the
+    // moved file lands on hosted storage.
+    mockFileRepository.getStorageBytes.mockImplementation(
+      (_org: string, options?: { excludeFileId?: string }) =>
+        Promise.resolve(options?.excludeFileId === 'm1' ? gb + 1 : gb + 11)
     );
     const repo = makeRepo({
       findById: vi.fn().mockImplementation((id: string) =>
@@ -2691,17 +2766,15 @@ describe('StorageService — operator-selected S3 base', () => {
       resolution
     );
     const hostedQuota = vi
-      .spyOn(service, 'assertWithinQuota')
+      .spyOn(service, 'assertWithinQuotaForMove')
       .mockResolvedValue(undefined);
 
     const res = await service.migrate('r2-1', 'local-1', 'org-1');
 
     expect(res).toMatchObject({ migrated: 1, failed: 0 });
     expect(hostedQuota).toHaveBeenCalledTimes(1);
-    const quotaCall = hostedQuota.mock.calls[0] as unknown[];
-    expect(quotaCall.slice(0, 2)).toEqual(['org-1', 3]);
-    // The platform base has no destination config id to pass.
-    expect(quotaCall[2] ?? null).toBeNull();
+    // #KAN-1900: the move check discounts the row being moved.
+    expect(hostedQuota).toHaveBeenCalledWith('org-1', 3, 'm1');
   });
 });
 

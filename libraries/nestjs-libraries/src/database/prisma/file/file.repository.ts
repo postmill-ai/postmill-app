@@ -1413,11 +1413,26 @@ export class FileRepository {
    * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
    * bucket and must not be charged against — or block — the hosted plan cap.
    * `assertWithinQuota` adds the incoming write to this figure.
+   *
+   * `excludeFileId` removes one row from the total. A cross-provider migration
+   * moves an existing `File` row between backends: its bytes are already part
+   * of the org total when the destination quota is checked, so a caller
+   * admitting the copied object must discount that row to avoid counting the
+   * same file twice.
    */
   async getStorageBytes(
     org: string,
-    tx?: Prisma.TransactionClient
+    txOrOptions?: Prisma.TransactionClient | { excludeFileId?: string },
   ): Promise<number> {
+    const isTx =
+      !!txOrOptions &&
+      typeof txOrOptions === 'object' &&
+      'file' in (txOrOptions as Record<string, unknown>);
+    const tx = isTx ? (txOrOptions as Prisma.TransactionClient) : undefined;
+    const excludeFileId =
+      !isTx && txOrOptions && 'excludeFileId' in txOrOptions
+        ? txOrOptions.excludeFileId
+        : undefined;
     const fileModel = tx ? tx.file : this._file.model.file;
     const providerBackedFolderIds = await this.#providerBackedFolderIds(org, tx);
     const result = await fileModel.aggregate({
@@ -1425,6 +1440,7 @@ export class FileRepository {
       where: {
         organizationId: org,
         deletedAt: null,
+        ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
         ...(providerBackedFolderIds.length
           ? {
               OR: [

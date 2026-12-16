@@ -191,7 +191,9 @@ From the Storage tab, an org admin can migrate files between providers:
 1. Both source and destination providers must be mounted and healthy.
 2. The migration reads file bytes through the source adapter, checks each object against the
    destination's applicable quota (the provider's configured limit, or the org's hosted limit for
-   Postmill Storage), and writes through the destination adapter.
+   Postmill Storage), and writes through the destination adapter. The hosted check discounts the
+   row being moved — its bytes are already part of the org total — before adding the incoming
+   copy, so a move that leaves net usage unchanged is not refused as a second write.
 3. Files that would exceed the destination quota stay on the source and are reported as failed;
    the rest of the batch continues. After a successful migration, files at the old location can be
    deleted.
