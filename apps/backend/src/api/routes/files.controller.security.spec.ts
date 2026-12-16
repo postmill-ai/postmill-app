@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Organization } from '@prisma/client';
+import { Organization, User } from '@prisma/client';
 import { HttpException } from '@nestjs/common';
 import { ContentPackDailyCapError } from '@postmill-ai/nestjs-libraries/media/stock/content-packs/content-pack.interface';
 
 import { FilesController } from './files.controller';
 
 const org: Organization = { id: 'org-1' } as any;
+const user: User = { id: 'user-1' } as any;
 
 function makeController() {
   const adapter = {
@@ -280,7 +281,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, fileService } = makeController();
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
             { name: 'b.png', path: 'https://evil.com/uploads/b.png' },
@@ -295,7 +296,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, fileService } = makeController();
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
             { name: 'b.png', path: 'https://app.example.com/uploads/org-2/b.png' },
@@ -313,7 +314,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         .mockRejectedValueOnce(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
             { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
             { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png' },
@@ -328,7 +329,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, adapter, fileService } = makeController();
       adapter.readFile.mockResolvedValue(Buffer.from('bytes'));
 
-      const result = await ctrl.bulkSaveFiles(org, {
+      const result = await ctrl.bulkSaveFiles(org, user, {
         items: [
           { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
           { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png' },

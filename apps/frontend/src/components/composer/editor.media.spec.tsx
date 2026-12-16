@@ -272,7 +272,7 @@ describe('Editor media uploads', () => {
     errorSpy.mockRestore();
   });
 
-  it('surfaces saved media when appendImages reports the target was deleted', () => {
+  it('keeps the removed-target warning when appendImages reports the target was deleted', () => {
     const appendImages = vi.fn().mockReturnValue(false);
     renderEditor({ appendImages });
 
@@ -282,11 +282,8 @@ describe('Editor media uploads', () => {
 
     expect(appendImages).toHaveBeenCalledWith([{ id: 'file-4' }]);
     expect(mocks.show).toHaveBeenCalledWith(
-      'Uploaded 1 file — Saved to Files',
-      'warning',
-      '/files',
-      'Open in Files',
-      true
+      'The post this upload belonged to was removed, so the attachment was not added to another post.',
+      'warning'
     );
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(mocks.clear).not.toHaveBeenCalled();

@@ -1020,7 +1020,84 @@ describe('IntegrationService.processPlugs', () => {
         refreshToken: 'decrypted-refresh-token',
       }),
       'post-1',
-      { likesAmount: '10' }
+      { likesAmount: '10' },
+      {}
+    );
+  });
+
+  it('passes the channel-bound client information resolved for the plug channel', async () => {
+    const encryptedToken = AuthService.fixedEncryption('decrypted-access-token');
+    const encryptedRefreshToken = AuthService.fixedEncryption('decrypted-refresh-token');
+    const clientInformation = {
+      client_id: 'bound-client-id',
+      client_secret: 'bound-client-secret',
+      instanceUrl: '',
+    };
+
+    const repository = new IntegrationRepository(
+      {} as any,
+      {} as any,
+      {
+        model: {
+          plugs: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: 'plug-1',
+              plugFunction: 'autoRepostPost',
+              data: JSON.stringify([{ name: 'likesAmount', value: '10' }]),
+              integration: {
+                id: 'int-1',
+                organizationId: 'org-1',
+                providerIdentifier: 'x',
+                providerConfigId: 'cfg-bound',
+                token: encryptedToken,
+                refreshToken: encryptedRefreshToken,
+              },
+            }),
+          },
+        },
+      } as any,
+      {} as any,
+    );
+
+    const autoRepostPost = vi.fn().mockResolvedValue(true);
+    const integrationManager = {
+      getSocialIntegration: vi.fn().mockReturnValue({ autoRepostPost }),
+      getClientInformation: vi.fn().mockResolvedValue(clientInformation),
+    };
+    const service = new IntegrationService(
+      repository,
+      {} as any,
+      integrationManager as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      service.processPlugs({
+        plugId: 'plug-1',
+        postId: 'post-1',
+        delay: 0,
+        totalRuns: 1,
+        currentRun: 1,
+      })
+    ).resolves.toBe(true);
+
+    expect(integrationManager.getClientInformation).toHaveBeenCalledWith(
+      'x',
+      'org-1',
+      'cfg-bound'
+    );
+    expect(autoRepostPost).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'int-1',
+        token: 'decrypted-access-token',
+        refreshToken: 'decrypted-refresh-token',
+      }),
+      'post-1',
+      { likesAmount: '10' },
+      clientInformation
     );
   });
 });

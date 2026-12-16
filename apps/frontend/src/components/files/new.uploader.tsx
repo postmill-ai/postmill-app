@@ -429,6 +429,22 @@ export function useUppyUploader(props: {
   const hostMountedRef = useRef(true);
   const hostVisible = () =>
     !disposedRef.current && hostMountedRef.current && activeRef.current;
+  // A mounted host only owns rows that were added in the folder it is still
+  // showing. Judge by add-time destination snapshots (not each saved row's
+  // server folderId, which can change on a folder fallback), and keep the host
+  // targetable when no snapshot was recorded.
+  const batchSavedOutsideCurrentFolder = (completedFiles: UploadFile[]) => {
+    const currentFolderId = folderIdRef.current ?? null;
+    const destinationIds = completedFiles
+      .map((file) => fileDestinationsRef.current.get(file.id)?.id)
+      .filter((id): id is string | null => id !== undefined);
+    return (
+      destinationIds.length > 0 &&
+      destinationIds.some(
+        (destinationId) => (destinationId ?? null) !== currentFolderId
+      )
+    );
+  };
 
   allowedFileTypesRef.current = allowedFileTypes;
   folderIdRef.current = folderId;
@@ -1525,23 +1541,21 @@ export function useUppyUploader(props: {
       // is no longer on screen, so its refresh cannot show them. Record the
       // destination in a notice that survives either navigation instead.
       const currentFolderId = folderIdRef.current ?? null;
-      const batchDestinationIds = new Set(
-        completedFiles.map(
-          (file) => fileDestinationsRef.current.get(file.id)?.id ?? null
-        )
-      );
-      const savedInCurrentFolder = saved.every((file) => {
-        // The save response normally carries the row's authoritative folderId.
-        // If a caller's payload omits it, fall back to the add-time destination
-        // snapshotted for the batch so a missing field cannot mask a move.
-        const destinationFolderId =
-          file.folderId !== undefined
-            ? file.folderId ?? null
-            : batchDestinationIds.size === 1
-              ? [...batchDestinationIds][0]
-              : currentFolderId;
-        return destinationFolderId === currentFolderId;
-      });
+      // Judge the move against the add-time destinations actually recorded for
+      // this batch, not each saved row's server folderId: a server-side folder
+      // fallback (for example a cross-provider copy failure filing at the root)
+      // is reported with a warning while the rows must still reach a host that
+      // is watching the same folder. When no add-time snapshot was recorded,
+      // keep the mounted host as the delivery target.
+      const batchDestinationIds = completedFiles
+        .map((file) => fileDestinationsRef.current.get(file.id)?.id)
+        .filter((id): id is string | null => id !== undefined);
+      const savedInCurrentFolder =
+        batchDestinationIds.length === 0 ||
+        batchDestinationIds.every(
+          (destinationFolderId) =>
+            (destinationFolderId ?? null) === currentFolderId
+        );
       if (!hostVisible() || !savedInCurrentFolder) {
         notifySavedMediaWithoutHost(saved, completedFiles, failedFiles);
         return saved.length;
@@ -2077,7 +2091,10 @@ export function useUppyUploader(props: {
           ];
           if (savedRows.length > 0) {
             if (canCombineNotice) {
-              if (hostVisible()) {
+              if (
+                hostVisible() &&
+                !batchSavedOutsideCurrentFolder(successfulFiles)
+              ) {
                 for (const savedFile of savedRows) {
                   deliverFileToHost(savedFile);
                 }

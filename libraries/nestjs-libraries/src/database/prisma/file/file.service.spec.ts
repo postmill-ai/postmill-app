@@ -3605,3 +3605,64 @@ describe('FileService — save-media path probe error mapping', () => {
     expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
   });
 });
+
+describe('FileService — generated media and delivery preview lookups', () => {
+  it('forwards a generated-media job lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const row = {
+      id: 'file-1',
+      path: 'uploads/org-1/clip.mp4',
+      type: 'video',
+      metadata: { mediaJobId: 'job-1', source: 'ai-media' },
+    };
+    model.file.findFirst.mockResolvedValue(row);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findGeneratedMediaByJobId('org-1', 'job-1', 'ai-media'),
+    ).resolves.toEqual(row);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          { metadata: { path: ['source'], equals: 'ai-media' } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  });
+
+  it('forwards a delivery-preview lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = [
+      { id: 'file-1', path: 'uploads/org-1/page-1.png' },
+      { id: 'file-2', path: 'uploads/org-1/page-2.png' },
+    ];
+    model.file.findMany.mockResolvedValue(rows);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findAiDesignerDeliveryPreviews('org-1', 'design-1'),
+    ).resolves.toEqual(rows);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
+    });
+  });
+});

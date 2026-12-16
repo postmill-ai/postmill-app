@@ -706,6 +706,68 @@ describe('video output actions', () => {
     );
   });
 
+  it('keeps first, held and resumed source times continuous through speed, reverse and ramps', () => {
+    const cases: { name: string; clip: Partial<VideoClip> }[] = [
+      { name: 'forward speed', clip: { speed: 2 } },
+      { name: 'reverse speed', clip: { speed: 2, reverse: true } },
+      {
+        name: 'forward ramp',
+        clip: { speedCurve: [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }] },
+      },
+      {
+        name: 'reversed ramp',
+        clip: {
+          speedCurve: [{ atMs: 0, speed: 1 }, { atMs: 4000, speed: 3 }],
+          reverse: true,
+        },
+      },
+    ];
+    const cutOffsetMs = 1700;
+    for (const { name, clip } of cases) {
+      const original = {
+        id: 'source',
+        startMs: 500,
+        endMs: 5500,
+        trimInMs: 100,
+        src: 'https://example.com/video.mp4',
+        x: 10,
+        y: 20,
+        width: 640,
+        height: 360,
+        ...clip,
+      } as VideoClip;
+      const { store, trackId } = videoStore(original);
+      store.getState().setVideoDuration(0, original.endMs);
+      store.getState().setPlayhead(original.startMs + cutOffsetMs);
+
+      expect(freezeFrameAt(store, 0, trackId, 'source'), name).toBe(true);
+
+      const [first, hold, resumed] = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+      const cutSource = sourceTimeForClipTime(original, cutOffsetMs);
+      expect(hold.trimInMs, name).toBeCloseTo(cutSource, 6);
+      expect(sourceTimeForClipTime(hold, hold.endMs - hold.startMs), name).toBeCloseTo(cutSource, 6);
+
+      for (let timeMs = 0; timeMs <= cutOffsetMs; timeMs += 100) {
+        expect(sourceTimeForClipTime(first, timeMs), name).toBeCloseTo(
+          sourceTimeForClipTime(original, timeMs),
+          6
+        );
+      }
+      const resumedDuration = original.endMs - original.startMs - cutOffsetMs;
+      for (let timeMs = 0; timeMs <= resumedDuration; timeMs += 100) {
+        expect(sourceTimeForClipTime(resumed, timeMs), name).toBeCloseTo(
+          sourceTimeForClipTime(original, cutOffsetMs + timeMs),
+          6
+        );
+      }
+      if (original.speedCurve) {
+        expect(resumed.speedCurve, name).toEqual(
+          splitSpeedCurveForClip(original, cutOffsetMs)!.second.speedCurve
+        );
+      }
+    }
+  });
+
   it('commits and rejects caption batches through the same guarded action', () => {
     const { store } = videoStore();
     const clips = [{ id: 'caption', startMs: 0, endMs: 1000, text: 'Caption' }] as VideoClip[];

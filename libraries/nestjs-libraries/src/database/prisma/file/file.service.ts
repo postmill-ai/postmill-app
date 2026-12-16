@@ -1084,6 +1084,18 @@ export class FileService {
     );
   }
 
+  findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
+    return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
+  }
+
+  /**
+   * The live delivery previews a design last registered — one `File` row per
+   * page, stamped by `AiDesignerSaverService.registerPreviews`.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
+  }
+
   // ── Folder Operations ────────────────────────────────────────
 
   /**

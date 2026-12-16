@@ -673,6 +673,7 @@ export class FilesController {
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: BulkSaveMediaDto
   ) {
     try {
