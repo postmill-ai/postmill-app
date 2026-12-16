@@ -1238,9 +1238,9 @@ describe('AnalyticsService', () => {
       // net window delta 10, and the daily deltas 10, −20, 20 sum to the same
       // 10 — a dip must not be silently dropped from the chart.
       (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
-        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date() },
-        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: d(2024, 1, 2), createdAt: new Date() },
-        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 3), createdAt: new Date() },
+        { id: 'ps1', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 1), createdAt: new Date() },
+        { id: 'ps2', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 80, date: du(2024, 1, 2), createdAt: new Date() },
+        { id: 'ps3', organizationId: 'org1', postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 100, date: du(2024, 1, 3), createdAt: new Date() },
       ]);
       (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
         { postId: 'p1', metric: 'impressions', value: 90 },
@@ -2582,8 +2582,8 @@ describe('AnalyticsService', () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration, mockIntegration2]);
       (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
       (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([
-        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
-        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'avg_view_percentage', value: 50, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
+        { id: 's2', organizationId: 'org1', integrationId: 'i2', metric: 'avg_view_percentage', value: 70, date: du(2024, 1, 1), createdAt: new Date(), integration: {} as any },
       ]);
       const r = await service.exportData(mockOrg as any, '2024-01-01', '2024-01-01', ['i1', 'i2'], 'json');
       const parsed = JSON.parse(r.data);
