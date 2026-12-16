@@ -8,7 +8,7 @@ import { CAMPAIGN_GOAL_METRICS } from '@postmill-ai/nestjs-libraries/dtos/campai
 import {
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -65,7 +65,7 @@ export class CampaignUpdateTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireWrite(ctx);
+        requireToolPermission(ctx, 'campaignUpdate', inputData);
         const org = parseOrg(ctx);
         parseUser(ctx);
 

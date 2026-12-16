@@ -6,6 +6,8 @@ const h = vi.hoisted(() => ({
   posts: [] as any[],
   loading: false,
   limitReached: false,
+  error: null as Error | null,
+  reload: vi.fn(),
   push: vi.fn(),
   dragItem: undefined as any,
 }));
@@ -33,6 +35,8 @@ vi.mock('./context', () => ({
     undatedPosts: h.posts,
     undatedLoading: h.loading,
     undatedLimitReached: h.limitReached,
+    undatedError: h.error,
+    reloadUndatedDrafts: h.reload,
   }),
 }));
 
@@ -43,6 +47,7 @@ describe('UndatedDraftsTray', () => {
     vi.clearAllMocks();
     h.loading = false;
     h.limitReached = false;
+    h.error = null;
     h.dragItem = undefined;
     h.posts = [
       {
@@ -87,5 +92,26 @@ describe('UndatedDraftsTray', () => {
     h.posts = [];
     const { container } = render(<UndatedDraftsTray />);
     expect(container.childNodes).toHaveLength(0);
+  });
+
+  it('shows a draft-specific error with a retry when the request fails', () => {
+    h.posts = [];
+    h.error = new Error('could_not_load_undated_drafts');
+    render(<UndatedDraftsTray />);
+
+    expect(screen.getByText("Couldn't load undated drafts")).toBeTruthy();
+    expect(screen.getByText('Check your connection and retry')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Retry'));
+    expect(h.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the error visible instead of rendering a misleading empty tray', () => {
+    h.posts = [];
+    h.error = new Error('could_not_load_undated_drafts');
+    const { container } = render(<UndatedDraftsTray />);
+
+    expect(container.childNodes).toHaveLength(1);
+    expect(screen.queryByText(/Drafts without a date \(/)).toBeNull();
   });
 });
