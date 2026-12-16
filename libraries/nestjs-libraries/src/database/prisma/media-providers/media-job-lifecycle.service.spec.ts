@@ -1521,7 +1521,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
     });
 
     it('caps the extra-artifact fan-out at 8 siblings (§6.2)', async () => {
-      const { service, jobs, orgSettings, pollJob, aiSettings } = makeService();
+      const { service, jobs, orgSettings, pollJob, aiSettings, notificationService } = makeService();
       jobs.set('job-1', makeJob({ provider: 'suno', operation: 'audio' }));
       orgSettings.getConfigForProvider.mockResolvedValue({
         credentials: { apiKey: 'suno-key' },
@@ -1544,6 +1544,18 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(await service.processJob('job-1')).toBe('completed');
       // 12 extras offered, only 8 siblings created (one createMediaJob per sibling).
       expect(aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      // …but the notice still accounts for the full paid batch: 12 extras + primary.
+      // primary success + batch-ready notice for the 8 landed extras + capped-loss notice.
+      expect(notificationService.notify).toHaveBeenCalledTimes(3);
+      const cappedNotice = notificationService.notify.mock.calls[2][0];
+      expect(cappedNotice.title).toBe('4 generated audio clips were not saved');
+      expect(cappedNotice.message).toContain('9 of 13 audio clips from suno');
+      expect(cappedNotice.message).toContain('exceeded the 8-extra-artifact limit');
+      expect(cappedNotice.metadata).toMatchObject({
+        attemptedArtifacts: 13,
+        savedArtifacts: 9,
+        droppedArtifacts: 4,
+      });
     });
 
     it('notifies per batch, not per sibling — primary "ready" plus one aggregate extras notice', async () => {
@@ -1627,18 +1639,62 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       });
     });
 
-    it('caps the fan-out at 8 siblings (§6.2) when called directly', async () => {
+    it('caps the fan-out at 8 siblings but reports every over-cap artifact as dropped (§6.2)', async () => {
       const { ctx, primary } = imagePrimary();
       await ctx.service.landExtraArtifacts(
         primary,
         Array.from({ length: 12 }, (_, i) => `https://cdn.test/extra-${i}.png`),
       );
+
+      // 12 extras offered, only 8 attempted; the other 4 are never fetched or stored.
       expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: '8 extra files from this image batch were saved to the media library.',
-        }),
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(8);
+
+      // A capped batch that saved every attempted sibling must still warn: 4 paid images lost.
+      // Batch-ready notice for the landed extras, then one aggregate capped-loss notice.
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      const payload = ctx.notificationService.notify.mock.calls[1][0];
+      expect(payload.title).toBe('4 generated images were not saved');
+      expect(payload.message).toContain('9 of 13 images from ideogram');
+      expect(payload.message).toContain('exceeded the 8-extra-artifact limit');
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 13,
+        savedArtifacts: 9,
+        droppedArtifacts: 4,
+      });
+    });
+
+    it('counts both storage drops and cap overflow in one batch notice', async () => {
+      const { ctx, primary } = imagePrimary();
+      // 10 extras → 8 attempted (2 over cap); the first attempted sibling fails to store.
+      ctx.mediaRepository.saveGeneratedMedia.mockRejectedValueOnce(
+        new Error('Hosted storage limit reached. Buy a storage add-on or upgrade your plan.'),
       );
+
+      await ctx.service.landExtraArtifacts(
+        primary,
+        Array.from({ length: 10 }, (_, i) => `https://cdn.test/extra-${i}.png`),
+      );
+
+      expect(ctx.aiSettings.createMediaJob).toHaveBeenCalledTimes(8);
+      // Batch-ready notice for the 7 landed extras, then one aggregate loss notice.
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(2);
+      const payload = ctx.notificationService.notify.mock.calls[1][0];
+      // 11 billed artifacts: primary + 7 stored extras = 8 saved; 1 storage drop + 2 capped.
+      expect(payload.title).toBe('3 generated images were not saved');
+      expect(payload.message).toContain('8 of 11 images from ideogram');
+      // The storage failure stays the first, actionable reason even with cap overflow present,
+      // and the over-cap artifacts are still called out instead of attributed to storage.
+      expect(payload.message).toContain('Hosted storage limit reached');
+      expect(payload.message).toContain('2 more exceeded the 8-extra-artifact limit');
+      expect(payload.message.indexOf('Hosted storage limit reached')).toBeLessThan(
+        payload.message.indexOf('exceeded the 8-extra-artifact limit'),
+      );
+      expect(payload.metadata).toMatchObject({
+        attemptedArtifacts: 11,
+        savedArtifacts: 8,
+        droppedArtifacts: 3,
+      });
     });
 
     it('is a no-op for an empty url list', async () => {

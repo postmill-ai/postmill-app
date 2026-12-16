@@ -108,12 +108,16 @@ generation keeps siblings silent (`notify: false`) so one batch cannot spam per-
 `completeJob` returned true; a fan-out that stores nothing sends no notice.
 
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
-aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
-first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
-`droppedArtifacts` metadata) so a paid batch never silently loses images. `savedArtifacts` counts
-only completions that returned true; a failed completion whose row cannot be re-read is reported as
-dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
-aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
+aggregates every terminally failed sibling — and every artifact beyond the `MAX_EXTRA_ARTIFACTS`
+fan-out cap, which is reported with a capped-batch reason instead of silently skipped — into one
+in-app-only `media` notification (title/count, the first storage reason plus a bounded capped-batch
+sentence when both kinds of loss occur, `/media/queue?job=<primary>` link,
+`attemptedArtifacts`/`savedArtifacts`/`droppedArtifacts` metadata). `attemptedArtifacts` covers the
+primary plus the whole provider-returned batch, so a capped batch states how many paid artifacts were
+not stored even when every attempted sibling saved or when storage failures also occurred.
+`savedArtifacts` counts only completions that returned true; a failed completion whose row cannot be
+re-read is reported as dropped with a generic
+reason rather than counted as saved. Successful in-cap siblings and still-retryable siblings do not
 notify.
 
 `notifyMagicGrabBackgroundNotSaved(orgId, userId, reason)` is the durable record for a Magic Grab
