@@ -221,6 +221,32 @@ describe('Editor media uploads', () => {
     expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
   });
 
+  it('shows a persistent Files notice and records a media-disabled completion', async () => {
+    renderEditor({ disableMedia: true });
+
+    expect(() =>
+      mocks.uploaderOptions.current.onUploadSuccess([{ id: 'saved-1' }])
+    ).not.toThrow();
+
+    expect(mocks.clear).toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledWith(savedNotice, 'warning');
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/files/saved-notice', {
+        method: 'POST',
+        body: JSON.stringify({ fileIds: ['saved-1'] }),
+      })
+    );
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(
+      screen.getByText(
+        '1 upload(s) were saved to Files because this field cannot attach media.'
+      )
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href')
+    ).toBe('/files');
+  });
+
   it('uploads and appends media when the field supports it', () => {
     const appendImages = vi.fn();
     renderEditor({ appendImages });
