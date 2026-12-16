@@ -58,6 +58,8 @@ mirrored to the frontend via `NEXT_PUBLIC_*` variables. Add-ons survive a plan d
 move to a lower plan, excess channels and seats are only pruned down to what your new plan plus
 your active add-on packs allow. Add-ons are not available to organizations on lifetime or
 admin-granted (manual) plans, or organizations without a subscription.
+While a cancellation is scheduled, add-on controls are hidden: the add-ons end with the base
+subscription at the end of the billing period. Resume the subscription to change add-ons again.
 
 ### Managing your subscription
 
@@ -80,7 +82,7 @@ When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subs
 ### Plan changes
 
 - **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
-- **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo.
+- **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo. Undo cancels the scheduled downgrade with your payment provider and keeps renewal at your current plan.
 - **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
 
 ### Billing emails
