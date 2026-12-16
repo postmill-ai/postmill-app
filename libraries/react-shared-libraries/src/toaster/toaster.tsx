@@ -60,18 +60,12 @@ export const Toaster = () => {
         hrefLabel: params.hrefLabel,
         sticky: !!params.sticky,
       };
+      clearHideTimer();
       if (next.sticky) {
         stickyNotices.current.push(next);
-        // A transient toast already on screen keeps its full slot (for example
-        // a partial-save warning shown just before the late-save notice); the
-        // sticky notice appears when that transient toast hides. With no active
-        // transient, show the oldest pending sticky notice immediately.
-        if (!hideTimer.current) {
-          setNotice(stickyNotices.current[0]);
-        }
+        setNotice(stickyNotices.current[0]);
         return;
       }
-      clearHideTimer();
       setNotice(next);
       // A transient toast may take the slot, but the sticky notice is still
       // pending: bring it back as soon as the transient toast auto-hides.

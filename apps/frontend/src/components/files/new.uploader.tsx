@@ -716,12 +716,7 @@ export function useUppyUploader(props: {
         const refusedNames = saveResults
           .flatMap((result) => (result.file ? [] : [result.name]));
 
-        // The unmount cleanup already released this uploader's lock. Don't
-        // release it again after a late save, or this stale uploader could
-        // clear the lock a newer composer has acquired in the meantime.
-        if (hostMountedRef.current) {
-          setLockedRef.current(false);
-        }
+        setLockedRef.current(false);
         fileOrderIndex = 0;
 
         // Warn before invoking host callbacks so a throwing callback cannot
