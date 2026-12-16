@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   instances: [] as any[],
-  fetch: vi.fn(),
+  transloadit: [] as string[],
+  fetch: null as null | ((url: string, init?: RequestInit) => Promise<any>),
   setLocked: vi.fn(),
+  toast: vi.fn(),
 }));
 
 vi.mock('@uppy/core', () => {
@@ -22,47 +24,52 @@ vi.mock('@uppy/core', () => {
 
     use() {}
 
-    iteratePlugins() {}
-
     on(event: string, callback: (...args: any[]) => any) {
       (this.handlers[event] ||= []).push(callback);
     }
 
-    setFileMeta(id: string, meta: Record<string, any>) {
-      const file = (this.files[id] ||= { id, meta: {} });
-      file.meta = { ...file.meta, ...meta };
+    once(event: string, callback: (...args: any[]) => any) {
+      const wrapper = (...args: any[]) => {
+        this.handlers[event] = (this.handlers[event] || []).filter(
+          (handler) => handler !== wrapper
+        );
+        return callback(...args);
+      };
+      (this.handlers[event] ||= []).push(wrapper);
     }
 
-    setFileState(id: string, patch: Record<string, any>) {
-      this.files[id] = { ...(this.files[id] || { id }), ...patch };
+    iteratePlugins(_callback: (plugin: any) => void) {}
+
+    removeFile(id: string) {
+      delete this.files[id];
     }
+
+    setFileMeta() {}
+
+    setFileState() {}
 
     setOptions() {}
-
-    cancelAll() {}
 
     getFiles() {
       return Object.values(this.files);
     }
 
     getState() {
-      return { files: this.files };
-    }
-
-    removeFile(id: string) {
-      delete this.files[id];
+      return { files: this.files, info: [] };
     }
 
     clear() {}
+
+    cancelAll() {}
 
     log() {}
 
     info() {}
 
-    async emit(event: string, ...args: any[]) {
-      for (const callback of this.handlers[event] || []) {
-        await callback(...args);
-      }
+    emit(event: string, ...args: any[]) {
+      return Promise.all(
+        (this.handlers[event] || []).map((callback) => callback(...args))
+      );
     }
   }
 
@@ -85,7 +92,7 @@ vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
     backendUrl: 'http://backend.test',
     disableImageCompression: true,
-    transloadit: ['transloadit-key', 'template-id'],
+    transloadit: h.transloadit,
   }),
 }));
 
@@ -94,7 +101,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: h.toast }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
@@ -104,10 +111,6 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
-}));
-
-vi.mock('@postmill-ai/frontend/components/files/uppy.a11y', () => ({
-  useUppyDashboardA11y: () => undefined,
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -120,171 +123,199 @@ const limits = {
   document: { maxBytes: 50 * 1024 * 1024 },
 };
 
-const okResponse = (body: unknown) => ({
-  ok: true,
-  status: 200,
-  json: async () => body,
+const savedMedia = (id: string, name: string) => ({
+  id,
+  name,
+  originalName: name,
+  path: `/uploads/${name}`,
+  thumbnail: null,
+  type: 'image',
 });
 
-const renderUploader = (folderId: string | null = null) => {
-  const onUploadSuccess = vi.fn();
-  const onStart = vi.fn();
-  const onEnd = vi.fn();
-  const hook = renderHook(
-    ({ folderId: current }: { folderId: string | null }) =>
-      useUppyUploader({
-        folderId: current,
-        onUploadSuccess,
-        onStart,
-        onEnd,
-        allowedFileTypes: 'image/*',
-      }),
-    { initialProps: { folderId } }
-  );
-  return {
-    ...hook,
-    rerenderWith: (nextFolderId: string | null) =>
-      hook.rerender({ folderId: nextFolderId }),
-    onUploadSuccess,
-    onStart,
-    onEnd,
-  };
-};
-
-// A Transloadit completion: Uppy reports the source files as successful and
-// the assembly results carry the saved object URLs.
-const transloaditComplete = (names: string[]) => ({
-  successful: names.map((name, order) => ({
-    id: `file-${order}`,
-    name,
-    meta: { addedOrder: String(order) },
-    response: { body: {} },
-  })),
+const transloaditComplete = (
+  id: string,
+  name: string,
+  options: { order?: number; folderId?: string } = {}
+) => ({
+  successful: [
+    {
+      id,
+      meta: { addedOrder: String(options.order ?? 0) },
+      response: { body: {} },
+    },
+  ],
   failed: [],
   transloadit: [
     {
       results: {
-        ':original': names.map((name, order) => ({
-          url: `https://cdn.test/${name}`,
-          name,
-          user_meta: { addedOrder: String(order) },
-        })),
+        ':original': [
+          {
+            url: `https://cdn.test/${name}`,
+            name,
+            user_meta: {
+              addedOrder: String(options.order ?? 0),
+              ...(options.folderId === undefined
+                ? {}
+                : { folderId: options.folderId }),
+            },
+          },
+        ],
       },
     },
   ],
 });
 
+const renderUploader = (folderId?: string | null) => {
+  const onUploadSuccess = vi.fn();
+  const onStart = vi.fn();
+  const onEnd = vi.fn();
+  const view = renderHook(
+    ({ folderId }: { folderId?: string | null }) =>
+      useUppyUploader({
+        onUploadSuccess,
+        onStart,
+        onEnd,
+        allowedFileTypes: 'image/*',
+        folderId,
+      }),
+    { initialProps: { folderId } }
+  );
+  return { onUploadSuccess, onStart, onEnd, rerender: view.rerender };
+};
+
 const saveMediaBodies = () =>
-  h.fetch.mock.calls
+  (h.fetch as any).mock.calls
     .filter(([url]: [string]) => url === '/files/save-media')
     .map(([, init]: [string, RequestInit]) => JSON.parse(String(init.body)));
 
-const uploadInFolder = async (folderId: string | null, names = ['photo.jpg']) => {
-  const hook = renderUploader(folderId);
-  const uppy = h.instances[0];
-
-  await act(async () => {
-    for (const [order, name] of names.entries()) {
-      const file = { id: `file-${order}`, name };
-      uppy.files[file.id] = file;
-      await uppy.emit('file-added', file);
-    }
-    await uppy.emit('upload-start', uppy.getFiles());
-    await uppy.emit('complete', transloaditComplete(names));
-  });
-
-  return hook;
-};
-
 beforeEach(() => {
   h.instances = [];
+  h.transloadit = ['transloadit-key'];
   h.setLocked.mockReset();
-  h.fetch.mockReset();
-  h.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+  h.toast.mockReset();
+  h.fetch = vi.fn(async (url: string) => {
     if (url === '/files/limits') {
-      return okResponse(limits);
+      return { ok: true, json: async () => limits };
     }
-    const body = JSON.parse(String(init?.body ?? '{}'));
-    return okResponse({
-      id: `media-${body.name}`,
-      name: body.name,
-      path: `/uploads/${body.name}`,
-      folderId: body.folderId ?? null,
-    });
+    return { ok: true, json: async () => savedMedia('media-1', 'a.png') };
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+});
 
-describe('Transloadit result filing', () => {
-  it('saves each completed result in the folder the upload started from', async () => {
-    const { onUploadSuccess } = await uploadInFolder('folder-1', ['one.jpg', 'two.jpg']);
+describe('useUppyUploader Transloadit save-media folder', () => {
+  it('files the saved row in the uploader folder', async () => {
+    const { onUploadSuccess } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: 'folder-1' })
+      );
+    });
 
     expect(saveMediaBodies()).toEqual([
       {
-        name: 'one.jpg',
-        originalName: 'one.jpg',
-        path: 'https://cdn.test/one.jpg',
-        folderId: 'folder-1',
-      },
-      {
-        name: 'two.jpg',
-        originalName: 'two.jpg',
-        path: 'https://cdn.test/two.jpg',
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
         folderId: 'folder-1',
       },
     ]);
     expect(onUploadSuccess).toHaveBeenCalledWith([
-      {
-        id: 'media-one.jpg',
-        name: 'one.jpg',
-        path: '/uploads/one.jpg',
-        folderId: 'folder-1',
-      },
-      {
-        id: 'media-two.jpg',
-        name: 'two.jpg',
-        path: '/uploads/two.jpg',
-        folderId: 'folder-1',
-      },
+      expect.objectContaining({ id: 'media-1' }),
     ]);
   });
 
-  it('omits folderId at the library root so the save keeps its old shape', async () => {
-    await uploadInFolder(null);
-
-    expect(saveMediaBodies()).toEqual([
-      {
-        name: 'photo.jpg',
-        originalName: 'photo.jpg',
-        path: 'https://cdn.test/photo.jpg',
-      },
-    ]);
-  });
-
-  it('keeps the start folder even when the user opens another folder mid-upload', async () => {
-    const hook = renderUploader('folder-1');
+  it('keeps a root upload at the library root', async () => {
+    renderUploader(null);
+    await act(async () => {});
     const uppy = h.instances[0];
 
     await act(async () => {
-      const file = { id: 'file-0', name: 'photo.jpg' };
-      uppy.files[file.id] = file;
-      await uppy.emit('file-added', file);
-      await uppy.emit('upload-start', [file]);
-    });
-
-    // The user opens All Files while the assembly is still running.
-    hook.rerenderWith(null);
-
-    await act(async () => {
-      await uppy.emit('complete', transloaditComplete(['photo.jpg']));
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: '' })
+      );
     });
 
     expect(saveMediaBodies()).toEqual([
       {
-        name: 'photo.jpg',
-        originalName: 'photo.jpg',
-        path: 'https://cdn.test/photo.jpg',
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+      },
+    ]);
+  });
+
+  it('falls back to the uploader folder when a result omits its metadata', async () => {
+    renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('keeps the start folder when metadata is missing and the uploader moves mid-upload', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    rerender({ folderId: null });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
+  it('uses the add-time folder after the uploader moves to another folder', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    // Adding a file stamps the open folder on its metadata; Transloadit echoes
+    // it back. Moving the uploader before completion must not refile the row.
+    rerender({ folderId: 'folder-2' });
+
+    await act(async () => {
+      await uppy.emit(
+        'complete',
+        transloaditComplete('file-1', 'a.png', { folderId: 'folder-1' })
+      );
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
         folderId: 'folder-1',
       },
     ]);

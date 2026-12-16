@@ -35,6 +35,12 @@ describe('OAuthService refresh-token rotation (integration)', () => {
           providerName: 'LOCAL',
         },
       });
+      await prisma.userOrganization.create({
+        data: {
+          userId,
+          organizationId,
+        },
+      });
       const app = await repository.createApp(organizationId, {
         name: 'OAuth rotation app',
         redirectUrl: 'https://client.example/callback',
