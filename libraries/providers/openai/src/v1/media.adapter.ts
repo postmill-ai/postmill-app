@@ -1,4 +1,5 @@
 import { metadata as providerMetadata } from './metadata';
+import { openaiMediaManifest } from './media.manifest';
 import {
   MediaProviderAdapter,
   MediaProviderCapabilities,
@@ -225,18 +226,8 @@ export class OpenaiMediaAdapter implements MediaProviderAdapter {
   }
 }
 
-const _meta = new OpenaiMediaAdapter(undefined as unknown as SafeFetchPort);
-
 export const openaiMediaModule: ProviderModule<any, any> = {
   metadata: providerMetadata,
-  manifest: {
-    domain: 'media',
-    providerId: _meta.identifier,
-    version: 'v1',
-    displayName: _meta.name,
-    status: 'active',
-    credentialFields: (_meta as any).credentialFields || [],
-    capabilities: (_meta as any).capabilities,
-  },
+  manifest: openaiMediaManifest,
   create: (rt) => new OpenaiMediaAdapter(rt.fetch),
 };

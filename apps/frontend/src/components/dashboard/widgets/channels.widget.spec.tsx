@@ -60,6 +60,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 
 vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
   TabSkeleton: () => <div data-testid="tab-skeleton" />,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
   EmptyState: ({
     title,
     description,
@@ -118,6 +124,20 @@ describe('ChannelsWidget', () => {
     expect(screen.getByText('No channels connected')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '+ Add Channel' }));
     expect(mocks.addChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retryable error instead of an empty account after an initial failure', () => {
+    mocks.integrationResult = {
+      data: [],
+      error: new Error('Failed to load channels'),
+      isLoading: false,
+      mutate: mocks.mutate,
+    };
+    render(<ChannelsWidget />);
+
+    expect(screen.queryByText('No channels connected')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mocks.mutate).toHaveBeenCalledTimes(1);
   });
 
   it('shows clean platform names, account names, and each channel status', () => {
@@ -245,6 +265,60 @@ describe('reconnectChannel', () => {
     );
     expect(navigate).toHaveBeenCalledWith('https://provider.example/oauth');
   });
+
+  it('reconnects a Mastodon-family channel without an external URL', async () => {
+    const navigate = vi.fn();
+    mocks.fetch.mockResolvedValue(
+      response(true, { url: 'https://fosstodon.org/oauth/authorize' })
+    );
+
+    await reconnectChannel(
+      mocks.fetch,
+      { id: 'channel-1', identifier: 'mastodon' },
+      navigate
+    );
+
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/integrations/social/mastodon?refresh=channel-1'
+    );
+    expect(navigate).toHaveBeenCalledWith('https://fosstodon.org/oauth/authorize');
+  });
+
+  it('forwards the channel credential config when reconnecting', async () => {
+    const navigate = vi.fn();
+    mocks.fetch.mockResolvedValue(response(true, { url: 'https://provider.example/oauth' }));
+
+    await reconnectChannel(
+      mocks.fetch,
+      { id: 'channel-1', identifier: 'linkedin-page', providerConfigId: 'config-1' },
+      navigate
+    );
+
+    expect(mocks.fetch).toHaveBeenCalledWith(
+      '/integrations/social/linkedin-page?refresh=channel-1&config=config-1'
+    );
+    expect(navigate).toHaveBeenCalledWith('https://provider.example/oauth');
+  });
+
+  it.each([
+    ['custom fields', { customFields: [{ key: 'password' }] }],
+    ['the custom-fields flag', { isCustomFields: true }],
+  ])(
+    'opens channel settings instead of the provider state string for %s channels',
+    async (_label, customFieldMetadata) => {
+      const navigate = vi.fn();
+
+      await reconnectChannel(
+        mocks.fetch,
+        { id: 'channel-1', identifier: 'bluesky', ...customFieldMetadata },
+        navigate
+      );
+
+      expect(mocks.fetch).not.toHaveBeenCalled();
+      expect(navigate).toHaveBeenCalledWith('/settings/channels');
+      expect(navigate).not.toHaveBeenCalledWith(expect.stringMatching(/channel-1|state/));
+    }
+  );
 
   it.each([
     ['a non-OK response', response(false, { url: 'https://provider.example/oauth' })],

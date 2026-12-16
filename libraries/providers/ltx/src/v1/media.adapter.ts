@@ -12,6 +12,7 @@ import {
   mediaUpstreamError,
   mediaUpstreamFailure,
   isTransientStatus,
+  resolveSourceUrl,
 } from '@postmill-ai/provider-kernel';
 
 // LTX Studio (Lightricks) official developer API — own-key Bearer provider configured at
@@ -75,14 +76,31 @@ export class LtxAdapter extends BearerTokenMediaAdapter {
   async generateVideo(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     const headers = this._headers(options);
     const model = options?.model || 'ltx-2-3-pro';
-    const cleaned = this._clean(options?.input);
+    // The defaults path carries the request image as `sourceUrl`; it must land in the
+    // native `image_uri` field so the endpoint selects image-to-video instead of t2v.
+    const input = { ...(options?.input || {}) };
+    const source = resolveSourceUrl(options, ['image_uri']);
+    if (source) input.image_uri = source;
+    const cleaned = this._clean(input);
 
     let op: LtxOp;
     if (cleaned.audio_uri) op = 'audio-to-video';
     else if (cleaned.image_uri) op = 'image-to-video';
     else op = 'text-to-video';
 
-    const body: Record<string, unknown> = { model, ...cleaned };
+    const orientationResolution =
+      options?.aspectRatio === '9:16'
+        ? '1080x1920'
+        : options?.aspectRatio === '16:9'
+          ? '1920x1080'
+          : undefined;
+    const body: Record<string, unknown> = {
+      model,
+      ...cleaned,
+      // LTX takes explicit frame dimensions; the caller's orientation wins over
+      // a stored resolution default.
+      ...(orientationResolution ? { resolution: orientationResolution } : {}),
+    };
     if (prompt) body.prompt = prompt;
 
     const res = await this._fetch(`${BASE}/v2/${op}`, {

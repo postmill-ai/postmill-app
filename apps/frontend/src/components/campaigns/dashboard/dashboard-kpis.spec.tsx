@@ -100,6 +100,37 @@ describe('DashboardKpis', () => {
     expect(labels.indexOf('Impressions')).toBeLessThan(labels.indexOf('Replies'));
   });
 
+  it('preserves engagement-rate precision and percent units in goal values', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    const dashboard = {
+      ...baseDashboard,
+      goals: [{ metric: 'engagement_rate', target: 5.5, current: 4.75, pct: 86 }],
+    };
+
+    render(<DashboardKpis dashboard={dashboard} />);
+
+    expect(screen.getByText('4.75%')).toBeTruthy();
+    expect(screen.getByText('4.75% of 5.5%')).toBeTruthy();
+    expect(screen.queryByText('5 of 6')).toBeNull();
+  });
+
+  it('keeps the comments metric labelled Replies', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    render(<DashboardKpis dashboard={{ ...baseDashboard, goals: [] }} />);
+    expect(screen.getByText('Replies')).toBeTruthy();
+  });
+
+  it('labels an engagement-rate goal with the translated goal label, not the raw metric key', () => {
+    mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
+    const dashboard = {
+      ...baseDashboard,
+      goals: [{ metric: 'engagement_rate', target: 5, current: 4, pct: 80 }],
+    };
+    render(<DashboardKpis dashboard={dashboard} />);
+    expect(screen.getByText('Engagement rate')).toBeTruthy();
+    expect(screen.queryByText('engagement_rate')).toBeNull();
+  });
+
   it('links status counts to the matching Posts filters', () => {
     mockUseCampaignAnalytics.mockReturnValue({ data: undefined });
     const onSelectPosts = vi.fn();

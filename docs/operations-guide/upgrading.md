@@ -6,7 +6,7 @@ The recommended upgrade process follows the immutable-infrastructure model: new 
 same data volumes.
 
 ```
-1. Read CHANGELOG → 2. Back up → 3. Bump image tag → 4. Redeploy → 5. Apply migrations → 6. Set new env vars
+1. Read CHANGELOG → 2. Back up → 3. Bump image tag → 4. Redeploy → 5. Verify migrations → 6. Set new env vars
 ```
 
 ### 1. Read the CHANGELOG
@@ -16,6 +16,8 @@ Before every upgrade, read `CHANGELOG.md` at the new version tag. Note:
 - **Breaking changes** — env var renames, Docker identifier changes, config relocation
 - **New required env vars** — boot will fail if missing
 - **Schema changes** — additive columns are safe; renames/drops need a manual plan
+- **Pre-upgrade checks** — a version section below may list queries to run first. Run them against
+  the current database before step 4; redeploying applies that version's migrations immediately.
 
 ### 2. Back up
 
@@ -50,18 +52,50 @@ docker compose up -d postmill
 # Trigger a redeploy of the postmill service with the new image tag
 ```
 
-### 5. Apply migrations
+### 5. Verify migrations
 
-The Prisma client is generated at image build time to match the schema baked into the new image;
-the container does **not** apply committed migrations automatically.
+The image applies the committed migrations automatically **before it starts the backend, frontend or
+nginx**. The Prisma client is generated at image build time to match the schema baked into the image,
+so the entrypoint first runs `prisma migrate deploy` (through `tools/db/migrate-deploy-safe.mjs`).
+A new image therefore cannot answer requests against the previous schema. If a migration fails, the
+container exits without serving traffic and the restart policy retries it. A crash-looping container
+cannot run `docker exec` or `tools/db/postmill-migrate.sh`, so resolve the failure with a one-off
+container first (below), then redeploy or restart.
 
-Postmill ships committed Prisma migrations under
-`libraries/nestjs-libraries/src/database/prisma/migrations/`. The canonical apply path is
-`prisma migrate deploy`:
+Check the container log for `migrate-deploy-safe: migrations applied.` and confirm the database is
+current:
 
 ```bash
-# Run inside the running container, using the Prisma CLI already installed in the image
+# Run inside the healthy container, using the Prisma CLI already installed in the image
 # (pnpm is not installed in the runtime image; no download needed)
+docker exec -w /app postmill node_modules/.bin/prisma migrate status \
+  --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
+```
+
+If the container is crash-looping on a failed migration, `docker exec` and the helper script cannot
+reach it because nothing is running. Stop the service and run a one-off container against the same
+database instead. Use `migrate resolve --rolled-back <migration_name>` after fixing or removing the
+failed migration's partial effects; use `migrate status` in place of `migrate resolve …` to inspect
+only:
+
+```bash
+docker compose stop postmill
+docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+  migrate resolve --rolled-back <migration_name> \
+  --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+docker compose up -d postmill
+```
+
+If the log shows P3005, the database has tables but no migration history. Check that `DATABASE_URL`
+points at Postmill's database; if it does, open an issue with the `prisma migrate status` output
+before changing anything. The entrypoint passes `--no-baseline`, so it refuses to record a baseline
+on its own.
+
+Postmill ships committed Prisma migrations under
+`libraries/nestjs-libraries/src/database/prisma/migrations/`. To apply them to a running container
+outside the normal upgrade path (for example after resolving a failed migration), run:
+
+```bash
 docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 ```
@@ -81,9 +115,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 ## v1.7.0
 
 - **Migrations.** v1.7.0 adds twenty-three additive migrations since v1.6.0. None drops or rewrites
-  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run
-  `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations). Before you do, run the
-  duplicate release-id check below.
+  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically before it
+  starts serving traffic; if one fails it exits rather than serving the v1.6.x schema. Run the
+  duplicate release-id check below before you upgrade, and see
+  [Verify migrations](#_5-verify-migrations) for the log line and manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -112,7 +147,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
-  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+  - `20261208120003_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
   - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
@@ -125,7 +160,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     unique index),
     `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
     `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
-    `20261208120002_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
+    `20261208120004_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
     `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
@@ -138,14 +173,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   WHERE "integrationId" IS NOT NULL AND "releaseId" IS NOT NULL AND "releaseId" <> 'missing'
   GROUP BY 1, 2 HAVING count(*) > 1;
   ```
-  If it returns rows, don't run `migrate deploy` yet. Deleting one of the posts in the app does not
+  If it returns rows, don't redeploy with the v1.7.0 image yet. Deleting one of the posts in the app does not
   help, because deletion is a soft delete and the row still counts. Postmill has no built-in cleanup
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
 - **Concurrent index builds.** The six index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
-  so run `migrate deploy` in a low-traffic window. `CONCURRENTLY` cannot run inside a transaction, so
+  and the new container serves nothing until every migration, including these index builds, has
+  finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
   each is a single-statement migration that Prisma runs outside a transaction. If a build fails
   or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
   ```sql
@@ -153,13 +189,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```
   Three of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
   other three would fail because the index already exists. In either case, drop the index named above,
-  mark the migration rolled back, then rerun [Apply migrations](#_5-apply-migrations). For example:
+  mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
-  docker exec -w /app postmill node_modules/.bin/prisma migrate resolve \
-    --rolled-back 20261208120001_file_org_last_used_concurrent_idx \
-    --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose stop postmill
+  docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+    migrate resolve --rolled-back 20261208120001_file_org_last_used_concurrent_idx \
+    --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose up -d postmill
   ```
   See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
@@ -216,6 +254,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   emails → Upcoming renewal events** to 7 days. PayPal, App Store and Google Play subscriptions use the
   daily `payments-renewal-reminders` job instead. If a provider also sends its own reminder emails,
   customers get both. See [Subscriptions → Renewal reminders](./subscriptions.md#renewal-reminders).
+- **Reconcile add-on subscriptions orphaned before v1.7.0.** v1.7.0 cancels an organization's add-on
+  subscriptions when its base subscription ends, but organizations whose base ended before the
+  upgrade can still have live add-ons that keep billing. After upgrading, list them with the one-off
+  operator tool — from a source checkout, or inside the running container with
+  `docker exec -w /app postmill node tools/stripe/reconcile-orphaned-addons.mjs`:
+  ```bash
+  STRIPE_SECRET_KEY=sk_live_... node tools/stripe/reconcile-orphaned-addons.mjs
+  ```
+  It selects live Postmill add-on subscriptions (`metadata.service: postmill` with `metadata.addon`)
+  whose customer has no live base subscription. A base subscription still in Stripe, including one in
+  dunning, counts as live; only a base that is absent or terminal (`canceled` / `incomplete_expired`)
+  makes its add-ons orphans. The default is a dry run; add `--cancel` to cancel them immediately
+  (and `--json` for machine-readable output). Cancelling does not refund past charges — decide
+  refunds separately in the Stripe dashboard.
 - **No new required env vars.** The new variables are optional. See [Configuration](./configuration.md):
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
@@ -244,9 +296,19 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - Setup import is now open to an organization's actual owners and admins. The upload routes require
     `organization:update` and the service requires a system `owner` or `admin` membership, so a
     platform super admin without one is rejected. Export stays owner-only.
+  - `owner`, `admin`, `editor`, `member` and `viewer` are reserved for the seeded system roles.
+    Creating a custom role or importing a setup archive with one of those keys is now rejected. The
+    upgrade migration renames any existing custom role with such a key to `custom-<key>` (adding a
+    numeric suffix on a per-organization collision); role IDs, memberships, names, permission grants
+    and assignments are unchanged, and the new key appears in role management and audits. Owner/admin
+    checks now require the system role, so a custom role keyed `admin` no longer receives owner/admin
+    privileges such as org API-key MCP write scopes.
   - The new pause controls (`POST /posts/pause`, `POST /posts/resume`) require `posts:manage`, which
     the owner, admin and editor system roles hold. Deleting published posts from platforms
     (`DELETE /posts/:group/remote`) requires `posts:delete`.
+  - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
+    settings read but not member read lose the roster (and the teammate email/account metadata it
+    returns); `members:manage` still implies read access.
 - **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
   Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See
@@ -272,8 +334,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 ## v1.6.0
 
 - **Migrations.** v1.6.0 adds four additive migrations. None drops or rewrites existing data or needs
-  `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run `prisma migrate deploy` as
-  in [Apply migrations](#_5-apply-migrations).
+  `ALLOW_DESTRUCTIVE_SCHEMA`. At v1.6.0 the container did not apply them on boot; if you are still on
+  that image, run `prisma migrate deploy` as in [Verify migrations](#_5-verify-migrations).
   - `20261112020000_brand_studio_knowledge` adds nullable organization RAG, preferred-format, brand
     Knowledge and template-association columns plus their indexes/foreign keys.
   - `20261119000000_designer_recent_opens` creates `DesignerRecentOpen` for per-user/org design and
@@ -333,7 +395,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v1.5.0
 
-- **Migrations.** v1.5.0 adds two additive migrations. Neither needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container does not apply them on boot; run `prisma migrate deploy` as in [Apply migrations](#_5-apply-migrations).
+- **Migrations.** v1.5.0 adds two additive migrations. Neither needs `ALLOW_DESTRUCTIVE_SCHEMA`. At v1.5.0 the container did not apply them on boot; if you are still on that image, run `prisma migrate deploy` as in [Verify migrations](#_5-verify-migrations).
   - `20261102160000_add_user_preferred_language_and_email_campaigns` adds a nullable `UserProfile.preferredLanguage` and a nullable `EmailLog.campaignId`, with a unique index on `(campaignId, toAddress)` and an index on `(campaignId, status)`. Existing email-log rows keep `campaignId = NULL`, so the unique index cannot conflict with them.
   - `20261108001500_add_org_portability_jobs` adds the `OrgPortabilityJob` table for organization export and setup import.
 - **No new required env vars.** The new variables are all optional. See [Configuration](./configuration.md):
@@ -440,13 +502,17 @@ v1.0.0 ships with zero legacy support. Note these points when upgrading into it:
 
 ## Manual schema sync
 
-From a source checkout, the helper script runs step 5's `prisma migrate deploy` inside the running
-container for you, using the Prisma CLI already installed in the image (no download):
+From a source checkout, the helper script runs `prisma migrate deploy` inside the running container
+for you, using the Prisma CLI already installed in the image (no download):
 
 ```bash
 # Container name defaults to `postmill` (docker-compose.yaml); override with POSTMILL_CONTAINER
 ./tools/db/postmill-migrate.sh
 ```
+
+The helper and `docker exec` only work on a running container. If the container is crash-looping on
+a failed migration, use the one-off `docker compose run` form in
+[Verify migrations](#_5-verify-migrations) instead.
 
 > **Back up before applying a release that ships a destructive migration.** See
 > [Backup & Retention](./backup-and-retention.md) and
@@ -520,12 +586,14 @@ don't build from a container running as root with the checkout mounted into it: 
 root-owned build output behind, and the next build as the service user then fails with `EACCES`
 (for example on `apps/frontend/.next`).
 
-To recover, give the build output back to the service user from the repository root, and check for
-any other root-owned files outside `node_modules`:
+To recover, give the build output back to the service user from the repository root, then hand back
+any other root-owned files. The scan below skips `node_modules` to stay fast; if `pnpm install` still
+fails with `EACCES`, `chown` it too or reinstall it as the service user:
 
 ```bash
 sudo chown -R <service-user>: apps/frontend/.next
 sudo find . -path ./node_modules -prune -o -user root -print
+sudo chown -R <service-user>: node_modules   # only when node_modules is root-owned
 ```
 
 On a live server, don't delete `apps/frontend/.next` to fix this: the running frontend serves from

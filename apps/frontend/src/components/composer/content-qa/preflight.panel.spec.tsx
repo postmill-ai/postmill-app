@@ -221,6 +221,29 @@ describe('PreflightPanel', () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
+  it('references the checklist region only while it is mounted', () => {
+    const data = response([item({ findings: [finding()] })]);
+    const view = renderPanel(data, { expanded: false });
+
+    const collapsed = screen.getByRole('button', { name: 'Show' });
+    expect(collapsed.getAttribute('aria-expanded')).toBe('false');
+    expect(collapsed.getAttribute('aria-controls')).toBeNull();
+
+    view.rerender(
+      <PreflightPanel
+        data={data}
+        expanded
+        onToggle={vi.fn()}
+        onFix={vi.fn()}
+      />,
+    );
+
+    const expanded = screen.getByRole('button', { name: 'Hide' });
+    const contentId = expanded.getAttribute('aria-controls');
+    expect(contentId).toBeTruthy();
+    expect(document.getElementById(contentId as string)).not.toBeNull();
+  });
+
   it('shows a ready state when every platform passes', () => {
     renderPanel(response([item(), item({ integrationId: 'int-2' })]));
 

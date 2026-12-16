@@ -4,6 +4,7 @@ import React, { FC, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { ensureFontLoaded } from '../fonts';
+import { throttledMessage } from '../../throttled-reason';
 import {
   applyDesignerSuggestionAction,
   captureDesignerSuggestionScope,
@@ -99,7 +100,14 @@ export const DesignerAssistantPanel: FC<{
             }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.message || data?.error || t('designer_assistant_failed', 'AI assistant request failed'));
+      if (!response.ok) {
+        const reason = data?.message || data?.error;
+        throw new Error(
+          throttledMessage(response.status, reason) ||
+            reason ||
+            t('designer_assistant_failed', 'AI assistant request failed')
+        );
+      }
       if (operation === 'copy') setVariants(Array.isArray(data.variants) ? data.variants : []);
       else {
         store.getState().setAssistantSuggestions(assistantCacheKey, {

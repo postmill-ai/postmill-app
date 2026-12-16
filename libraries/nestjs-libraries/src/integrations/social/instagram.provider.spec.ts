@@ -47,8 +47,26 @@ describe('Instagram - comment capabilities', () => {
   });
 
   describe('commentsCapabilities', () => {
-    it('returns read, reply, and like as true', () => {
-      expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: true });
+    it('advertises read and reply but not like', () => {
+      expect(provider.commentsCapabilities).toEqual({ read: true, reply: true, like: false });
+    });
+
+    it('does not expose a likeComment method that would call a non-existent edge', () => {
+      expect((provider as any).likeComment).toBeUndefined();
+    });
+  });
+
+  describe('Graph host selection', () => {
+    it('keeps Facebook-login comment APIs on graph.facebook.com', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(resp({ data: [], id: 'reply-1' }));
+      globalThis.fetch = fetchMock;
+
+      await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, mockIntegration);
+      await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
+
+      const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+      expect(urls).toHaveLength(2);
+      expect(urls.every((url) => url.startsWith('https://graph.facebook.com/'))).toBe(true);
     });
   });
 
@@ -127,43 +145,6 @@ describe('Instagram - comment capabilities', () => {
           method: 'POST',
           body: expect.stringContaining('Nice!'),
         })
-      );
-    });
-  });
-
-  describe('likeComment', () => {
-    it('returns { liked: true } when liking', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({}));
-      const result = await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration);
-      expect(result).toEqual({ liked: true });
-    });
-
-    it('returns { liked: false } when unliking', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({}));
-      const result = await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', false, mockIntegration);
-      expect(result).toEqual({ liked: false });
-    });
-
-    it('throws on API error', async () => {
-      globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      await expect(provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration)).rejects.toThrow('API error');
-    });
-
-    it('uses POST for like and DELETE for unlike', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(resp({}));
-      globalThis.fetch = fetchMock;
-
-      await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', true, mockIntegration);
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('comment-1/likes'),
-        expect.objectContaining({ method: 'POST' })
-      );
-
-      fetchMock.mockClear();
-      await provider.likeComment('ig-1', 'tok', 'media-1', 'comment-1', false, mockIntegration);
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('comment-1/likes'),
-        expect.objectContaining({ method: 'DELETE' })
       );
     });
   });

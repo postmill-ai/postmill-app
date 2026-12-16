@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 import { useInboxPreview } from '../hooks/useInboxPreview';
 import { InboxWidget } from './inbox.widget';
@@ -205,5 +207,36 @@ describe('InboxWidget', () => {
     expect(mockPush).toHaveBeenCalledTimes(1);
     // Unread-filtered so the target reply is on page one, plus the id to highlight.
     expect(mockPush).toHaveBeenCalledWith('/replies?unreadOnly=true&comment=4');
+  });
+
+  it('renders comment ages in the selected UI language, not the global locale', () => {
+    const originalLanguage = i18next.resolvedLanguage;
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      mockUseInboxPreview.mockReturnValue({
+        data: {
+          comments: [
+            makeComment({
+              id: 'localized',
+              platformCreatedAt: '2026-03-09T11:55:00Z',
+            }),
+          ],
+        },
+        isLoading: false,
+      } as ReturnType<typeof useInboxPreview>);
+
+      render(<InboxWidget />);
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+      dayjs.locale('en');
+      i18next.resolvedLanguage = originalLanguage;
+    }
   });
 });

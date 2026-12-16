@@ -28,7 +28,8 @@ vi.mock('@postmill-ai/react/helpers/use.track', () => ({
 }));
 vi.mock('react-use-cookie', () => ({ default: () => [undefined] }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (_key: string, fallback: string, params?: { error?: string }) =>
+    fallback.replace('{{error}}', String(params?.error)),
 }));
 vi.mock('i18next', () => ({
   default: {
@@ -56,14 +57,42 @@ describe('RegisterAfter', () => {
 
   it('renders a native POST form before hydration', () => {
     const html = renderToString(<RegisterAfter token="" provider="LOCAL" />);
-    const form = new DOMParser().parseFromString(html, 'text/html').querySelector('form');
+    const form = new DOMParser()
+      .parseFromString(html, 'text/html')
+      .querySelector('form');
 
     expect(form?.getAttribute('method')).toBe('post');
+    expect(form?.getAttribute('action')).toBe('/auth/native/register');
+  });
+
+  it('renders the error relayed by the native form fallback', () => {
+    const html = renderToString(
+      <RegisterAfter token="" provider="LOCAL" initialError="registration" />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const alert = document.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("We couldn't create your account.");
+  });
+
+  it('ignores an error value it does not know', () => {
+    const html = renderToString(
+      <RegisterAfter
+        token=""
+        provider="LOCAL"
+        initialError="Email already exists"
+      />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('uses a safe native POST fallback and submits registration through the API', async () => {
     const { container } = render(<RegisterAfter token="" provider="LOCAL" />);
-    expect(container.querySelector('form')?.getAttribute('method')).toBe('post');
+    expect(container.querySelector('form')?.getAttribute('method')).toBe(
+      'post',
+    );
 
     fireEvent.change(screen.getByPlaceholderText('Email Address'), {
       target: { value: 'person@example.test' },
@@ -79,10 +108,12 @@ describe('RegisterAfter', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
 
-    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith(
-      '/auth/register',
-      expect.objectContaining({ method: 'POST' })
-    ));
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith(
+        '/auth/register',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body);
     expect(body).toMatchObject({
       email: 'person@example.test',
@@ -91,7 +122,33 @@ describe('RegisterAfter', () => {
       company: 'Local Org',
       provider: 'LOCAL',
     });
-    expect(container.querySelector('form')?.getAttribute('action') || '').not.toContain('password');
+    expect(
+      container.querySelector('form')?.getAttribute('action') || '',
+    ).not.toContain('password');
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/auth/login'));
+  });
+
+  it('allows retry after a network failure', async () => {
+    mocks.fetch.mockRejectedValue(new Error('offline'));
+    render(<RegisterAfter token="" provider="LOCAL" />);
+
+    fireEvent.change(screen.getByPlaceholderText('Email Address'), {
+      target: { value: 'person@example.test' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Password'), {
+      target: { value: 'local-password' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Name'), {
+      target: { value: 'Local Person' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Company'), {
+      target: { value: 'Local Org' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Account' }));
+
+    await screen.findByText(/General error: Error: offline/);
+    expect(
+      screen.getByRole('button', { name: 'Create Account' }).getAttribute('aria-busy')
+    ).not.toBe('true');
   });
 });

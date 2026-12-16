@@ -22,7 +22,6 @@ interface GmbSelection {
 
 export const GmbContinue = withContinueProvider<GmbItem, GmbSelection>({
   endpoint: 'pages',
-  swrKey: 'load-gmb-locations',
   titleKey: 'select_location',
   titleDefault: 'Select Business Location:',
   emptyStateMessages: [

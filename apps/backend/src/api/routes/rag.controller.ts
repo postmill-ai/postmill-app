@@ -28,6 +28,10 @@ import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-a
 // 'pgvector' = built-in Postmill default; the rest are remote stores.
 const VECTOR_STORES = ['pgvector', 'pgvector-remote', 'qdrant', 'pinecone'];
 
+// Secrets that live in the encrypted secretSettings blob. Older installs may
+// still carry them as legacy plaintext in the ragSettings JSON.
+const RAG_SECRET_FIELDS = ['qdrantApiKey', 'pgUrl', 'pineconeApiKey'] as const;
+
 @ApiTags('RAG')
 @Controller('/rag')
 export class RagController {
@@ -279,11 +283,26 @@ export class RagController {
     const settings = await this._aiSettingsManager.getSettings();
     const existing = (settings?.ragSettings || {}) as Record<string, any>;
 
+    // Secrets are merged into the encrypted secretSettings blob — only overwrite a
+    // secret when the field is present (the form omits unchanged secrets). An explicit
+    // empty string or null clears the stored value instead of keeping the old one.
+    const secret: Record<string, any> = { ...((settings as any)?.secretSettings || {}) };
+
+    // A legacy plaintext-only secret is migrated into the encrypted blob before
+    // the plaintext copy is stripped below. Otherwise a save with the field left
+    // blank — exactly what the form's "configured — leave blank to keep"
+    // affordance invites — would destroy the install's only copy of it.
+    for (const field of RAG_SECRET_FIELDS) {
+      if (secret[field] == null && typeof existing[field] === 'string' && existing[field]) {
+        secret[field] = existing[field];
+      }
+    }
+
     const rag: Record<string, any> = { ...existing };
     // Never persist secrets in the plaintext ragSettings blob.
-    delete rag.qdrantApiKey;
-    delete rag.pgUrl;
-    delete rag.pineconeApiKey;
+    for (const field of RAG_SECRET_FIELDS) {
+      delete rag[field];
+    }
 
     if (body.enabled !== undefined) rag.enabled = body.enabled;
     if (body.vectorStore !== undefined) rag.vectorStore = body.vectorStore;
@@ -297,10 +316,6 @@ export class RagController {
     if (body.chunkSize !== undefined) rag.chunkSize = body.chunkSize;
     if (body.chunkOverlap !== undefined) rag.chunkOverlap = body.chunkOverlap;
 
-    // Secrets are merged into the encrypted secretSettings blob — only overwrite a
-    // secret when the field is present (the form omits unchanged secrets). An explicit
-    // empty string or null clears the stored value instead of keeping the old one.
-    const secret: Record<string, any> = { ...((settings as any)?.secretSettings || {}) };
     if (body.qdrantApiKey !== undefined) secret.qdrantApiKey = body.qdrantApiKey ?? '';
     if (body.pgUrl !== undefined) secret.pgUrl = body.pgUrl ?? '';
     if (body.pineconeApiKey !== undefined) secret.pineconeApiKey = body.pineconeApiKey ?? '';
@@ -325,12 +340,12 @@ export class RagController {
     body: {
       vectorStore: string;
       qdrantUrl?: string;
-      qdrantApiKey?: string;
+      qdrantApiKey?: string | null;
       qdrantCollection?: string;
       distance?: string;
-      pgUrl?: string;
+      pgUrl?: string | null;
       pgTable?: string;
-      pineconeApiKey?: string;
+      pineconeApiKey?: string | null;
       pineconeIndex?: string;
       pineconeHost?: string;
       embeddingDimension?: number;
@@ -343,7 +358,8 @@ export class RagController {
       );
     }
 
-    // Fall back to stored (encrypted) secrets when the form omits an unchanged one.
+    // Fall back to stored (encrypted) secrets only when the form omits a secret.
+    // An explicit empty string or null means "test with no secret", so pass it through.
     const settings = await this._aiSettingsManager.getSettings();
     const secret = (settings as any)?.secretSettings || {};
 
@@ -351,12 +367,14 @@ export class RagController {
       enabled: true,
       vectorStore: body.vectorStore as RagSettings['vectorStore'],
       qdrantUrl: body.qdrantUrl,
-      qdrantApiKey: body.qdrantApiKey || secret.qdrantApiKey,
+      qdrantApiKey:
+        body.qdrantApiKey !== undefined ? body.qdrantApiKey ?? '' : secret.qdrantApiKey,
       qdrantCollection: body.qdrantCollection,
       distance: body.distance as RagSettings['distance'],
-      pgUrl: body.pgUrl || secret.pgUrl,
+      pgUrl: body.pgUrl !== undefined ? body.pgUrl ?? '' : secret.pgUrl,
       pgTable: body.pgTable,
-      pineconeApiKey: body.pineconeApiKey || secret.pineconeApiKey,
+      pineconeApiKey:
+        body.pineconeApiKey !== undefined ? body.pineconeApiKey ?? '' : secret.pineconeApiKey,
       pineconeIndex: body.pineconeIndex,
       pineconeHost: body.pineconeHost,
       embeddingDimension: body.embeddingDimension,

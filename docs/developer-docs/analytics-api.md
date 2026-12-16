@@ -10,13 +10,13 @@ Three credential types reach the same routes:
 
 | Credential | Presented as | Gates | Throttle |
 |------------|--------------|-------|----------|
-| API key (`pm_live_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
-| OAuth token (`pos_`) | `Authorization` header | No entitlement/RBAC gate — throttled read parity | 60/min per route |
+| API key (`pm_live_`) | `Authorization` header | Granting user's current RBAC permissions; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
+| OAuth token (`pos_`) | `Authorization` header | Granting user's current RBAC permissions plus OAuth scopes; entitlement waived on reads, enforced on mutations — throttled read parity | 60/min per route |
 | Dashboard session cookie | Cookie | RBAC + entitlement enforced; `x-csrf-token` required on mutations | App-route limits |
 
 - **Cookie-authenticated reads** are org routes. `/narrate` additionally requires the `analytics:read` RBAC permission.
 - **Cookie-authenticated mutating routes** (`POST /public/v1/analytics/share`, `DELETE /public/v1/analytics/share`, `POST /public/v1/analytics/alert-rules`, `PUT/DELETE /public/v1/analytics/alert-rules/:id`, `POST /public/v1/analytics/anomalies/:id/dismiss`, `POST /public/v1/analytics/refresh/:integrationId`, and all `/public/v1/analytics/watchlist*` writes) require the `analytics:update` RBAC permission and the `x-csrf-token` header.
-- **API-key/OAuth callers** get throttled, ungated read parity (the pre-existing public posture). The RBAC permissions listed in the tables below apply to cookie-authenticated callers only.
+- **API-key/OAuth callers** are checked against the granting user's current effective RBAC permissions on every route that declares a permission. Role changes therefore apply without reissuing credentials. OAuth callers must also hold the required consented scope. Reads retain throttled parity with entitlement waived; entitlement policies on mutations remain enforced (for example, `POST /public/v1/analytics/watchlist` still enforces the competitors limit).
 - **Public read route** (`/public/analytics-report/:token`) is unauthenticated and token-gated.
 
 ## Date validation
@@ -72,9 +72,9 @@ Params (`post`): `date?`
 | GET | `/public/v1/analytics/day` | Day-level detail |
 
 Params (`metric`): `from`, `to`, `integrations?`, `compare?`, `campaigns?`  
-Params (`day`): `date`, `metric`, `integrations`, `campaigns?`
+Params (`day`): `date`, `metric`, `integrations`, `campaigns?`, `from?`, `to?`
 
-The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date. Both also accept a metric-group id from the overview `groups` (`libraries/nestjs-libraries/src/analytics/analytics-groups.ts`) in place of a metric.
+The metric endpoint provides cross-channel detail for a single metric. The day endpoint provides a per-channel breakdown for one metric on one date. Pass `from`/`to` (both together) with `campaigns` so percent metrics use the chart window's post set and carried levels; without them the day falls back to that day's own rows. Both also accept a metric-group id from the overview `groups` (`libraries/nestjs-libraries/src/analytics/analytics-groups.ts`) in place of a metric.
 
 ## Insights
 
@@ -139,7 +139,7 @@ Rule body:
 | Field | Type | Notes |
 |-------|------|-------|
 | `integrationId` | string? | cuid; omit for "all channels". |
-| `metric` | string | Must be a known metric. |
+| `metric` | string | Must be a channel-level metric. Post-only metrics (`score`, `upvote_ratio`, `favorites`, `reactions`, `outbound_clicks`, `unique_impressions`) are rejected with 400 because rules are evaluated against channel snapshots only. |
 | `comparator` | string | `gte`, `lte`, or `change_pct`. |
 | `threshold` | number | 0 to 1,000,000,000. |
 | `direction` | string? | `up` or `down`; required for `change_pct`. |
@@ -187,7 +187,9 @@ Params: `from?`, `to?` (default to the last 90 days, clamped to snapshot retenti
 
 Campaign scoping runs only over `PostAnalyticsSnapshot` rows for posts belonging to the campaign. The live provider fallback is skipped, so a campaign view never fans out to live platform queries. Channel-level metrics (e.g. `followers`) are omitted.
 
-Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, campaign totals are computed as `lastLevelInWindow − baseline(post)` per post, summed across posts. Series are per-day deltas. This makes a campaign KPI equal to the window delta, not the running total.
+Because `PostAnalyticsSnapshot.value` is a **cumulative lifetime level**, a campaign KPI is the signed `lastLevelInWindow − baseline(post)` counter change per post, floored at zero per post, and summed across posts. Series are signed per-day level changes: a dip after an unlike, score correction, or provider counter revision is a negative point that nets against a later recovery, so the daily points sum to the KPI for a post that ends the window at or above its baseline. The per-post zero floor is the only case where they differ (a post whose window ends below its baseline). This makes a campaign KPI the net window delta, not the running total or the gross positive activity.
+
+The weekly analytics digest applies the same level semantics to its top-post selection: distinct posts are ranked by their contribution during the summarized week (`lastLevelInWindow − preWindowLevel`, clamped at zero), so a long-lived post with a high lifetime total cannot outrank the post that actually drove the week.
 
 ## Collection and anomaly pipeline
 
@@ -196,11 +198,11 @@ Analytics are collected by the Inngest `analytics-collection` cron function (`ap
 Anomaly detection (`AnalyticsActivity.detectAnomalies`):
 
 1. Loads ~35 days of channel snapshots.
-2. Per `(integration, metric)` series, tests the latest day against a trailing 28-day baseline (mean/σ).
+2. Per `(integration, metric)` series, tests the newest complete day (yesterday, or an older provider-lagged day whose snapshot was written since the start of yesterday) against a trailing 28-day baseline (mean/σ). A persisted last point that never gets a newer snapshot is **stale** and is not re-tested.
 3. Flow metrics test the raw value; stock metrics are day-over-day differenced first.
 4. A point fires when both the z-test (`|z| ≥ ANALYTICS_ANOMALY_Z`) and an absolute per-kind floor pass.
-5. Fired points are persisted idempotently on `(integrationId, metric, date)`.
-6. Notifications are cooldown-deduped (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) and capped at **3 per org per day**, dispatched via `NotificationService.notifyAnalyticsAnomaly`.
+5. Fired points are persisted idempotently on `(integrationId, metric, date)`. Side effects dispatch only for rows this sweep actually inserted — a duplicate key is a no-op.
+6. Webhooks and in-app notifications are cooldown-deduped by **delivery time** (`ANALYTICS_ANOMALY_COOLDOWN_DAYS`) so an old metric date cannot re-open the window; in-app notifications are additionally capped at **3 per org per day** and dispatched via `NotificationService.notifyAnalyticsAnomaly`.
 7. Detection never throws; a failure logs and returns without failing the sweep.
 
 ### Backfill on connect
@@ -209,7 +211,7 @@ Connecting a new social channel emits an `analytics/backfill` Inngest event, gat
 
 ### Rollup and retention
 
-- Daily `AnalyticsSnapshot` rows older than `ANALYTICS_DAILY_RETENTION_DAYS` (default 548) are rolled into one weekly row per `(integration, metric, ISO week)`. Flow metrics are summed; stock metrics keep the week's latest.
+- Daily `AnalyticsSnapshot` rows older than `ANALYTICS_DAILY_RETENTION_DAYS` (default 548) are rolled into one weekly row per `(integration, metric, ISO week)`. Only complete ISO weeks are compacted: the week containing the cutoff stays daily until all of its days are older than the cutoff. Count flow metrics are summed; percent flow metrics (`avg_view_percentage`, `pin_click_rate`) are averaged over the week's daily rows; stock metrics keep the week's latest.
 - Daily `PostAnalyticsSnapshot` rows older than `ANALYTICS_POST_RETENTION_DAYS` (default 90) are pruned after weekly rollup. Because post-snapshot values are cumulative levels, weekly rows keep the week's latest level so read-time level-differencing works unchanged across the daily→weekly seam.
 
 ## Environment variables

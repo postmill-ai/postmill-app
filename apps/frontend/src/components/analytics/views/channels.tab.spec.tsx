@@ -9,6 +9,24 @@ vi.mock('../hooks/useChannelDetail', () => ({
   useChannelDetail: () => ({ data: undefined as any }),
 }));
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([name]) => name !== 'interpolation')
+      .reduce(
+        (text, [name, value]) =>
+          text.replaceAll(
+            `{{${name}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback
+      );
+  },
+}));
+
 const mockUseHealth = vi.hoisted(() => vi.fn());
 vi.mock('../hooks/useHealth', () => ({
   useHealth: () => mockUseHealth(),
@@ -141,6 +159,64 @@ describe('ChannelsTab', () => {
     expect(screen.getByText('+50.0%')).toBeTruthy();
   });
 
+  it('formats percent KPI values and percentage-point changes', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              ...sampleData.byChannel[0],
+              kpis: [
+                {
+                  metric: 'avg_view_percentage',
+                  label: 'Average View Percentage',
+                  format: 'percent',
+                  total: 62.5,
+                  previousTotal: 50,
+                  percentageChange: 12.5,
+                },
+              ],
+            },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText('62.5%')).toBeTruthy();
+    expect(screen.getByText('+12.5pp')).toBeTruthy();
+  });
+
+  it('formats currency KPI values with a dollar sign', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: [
+            {
+              ...sampleData.byChannel[0],
+              kpis: [
+                {
+                  metric: 'revenue',
+                  label: 'Revenue',
+                  format: 'currency',
+                  total: 1500,
+                  previousTotal: 1000,
+                  percentageChange: 50,
+                },
+              ],
+            },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText('$1,500')).toBeTruthy();
+    expect(screen.getByText('+50.0%')).toBeTruthy();
+  });
+
   it('calls onSelectChannel when a channel card is clicked', () => {
     const onSelectChannel = vi.fn();
     render(
@@ -185,6 +261,23 @@ describe('ChannelsTab', () => {
     expect(screen.queryByText('Slack')).toBeNull();
     expect(screen.getAllByText('LINE').length).toBeGreaterThan(0);
     expect(screen.queryByText('line')).toBeNull();
+  });
+
+  it('does not HTML-escape the channel name in the view label', () => {
+    render(
+      <ChannelsTab
+        {...baseProps}
+        loading={false}
+        data={{
+          ...sampleData,
+          byChannel: sampleData.byChannel.map((channel) =>
+            channel.integrationId === 'i1' ? { ...channel, name: "Rick's Café" } : channel
+          ),
+        }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: "View Rick's Café" })).toBeTruthy();
   });
 
   it('does not open a non-capable channel through a focused deep link', () => {

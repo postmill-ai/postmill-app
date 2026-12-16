@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import useSWR from 'swr';
 import { ScheduleTimeline } from './schedule.timeline';
 
@@ -30,7 +30,8 @@ vi.mock('swr', () => ({
   default: vi.fn(),
 }));
 
-vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
+vi.mock('@postmill-ai/frontend/components/analytics/kit/states', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@postmill-ai/frontend/components/analytics/kit/states')>()),
   TabSkeleton: ({ variant }: { variant: string }) => (
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
@@ -58,6 +59,7 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/channel-avatar', () => (
 describe('ScheduleTimeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     mockCanCreatePosts = true;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: undefined,
@@ -82,6 +84,22 @@ describe('ScheduleTimeline', () => {
     expect(skeleton.getAttribute('data-variant')).toBe('list');
   });
 
+  it('renders an error with retry when the request fails without cached data', () => {
+    const mutate = vi.fn();
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load schedule'),
+      isLoading: false,
+      mutate,
+    });
+
+    render(<ScheduleTimeline />);
+
+    expect(screen.getByText('Something went wrong')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it('renders the empty state when there are no schedule days', () => {
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: { days: [], gaps: [] },
@@ -100,6 +118,7 @@ describe('ScheduleTimeline', () => {
   });
 
   it('renders day cards with counts, labels, and upcoming posts', () => {
+    window.localStorage.setItem('timezone', 'UTC');
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: {
         days: [
@@ -167,6 +186,77 @@ describe('ScheduleTimeline', () => {
     expect(screen.getByText('LinkedIn · Channel B')).toBeTruthy();
   });
 
+  it('groups upcoming posts by the profile timezone used for schedule days', () => {
+    localStorage.setItem('timezone', 'America/New_York');
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: [
+          { date: '2026-06-11', count: 1 },
+          { date: '2026-06-12', count: 0 },
+        ],
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(
+      <ScheduleTimeline
+        upcomingPosts={[
+          {
+            id: 'post-boundary',
+            content: 'Boundary post',
+            publishDate: '2026-06-12T01:00:00Z',
+            channelName: 'Channel A',
+            providerIdentifier: 'twitter',
+          },
+        ]}
+      />
+    );
+
+    const days = Array.from(
+      screen.getByRole('region', { name: 'Upcoming schedule' }).children
+    ) as HTMLElement[];
+    expect(days[0].textContent).toContain('Boundary post');
+    expect(days[1].textContent).not.toContain('Boundary post');
+  });
+
+  it('groups a near-midnight post by the profile timezone day', () => {
+    window.localStorage.setItem('timezone', 'America/Los_Angeles');
+    (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
+      data: {
+        days: [
+          { date: '2026-07-06', count: 1 },
+          { date: '2026-07-07', count: 0 },
+        ],
+        gaps: [],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    });
+
+    render(
+      <ScheduleTimeline
+        upcomingPosts={[
+          {
+            id: 'post-late',
+            content: 'Late night post',
+            publishDate: '2026-07-07T06:30:00Z',
+            channelName: 'Channel A',
+            providerIdentifier: 'twitter',
+            providerName: 'X',
+          },
+        ]}
+      />
+    );
+
+    const dayCards = screen.getByRole('region', { name: 'Upcoming schedule' }).children;
+    expect(within(dayCards[0] as HTMLElement).getByText('Late night post')).toBeTruthy();
+    expect(within(dayCards[1] as HTMLElement).queryByText('Late night post')).toBeNull();
+  });
+
   it('opens the post a chip stands for', () => {
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
       data: { days: [{ date: '2026-07-06', count: 1 }], gaps: [] },
@@ -220,13 +310,21 @@ describe('ScheduleTimeline', () => {
   it('hides the Fill mutation from a read-only viewer', () => {
     mockCanCreatePosts = false;
     (useSWR as ReturnType<typeof vi.fn>).mockReturnValue({
-      data: { days: [{ date: '2026-07-08', count: 0 }], gaps: ['2026-07-08'] },
+      data: {
+        days: [
+          { date: '2026-07-08', count: 1 },
+          { date: '2026-07-09', count: 0 },
+        ],
+        gaps: ['2026-07-09'],
+      },
       error: undefined,
       isLoading: false,
       mutate: vi.fn(),
     });
 
     render(<ScheduleTimeline />);
+    // A non-empty day keeps the timeline rendered instead of the empty state.
+    expect(screen.getByRole('region', { name: 'Upcoming schedule' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Fill' })).toBeNull();
   });
 

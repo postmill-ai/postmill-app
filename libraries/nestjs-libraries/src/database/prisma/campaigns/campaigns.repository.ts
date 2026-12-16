@@ -1,7 +1,10 @@
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { CampaignEntityType, State } from '@prisma/client';
+import { CampaignEntityType, Prisma, State } from '@prisma/client';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+
+dayjs.extend(utc);
 
 @Injectable()
 export class CampaignsRepository {
@@ -41,6 +44,23 @@ export class CampaignsRepository {
     });
   }
 
+  /**
+   * Enable sharing only while the campaign has no usable link. The conditional
+   * write makes concurrent enable requests converge on the first persisted
+   * token instead of each rotating and invalidating the other's response.
+   */
+  enableShare(id: string, organizationId: string, token: string) {
+    return this._prisma.campaign.updateMany({
+      where: {
+        id,
+        organizationId,
+        deletedAt: null,
+        OR: [{ shareEnabled: false }, { shareToken: null }],
+      },
+      data: { shareToken: token, shareEnabled: true },
+    });
+  }
+
   // Lightweight fetch for the per-entity campaign selector (id/name/color/dates).
   findByIds(organizationId: string, ids: string[]) {
     return this._prisma.campaign.findMany({
@@ -72,10 +92,16 @@ export class CampaignsRepository {
     project?: string;
     tags?: any;
   }) {
-    return this._prisma.campaign.create({ data });
+    return this._prisma.campaign.create({
+      data: {
+        ...data,
+        ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+        ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+      },
+    });
   }
 
-  update(
+  async update(
     id: string,
     organizationId: string,
     data: {
@@ -95,7 +121,23 @@ export class CampaignsRepository {
       tags?: any;
     },
   ) {
-    return this._prisma.campaign.update({ where: { id, organizationId }, data });
+    try {
+      // Soft-deleted campaigns must reject every update, not just date changes.
+      return await this._prisma.campaign.update({
+        where: { id, organizationId, deletedAt: null },
+        data: {
+          ...data,
+          ...(data.goals === null ? { goals: Prisma.DbNull } : {}),
+          ...(data.tags === null ? { tags: Prisma.DbNull } : {}),
+        },
+      });
+    } catch (error) {
+      // A soft-deleted or foreign id matches no row: Prisma raises P2025.
+      // Surface it as null so the service can answer a clean 404 instead of
+      // letting the generic P2025 handler mask it as a different resource.
+      if ((error as { code?: string })?.code === 'P2025') return null;
+      throw error;
+    }
   }
 
   countCreatedBy(organizationId: string, userId: string) {
@@ -245,28 +287,118 @@ export class CampaignsRepository {
         organizationId,
         postId: { in: campaignPostIds },
       },
-      select: { id: true },
+      select: { id: true, createdAt: true },
     });
     if (links.length === 0) return 0;
 
-    const result = await this._prisma.shortLinkSnapshot.aggregate({
-      where: {
-        organizationId,
-        shortLinkId: { in: links.map((l) => l.id) },
-        ...(from && to ? { date: { gte: from, lte: to } } : {}),
-      },
-      _sum: { clicks: true },
-    });
-    return result._sum.clicks || 0;
+    const linkIds = links.map((l) => l.id);
+    if (!from || !to) {
+      // Lifetime view: each snapshot stores the link's lifetime click total, so
+      // take the latest row per link instead of summing every daily snapshot.
+      const latest = await this.getLatestLinkClicks(organizationId, linkIds);
+      return latest.reduce((total, row) => total + (row.clicks || 0), 0);
+    }
+
+    // Windowed goal: use the gain across the window — the latest in-window
+    // level minus the last level before the window. A link created inside the
+    // window starts at zero. When a link predates the window but its pre-window
+    // history was pruned, treat the first in-window level as the baseline so
+    // pre-window clicks are not attributed to this window.
+    const [latestInWindow, firstInWindow, baselines] = await Promise.all([
+      this.getLatestLinkClicks(organizationId, linkIds, from, to),
+      this.getFirstLinkClicks(organizationId, linkIds, from, to),
+      this.getLatestLinkClicksBefore(organizationId, linkIds, from),
+    ]);
+    const baselineByLink = new Map(
+      baselines.map((row) => [row.shortLinkId, row.clicks]),
+    );
+    const firstByLink = new Map(
+      firstInWindow.map((row) => [row.shortLinkId, row.clicks]),
+    );
+    const createdAtByLink = new Map(links.map((l) => [l.id, l.createdAt]));
+
+    let total = 0;
+    for (const row of latestInWindow) {
+      const latest = row.clicks || 0;
+      const createdAt = createdAtByLink.get(row.shortLinkId);
+      const createdInWindow = !createdAt || createdAt >= from;
+      const baseline = baselineByLink.get(row.shortLinkId);
+      const previous =
+        baseline ??
+        (createdInWindow ? 0 : (firstByLink.get(row.shortLinkId) ?? latest));
+      total += Math.max(0, latest - previous);
+    }
+    return total;
+  }
+
+  // Snapshot rows are lifetime click levels, not per-day deltas. DISTINCT ON
+  // keeps the newest level per link in the database instead of shipping every
+  // snapshot to the application and deduping there.
+  private getLatestLinkClicks(
+    organizationId: string,
+    linkIds: string[],
+    from?: Date,
+    to?: Date,
+  ): Promise<Array<{ shortLinkId: string; clicks: number }>> {
+    if (linkIds.length === 0) return Promise.resolve([]);
+    return this._prisma.$queryRaw<Array<{ shortLinkId: string; clicks: number }>>`
+      SELECT DISTINCT ON ("shortLinkId") "shortLinkId", "clicks"
+      FROM "ShortLinkSnapshot"
+      WHERE "organizationId" = ${organizationId}
+        AND "shortLinkId" IN (${Prisma.join(linkIds)})
+        ${
+          from && to
+            ? Prisma.sql`AND "date" >= ${from} AND "date" <= ${to}`
+            : Prisma.empty
+        }
+      ORDER BY "shortLinkId", "date" DESC
+    `;
+  }
+
+  private getFirstLinkClicks(
+    organizationId: string,
+    linkIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<Array<{ shortLinkId: string; clicks: number }>> {
+    if (linkIds.length === 0) return Promise.resolve([]);
+    return this._prisma.$queryRaw<Array<{ shortLinkId: string; clicks: number }>>`
+      SELECT DISTINCT ON ("shortLinkId") "shortLinkId", "clicks"
+      FROM "ShortLinkSnapshot"
+      WHERE "organizationId" = ${organizationId}
+        AND "shortLinkId" IN (${Prisma.join(linkIds)})
+        AND "date" >= ${from}
+        AND "date" <= ${to}
+      ORDER BY "shortLinkId", "date" ASC
+    `;
+  }
+
+  private getLatestLinkClicksBefore(
+    organizationId: string,
+    linkIds: string[],
+    before: Date,
+  ): Promise<Array<{ shortLinkId: string; clicks: number }>> {
+    if (linkIds.length === 0) return Promise.resolve([]);
+    return this._prisma.$queryRaw<Array<{ shortLinkId: string; clicks: number }>>`
+      SELECT DISTINCT ON ("shortLinkId") "shortLinkId", "clicks"
+      FROM "ShortLinkSnapshot"
+      WHERE "organizationId" = ${organizationId}
+        AND "shortLinkId" IN (${Prisma.join(linkIds)})
+        AND "date" < ${before}
+      ORDER BY "shortLinkId", "date" DESC
+    `;
   }
 
   findActiveCampaigns(organizationId: string, limit: number) {
-    const now = dayjs.utc().toDate();
+    // Campaign end dates are stored as midnight UTC of the last day, so keep
+    // campaigns active through that whole day instead of dropping them at 00:00.
+    const startOfToday = dayjs.utc().startOf('day').toDate();
     return this._prisma.campaign.findMany({
       where: {
         organizationId,
         deletedAt: null,
-        OR: [{ endDate: null }, { endDate: { gte: now } }],
+        archived: false,
+        OR: [{ endDate: null }, { endDate: { gte: startOfToday } }],
       },
       orderBy: { createdAt: 'desc' },
       take: limit,
@@ -287,11 +419,20 @@ export class CampaignsRepository {
         campaignId: { in: campaignIds },
         deletedAt: null,
         parentPostId: null,
+        // Mirror the dashboard/report post query: keep posts whose channel is
+        // still connected (or that have no channel, e.g. drafts) so a
+        // disconnected channel's retained analytics snapshots cannot
+        // contribute to the summary follower goal.
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId } },
+        ],
       },
       select: {
         id: true,
         campaignId: true,
         integrationId: true,
+        integration: { select: { deletedAt: true } },
         state: true,
         lastViews: true,
         lastLikes: true,
@@ -313,18 +454,11 @@ export class CampaignsRepository {
     if (links.length === 0) return new Map<string, number>();
 
     const linkIds = links.map((l) => l.id);
-    const snapshots = await this._prisma.shortLinkSnapshot.groupBy({
-      by: ['shortLinkId'],
-      where: {
-        organizationId,
-        shortLinkId: { in: linkIds },
-      },
-      _sum: { clicks: true },
-    });
+    const latest = await this.getLatestLinkClicks(organizationId, linkIds);
 
     const clicksByLink = new Map<string, number>();
-    for (const s of snapshots) {
-      clicksByLink.set(s.shortLinkId, s._sum.clicks || 0);
+    for (const row of latest) {
+      clicksByLink.set(row.shortLinkId, row.clicks || 0);
     }
 
     const postIdByLink = new Map(links.map((l) => [l.id, l.postId!]));

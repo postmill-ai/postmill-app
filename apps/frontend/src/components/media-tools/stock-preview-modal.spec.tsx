@@ -26,6 +26,19 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
     },
   }),
 }));
+vi.mock('@postmill-ai/frontend/components/composer/composer', () => ({
+  Composer: () => null,
+}));
+
+const mockImportStock = vi.fn();
+vi.mock('./media-import', () => ({
+  useImportStockMedia: () => mockImportStock,
+}));
+
+const mockOpenInDesigner = vi.fn();
+vi.mock('./open-in-designer', () => ({
+  openInDesigner: (...args: unknown[]) => mockOpenInDesigner(...args),
+}));
 
 const mockRasterize = vi.fn();
 vi.mock('./media-svg', () => ({
@@ -77,9 +90,30 @@ beforeEach(() => {
   mockFetch.mockImplementation(async () => okJson([]));
   mockRasterize.mockReset();
   mockRasterize.mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+  mockImportStock.mockReset();
+  mockOpenInDesigner.mockReset();
 });
 
 afterEach(() => cleanup());
+
+describe('StockPreviewModal — import permissions', () => {
+  it('hides Save to Files and Save & Post for roles without media:create', () => {
+    render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" canImport={false} />);
+    expect(screen.queryByText('Save to Files')).toBeNull();
+    expect(screen.queryByText('Open in Designer')).toBeNull();
+
+    cleanup();
+    render(<StockPreviewModal item={iconItem('giphy') as any} type="sticker" canImport={false} />);
+    expect(screen.queryByText('Save & Post')).toBeNull();
+    expect(screen.queryByText('Save to Files')).toBeNull();
+  });
+
+  it('keeps import actions when media:create is allowed', () => {
+    render(<StockPreviewModal item={iconItem('iconify') as any} type="icon" />);
+    expect(screen.getByText('Save to Files')).toBeTruthy();
+    expect(screen.getByText('Open in Designer')).toBeTruthy();
+  });
+});
 
 describe('StockPreviewModal — Save to Files', () => {
   it('imports a premium content-pack icon server-side with its licensed downloadLocation', async () => {
@@ -131,5 +165,70 @@ describe('StockPreviewModal — Save to Files', () => {
     );
     expect(url).toBe('/files/upload-simple');
     expect(((svgInit.body as FormData).get('file') as File).name).toBe('pixabay-123.png');
+  });
+});
+
+describe('StockPreviewModal — Open in Designer', () => {
+  it('mints a content-pack asset before navigating to the Designer', async () => {
+    mockImportStock.mockResolvedValue({
+      source: 'file',
+      fileId: 'licensed-1',
+      url: '/uploads/licensed.png',
+    });
+
+    render(<StockPreviewModal item={iconItem('vecteezy') as any} type="photo" />);
+    fireEvent.click(screen.getByText('Open in Designer'));
+
+    await waitFor(() => expect(mockOpenInDesigner).toHaveBeenCalled());
+
+    expect(mockImportStock).toHaveBeenCalledWith(
+      expect.objectContaining({ stockSource: 'vecteezy', id: '123', stockType: 'photo' })
+    );
+    expect(mockOpenInDesigner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'image',
+        artifactUrl: '/uploads/licensed.png',
+        fileId: 'licensed-1',
+      }),
+      expect.anything()
+    );
+  });
+
+  it('does not import a free stock photo before opening the Designer', async () => {
+    const photo = iconItem('unsplash');
+
+    render(<StockPreviewModal item={photo as any} type="photo" />);
+    fireEvent.click(screen.getByText('Open in Designer'));
+
+    expect(mockImportStock).not.toHaveBeenCalled();
+    expect(mockOpenInDesigner).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactUrl: photo.url }),
+      expect.anything()
+    );
+  });
+});
+
+describe('StockPreviewModal — Save & Post', () => {
+  it('mints a content-pack sticker from its id instead of posting the preview', async () => {
+    const sticker = {
+      ...iconItem('vecteezy'),
+      url: 'https://cdn.vecteezy/preview.gif',
+      thumbUrl: 'https://cdn.vecteezy/thumb.gif',
+    };
+
+    render(<StockPreviewModal item={sticker as any} type="sticker" />);
+    fireEvent.click(screen.getByText('Save & Post'));
+
+    await waitFor(() =>
+      expect(mockFetch.mock.calls.some(([u]) => u === '/files/import')).toBe(true)
+    );
+
+    const [, init] = mockFetch.mock.calls.find(([u]) => u === '/files/import')!;
+    expect(JSON.parse(init.body)).toMatchObject({
+      url: sticker.url,
+      source: 'vecteezy',
+      type: 'sticker',
+      downloadLocation: '123',
+    });
   });
 });

@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { stripHtmlValidation } from './strip.html.validation';
+import {
+  stripHtmlValidation,
+  stripUnsupportedTextStyles,
+} from './strip.html.validation';
 
 describe('stripHtmlValidation', () => {
   it('decodes &amp; last so a literal &amp;nbsp; stays as &nbsp;', () => {
@@ -205,6 +208,58 @@ describe('stripHtmlValidation', () => {
     ).toBe('@user (id:u-1)');
   });
 
+  it('keeps the text before a styled mention when converting the mention', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><span data-text-style="script">Hello </span><span data-mention-id="u-1">@user</span> and welcome</p>',
+        true,
+        false,
+        false,
+        (id, name) => `${name} (id:${id})`
+      )
+    ).toBe('ℋℯ𝓁𝓁ℴ @user (id:u-1) and welcome');
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><em>Hello</em> <span data-mention-id="u-1">@user</span> and welcome</p>',
+        true,
+        false,
+        false,
+        (id, name) => `${name} (id:${id})`
+      )
+    ).toBe('𝘏𝘦𝘭𝘭𝘰 @user (id:u-1) and welcome');
+  });
+
+  it('keeps styling the text after a mention nested inside the styled range', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<p><span data-text-style="script">Hello <span data-mention-id="u-1">@user</span> and welcome</span></p>',
+        true
+      )
+    ).toBe('ℋℯ𝓁𝓁ℴ @user 𝒶𝓃𝒹 𝓌ℯ𝓁𝒸ℴ𝓂ℯ');
+  });
+
+  it('converts a long unbroken token in bounded time', () => {
+    const unbroken = 'a'.repeat(80_000);
+    const started = performance.now();
+    stripHtmlValidation('normal', `<p><em>${unbroken}</em></p>`, true);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('drops Script and Small caps spans for Markdown and HTML channel previews', () => {
+    const html =
+      '<p><span data-text-style="script">Script</span> <span data-text-style="small-caps">Small</span> <strong>Bold</strong></p>';
+    expect(stripUnsupportedTextStyles(html, 'markdown')).toBe(
+      '<p>Script Small <strong>Bold</strong></p>'
+    );
+    expect(stripUnsupportedTextStyles(html, 'html')).toBe(
+      '<p>Script Small <strong>Bold</strong></p>'
+    );
+    expect(stripUnsupportedTextStyles(html, 'normal')).toBe(html);
+  });
+
   it('ignores unknown custom text-style values', () => {
     expect(
       stripHtmlValidation(
@@ -238,6 +293,40 @@ describe('stripHtmlValidation', () => {
         true
       )
     ).toBe('https://example.com\n#sale\n@postmill');
+  });
+
+  it('preserves hard line breaks inside normal-editor list items', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>see<br>sale</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- see\nsale');
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>see<br>sale<br />again</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- see\nsale\nagain');
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p><strong>see<br>sale</strong></p></li><li><p><u>a<br>b</u></p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- 𝘀𝗲𝗲\n𝘀𝗮𝗹𝗲\n- a̲\nb̲');
+  });
+
+  it('does not join list-item tokens across hard line breaks', () => {
+    expect(
+      stripHtmlValidation(
+        'normal',
+        '<ul><li><p>https://example.com<br>#sale<br>@postmill</p></li></ul>',
+        true
+      ).trim()
+    ).toBe('- https://example.com\n#sale\n@postmill');
   });
 
   it('does not change hard-break handling in other editor modes', () => {

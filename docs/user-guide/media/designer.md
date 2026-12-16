@@ -77,11 +77,11 @@ still has unsaved changes you are asked before they are discarded.
 - **Pages and Carousel** — image outputs can hold multiple pages (up to 20 per output). Open **View
   → Pages / Carousel** and choose a view; adding or duplicating a page or multi-page format opens the
   strip automatically without making it always visible on later single-page designs. Right-click a page
-  or use its three-dot menu to duplicate, rename, or delete it. Both use the same slides, with selection,
-  reorder, duplicate, delete, and one Undo per operation. **Carousel** shows a side-by-side filmstrip with an
-  Add button after every slide; deleting slide 1 promotes the next slide. Page selection is preserved
-  in the export dialog, raster exports create one file per selected slide, and PDF export combines
-  an output's pages into one file.
+  or use its three-dot menu to move it earlier or later, duplicate, rename, or delete it. Both use the
+  same slides, with selection, reorder, duplicate, delete, and one Undo per operation. **Carousel**
+  shows a side-by-side filmstrip with an Add button after every slide; deleting slide 1 promotes the
+  next slide. Page selection is preserved in the export dialog, raster exports create one file per
+  selected slide, and PDF export combines an output's pages into one file.
 - **Versions** — **File ▸ Save version…**, or **Save version** at the top of the **Versions** panel,
   saves the design and then snapshots it; the panel lists manual and automatic snapshots. **Preview** compares the current design with a saved version before you
   restore it; missing thumbnails are rendered on demand for both image and video designs. Restoring
@@ -94,7 +94,8 @@ still has unsaved changes you are asked before they are discarded.
   **Browse Templates…** filters templates by category and organises them into folders. Applying a
   video template switches the design to video mode (and vice versa).
 - **Design files** — **File ▸ Export .pdesign…** bundles the *saved* design and all its assets into
-  a portable `.pdesign` file (an async job; save the design first) and downloads it. **File ▸ Import
+  a portable `.pdesign` file (an async job). If the canvas has unsaved changes, export asks you to
+  save first rather than shipping an older revision. **File ▸ Import
   Design File…** — or **Import .pdesign** in the Start a design dialog — opens a `.pdesign` or raw
   `.json` design file as a **new** design. Reopening preserves editable layers and effects and waits
   for the document's fonts before laying out text. Preview thumbnails are generated for image and

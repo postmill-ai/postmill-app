@@ -80,6 +80,14 @@ describe('hashtag editor actions', () => {
     expect(e.getText()).toBe('Our launch is Friday.');
   });
 
+  it('moves tags when the post contains nothing else', () => {
+    const e = make('<p>#launch</p>');
+    const result = moveTrailingHashtagsToComment(e);
+    expect(result?.comment).toBe('#launch');
+    expect(result?.hashtags).toEqual(['launch']);
+    expect(e.getHTML()).toBe('<p></p>');
+  });
+
   it('moves letter-containing words and digit-leading tags', () => {
     const e = make('<p>Hello #coffee #cafe</p><p>#100DaysOfCode #5G #fff</p>');
     const result = moveTrailingHashtagsToComment(e);

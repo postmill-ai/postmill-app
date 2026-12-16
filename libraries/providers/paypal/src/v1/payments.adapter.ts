@@ -12,6 +12,7 @@ import {
   PaymentsPlanChangeResult,
   PaymentsPlanPrice,
   PaymentsPublicConfig,
+  PaymentsSubscriptionStatus,
   PaymentsTier,
   PaymentsUnsupportedOperationError,
   PaymentsWebhookInput,
@@ -46,6 +47,25 @@ interface PaypalSubscription {
     cycle_executions?: Array<{ tenure_type?: string; cycles_remaining?: number; cycles_completed?: number }>;
   };
   links?: PaypalLink[];
+}
+
+/** The sale/capture fields needed to reach the payment that owns its refunds. */
+interface PaypalPaymentResource {
+  parent_payment?: string;
+}
+
+/** A v1 payment: each transaction lists the sale/capture and its refunds. */
+interface PaypalPayment {
+  transactions?: Array<{
+    related_resources?: Array<{
+      refund?: {
+        state?: string;
+        amount?: { total?: string };
+        sale_id?: string;
+        capture_id?: string;
+      };
+    }>;
+  }>;
 }
 
 /** A vendor call that did not complete — retryable, never "not ours". */
@@ -485,25 +505,95 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       'GET',
       `/v1/billing/subscriptions/${customerRef}/transactions?start_time=${encodeURIComponent(start)}&end_time=${encodeURIComponent(end)}`,
     );
-    return (res.transactions || [])
-      .filter((t) => t.status === 'COMPLETED' || t.status === 'PARTIALLY_REFUNDED' || t.status === 'REFUNDED')
-      .map((t) => ({
-        id: t.id,
-        amountCents: Math.round(Number(t.amount_with_breakdown?.gross_amount?.value || 0) * 100),
-        currency: (t.amount_with_breakdown?.gross_amount?.currency_code || 'USD').toLowerCase(),
-        createdAt: new Date(t.time),
-        refunded: t.status === 'REFUNDED' || t.status === 'PARTIALLY_REFUNDED',
-        amountRefundedCents: 0,
-        description: null,
-        receiptUrl: null,
-        invoicePdfUrl: null,
-      }));
+    return Promise.all(
+      (res.transactions || [])
+        .filter((t) => t.status === 'COMPLETED' || t.status === 'PARTIALLY_REFUNDED' || t.status === 'REFUNDED')
+        .map(async (t) => {
+          const amountCents = Math.round(Number(t.amount_with_breakdown?.gross_amount?.value || 0) * 100);
+          const refunded = t.status === 'REFUNDED' || t.status === 'PARTIALLY_REFUNDED';
+          return {
+            id: t.id,
+            amountCents,
+            currency: (t.amount_with_breakdown?.gross_amount?.currency_code || 'USD').toLowerCase(),
+            createdAt: new Date(t.time),
+            refunded,
+            // The subscription transaction list only carries the status. A full
+            // refund is the whole charge; for a partial one, read the refund
+            // records from the payment that owns the transaction.
+            amountRefundedCents: !refunded
+              ? 0
+              : t.status === 'REFUNDED'
+                ? amountCents
+                : await this._partialRefundedAmountCents(t.id, amountCents),
+            description: null,
+            receiptUrl: null,
+            invoicePdfUrl: null,
+          };
+        }),
+    );
   }
 
-  async refund(_customerRef: string, chargeIds: string[]) {
+  /**
+   * PayPal's subscription transaction list reports PARTIALLY_REFUNDED but not
+   * how much. The v1 payment resource does: its related_resources contain one
+   * refund entry per refund, each carrying the amount returned to the payer.
+   * Only a 404 means the resource shape does not exist; any other failure is a
+   * retryable vendor error and must not be turned into a guessed amount. If the
+   * resource is genuinely absent, fall back to the charge amount so the flag
+   * and amount stay consistent rather than reporting a refunded charge as $0.
+   */
+  private async _partialRefundedAmountCents(transactionId: string, amountCents: number): Promise<number> {
+    let parentPayment: string | undefined;
+    for (const path of [`/v1/payments/sale/${transactionId}`, `/v1/payments/capture/${transactionId}`]) {
+      try {
+        const resource = await this._api<PaypalPaymentResource>('GET', path);
+        if (resource.parent_payment) {
+          parentPayment = resource.parent_payment;
+          break;
+        }
+      } catch (err) {
+        // Not a sale (or not a v1 capture); try the other resource shape.
+        if (!(err instanceof PaypalApiError) || err.status !== 404) throw err;
+      }
+    }
+    if (!parentPayment) {
+      return amountCents;
+    }
+    let payment: PaypalPayment;
+    try {
+      payment = await this._api<PaypalPayment>('GET', `/v1/payments/payment/${parentPayment}`);
+    } catch (err) {
+      if (!(err instanceof PaypalApiError) || err.status !== 404) throw err;
+      return amountCents;
+    }
+    let refundedCents = 0;
+    for (const transaction of payment.transactions || []) {
+      for (const related of transaction.related_resources || []) {
+        // Pending/failed refunds are not money returned yet.
+        if (related.refund?.state && related.refund.state !== 'completed') continue;
+        // The payment can carry refunds for sibling sales/captures too.
+        const owner = related.refund?.sale_id || related.refund?.capture_id;
+        if (owner && owner !== transactionId) continue;
+        refundedCents += Math.round(Number(related.refund?.amount?.total || 0) * 100);
+      }
+    }
+    return refundedCents > 0 ? Math.min(refundedCents, amountCents) : amountCents;
+  }
+
+  async refund(customerRef: string, chargeIds: string[]) {
     const refunded: string[] = [];
     const failed: string[] = [];
+    let ownedIds: Set<string>;
+    try {
+      ownedIds = new Set((await this.listCharges(customerRef)).map((charge) => charge.id));
+    } catch {
+      return { refunded, failed: [...chargeIds] };
+    }
     for (const id of chargeIds) {
+      if (!ownedIds.has(id)) {
+        failed.push(id);
+        continue;
+      }
       try {
         // Subscription payments surface as v1 sales; newer accounts return v2 captures.
         try {
@@ -621,13 +711,31 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
       case 'BILLING.SUBSCRIPTION.ACTIVATED':
       case 'BILLING.SUBSCRIPTION.RE-ACTIVATED':
       case 'BILLING.SUBSCRIPTION.UPDATED': {
-        const sub = resource as PaypalSubscription;
+        // RE-ACTIVATED clears the grace marker, so it must not trust a payload
+        // that may be delivered after a newer suspension: read the live
+        // subscription, as CANCELLED does. A lookup failure propagates (500)
+        // so PayPal redelivers.
+        const sub =
+          type === 'BILLING.SUBSCRIPTION.RE-ACTIVATED'
+            ? await this._api<PaypalSubscription>(
+                'GET',
+                `/v1/billing/subscriptions/${(resource as PaypalSubscription).id}`,
+              )
+            : (resource as PaypalSubscription);
         const state = await this._toState(sub);
         if (!state) {
           return [];
         }
+        // A suspended subscription coming back is recovery, not a fresh
+        // activation. `subscription.updated` is the event the orchestrator
+        // treats as dunning recovery (it clears the bound subscription's
+        // grace marker); a re-activation resolves by ref alone, so a different
+        // subscription id can never clear this org's state.
+        const isRecovery =
+          type === 'BILLING.SUBSCRIPTION.UPDATED' ||
+          type === 'BILLING.SUBSCRIPTION.RE-ACTIVATED';
         return [
-          type === 'BILLING.SUBSCRIPTION.UPDATED'
+          isRecovery
             ? { type: 'subscription.updated', ...this._refs(sub), state }
             : { type: 'subscription.activated', ...this._activationRefs(sub), state },
         ];
@@ -674,6 +782,23 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
         if (!subId) {
           return [];
         }
+        // A sale is not a subscription snapshot: PayPal may deliver it late,
+        // after a newer failure/suspension. Read the live subscription instead
+        // of asserting `active`, otherwise the orchestrator clears a fresh
+        // grace window and applies a stale pending tier on an unpaid account.
+        // A gone subscription (404) is authoritative too — never `active`. Any
+        // other lookup failure propagates so the webhook answers 500 and
+        // PayPal redelivers rather than us recording a false recovery.
+        let subscriptionStatus: PaymentsSubscriptionStatus;
+        try {
+          const live = await this._api<PaypalSubscription>('GET', `/v1/billing/subscriptions/${subId}`);
+          subscriptionStatus = this._toStatus(live.status);
+        } catch (err) {
+          if ((err as PaypalApiError)?.status !== 404) {
+            throw err;
+          }
+          subscriptionStatus = 'canceled';
+        }
         // No amount ⇒ omit it: the orchestrator then skips conversion tracking
         // rather than recording a $0 purchase.
         const total = Number(resource.amount?.total);
@@ -687,7 +812,7 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
             currency: (resource.amount?.currency || 'USD').toLowerCase(),
             isAddon: false,
             providerSubscriptionRef: subId,
-            subscriptionStatus: 'active',
+            subscriptionStatus,
           },
         ];
       }

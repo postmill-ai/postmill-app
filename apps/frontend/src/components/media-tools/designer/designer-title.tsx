@@ -2,14 +2,17 @@
 
 import React, { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { PencilToolIcon } from '@postmill-ai/frontend/components/ui/icons/designer-tools';
 import type { DesignerStore } from './designer.store';
 import { MoveTemplateModal } from './panels/move-template-modal';
 import { collectTemplateFolders, type TemplateFolder } from './panels/template-folders';
+import { readErrorMessage } from './read-error-message';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
 type DesignFolder = DesignerStore['designFolder'];
@@ -62,8 +65,15 @@ export const DesignerTitle: FC<{
     setLoadingFolders(true);
     try {
       const response = await fetch('/files/folders');
+      if (!response.ok) {
+        throw new Error(
+          response.status === 429
+            ? t('rate_limited', 'Too many requests. Please slow down and try again in a moment.')
+            : await readErrorMessage(response, t('designer_folders_failed', 'Failed to load folders'))
+        );
+      }
       const data = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(data)) throw new Error(data?.message || 'Failed to load folders');
+      if (!Array.isArray(data)) throw new Error(t('designer_folders_failed', 'Failed to load folders'));
       const folders = (data as FileFolderNode[]).map(asTemplateFolder);
       const flat = collectTemplateFolders(folders);
       modals.openModal({
@@ -109,10 +119,10 @@ export const DesignerTitle: FC<{
                   ? t('designer_saved_relative', 'Saved · {{time}}', {
                       time: dayjs().diff(dayjs(lastSaved), 'second') < 45
                         ? t('designer_saved_just_now', 'just now')
-                        : dayjs(lastSaved).fromNow(),
+                        : dayjsForLanguage(lastSaved, i18next.resolvedLanguage).fromNow(),
                     })
                   : t('saved_status', 'Saved'),
-                className: 'text-positive',
+                className: 'text-(--positive)',
               }
             : null;
 

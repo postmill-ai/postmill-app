@@ -1,5 +1,12 @@
 import type { StudioDescriptor } from '@postmill-ai/frontend/components/media-tools/studio-kit/types';
 
+const VIDEO_RATIOS = [
+  { value: '1280:720', label: 'Landscape 1280×720' },
+  { value: '720:1280', label: 'Portrait 720×1280' },
+  { value: '960:960', label: 'Square 960×960' },
+  { value: '1584:672', label: 'Wide 1584×672' },
+];
+
 // Runway (registry/config identifier `runway`). Field names are native Runway params;
 // `promptImage` is the i2v source image. Runway has no callback, so renders complete via
 // the poll cron / on-read poll.
@@ -34,10 +41,7 @@ export const runwayDescriptor: StudioDescriptor = {
           name: 'model',
           label: 'Model',
           default: 'gen4_turbo',
-          options: [
-            { value: 'gen4_turbo', label: 'Gen-4 Turbo' },
-            { value: 'gen3a_turbo', label: 'Gen-3 Alpha Turbo' },
-          ],
+          options: [{ value: 'gen4_turbo', label: 'Gen-4 Turbo' }],
         },
         { type: 'media', name: 'promptImage', label: 'Source image', accept: 'image', required: true },
         { type: 'prompt', name: 'prompt', label: 'Prompt', placeholder: 'Describe the motion…' },
@@ -56,12 +60,7 @@ export const runwayDescriptor: StudioDescriptor = {
           name: 'ratio',
           label: 'Ratio',
           default: '1280:720',
-          options: [
-            { value: '1280:720', label: 'Landscape 1280×720' },
-            { value: '720:1280', label: 'Portrait 720×1280' },
-            { value: '960:960', label: 'Square 960×960' },
-            { value: '1584:672', label: 'Wide 1584×672' },
-          ],
+          options: VIDEO_RATIOS,
         },
         { type: 'number', name: 'seed', label: 'Seed (optional)' },
       ],

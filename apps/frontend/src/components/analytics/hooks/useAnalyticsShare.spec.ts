@@ -31,10 +31,10 @@ describe('useAnalyticsShare', () => {
   });
 
   it('save POSTs the config and seeds the cache', async () => {
-    const returned = { token: 'abc', enabled: true, config: { rangePreset: 'last_30d' } };
+    const returned = { token: 'abc', enabled: true, config: { rangePreset: '30d' } };
     mockFetchFn.mockResolvedValueOnce({ ok: true, json: async () => returned });
     const { result } = renderHook(() => useAnalyticsShare());
-    const out = await result.current.save({ rangePreset: 'last_30d' });
+    const out = await result.current.save({ rangePreset: '30d' });
     expect(out).toEqual(returned);
     expect(mockFetchFn.mock.calls[0][1].method).toBe('POST');
     expect(mockMutate).toHaveBeenCalledWith(returned, { revalidate: false });

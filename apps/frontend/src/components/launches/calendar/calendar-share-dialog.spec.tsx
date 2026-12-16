@@ -20,9 +20,6 @@ vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
 vi.mock('@postmill-ai/frontend/components/settings/brand/use-brands', () => ({
   useBrands: () => ({ data: [{ id: 'brand-1', name: 'Sunny' }] }),
 }));
-vi.mock('./context', () => ({
-  useCalendar: () => ({ campaigns: [{ id: 'campaign-1', name: 'Launch' }] }),
-}));
 vi.mock('./calendar-sharing', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./calendar-sharing')>()),
   useCalendarShare: () => ({
@@ -34,6 +31,8 @@ vi.mock('./calendar-sharing', async (importOriginal) => ({
 }));
 
 import { CalendarShareDialog } from './calendar-share-dialog';
+
+const campaigns = [{ id: 'campaign-1', name: 'Launch', color: null }];
 
 const enabledShare = () => ({
   token: 'token', scope: 'ALL', campaignId: null, brandId: null,
@@ -52,7 +51,7 @@ describe('CalendarShareDialog', () => {
 
   it('creates an all-posts link with approvals opt-in and a future expiry', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => enabledShare() });
-    render(<CalendarShareDialog />);
+    render(<CalendarShareDialog campaigns={campaigns} />);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Enable client link' }));
 
@@ -66,7 +65,7 @@ describe('CalendarShareDialog', () => {
 
   it('saves a campaign-scoped link only after a campaign is selected', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => enabledShare() });
-    render(<CalendarShareDialog />);
+    render(<CalendarShareDialog campaigns={campaigns} />);
     fireEvent.change(screen.getByLabelText('What to share'), { target: { value: 'CAMPAIGN' } });
     fireEvent.change(screen.getByLabelText('Campaign'), { target: { value: 'campaign-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Enable client link' }));
@@ -79,7 +78,7 @@ describe('CalendarShareDialog', () => {
   it('copies the client URL and disables the link after confirmation', async () => {
     shareData = enabledShare();
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...enabledShare(), enabled: false }) });
-    render(<CalendarShareDialog />);
+    render(<CalendarShareDialog campaigns={campaigns} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy link' }));
     await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${window.location.origin}/share/calendar/token`));
@@ -90,14 +89,14 @@ describe('CalendarShareDialog', () => {
   });
 
   it('rejects a past expiry without calling the API and exposes plan or role errors', async () => {
-    render(<CalendarShareDialog />);
+    render(<CalendarShareDialog campaigns={campaigns} />);
     fireEvent.change(screen.getByLabelText('Expiry date'), { target: { value: dayjs().subtract(2, 'day').format('YYYY-MM-DD') } });
     fireEvent.click(screen.getByRole('button', { name: 'Enable client link' }));
     expect(screen.getByRole('alert').textContent).toBe('Choose a future expiry date.');
     expect(fetchMock).not.toHaveBeenCalled();
 
     shareError = new Error('unavailable');
-    render(<CalendarShareDialog />);
+    render(<CalendarShareDialog campaigns={campaigns} />);
     expect(screen.getAllByText('Client sharing is unavailable for your plan or role.')).toHaveLength(1);
   });
 });

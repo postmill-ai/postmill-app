@@ -48,7 +48,11 @@ describe('GmbProvider Google SDK transport', () => {
     const raw = vi.spyOn(provider as any, 'fetchRaw');
     const result = await provider.authenticate(
       { code: 'oauth-code', codeVerifier: 'verifier' },
-      { client_id: 'client-id', client_secret: 'client-secret' }
+      {
+        client_id: 'client-id',
+        client_secret: 'client-secret',
+        instanceUrl: '',
+      }
     );
 
     expect(result.accessToken).toBe('access-token');
@@ -78,6 +82,25 @@ describe('GmbProvider Google SDK transport', () => {
     expect(raw).toHaveBeenCalledWith(
       'https://oauth2.googleapis.com/token',
       { method: 'POST', headers, body, signal, duplex: 'half' },
+      'gmb'
+    );
+
+    await expect(
+      fetchImpl('https://mybusinessaccountmanagement.googleapis.com/v1/accounts', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        timeout: 120_000,
+      })
+    ).resolves.toBe(response);
+    expect(raw).toHaveBeenCalledWith(
+      'https://mybusinessaccountmanagement.googleapis.com/v1/accounts',
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        body: undefined,
+        signal: undefined,
+        timeoutMs: 120_000,
+      },
       'gmb'
     );
   });

@@ -58,8 +58,111 @@ describe('SocialProviderKernelAdapter (2.6)', () => {
       const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
 
       expect(typeof adapter.fetchComments).toBe('function');
-      await adapter.fetchComments!('id', 'tok', 'post', undefined, {} as any);
-      expect(fetchComments).toHaveBeenCalledTimes(1);
+      await adapter.fetchComments!(
+        'id',
+        'tok',
+        'post',
+        undefined,
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+      expect(fetchComments).toHaveBeenCalledWith(
+        'id',
+        'tok',
+        'post',
+        undefined,
+        {},
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('forwards stored post settings to comment replies', async () => {
+      const replyToComment = vi.fn(async () => ({ platformCommentId: 'reply-1' }));
+      const provider = baseProvider({ replyToComment });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+
+      await adapter.replyToComment!(
+        'id',
+        'tok',
+        'post',
+        'parent',
+        'Thanks!',
+        {} as any,
+        undefined,
+        { channel: 'C_STORED' },
+      );
+
+      expect(replyToComment).toHaveBeenCalledWith(
+        'id',
+        'tok',
+        'post',
+        'parent',
+        'Thanks!',
+        {},
+        undefined,
+        { channel: 'C_STORED' },
+      );
+    });
+
+    it('forwards the integration row and resolved credentials to changeNickname', async () => {
+      const changeNickname = vi.fn(async () => ({ name: 'New Name' }));
+      const provider = baseProvider({ changeNickname });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+      const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+      const clientInformation = {
+        client_id: 'second-id',
+        client_secret: 'second-secret',
+        instanceUrl: '',
+        token: 'second-bot-token',
+      };
+
+      const result = await adapter.changeNickname!(
+        'guild-123',
+        'tok',
+        'New Name',
+        integration,
+        clientInformation
+      );
+
+      expect(result).toEqual({ name: 'New Name' });
+      expect(changeNickname).toHaveBeenCalledWith(
+        'guild-123',
+        'tok',
+        'New Name',
+        integration,
+        clientInformation
+      );
+    });
+
+    it('forwards the integration row and resolved credentials to mention', async () => {
+      const mention = vi.fn(async () => []);
+      const provider = baseProvider({ mention });
+      const adapter = new SocialProviderKernelAdapter(provider, makeCtx());
+      const integration = { id: 'int-1', organizationId: 'org-1' } as any;
+      const clientInformation = {
+        client_id: 'second-id',
+        client_secret: 'second-secret',
+        instanceUrl: '',
+        token: 'second-bot-token',
+      };
+
+      await adapter.mention!(
+        'tok',
+        { query: 'test' },
+        'guild-123',
+        integration,
+        clientInformation
+      );
+
+      expect(mention).toHaveBeenCalledWith(
+        'tok',
+        { query: 'test' },
+        'guild-123',
+        integration,
+        clientInformation
+      );
     });
 
     it('delegates published-post listing with resolved credentials', async () => {

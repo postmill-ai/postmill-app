@@ -27,7 +27,9 @@ describe('no direct STRIPE_* env reads outside the stripe adapter', () => {
       .filter(Boolean)
       .filter((f) => !f.startsWith('libraries/providers/stripe/'))
       .filter((f) => !f.startsWith('libraries/helpers/src/billing/'))
-      .filter((f) => !/\.spec\.tsx?$/.test(f));
+      // Test files may toggle the billing env at runtime (unit `.spec.ts` and
+      // integration `.int-spec.ts`), which is not a production env read.
+      .filter((f) => !/\.(?:int-)?spec\.tsx?$/.test(f));
     expect(offenders).toEqual([]);
   });
 });

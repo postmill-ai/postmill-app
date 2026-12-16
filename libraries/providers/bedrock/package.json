@@ -6,8 +6,9 @@
   "types": "src/index.ts",
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "^2.0.0",
-    "@postmill-ai/provider-kernel": "workspace:*",
-    "@langchain/core": "^1.1.48"
+    "@langchain/aws": "1.4.0",
+    "@langchain/core": "^1.1.48",
+    "@postmill-ai/provider-kernel": "workspace:*"
   },
   "license": "AGPL-3.0",
   "engines": {

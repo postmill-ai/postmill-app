@@ -57,7 +57,7 @@ organisation:
   custom roles. A member who lacks a permission receives **HTTP 403** on the gated action
   (distinct from a 402, which means your plan doesn't include the feature).
 - **Custom roles** — the **Manage roles** button on the Team page (visible to members with
-  `members:manage` or `settings:update`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
+  `members:manage`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
   resource, create/edit/delete custom roles (system roles can't be deleted), and assign a role to
   a team member.
 - **Datatable** — the team list shows each member's name, role, and status (Active / Pending), and
@@ -340,9 +340,11 @@ The **Content** page groups the content-authoring surfaces into one tabbed view:
 
 - **AI Media** — the AI media-generation providers (see [AI Media sub-tab](#ai-media-sub-tab) below).
 - **Media Defaults** — the default provider/model per media task (see below).
-- **Content Packs** — premium stock-media packs (shown to members who can manage media
-  configuration).
+- **Content Packs** — premium stock-media packs.
 - **Post Templates** (sets) and **Signatures** — reusable post templates and signatures.
+
+**Media Defaults** and **Content Packs** are shown only to members who can manage media
+configuration (`media-config:manage`).
 
 ### Content Packs sub-tab
 
@@ -579,7 +581,7 @@ These live outside the Settings page, in the avatar menu:
   currently using the first time they sign in.
 - **Security** (`/user/me/security`) — change your password, and an **Active Sessions** device list (browser,
   IP, last used). Revoke any session individually, or log out all other sessions at once. Logging
-  out revokes all of your sessions.
+  out signs out only the current device.
 - **Notifications** (`/user/me/notifications`) — per-category notification preferences across
   email, push, and in-app channels for all ten categories (post published, post failed, channel
   issues, replies, AI budget, media jobs, announcements, streak reminders, agent briefs, analytics
@@ -588,10 +590,30 @@ These live outside the Settings page, in the avatar menu:
 
 ## Who can see Settings
 
-Settings access is permission-gated: reading and changing the org-level settings tabs requires the
-`settings` permission, which the seeded **Owner** and **Admin** roles carry. The provider surfaces
-(AI, Media, Storage, Shortlinks, VPN) and brand management are likewise gated on their own
-permissions. A member whose role lacks the grant receives **HTTP 403**; an org can grant these
-permissions to a custom role. Billing management is owner-only.
+Every member can open Settings. The rail and the landing page list only the sections your role and
+plan allow, and a direct link to a section your role can't open shows **No access to settings**.
+Each section needs the permission its pages load with:
+
+| Section | Permission |
+|---|---|
+| Subscription | `billing:read` |
+| Team | `members:read` |
+| Organization export | `organization:manage` (Owner only) |
+| Broadcast | `notifications:manage` |
+| Channels | `channels:manage` |
+| Template Store | `media:read` |
+| Comms, AI, VPN | `settings:read` |
+| Shortlinks | `shortlink-config:read` |
+| Content | `media-config:read` |
+| File Storage | `storage-config:manage` |
+| Campaigns | `posts:read` |
+| Webhooks | `webhooks:read` |
+| Auto Post | `autopost:read` |
+| Developers, Approved Apps | none: they manage your own API keys and authorized apps. The Developers **Apps** sub-tab needs `oauth_apps:manage`. |
+
+Plan limits still apply on top, for example Webhooks needs a plan with webhooks and Developers a
+plan with API access. Changing anything in a section needs that resource's write permission; a
+member whose role lacks it receives **HTTP 403**. An org can grant these permissions to a custom
+role. Billing management is owner-only.
 
 > Verified against v1.7.0

@@ -16,7 +16,8 @@ type FillFields = {
 
 export const FillSection: FC<{
   element: FillFields;
-  set: (patch: Partial<FillFields>, commit?: boolean) => void;
+  /** Return `false` when the write was rejected (e.g. a frozen format). */
+  set: (patch: Partial<FillFields>, commit?: boolean) => boolean | void;
   onCommit?: () => void;
   onDraw?: () => void;
   label?: string;
@@ -36,21 +37,25 @@ export const FillSection: FC<{
           { value: 'solid', label: t('designer_fill_solid', 'Solid') },
           { value: 'gradient', label: t('designer_gradient', 'Gradient') },
         ]}
-        onChange={(v) =>
+        onChange={(v) => {
+          const nextIsGradient = v === 'gradient';
+          // Switching to gradient seeds a ramp from the solid fill; the active
+          // segment clicked again is not a request to re-seed it, which would
+          // replace every authored stop and the angle with the defaults.
+          if (nextIsGradient === isGradient) return;
           set({
-            fillGradient:
-              v === 'gradient'
-                ? {
-                    type: 'linear',
-                    angle: 0,
-                    stops: [
-                      { offset: 0, color: element.fill || defaultColor },
-                      { offset: 1, color: '#FFFFFF' },
-                    ],
-                  }
-                : undefined,
-          })
-        }
+            fillGradient: nextIsGradient
+              ? {
+                  type: 'linear',
+                  angle: 0,
+                  stops: [
+                    { offset: 0, color: element.fill || defaultColor },
+                    { offset: 1, color: '#FFFFFF' },
+                  ],
+                }
+              : undefined,
+          });
+        }}
       />
 
       {isGradient ? (

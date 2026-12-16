@@ -1,14 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fs from 'fs';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { renderWorkDir } from '../design-render/render-job-spec';
 
 const mockSafeFetch = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (url: string, init?: RequestInit) => mockSafeFetch(url, init),
 }));
 
+const { mockResolveClipsToFiles } = vi.hoisted(() => ({
+  mockResolveClipsToFiles: vi.fn(),
+}));
+vi.mock('./video-merge', () => ({
+  resolveClipsToFiles: (...args: unknown[]) => mockResolveClipsToFiles(...args),
+}));
+
 import { ReplicateRunnerService } from './replicate-runner.service';
 import { ReplicateCatalogService } from './replicate-catalog.service';
+import { estimate } from './replicate-cost';
 
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -33,6 +43,7 @@ describe('ReplicateRunnerService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSafeFetch.mockReset();
+    mockResolveClipsToFiles.mockReset().mockResolvedValue([]);
 
     mockCatalog = {
       getReplicateKey: vi.fn().mockResolvedValue('test-key'),
@@ -229,10 +240,35 @@ describe('ReplicateRunnerService', () => {
         urls: ['https://rep/gen_sound.wav'],
       });
     });
+
+    it('returns STT transcript text without creating a media job', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-stt',
+          status: 'succeeded',
+          output: 'hello world',
+        }),
+      );
+
+      const result = await runner.runSync('org1', '', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'succeeded',
+        kind: 'text',
+        text: 'hello world',
+      });
+      // Transcript-only: no artifact, so no job row and no storage write.
+      expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.createPendingJob).not.toHaveBeenCalled();
+    });
   });
 
   describe('runAsync', () => {
-    it('calls the community predictions URL with a version', async () => {
+    it('calls the community predictions URL with the model-resolved version', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({ id: 'pred-2', status: 'starting' }),
       );
@@ -242,7 +278,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: 'v-community',
           input: { prompt: 'cat' },
           operation: 'video',
           folderId: 'folder-1',
@@ -255,7 +290,35 @@ describe('ReplicateRunnerService', () => {
       expect(url).toBe('https://api.replicate.com/v1/predictions');
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
       const body = JSON.parse(init.body as string);
-      expect(body.version).toBe('v-community');
+      expect(body.version).toBe('community-version');
+    });
+
+    it('KAN-1622: resolves the version from the allowlisted model instead of a caller-supplied hash', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-foreign', status: 'starting' }),
+      );
+      mockCatalog.getModel.mockResolvedValue({ versionId: 'musicgen-latest-version' });
+
+      // `as any` on purpose: the runner signature no longer accepts a versionId.
+      // This pins the runtime guard for legacy/untyped callers that still send one.
+      await runner.runAsync('org1', '', {
+        modelId: 'meta/musicgen',
+        versionId: 'foreign-expensive-model-hash',
+        input: { prompt: 'lofi' },
+        operation: 'audio',
+      } as any);
+
+      // The version that reaches Replicate must be the one the allowlisted
+      // model resolves to — never the caller's.
+      expect(mockCatalog.getModel).toHaveBeenCalledWith('meta', 'musicgen', 'org1');
+      const body = JSON.parse(mockSafeFetch.mock.calls[0][1].body as string);
+      expect(body.version).toBe('musicgen-latest-version');
+      expect(body.version).not.toBe('foreign-expensive-model-hash');
+
+      // …and the recorded job (model + estimate) must describe what ran.
+      const jobArg = mockLifecycle.createPendingJob.mock.calls[0][0];
+      expect(jobArg.model).toBe('meta/musicgen');
+      expect(jobArg.costUsd).toBe(estimate('meta/musicgen', { prompt: 'lofi' }).usd);
     });
 
     it('truncates over-long riffusion prompts (77-token CLIP cap) before posting', async () => {
@@ -266,7 +329,6 @@ describe('ReplicateRunnerService', () => {
       const longPrompt = 'x'.repeat(400);
       await runner.runAsync('org1', '', {
         modelId: 'riffusion/riffusion',
-        versionId: 'v-riffusion',
         input: { prompt_a: longPrompt, prompt_b: 'short', denoising: 0.75 },
         operation: 'audio',
       });
@@ -342,7 +404,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'attacker/expensive-model',
-            versionId: 'v-x',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -367,7 +428,6 @@ describe('ReplicateRunnerService', () => {
           '',
           {
             modelId: 'bytedance/seedance-1-pro',
-            versionId: 'v-1',
             input: { prompt: 'cat' },
             operation: 'video',
           },
@@ -420,7 +480,6 @@ describe('ReplicateRunnerService', () => {
         '',
         {
           modelId: 'arielreplicate/robust_video_matting',
-          versionId: '8cf61ea-model-hash',
           input: { prompt: 'cat' },
           operation: 'video',
         },
@@ -432,11 +491,11 @@ describe('ReplicateRunnerService', () => {
       // so a model hash here made community-model jobs unresolvable.
       const arg = mockLifecycle.createPendingJob.mock.calls[0][0];
       expect(arg.version ?? 'v1').toBe('v1');
-      expect(arg.version).not.toBe('8cf61ea-model-hash');
 
-      // …while the model hash still reaches Replicate as the dispatch version.
+      // …while the model's own (server-resolved) version reaches Replicate as
+      // the dispatch version — never a version supplied with the request.
       const init = mockSafeFetch.mock.calls[0][1] as RequestInit;
-      expect(JSON.parse(init.body as string).version).toBe('8cf61ea-model-hash');
+      expect(JSON.parse(init.body as string).version).toBe('community-version');
     });
   });
 
@@ -598,6 +657,66 @@ describe('ReplicateRunnerService', () => {
     });
   });
 
+  describe('runMerge', () => {
+    const params = {
+      clips: [{ fileId: 'file-1', trimStart: 0, trimEnd: 1000 }],
+      transitions: [{ type: 'fade', duration: 250 }],
+      folderId: 'folder-1',
+    };
+
+    it('creates a chargeable video_export job and enqueues the merge', async () => {
+      mockResolveClipsToFiles.mockResolvedValue([
+        { path: '/tmp/raw_0.mp4', trimStart: 0, trimEnd: 1000 },
+      ]);
+
+      const result = await runner.runMerge('org1', 'user1', params);
+
+      expect(mockLifecycle.createPendingJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org1',
+          userId: 'user1',
+          provider: 'replicate',
+          operation: 'video',
+          model: 'local/ffmpeg-merge',
+          folderId: 'folder-1',
+          creditType: 'video_export',
+          costUsd: 0,
+        }),
+      );
+      expect(mockResolveClipsToFiles).toHaveBeenCalledWith(
+        params.clips,
+        'org1',
+        mockStorage,
+        expect.any(Function),
+        expect.stringContaining('job-1'),
+      );
+      expect(mockVideoRender.enqueueMerge).toHaveBeenCalledWith(
+        'org1',
+        { id: 'job-1' },
+        [{ trimStart: 0, trimEnd: 1000 }],
+        params.transitions,
+        'folder-1',
+      );
+      expect(result).toEqual({ jobId: 'merge-job-1' });
+    });
+
+    it('fails the pending job and does not enqueue when clip resolution fails', async () => {
+      mockResolveClipsToFiles.mockRejectedValue(
+        new Error('At least one clip is required'),
+      );
+
+      await expect(runner.runMerge('org1', 'user1', params)).rejects.toThrow(
+        'At least one clip is required',
+      );
+
+      expect(mockLifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        'At least one clip is required',
+      );
+      expect(mockVideoRender.enqueueMerge).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getJob', () => {
     const jobRow = (over: Record<string, unknown> = {}) => ({
       id: 'job-1',
@@ -672,6 +791,47 @@ describe('ReplicateRunnerService', () => {
           mime: 'video/mp4',
         },
       });
+    });
+  });
+
+  describe('runMerge', () => {
+    beforeEach(() => {
+      mockResolveClipsToFiles.mockReset();
+      mockResolveClipsToFiles.mockResolvedValue([]);
+    });
+
+    afterEach(() => {
+      fs.rmSync(renderWorkDir('job-1'), { recursive: true, force: true });
+    });
+
+    it('passes the File folder through so the clip reads from its own storage provider', async () => {
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-1' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-1')).resolves.toEqual({
+        path: 'uploads/file.png',
+        folderId: 'folder-1',
+      });
+    });
+
+    it('keeps org ownership checks when resolving a File', async () => {
+      mockFileService.getFileById.mockResolvedValue({
+        id: 'file-2',
+        path: 'uploads/other.png',
+        folderId: 'folder-2',
+        organizationId: 'org-other',
+      });
+
+      await runner.runMerge('org1', 'user1', {
+        clips: [{ fileId: 'file-2' }],
+        transitions: [],
+      });
+
+      const resolveFileId = mockResolveClipsToFiles.mock.calls[0][3];
+      await expect(resolveFileId('file-2')).rejects.toBeInstanceOf(ForbiddenException);
     });
   });
 });

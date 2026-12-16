@@ -4,6 +4,7 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo
 import useSWR from 'swr';
 import { StepFrame } from '@postmill-ai/frontend/components/setup/step-frame';
 import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import type { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { createBrand } from '@postmill-ai/frontend/components/settings/brand/create-brand';
 import { withBrandColorRoles, withBrandLogoRoles } from '@postmill-ai/frontend/components/settings/brand/brand-visual-fields';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
@@ -24,7 +25,7 @@ type PaletteEntry = { hex: string; role?: BrandColorRole };
 
 const responseError = async (response: Response, fallback: string) => {
   const body = await response.json().catch(() => ({}));
-  return body.message || fallback;
+  return typeof body?.message === 'string' && body.message ? body.message : fallback;
 };
 
 export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref) {
@@ -33,7 +34,12 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
   const user = useUser();
   const { show: showToast } = useToaster();
   const permissions = usePermissions();
-  const { data: brands, isLoading, mutate } = useBrands();
+  const { data: brands, error, isLoading, mutate } = useBrands();
+  // Pattern C fetch error: translate by messageKey when present, else show the raw message.
+  const fetchError = error as FetchError | undefined;
+  const loadError = fetchError?.messageKey
+    ? t(fetchError.messageKey, fetchError.message)
+    : fetchError?.message;
   const existingBrand = useMemo(
     () => brands?.find((brand) => brand.isDefault) || brands?.[0],
     [brands],
@@ -99,14 +105,19 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
   }, [newColor, palette]);
 
   const save = useCallback(async () => {
-    if (isLoading) return false;
+    // A failed brand-list load is not an empty brand list. Keep Continue from
+    // treating it as one until a retry succeeds; Skip remains available.
+    if (isLoading || loadError) return false;
     if (!dirty) return true;
     const trimmedName = name.trim();
     if (!trimmedName) {
-      showToast(t('name_required', 'Name is required'), 'warning');
+      showToast(t('brand_name_missing', 'Name is required'), 'warning');
       return false;
     }
     setSaving(true);
+    const failureMessage = brandId
+      ? t('save_failed', 'Failed to save')
+      : t('brand_create_failed', 'Failed to create brand');
     try {
       const body = {
         name: trimmedName,
@@ -125,21 +136,21 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
               method: 'PUT',
               body: JSON.stringify(body),
             });
-            if (!response.ok) throw new Error(await responseError(response, t('create_failed', 'Failed to create brand')));
+            if (!response.ok) throw new Error(await responseError(response, failureMessage));
             return response.json();
           })()
-        : await createBrand(fetch, body, t('create_failed', 'Failed to create brand'));
+        : await createBrand(fetch, body, failureMessage);
       setBrandId(saved.id);
       setDirty(false);
       await mutate();
       return true;
     } catch (error) {
-      showToast(error instanceof Error ? error.message : t('create_failed', 'Failed to create brand'), 'warning');
+      showToast(error instanceof Error ? error.message : failureMessage, 'warning');
       return false;
     } finally {
       setSaving(false);
     }
-  }, [isLoading, dirty, name, palette, logoFileIds, logoRoles, brandId, fetch, t, showToast, mutate]);
+  }, [isLoading, loadError, dirty, name, palette, logoFileIds, logoRoles, brandId, fetch, t, showToast, mutate]);
 
   useImperativeHandle(ref, () => ({ continue: save }), [save]);
 
@@ -169,8 +180,21 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
             {t('setup_brand_unavailable_body', 'Skip this optional step. You can review your plan or ask an administrator to set up a brand later.')}
           </p>
         </div>
+      ) : loadError && !existingBrand ? (
+        <div role="alert" className="max-w-[680px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
+          <p className="text-[14px] font-[500] text-dangerText">{loadError}</p>
+          <Button secondary onClick={() => { void mutate(); }} className="mt-[12px]">
+            {t('try_again', 'Try again')}
+          </Button>
+        </div>
       ) : (
         <div className="max-w-[680px] flex flex-col gap-[20px] bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]">
+          {loadError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-[12px] rounded-[8px] border border-newTableBorder p-[12px] text-[13px] text-dangerText">
+              {t('brand_refresh_failed', 'Some brand details could not be refreshed.')}
+              <Button secondary onClick={() => { void mutate(); }}>{t('try_again', 'Try again')}</Button>
+            </div>
+          )}
           <Input
             disableForm
             label={t('setup_brand_name', 'Brand name')}
@@ -218,14 +242,14 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
           </div>
 
           <div className="flex flex-col gap-[10px]">
-            <div className="text-[14px] font-[500] text-textColor">{t('setup_brand_colours', 'Brand colours')}</div>
+            <div className="text-[14px] font-[500] text-textColor">{t('setup_brand_colours', 'Brand colors')}</div>
             <div className="flex flex-wrap items-center gap-[10px]">
               {palette.map((entry, index) => (
                 <div key={`${entry.hex}-${index}`} className="flex items-center gap-[6px] border border-newTableBorder rounded-[8px] px-[8px] py-[6px]">
                   <span className="w-[20px] h-[20px] rounded-[4px] border border-newTableBorder" style={{ backgroundColor: entry.hex }} />
                   <span className="text-[12px] text-newTableText">{entry.hex}</span>
                   <Button
-                    aria-label={t('setup_brand_remove_colour', 'Remove {{colour}}', { colour: entry.hex })}
+                    aria-label={t('setup_brand_remove_colour', 'Remove {{color}}', { color: entry.hex, colour: entry.hex })}
                     onClick={() => {
                       setPalette((current) => current.filter((_, colorIndex) => colorIndex !== index));
                       setDirty(true);
@@ -236,27 +260,27 @@ export const StepBrand = forwardRef<SetupBrandHandle>(function StepBrand(_, ref)
                   </Button>
                 </div>
               ))}
-              {palette.length === 0 && <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colours yet')}</span>}
+              {palette.length === 0 && <span className="text-[12px] text-newTableText">{t('no_colors_yet', 'No colors yet')}</span>}
             </div>
             <div className="flex items-end gap-[8px]">
               <input
                 type="color"
                 value={newColor}
                 onChange={(event) => setNewColor(event.target.value)}
-                aria-label={t('setup_brand_colour_picker', 'Brand colour')}
+                aria-label={t('setup_brand_colour_picker', 'Brand color')}
                 className="w-[40px] h-[40px] rounded-[6px] border border-newTableBorder bg-transparent cursor-pointer p-0"
               />
               <Input
                 disableForm
-                label={t('setup_brand_hex_colour', 'Hex colour')}
-                aria-label={t('setup_brand_hex_colour', 'Hex colour')}
+                label={t('setup_brand_hex_colour', 'Hex color')}
+                aria-label={t('setup_brand_hex_colour', 'Hex color')}
                 name="setup-brand-colour"
                 value={newColor}
                 onChange={(event) => setNewColor(event.target.value)}
                 className="w-[130px]"
               />
               <Button onClick={addColor} className="bg-transparent! border border-newTableBorder text-textColor!">
-                {t('add_color', 'Add colour')}
+                {t('add_color', 'Add color')}
               </Button>
             </div>
           </div>

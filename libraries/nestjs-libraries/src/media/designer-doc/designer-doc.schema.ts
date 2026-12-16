@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { parseDesignerFilterToken } from '../design-render/filter-tokens';
 import { MAX_MOTION_BLUR_SAMPLES } from './motion-blur';
 import { isSvgMarkupSrc } from './svg-src';
+import { isDesignerSrc } from './renderable-src';
 import {
   DESIGNER_DOC_VERSION,
   MAX_CLIPS_PER_TRACK,
@@ -45,6 +46,36 @@ const strictNum = (min: number, max: number) =>
 const lenientNum = (min: number, max: number, fallback: number) =>
   z.number().finite().catch(fallback).transform((v) => clamp(v, min, max));
 
+/**
+ * Clip playback rate. `0` is a Freeze Frame hold — the renderers hold the
+ * source frame at `trimInMs` for the clip's timeline duration (see
+ * `designer-doc/speed-curve`). Every MOVING clip stays in 0.1–10, so a
+ * sub-minimum value is still rejected/clamped rather than silently becoming a
+ * hold: only an exact `0` opts into the freeze semantics.
+ */
+const MOVING_CLIP_MIN_SPEED = 0.1;
+const CLIP_MAX_SPEED = 10;
+const isClipSpeed = (v: number) => v === 0 || (v >= MOVING_CLIP_MIN_SPEED && v <= CLIP_MAX_SPEED);
+
+export const StrictClipSpeedSchema = z
+  .number()
+  .finite()
+  .min(0)
+  .max(CLIP_MAX_SPEED)
+  .refine(isClipSpeed, {
+    message: 'speed must be 0 (held frame) or between 0.1 and 10',
+  });
+
+const lenientClipSpeed = () =>
+  z
+    .number()
+    .finite()
+    .optional()
+    .catch(undefined)
+    .transform((v) =>
+      v === undefined ? undefined : v === 0 ? 0 : clamp(v, MOVING_CLIP_MIN_SPEED, CLIP_MAX_SPEED)
+    );
+
 // Fields that are optional in strict stay optional in lenient: parse
 // validates and clamps what is present but stamps NOTHING onto elements that
 // never had it. The old `lenientNum(..., 16)` applied unconditionally, so
@@ -76,16 +107,10 @@ export const ColorSchema = z.string().max(MAX_COLOR_LEN);
 
 export const SrcSchema = z
   .string()
+  // Shared with the fileId resolver (composition-file-sources.ts) so a stored
+  // File.path that is not loadable can never be injected as a doc `src`.
   .refine(
-    (s) =>
-      s.startsWith('data:') ||
-      /^https?:\/\//.test(s) ||
-      // Same-origin relative upload path — the local storage adapter returns
-      // exactly this shape when FRONTEND_URL is unset. Restricted to the
-      // /uploads/ prefix (not any root-relative URL) so an attacker-controlled
-      // doc can't point the renderer at an arbitrary same-origin route.
-      /^\/uploads\//.test(s) ||
-      isSvgMarkupSrc(s),
+    isDesignerSrc,
     'src must be a data: or http(s) URL, a same-origin /uploads/ path, or raw SVG markup (icon elements only)'
   )
   .refine(
@@ -845,6 +870,10 @@ export interface VideoClip {
   naturalHeight?: number;
   transitionIn?: ClipTransition;
   transitionOut?: ClipTransition;
+  /**
+   * Playback rate: 0.1–10 for moving clips, or exactly 0 for a Freeze Frame
+   * hold (the renderers hold the frame at `trimInMs` for the clip duration).
+   */
   speed?: number;
   /**
    * CapCut-style speed ramp (optional-additive on v7): piecewise-linear speed
@@ -868,6 +897,13 @@ export interface VideoClip {
   blendMode?: ClipBlendMode;
   frames?: StickerFrame[];
   words?: CaptionWord[];
+  /**
+   * Elapsed caption time before this clip starts (optional-additive). A split
+   * continuation keeps the original `words` and advances this offset, so the
+   * drawn line never reflows at the cut; both renderers add it when sampling
+   * caption state. Clip-local — never copied to a linked variant.
+   */
+  wordsOffsetMs?: number;
   /**
    * Caption look — karaoke, word-pop and the rest. Resolved into per-word draw
    * state by `designer-doc/caption-styles`, which both renderers call.
@@ -1884,6 +1920,7 @@ const clipCommon = {
     .object({
       mode: z.enum(['chars', 'words']),
       durationMs: z.number().finite().min(0).max(MAX_VIDEO_DURATION_MS).optional(),
+      offsetMs: z.number().finite().min(0).max(MAX_VIDEO_DURATION_MS).optional(),
     })
     .optional(),
 };
@@ -1926,7 +1963,7 @@ const clipStrictOptionalNumeric = {
   fadeOutMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
   naturalWidth: strictNum(0, MAX_DIMENSION).optional(),
   naturalHeight: strictNum(0, MAX_DIMENSION).optional(),
-  speed: strictNum(0.1, 10).optional(),
+  speed: StrictClipSpeedSchema.optional(),
   freezeAtMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
 };
 
@@ -1962,7 +1999,7 @@ const clipLenientNumeric = {
   fadeOutMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
   naturalWidth: lenientOptionalNum(0, MAX_DIMENSION),
   naturalHeight: lenientOptionalNum(0, MAX_DIMENSION),
-  speed: lenientOptionalNum(0.1, 10),
+  speed: lenientClipSpeed(),
   freezeAtMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
 };
 
@@ -1980,6 +2017,13 @@ const clipStrictNested = {
   filters: FiltersSchema,
   frames: z.array(StrictStickerFrameSchema).max(1000).optional(),
   words: z.array(StrictCaptionWordSchema).max(10000).optional(),
+  /**
+   * Elapsed caption time before this clip starts. A split continuation keeps
+   * the original `words` untouched (a caption draws every word) and advances
+   * this offset instead, so the line does not reflow at the cut. Clip-local:
+   * never propagates to a linked variant.
+   */
+  wordsOffsetMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
   captionStyle: CaptionStyleSchema,
   beats: BeatsSchema,
 };
@@ -1997,6 +2041,7 @@ const clipLenientNested = {
   filters: FiltersSchema,
   frames: z.array(LenientStickerFrameSchema).max(1000).optional(),
   words: z.array(LenientCaptionWordSchema).max(10000).optional(),
+  wordsOffsetMs: lenientOptionalNum(0, MAX_VIDEO_DURATION_MS),
   captionStyle: CaptionStyleSchema,
   beats: BeatsSchema,
 };

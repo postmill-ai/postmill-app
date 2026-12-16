@@ -69,7 +69,7 @@ When everything is healthy, the feed shows an **All clear** state.
 
 ## Daily Brief
 
-The brief is generated on demand by clicking **Daily Brief** in the header. It is cached per org per calendar day (`dashboard:brief:{orgId}:{YYYY-MM-DD}`) so repeated clicks return the same result until midnight local time.
+The brief is generated on demand by clicking **Daily Brief** in the header. It is cached per calendar day for everyone in your org with the same permissions, so repeated clicks return the same result until midnight local time. People with different permissions get their own brief, built only from data their role can see.
 
 - Requires an active AI provider and the `analytics:read` permission.
 - Generation checks the org's AI budget; if the cap is exceeded you will see a 429 message.

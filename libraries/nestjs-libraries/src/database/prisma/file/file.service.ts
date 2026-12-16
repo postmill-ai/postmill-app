@@ -5,9 +5,13 @@ import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import {
+  CappedStreamError,
+  readResponseCapped,
+} from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { Readable } from 'stream';
@@ -38,6 +42,37 @@ const ALLOWED_MIME_TYPES = new Set([
 
 const MAX_IMPORT_SIZE = 512 * 1024 * 1024; // 512 MB
 
+// Retention hard-purge: bounded pages so a backlog cannot hold the sweep or
+// blow the Inngest step timeout (the next cron tick continues from the tail).
+const FILE_PURGE_BATCH = 500;
+const FILE_PURGE_MAX_BATCHES = 50; // <= 25k rows/run
+
+/**
+ * True only when the provider has told us the object is already absent, so
+ * dropping the File row cannot strand stored bytes. S3/R2 `DeleteObject` is
+ * idempotent and reports success for a missing key; local storage rejects with
+ * ENOENT, and MediaLocker reports a missing key with a typed message. Any other
+ * failure (outage, auth, unknown 404 such as a missing bucket) is NOT absence
+ * and must stay retryable.
+ */
+export function isStorageObjectAlreadyAbsent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  return (
+    e.code === 'ENOENT' ||
+    e.code === 'NoSuchKey' ||
+    e.Code === 'NoSuchKey' ||
+    e.name === 'NoSuchKey' ||
+    (typeof e.message === 'string' &&
+      e.message.startsWith('MediaLocker object not found for key '))
+  );
+}
+
 const SVG_RASTER_MAX_EDGE = 2048;
 
 // Canonical display extension per stored MIME (only types with one obvious extension).
@@ -47,6 +82,8 @@ const MIME_EXTENSIONS: Record<string, string[]> = {
   'image/gif': ['gif'],
   'image/webp': ['webp'],
   'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
   'video/mp4': ['mp4'],
   'video/webm': ['webm'],
   'video/quicktime': ['mov'],
@@ -125,6 +162,11 @@ export class FileService {
   /**
    * Permanently delete a file: remove the underlying storage object, then
    * hard-delete the DB row. This is the lifecycle endpoint for trash emptying.
+   *
+   * The row is only dropped once the object is confirmed gone (deleted now or
+   * already absent). A provider outage, auth denial, or unknown failure must
+   * leave the row in place so the user can retry — deleting it would strand
+   * the object with no path left to reach it.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -140,19 +182,118 @@ export class FileService {
     try {
       await adapter.removeFile(file.path);
     } catch (err) {
-      // Log but continue: the DB row must still be removable even if the
-      // storage object is already gone. This prevents a missing object from
-      // blocking trash emptying.
+      if (!isStorageObjectAlreadyAbsent(err)) {
+        this._logger?.error?.(
+          `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        );
+        throw new HttpException(
+          'Could not delete the stored file. Please try again later.',
+          502
+        );
+      }
       this._logger?.warn?.(
-        `Could not remove storage object for file ${id}: ${(err as Error).message}`
+        `Storage object for file ${id} was already absent; removing the database record`
       );
     }
 
     return this._fileRepository.hardDelete(org, id);
   }
 
+  /**
+   * Hard-purge files trashed before `cutoff` together with their storage
+   * objects. The purge follows the same rule as `deleteFile`: only a
+   * confirmed-absent object lets the row go; any other object-delete failure
+   * keeps the row (and its path/folder/org) so the next sweep can retry rather
+   * than leaking an unreferenced object.
+   *
+   * Returns the number of rows actually hard-deleted.
+   */
+  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
+    let total = 0;
+    let afterId: string | undefined;
+    // Folder → adapter resolution is stable for the whole sweep; cache it so a
+    // library with many files in one folder does not re-walk the folder chain
+    // (and re-query storage configs) for every row.
+    const adapters = new Map<string, Promise<IStorageAdapter>>();
+    const adapterFor = (file: {
+      organizationId: string;
+      folderId: string | null;
+    }) => {
+      const key = `${file.organizationId}\0${file.folderId ?? ''}`;
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = this._storageService.resolveAdapterForFolder(
+          file.folderId,
+          file.organizationId
+        );
+        adapters.set(key, adapter);
+      }
+      return adapter;
+    };
+
+    for (let i = 0; i < FILE_PURGE_MAX_BATCHES; i++) {
+      const rows = await this._fileRepository.findExpiredTrashedFiles(
+        cutoff,
+        afterId,
+        FILE_PURGE_BATCH
+      );
+      if (!rows.length) break;
+      afterId = rows[rows.length - 1].id;
+
+      for (const file of rows) {
+        try {
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
+          const adapter = await adapterFor(file);
+          try {
+            await adapter.removeFile(file.path);
+          } catch (err) {
+            if (!isStorageObjectAlreadyAbsent(err)) throw err;
+            this._logger.warn(
+              `Retention: storage object for file ${file.id} is already gone; removing the row.`
+            );
+          }
+          total += await this._fileRepository.deleteExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+        } catch (err) {
+          this._logger.warn(
+            `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
+          );
+        }
+      }
+
+      if (rows.length < FILE_PURGE_BATCH) break;
+    }
+
+    if (total > 0) {
+      this._logger.log(
+        `Retention: purged ${total} expired trashed file(s) with their storage objects.`
+      );
+    }
+    return total;
+  }
+
   getFileById(org: string, id: string) {
     return this._fileRepository.getFileById(org, id);
+  }
+
+  async assertFileAvailable(org: string, id: string) {
+    const file = await this._fileRepository.getFileById(org, id);
+    if (!file || file.deletedAt) {
+      throw new BadRequestException('File not found');
+    }
   }
 
   getByIds(org: string, ids: string[]) {
@@ -171,8 +312,12 @@ export class FileService {
     return this._fileRepository.hardDelete(org, id);
   }
 
-  findVideosWithoutThumbnail(org: string, limit: number) {
-    return this._fileRepository.findVideosWithoutThumbnail(org, limit);
+  findVideosWithoutThumbnail(
+    org: string,
+    limit: number,
+    cursor?: { createdAt: Date; id: string }
+  ) {
+    return this._fileRepository.findVideosWithoutThumbnail(org, limit, cursor);
   }
 
   reclassifyFile(
@@ -204,13 +349,19 @@ export class FileService {
   async backfillDesignMetadata(org: string) {
     const stats = { scanned: 0, updated: 0, skipped: 0, failed: 0 };
     const batchSize = 25;
-    const maxFiles = 100;
+    // Bound the expensive work per run, not the rows we look at. Files that can
+    // never be backfilled (missing bytes, over the import cap, or unchanged)
+    // stay in the filter, so counting them would let the first 100 disable the
+    // sweep for every later file. Page past them and stop after `maxUpdates`
+    // successful backfills instead; updated rows leave the filter, so repeated
+    // runs make progress until the set is exhausted.
+    const maxUpdates = 100;
     let cursor: string | undefined;
 
-    while (stats.scanned < maxFiles) {
+    while (stats.updated < maxUpdates) {
       const rows = await this._fileRepository.findDesignFilesForMetadataBackfill(
         org,
-        Math.min(batchSize, maxFiles - stats.scanned),
+        batchSize,
         cursor
       );
       if (!rows.length) break;
@@ -241,8 +392,12 @@ export class FileService {
             ...existing,
             ...metadata,
           });
-          if (result.count === 1) stats.updated++;
-          else stats.skipped++;
+          if (result.count === 1) {
+            stats.updated++;
+            if (stats.updated >= maxUpdates) break;
+          } else {
+            stats.skipped++;
+          }
         } catch (err) {
           stats.failed++;
           this._logger.warn(
@@ -274,11 +429,22 @@ export class FileService {
       formatId?: string;
       pageNumber?: number;
       sourceDesignName?: string;
+      mimeType?: string;
     }
   ) {
-    await this._storageService.assertWithinQuota(org, fileSize ?? 0);
     const ownedFolderId = await this.resolveOwnedFolderId(org, folderId);
-    return this._fileRepository.saveFile(org, fileName, filePath, originalName, ownedFolderId, fileSize, options);
+    return this._storageService.withHostedStorageQuota(org, fileSize ?? 0, (tx) =>
+      this._fileRepository.saveFile(
+        org,
+        fileName,
+        filePath,
+        originalName,
+        ownedFolderId,
+        fileSize,
+        options,
+        tx
+      )
+    );
   }
 
   getFiles(
@@ -372,8 +538,17 @@ export class FileService {
       metadata?: Record<string, unknown>;
     },
   ) {
-    await this._storageService.assertWithinQuota(org, data.fileSize ?? 0);
-    return this._fileRepository.saveGeneratedMedia(org, data);
+    return this._storageService.withHostedStorageQuota(org, data.fileSize ?? 0, (tx) =>
+      this._fileRepository.saveGeneratedMedia(org, data, tx)
+    );
+  }
+
+  /**
+   * The live delivery previews a design last registered — one `File` row per
+   * page, stamped by `AiDesignerSaverService.registerPreviews`.
+   */
+  findAiDesignerDeliveryPreviews(org: string, designId: string) {
+    return this._fileRepository.findAiDesignerDeliveryPreviews(org, designId);
   }
 
   // ── Folder Operations ────────────────────────────────────────
@@ -391,6 +566,21 @@ export class FileService {
       if (!parent) {
         throw new HttpException('Parent folder not found', 404);
       }
+    }
+
+    // A provider binding makes the folder a mount root; it must not shadow an
+    // ancestor's backend, and the config must be an org-owned, mounted one.
+    // Mount roots are otherwise created only by StorageService.mount().
+    if (data.storageProviderId) {
+      if (data.parentId) {
+        throw new BadRequestException(
+          'A storage-bound folder must be a root folder.'
+        );
+      }
+      await this._storageService.assertFolderProviderBinding(
+        data.storageProviderId,
+        org
+      );
     }
 
     return this._fileRepository.createFolder(org, data);
@@ -527,8 +717,9 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place; a failed source cleanup afterwards is warn-only (same trade-off
-   * as deleteFile — the row already points at the destination).
+   * in place. A failed row repoint removes the untracked destination copy; a
+   * failed source cleanup afterwards is warn-only because the row already
+   * points at the destination — the stale source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,
@@ -568,7 +759,24 @@ export class FileService {
       );
     }
 
-    const moved = await this._fileRepository.moveFileWithPath(org, file.id, folderId, newPath);
+    let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+    try {
+      moved = await this._fileRepository.moveFileWithPath(
+        org,
+        file.id,
+        folderId,
+        newPath
+      );
+    } catch (err) {
+      // The destination copy is not tracked by any row until this update
+      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
+      await this.#removeUntrackedDestination(
+        destination.adapter,
+        newPath,
+        file.id
+      );
+      throw err;
+    }
 
     try {
       await source.adapter.removeFile(file.path);
@@ -579,6 +787,25 @@ export class FileService {
     }
 
     return moved;
+  }
+
+  /**
+   * Best-effort cleanup for a destination object that never became the row's
+   * tracked path. A cleanup failure must not mask the original error — the
+   * caller rethrows that, and the orphan is logged for follow-up.
+   */
+  async #removeUntrackedDestination(
+    adapter: IStorageAdapter,
+    path: string,
+    fileId: string
+  ) {
+    try {
+      await adapter.removeFile(path);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not remove untracked destination storage object ${path} for file ${fileId}: ${(err as Error).message}`
+      );
+    }
   }
 
   async bulkDelete(org: string, ids: string[]) {
@@ -682,20 +909,23 @@ export class FileService {
     org: string,
     items: Array<{ name: string; path: string; originalName?: string; fileSize?: number; folderId?: string }>
   ) {
-    return Promise.all(
-      items.map(async (item) => {
-        await this._storageService.assertWithinQuota(org, item.fileSize ?? 0);
-        const ownedFolderId = await this.resolveOwnedFolderId(org, item.folderId);
-        return this._fileRepository.saveFile(
+    // Sequential on purpose: each item's check-and-insert takes the org's quota
+    // lock, so Promise.all would just queue N transactions on that lock while
+    // holding N pool connections. Save in order and fail fast.
+    const saved = [];
+    for (const item of items) {
+      saved.push(
+        await this.saveFile(
           org,
           item.name,
           item.path,
           item.originalName,
-          ownedFolderId,
+          item.folderId,
           item.fileSize
-        );
-      })
-    );
+        )
+      );
+    }
+    return saved;
   }
 
   async softDelete(fileId: string, org: string) {
@@ -738,15 +968,58 @@ export class FileService {
       folderId,
       orgId,
     );
+    let buffer: Buffer;
     try {
-      const buffer = await adapter.readFile(filePath);
-      await this._storageService.assertWithinQuota(orgId, buffer.length);
-      return { buffer, fileSize: buffer.length };
+      buffer = await adapter.readFile(filePath);
     } catch (err) {
       this._logger.warn(
         `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
       );
       throw new HttpException('Storage object not found', 404);
+    }
+    // Quota failures (402) are real billing responses, not missing objects — let
+    // them through unchanged instead of collapsing them into a 404.
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
+    return { buffer, fileSize: buffer.length };
+  }
+
+  /**
+   * Remove an exported object whose save was refused, so a definitive refusal
+   * never leaves untracked bytes consuming org or provider quota. Only paths
+   * that belong to the org's storage are eligible, and an object any File row
+   * still references (live or trashed) is kept.
+   *
+   * Never throws: the caller must surface the original refusal, so a cleanup
+   * failure is a logged warning only.
+   */
+  async discardUntrackedStorageObject(
+    orgId: string,
+    filePath: string,
+    folderId?: string | null,
+  ): Promise<boolean> {
+    try {
+      const prefixes =
+        await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      if (!prefixes.some((prefix) => filePath.startsWith(prefix))) {
+        return false;
+      }
+
+      const tracked = await this._fileRepository.findAnyByPath(orgId, filePath);
+      if (tracked) {
+        return false;
+      }
+
+      const adapter = await this._storageService.resolveAdapterForFolder(
+        folderId,
+        orgId
+      );
+      await adapter.removeFile(filePath);
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+      );
+      return false;
     }
   }
 
@@ -815,10 +1088,20 @@ export class FileService {
         'File too large (max 512 MB)',
       );
     } catch (e) {
-      throw new HttpException(
-        (e as Error)?.message || 'File too large (max 512 MB)',
-        413,
+      // Only the cap itself is a 413. A connection dropped mid-download (or any
+      // other transport/stream failure) must not masquerade as "File too large".
+      if (e instanceof CappedStreamError) {
+        throw new HttpException(
+          e.message || 'File too large (max 512 MB)',
+          413,
+        );
+      }
+      // Log the host only: callers pass signed URLs (content packs, AI Designer
+      // assets), so the path/query must never reach the logs.
+      this._logger.warn(
+        `URL import download failed (host=${new URL(data.url).host}): ${(e as Error)?.message}`
       );
+      throw new HttpException('Could not download the file', 502);
     }
 
     // Validate the ACTUAL downloaded MIME, not the caller's category hint
@@ -842,12 +1125,30 @@ export class FileService {
     if (!ALLOWED_MIME_TYPES.has(contentType)) {
       throw new HttpException(`File type not allowed: ${contentType}`, 415);
     }
+
+    let dimensions: { width: number; height: number } | undefined;
+    // Some sources mislabel TIFF bytes as image/png; writeBuffer re-sniffs the
+    // bytes, so decide from the bytes here too rather than trusting the header.
+    if ((await fromBuffer(buffer))?.mime === 'image/tiff') {
+      contentType = 'image/tiff';
+    }
+    if (contentType === 'image/tiff') {
+      try {
+        const png = await convertTiffToPng(buffer);
+        buffer = png.data;
+        contentType = 'image/png';
+        dimensions = { width: png.width, height: png.height };
+      } catch {
+        throw new HttpException('File type not allowed: image/tiff', 415);
+      }
+    }
+
     if (buffer.length > MAX_IMPORT_SIZE) {
       throw new HttpException('File too large (max 512 MB)', 413);
     }
 
     // Quota is checked once, against the bytes actually written — a converted
-    // SVG→PNG can be much larger than the download.
+    // SVG→PNG or TIFF→PNG can be much larger than the download.
     await this._storageService.assertWithinProviderQuota(
       adapter,
       orgId,
@@ -859,24 +1160,39 @@ export class FileService {
 
     const fileSize = buffer.length;
 
-    return this._fileRepository.saveGeneratedMedia(orgId, {
-      name: nameMatchingMime(data.name, contentType),
-      path,
-      type: mediaCategoryFromMime(contentType),
-      folderId: ownedFolderId,
-      fileSize,
-      metadata: {
-        ...(data.source ? { source: data.source } : {}),
-        ...(data.attribution ? { attribution: data.attribution } : {}),
-        ...(data.aiDesigner
-          ? {
-              aiDesigner: data.aiDesigner,
-              ...(data.aiDesignerSessionId
-                ? { sessionId: data.aiDesignerSessionId }
-                : {}),
-            }
-          : {}),
-      },
-    });
+    // `saveGeneratedMedia` owns the authoritative quota check + insert, so a
+    // concurrent upload can't slip past the pre-write check. If it rejects,
+    // remove the object we already wrote rather than leaking orphan bytes.
+    try {
+      return await this.saveGeneratedMedia(orgId, {
+        name: nameMatchingMime(data.name, contentType),
+        path,
+        type: mediaCategoryFromMime(contentType),
+        folderId: ownedFolderId,
+        fileSize,
+        metadata: {
+          ...(dimensions ? { dimensions } : {}),
+          ...(data.source ? { source: data.source } : {}),
+          ...(data.attribution ? { attribution: data.attribution } : {}),
+          ...(data.aiDesigner
+            ? {
+                aiDesigner: data.aiDesigner,
+                ...(data.aiDesignerSessionId
+                  ? { sessionId: data.aiDesignerSessionId }
+                  : {}),
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      try {
+        await adapter.removeFile(path);
+      } catch (cleanupErr) {
+        this._logger.warn(
+          `Failed to clean up imported object ${path} after save failure: ${(cleanupErr as Error)?.message}`
+        );
+      }
+      throw err;
+    }
   }
 }

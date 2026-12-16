@@ -243,6 +243,8 @@ const UpdateClipPatchSchema = z
     fadeInMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
     fadeOutMs: strictNum(0, MAX_VIDEO_DURATION_MS).optional(),
     volume: strictNum(0, 1).optional(),
+    // Deliberate speed edits stay in the moving-clip range; a Freeze Frame
+    // hold (speed 0) is produced by the Freeze Frame action, not a patch.
     speed: strictNum(0.1, 10).optional(),
   })
   .strict();

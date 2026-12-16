@@ -28,13 +28,30 @@ vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-    vars
-      ? Object.entries(vars).reduce(
-          (text, [key, value]) => text.replace(`{{${key}}}`, String(value)),
-          fallback
-        )
-      : fallback,
+  // Mirror i18next: interpolated values are HTML-escaped unless the caller
+  // opts out with `interpolation: { escapeValue: false }`.
+  useT: () => (_key: string, fallback: string, vars?: Record<string, unknown>) => {
+    if (!vars) return fallback;
+    const values: Record<string, unknown> = { ...vars };
+    const escapeValue =
+      (values.interpolation as { escapeValue?: boolean } | undefined)?.escapeValue !==
+      false;
+    delete values.interpolation;
+    const escape = (value: string) =>
+      escapeValue
+        ? value
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;')
+            .replaceAll("'", '&#39;')
+            .replaceAll('/', '&#x2F;')
+        : value;
+    return Object.entries(values).reduce(
+      (text, [key, value]) => text.replaceAll(`{{${key}}}`, escape(String(value))),
+      fallback
+    );
+  },
 }));
 
 import { useUppyUploader } from './new.uploader';
@@ -153,6 +170,7 @@ const setup = (props: Record<string, unknown> = {}) => {
   );
   return {
     uppy: view.result.current,
+    unmount: view.unmount,
     rerender: view.rerender,
     onUploadSuccess,
     onFileUploadSuccess,
@@ -239,6 +257,25 @@ describe('useUppyUploader', () => {
     expect(FakeXMLHttpRequest.requests).toHaveLength(0);
   });
 
+  it('shows literal MIME values in the disallowed-type warning toast', async () => {
+    const { uppy } = setup({ allowedFileTypes: 'image/*' });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    uppy.addFile(makeFile('report.pdf', 'application/pdf'));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        'File type "application/pdf" is not allowed for file "report.pdf". Allowed types: image/*',
+        'warning'
+      )
+    );
+    expect(mockToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('&#x2F;'),
+      'warning'
+    );
+    expect(FakeXMLHttpRequest.requests).toHaveLength(0);
+  });
+
   it('reports real XHR progress and aborts only the cancelled file', async () => {
     const { uppy, onFileUploadSuccess } = setup({
       validateBeforeAdd: true,
@@ -304,6 +341,46 @@ describe('useUppyUploader', () => {
       expect.objectContaining({ id: failedId })
     );
     await waitFor(() => expect(uppy.getState().files[failedId]).toBeUndefined());
+  });
+
+  it('delivers a failed file retried by the next batch instead of saving it silently', async () => {
+    const { uppy, onUploadSuccess, onFileUploadError } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+      folderId: 'folder-1',
+    });
+
+    const retriedId = uppy.addFile(makeFile('retried.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() => expect(onFileUploadError).toHaveBeenCalled());
+    expect(uppy.getFile(retriedId).error).toBe('Temporary failure');
+
+    // Adding the next batch makes Uppy retry the retained failure first, then
+    // upload its own file. Uppy discards the retry result once the new batch
+    // exists, so the retried media would otherwise be saved without delivery.
+    uppy.addFile(makeFile('next.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retried.png', 1)).toBeDefined());
+    await act(async () => {
+      await requestNamed('retried.png', 1).succeed(savedFile('saved-retry', 'retried.png'));
+    });
+    await waitFor(() => expect(requestNamed('next.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('next.png').succeed(savedFile('saved-next', 'next.png'));
+    });
+
+    await waitFor(() => expect(onUploadSuccess).toHaveBeenCalled());
+    const delivered = onUploadSuccess.mock.calls.at(-1)?.[0];
+    expect(delivered).toHaveLength(2);
+    expect(delivered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'saved-retry' }),
+        expect.objectContaining({ id: 'saved-next' }),
+      ])
+    );
+    expect(uppy.getFiles()).toHaveLength(0);
   });
 
   it('keeps successful files available to thumbnail generation until the batch completes', async () => {
@@ -378,5 +455,45 @@ describe('useUppyUploader', () => {
     });
     await waitFor(() => expect(uppy.getFiles()).toHaveLength(0));
     await waitFor(() => expect(mockSetLocked).toHaveBeenLastCalledWith(false));
+  });
+
+  it('cancels an in-flight upload when the owning editor unmounts', async () => {
+    const { uppy, unmount } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('cancelled.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+
+    expect(FakeXMLHttpRequest.requests[0].aborted).toBe(true);
+    expect(uppy.getFiles()).toHaveLength(0);
+  });
+
+  it('does not deliver a late completion after unmount', async () => {
+    const { uppy, unmount, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('late.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    unmount();
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-late', 'late.png'));
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+  });
+
+  it('delivers a completion while the editor is still mounted', async () => {
+    const { uppy, onUploadSuccess } = setup({ validateBeforeAdd: true });
+    uppy.addFile(makeFile('mounted.png', 'image/png'));
+    await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(1));
+
+    await act(async () => {
+      await FakeXMLHttpRequest.requests[0].succeed(savedFile('saved-mounted', 'mounted.png'));
+    });
+
+    await waitFor(() =>
+      expect(onUploadSuccess).toHaveBeenCalledWith([
+        savedFile('saved-mounted', 'mounted.png'),
+      ])
+    );
   });
 });

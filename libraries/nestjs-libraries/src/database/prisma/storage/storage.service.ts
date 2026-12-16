@@ -10,8 +10,16 @@ import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/p
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { mergeEffectiveLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
+import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
+
+// Synthetic id presented for the implicit platform LOCAL provider when the org has no
+// explicit LOCAL StorageProviderConfig row. It is a UI/selection sentinel only — never
+// a real foreign-key value (MediaProviderConfig.storageProviderId = null means LOCAL).
+export const VIRTUAL_LOCAL_STORAGE_PROVIDER_ID = '__virtual_local__';
 
 type StorageConfigRow = {
   id: string;
@@ -28,6 +36,15 @@ type StorageConfigRow = {
   quotaBytes: bigint | null;
   createdAt: Date;
   updatedAt: Date;
+};
+
+/** Unsaved form values used to preflight a connection test (never persisted). */
+export type StorageConnectionOverrides = {
+  credentials?: Record<string, string>;
+  region?: string;
+  bucket?: string;
+  endpoint?: string;
+  publicUrl?: string;
 };
 
 @Injectable()
@@ -101,30 +118,96 @@ export class StorageService {
     return config as StorageConfigRow;
   }
 
-  #buildAdapter(config: StorageConfigRow): IStorageAdapter {
-    const decrypted = config.credentials
+  /**
+   * Apply the deployment's outbound SSRF policy to tenant-controlled storage
+   * endpoints before they are persisted. The S3 SDK does not go through
+   * `safeFetch`, so without this a storage admin could point the backend at
+   * loopback, link-local, or private services. Connect-time DNS pinning lives
+   * in the provider kernel (`ssrfSafeS3RequestOptions`); this save-time gate
+   * fails the request before any SDK request is made.
+   */
+  async #assertSafeStorageUrls(
+    type: StorageProviderType,
+    endpoint: string | null | undefined,
+    publicUrl: string | null | undefined
+  ) {
+    if (type === StorageProviderType.LOCAL) return;
+
+    const urls: Array<[string, string | null | undefined]> = [
+      ['Endpoint', endpoint],
+      ['Public URL', publicUrl],
+    ];
+    for (const [label, value] of urls) {
+      if (value === null || value === undefined || !value.trim()) continue;
+      if (!(await isSafePublicHttpsUrl(value.trim()))) {
+        throw new BadRequestException(
+          `${label} must be a public HTTPS URL that does not resolve to a private, loopback, or link-local address`
+        );
+      }
+    }
+  }
+
+  #decryptCredentials(config: Pick<StorageConfigRow, 'credentials'>) {
+    return config.credentials
       ? (JSON.parse(this._encryptionService.decrypt(config.credentials)) as Record<string, string>)
       : {};
+  }
+
+  #buildAdapter(
+    config: StorageConfigRow,
+    overrides?: StorageConnectionOverrides
+  ): IStorageAdapter {
     return this._resolution.resolveStorage(
-      this.#storageTypeToKernelId(config.type),
+      storageProviderTypeToKernelId(config.type),
       {
         version: config.version ?? 'v1',
-        credentials: decrypted,
+        // The edit form never receives stored secrets, so it only posts the
+        // fields the user typed. Merge those over the saved credentials —
+        // blank/absent fields keep validating the stored value.
+        credentials: {
+          ...this.#decryptCredentials(config),
+          ...this.#nonBlankCredentials(overrides?.credentials),
+        },
         orgId: config.organizationId,
         extras: {
-          bucket: config.bucket,
-          region: config.region,
-          endpoint: config.endpoint,
-          publicUrl: config.publicUrl,
+          bucket: this.#overrideValue(overrides?.bucket, config.bucket),
+          region: this.#overrideValue(overrides?.region, config.region),
+          endpoint: this.#overrideValue(overrides?.endpoint, config.endpoint),
+          publicUrl: this.#overrideValue(overrides?.publicUrl, config.publicUrl),
         },
       }
     );
   }
 
-  #storageTypeToKernelId(type: StorageProviderType): string {
-    // Preserve underscores so the kernel providerId matches the manifest
-    // (e.g. `cloudflare_r2`, `backblaze_b2`, `s3_compatible`).
-    return type.toLowerCase();
+  /** Drop blank values so they fall back to the stored configuration. */
+  #nonBlankCredentials(
+    credentials?: Record<string, string>
+  ): Record<string, string> {
+    if (!credentials) return {};
+    return Object.fromEntries(
+      Object.entries(credentials).filter(
+        ([, value]) => typeof value === 'string' && value.trim().length > 0
+      )
+    );
+  }
+
+  // Config fields keep their empty value: a cleared field is an intentional
+  // edit and Save persists it, so Test must exercise the same value.
+  #overrideValue(
+    override: string | undefined,
+    stored: string | null
+  ): string | null {
+    return override !== undefined ? override : stored;
+  }
+
+  #hasTestOverrides(overrides?: StorageConnectionOverrides): boolean {
+    if (!overrides) return false;
+    return (
+      Object.keys(this.#nonBlankCredentials(overrides.credentials)).length > 0 ||
+      [overrides.region, overrides.bucket, overrides.endpoint, overrides.publicUrl].some(
+        (value) => value !== undefined
+      )
+    );
   }
 
   async getProviderConfigs(orgId: string) {
@@ -133,7 +216,7 @@ export class StorageService {
 
     if (!configs.some((c) => c.type === StorageProviderType.LOCAL)) {
       results.unshift({
-        id: '__virtual_local__',
+        id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         organizationId: orgId,
         type: StorageProviderType.LOCAL,
         name: 'Local Storage',
@@ -170,6 +253,12 @@ export class StorageService {
     },
     userId?: string
   ) {
+    await this.#assertSafeStorageUrls(
+      data.type,
+      data.endpoint,
+      data.publicUrl
+    );
+
     const encrypted = data.credentials
       ? this._encryptionService.encrypt(JSON.stringify(data.credentials))
       : undefined;
@@ -190,7 +279,7 @@ export class StorageService {
     // version resolves to latest-active.
     const version = this._resolution.resolveWriteVersion(
       'storage',
-      this.#storageTypeToKernelId(data.type),
+      storageProviderTypeToKernelId(data.type),
       data.version
     );
 
@@ -284,6 +373,62 @@ export class StorageService {
       : undefined;
   }
 
+  /**
+   * KAN-1432: never pair a stored secret with a destination the editor just
+   * changed. MediaLocker's `baseUrl` is a `text` credential and its adapter
+   * sends the stored `apiKey` as a bearer token to that URL, so merging a new
+   * destination over a stored secret would exfiltrate a secret the API never
+   * returns. When any non-secret credential field changes, require the operator
+   * to resubmit every stored secret.
+   */
+  #assertSecretsResubmittedOnReroute(
+    type: StorageProviderType,
+    stored: Record<string, string>,
+    submitted: Record<string, string>
+  ) {
+    const kernelId = storageProviderTypeToKernelId(type);
+    const manifest = this._resolution
+      .listManifests('storage')
+      .find((m) => m.providerId === kernelId);
+    const secretKeys = new Set(
+      (manifest?.credentialFields ?? [])
+        .filter((f) => f.type === 'password')
+        .map((f) => f.key)
+    );
+    const rerouted = Object.entries(submitted).some(
+      ([key, value]) => !secretKeys.has(key) && stored[key] !== value
+    );
+    if (!rerouted) return;
+    if ([...secretKeys].some((key) => stored[key] && !submitted[key])) {
+      throw new HttpException(
+        'Re-enter the secret credentials when changing where they are sent.',
+        400
+      );
+    }
+  }
+
+  /**
+   * Test a candidate config that has not been persisted yet, using the config
+   * fields the same request would write. Kept separate from testConnection so a
+   * rejected edit never touches the stored row's health columns (KAN-1432).
+   */
+  async #testCandidate(
+    config: StorageConfigRow,
+    credentials: Record<string, string>,
+    extras: Pick<StorageConfigRow, 'region' | 'bucket' | 'endpoint' | 'publicUrl'>
+  ): Promise<{ ok: boolean; error?: string }> {
+    const candidate: StorageConfigRow = {
+      ...config,
+      ...extras,
+      credentials: this._encryptionService.encrypt(JSON.stringify(credentials)),
+    };
+    try {
+      return await this.#buildAdapter(candidate).testConnection();
+    } catch (err) {
+      return { ok: false, error: (err as Error)?.message || String(err) };
+    }
+  }
+
   async updateConfig(
     id: string,
     orgId: string,
@@ -301,19 +446,52 @@ export class StorageService {
   ) {
     const config = await this.#getOrgScopedConfig(id, orgId);
 
+    // KAN-1432: the edit form only submits non-empty credential fields, so an
+    // absent or empty field means "keep the stored value". Merge over the
+    // decrypted stored blob — replacing the blob with the partial submission
+    // wiped the other fields (e.g. a secret-only edit dropped the access key
+    // id) and produced a fingerprint for a credential set the row never had.
+    let mergedCredentials: Record<string, string> | undefined;
+    if (data.credentials !== undefined) {
+      const storedCredentials = this.#decryptCredentials(config);
+      // Test and Save must agree on blank values: both treat a blank (empty or
+      // whitespace-only) credential as "keep stored", so Test can never pass on
+      // a value Save would reject or persist as whitespace.
+      const submittedCredentials = this.#nonBlankCredentials(data.credentials);
+      // A changed non-secret field (e.g. MediaLocker's baseUrl) may redirect
+      // the stored secret to a new host, so refuse to reuse it unless it was
+      // resubmitted (KAN-1432).
+      this.#assertSecretsResubmittedOnReroute(
+        config.type,
+        storedCredentials,
+        submittedCredentials
+      );
+      mergedCredentials = {
+        ...storedCredentials,
+        ...submittedCredentials,
+      };
+    }
+
+    await this.#assertSafeStorageUrls(
+      config.type,
+      data.endpoint !== undefined ? data.endpoint : config.endpoint,
+      data.publicUrl !== undefined ? data.publicUrl : config.publicUrl
+    );
+
     const updateData: any = {};
     if (data.name !== undefined) updateData.name = data.name;
-    if (data.credentials !== undefined) {
+    if (mergedCredentials) {
       updateData.credentials = this._encryptionService.encrypt(
-        JSON.stringify(data.credentials)
+        JSON.stringify(mergedCredentials)
       );
       // 3.5: recompute the account fingerprint on credential rotation. Only
       // createConfig computed it, so a rotated credential kept the stale
       // fingerprint — blocking re-adding the old account and failing to dedupe
-      // the new one. Uses the stored row's type (updateConfig can't change type).
+      // the new one. Uses the stored row's type (updateConfig can't change type)
+      // and the merged credential set, which is what the row will actually hold.
       updateData.accountFingerprint = this.#computeFingerprint(
         config.type,
-        data.credentials
+        mergedCredentials
       );
       // 3.6(a): rotating to another config's credentials collides on the
       // @@unique([organizationId, accountFingerprint]) index. Pre-check
@@ -344,10 +522,32 @@ export class StorageService {
       // that would newly pin a deprecated/retired/preview version is rejected).
       updateData.version = this._resolution.resolveWriteVersion(
         'storage',
-        this.#storageTypeToKernelId(config.type),
+        storageProviderTypeToKernelId(config.type),
         data.version,
         config.version ? { currentVersion: config.version } : undefined
       );
+    }
+
+    // KAN-1432: verify a credential edit before it replaces the stored blob,
+    // mirroring createAndTestConfig's "no save on a failed test". The merged
+    // credential set is tested with the config fields this same request would
+    // persist, so a combined credential + endpoint edit is exercised exactly as
+    // it will be stored. On failure nothing is written: no update, no audit,
+    // no health change.
+    if (mergedCredentials) {
+      const testResult = await this.#testCandidate(config, mergedCredentials, {
+        region: data.region !== undefined ? data.region : config.region,
+        bucket: data.bucket !== undefined ? data.bucket : config.bucket,
+        endpoint: data.endpoint !== undefined ? data.endpoint : config.endpoint,
+        publicUrl:
+          data.publicUrl !== undefined ? data.publicUrl : config.publicUrl,
+      });
+      if (!testResult.ok) {
+        throw new HttpException(
+          `Connection test failed: ${testResult.error}`,
+          400
+        );
+      }
     }
 
     let updated;
@@ -385,10 +585,12 @@ export class StorageService {
   async deleteConfig(id: string, orgId: string, userId?: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
     if (config.type === StorageProviderType.LOCAL) {
-      throw new Error('Cannot delete the local storage provider.');
+      throw new BadRequestException('Cannot delete the local storage provider.');
     }
     if (config.mounted) {
-      throw new Error('Cannot delete a mounted storage provider. Unmount first.');
+      throw new BadRequestException(
+        'Cannot delete a mounted storage provider. Unmount first.'
+      );
     }
     const deleted = await this._storageRepository.delete(orgId, id);
     this.#audit('delete', orgId, config, userId);
@@ -397,7 +599,8 @@ export class StorageService {
 
   async testConnection(
     id: string,
-    orgId: string
+    orgId: string,
+    overrides?: StorageConnectionOverrides
   ): Promise<{ ok: boolean; error?: string }> {
     const config = await this.#getOrgScopedConfig(id, orgId);
     // Adapter construction can throw synchronously on incomplete config
@@ -405,12 +608,22 @@ export class StorageService {
     // health check records it and callers get ok:false, not a 500.
     let result: { ok: boolean; error?: string };
     try {
-      result = await this.#buildAdapter(config).testConnection();
+      if (overrides?.credentials) {
+        this.#assertSecretsResubmittedOnReroute(
+          config.type,
+          this.#decryptCredentials(config),
+          this.#nonBlankCredentials(overrides.credentials)
+        );
+      }
+      result = await this.#buildAdapter(config, overrides).testConnection();
     } catch (err) {
       result = { ok: false, error: (err as Error)?.message || String(err) };
     }
-    // Track health (#62)
-    await this._storageRepository.updateHealthCheck(orgId, id, result.ok, result.error);
+    // Track health (#62) — but only for a test of the saved row. A preflight
+    // with unsaved form values must not mark the stored config unhealthy.
+    if (!this.#hasTestOverrides(overrides)) {
+      await this._storageRepository.updateHealthCheck(orgId, id, result.ok, result.error);
+    }
     return result;
   }
 
@@ -472,7 +685,7 @@ export class StorageService {
     }
 
     return this.#buildAdapter({
-      id: '__virtual_local__',
+      id: VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
       organizationId: orgId,
       type: StorageProviderType.LOCAL,
       version: 'v1',
@@ -489,15 +702,28 @@ export class StorageService {
     });
   }
 
-  // Enforce per-org local storage quota before a local write (#57).
-  async assertWithinQuota(orgId: string, incomingBytes: number) {
+  /**
+   * Effective hosted-storage cap in bytes, or `null` when the org is
+   * unmetered: self-host deployments, and BYO-entitled plans with a mounted
+   * bucket.
+   */
+  async #hostedStorageCap(orgId: string): Promise<number | null> {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
-      return;
+      return null;
     }
 
-    const subscription =
+    const rawSubscription =
       await this._subscriptionRepository.getSubscriptionByOrganizationId(orgId);
+    // Entitlement liveness: a lapsed dunning grace window, a soft-deleted row,
+    // or a scheduled end more than a day past `cancelAt` no longer entitles
+    // the org. Mirror the billing gates' live-subscription rule so the
+    // generation pre-flight refuses at the same boundary as the STORAGE
+    // policy: fall back to the STARTER base and drop the paid tier's add-ons,
+    // overrides, and BYO-storage entitlement.
+    const subscription = isSubscriptionLive(rawSubscription)
+      ? rawSubscription
+      : null;
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
 
@@ -509,23 +735,102 @@ export class StorageService {
       plan.byo_storage &&
       mounted.some((c) => c.type !== StorageProviderType.LOCAL)
     ) {
-      return;
+      return null;
     }
 
     // Effective cap: plan + add-on extras + super-admin limitOverrides, all
     // merged in one place so the upload path honors overrides too.
-    const capBytes =
+    return (
       mergeEffectiveLimits(plan, subscription).storage_gb *
       1024 *
       1024 *
-      1024;
-    const used = await this._fileRepository.getStorageBytes(orgId);
+      1024
+    );
+  }
 
+  #hostedQuotaError() {
+    return new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402
+    );
+  }
+
+  // Pre-flight admission for generation entry points that persist an artifact
+  // whose final size is not known yet (media generation). The STORAGE billing
+  // policy grants while `used < cap` — i.e. a full org is refused — so check
+  // against the one-byte minimum a generated artifact can occupy. The exact
+  // artifact size is still enforced by assertWithinQuota at save time.
+  async assertStorageHeadroom(orgId: string) {
+    return this.assertWithinQuota(orgId, 1);
+  }
+
+  // Enforce per-org local storage quota before a local write (#57).
+  async assertWithinQuota(orgId: string, incomingBytes: number) {
+    const capBytes = await this.#hostedStorageCap(orgId);
+    if (capBytes === null) {
+      return;
+    }
+
+    const used = await this._fileRepository.getStorageBytes(orgId);
     if (used + incomingBytes > capBytes) {
-      throw new HttpException(
-        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
-        402
+      throw this.#hostedQuotaError();
+    }
+  }
+
+  /**
+   * Quota-check and media insert as one per-org critical section.
+   *
+   * `assertWithinQuota` alone is check-then-insert: concurrent uploads each
+   * read the same committed usage, all pass, and the org ends up over its cap.
+   * This takes a Postgres advisory lock keyed on the org (see
+   * `FileRepository.withOrgQuotaLock`) and re-reads usage inside it; `write`
+   * must insert through the supplied transaction client so the lock is held
+   * until the row is committed. Unmetered orgs skip the lock entirely.
+   */
+  async withHostedStorageQuota<T>(
+    orgId: string,
+    incomingBytes: number,
+    write: (tx?: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T> {
+    const capBytes = await this.#hostedStorageCap(orgId);
+    if (capBytes === null) {
+      return write();
+    }
+
+    return this._fileRepository.withOrgQuotaLock(orgId, async (tx) => {
+      const used = await this._fileRepository.getStorageBytes(orgId, tx);
+      if (used + incomingBytes > capBytes) {
+        throw this.#hostedQuotaError();
+      }
+      return write(tx);
+    });
+  }
+
+  /**
+   * Non-throwing sibling of `assertWithinQuota` for callers deciding whether
+   * billable work is worth starting: a generated image whose import can only
+   * be refused wastes the provider spend.
+   *
+   * Probes with one byte, not zero: `used + 0 > cap` is false at the exact
+   * cap, so a zero-size probe would admit a generation whose artifact can
+   * never be kept. Save-time enforcement still checks the real artifact size.
+   * Self-host and BYO-entitled mounts have no hosted meter and always report
+   * headroom. An unexpected meter failure fails open — quota enforcement is
+   * still authoritative at save time, and a pre-flight must not become a new
+   * availability dependency.
+   */
+  async hasHostedStorageHeadroom(orgId: string): Promise<boolean> {
+    try {
+      await this.assertWithinQuota(orgId, 1);
+      return true;
+    } catch (err) {
+      if (err instanceof HttpException && err.getStatus() === 402) {
+        return false;
+      }
+      this._logger.warn(
+        `Storage headroom check failed for org ${orgId}; continuing without a pre-flight refusal (${err instanceof Error ? err.message : String(err)}).`
       );
+      return true;
     }
   }
 
@@ -630,9 +935,22 @@ export class StorageService {
 
     for (const media of page) {
       lastId = media.id;
+      let newPath: string | undefined;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
-        const newPath = await targetAdapter.writeBuffer(buffer, media.type);
+
+        // Enforce the destination's applicable quota (BYO config quota or the
+        // hosted cap for Postmill Storage) before writing. The rejection is
+        // per-file, so over-quota objects stay on the source while the rest of
+        // the batch can still migrate.
+        await this.assertWithinProviderQuota(
+          targetAdapter,
+          orgId,
+          buffer.length,
+          target.id
+        );
+
+        newPath = await targetAdapter.writeBuffer(buffer, media.type);
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);
@@ -646,12 +964,33 @@ export class StorageService {
           newPath,
           targetFolderId
         );
-        await sourceAdapter.removeFile(media.path);
-        migrated++;
       } catch (err: any) {
+        // Any target object written before the row was repointed is untracked;
+        // remove it so retries don't accumulate duplicate copies.
+        if (newPath) {
+          try {
+            await targetAdapter.removeFile(newPath);
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Storage migration: could not remove untracked target object ${newPath} for media ${media.id}: ${(cleanupErr as Error).message}`
+            );
+          }
+        }
         failed++;
         errors.push(`${media.name || media.id}: ${err.message}`);
+        continue;
       }
+
+      // The row now points at newPath. A source-delete failure is post-commit
+      // and warn-only: the move itself already succeeded.
+      try {
+        await sourceAdapter.removeFile(media.path);
+      } catch (err) {
+        this._logger.warn(
+          `Storage migration: repointed media ${media.id} but could not remove source object ${media.path}: ${(err as Error).message}`
+        );
+      }
+      migrated++;
     }
 
     const done = page.length < limit;
@@ -666,8 +1005,32 @@ export class StorageService {
     };
   }
 
+  /**
+   * Validate that a client-supplied `storageProviderId` may be written onto a
+   * FileFolder. Only an org-owned, mounted config may become a mount root:
+   * mount() is the audited flow that creates them, and an unmounted config's
+   * bucket must not receive uploads through a hand-made folder binding. A
+   * foreign id is a 404 (never echo another org's config).
+   */
+  async assertFolderProviderBinding(id: string, orgId: string) {
+    const config = await this.#getOrgScopedConfig(id, orgId);
+    if (!config.mounted) {
+      throw new BadRequestException(
+        'Cannot bind a folder to a storage provider that is not mounted. Mount it first.'
+      );
+    }
+    return config;
+  }
+
   async mount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
+
+    // LOCAL is the platform base, not a BYO provider: it is never mounted.
+    // Refusing here mirrors unmount() and keeps a LOCAL-bound mount root from
+    // being created (KAN-1442).
+    if (config.type === StorageProviderType.LOCAL) {
+      throw new BadRequestException('Cannot mount the local storage provider.');
+    }
 
     await this._storageRepository.update(orgId, id, { mounted: true });
 
@@ -686,7 +1049,7 @@ export class StorageService {
   async unmount(id: string, orgId: string) {
     const config = await this.#getOrgScopedConfig(id, orgId);
     if (config.type === StorageProviderType.LOCAL) {
-      throw new Error('Cannot unmount the local storage provider.');
+      throw new BadRequestException('Cannot unmount the local storage provider.');
     }
 
     // Delete the auto-created root folder when empty, else detach it (#55).
@@ -720,7 +1083,7 @@ export class StorageService {
         usage = null;
       }
       providerUsage.push({
-        id: localCard?.id || '__virtual_local__',
+        id: localCard?.id || VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
         name: 'Postmill Storage',
         usageBytes: usage,
       });
@@ -824,37 +1187,55 @@ export class StorageService {
    * Return the set of public URL prefixes that storage objects for this org may
    * have. Used by /files/save-media and /files/bulk/save to validate that a
    * client-supplied path actually belongs to the org's storage.
+   *
+   * Platform storage is tenant-partitioned (`<publicUrl>/<orgId>/...`), so the
+   * shared platform base must be scoped to this org's directory here — a bare
+   * `/uploads/` prefix would accept every other tenant's object URLs. Org-owned
+   * provider configs stay as configured; their public URL is already scoped to
+   * the org.
    */
   async getOrgStoragePublicPrefixes(orgId: string): Promise<string[]> {
     const prefixes: string[] = [];
-    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      prefixes.push(`${frontendUrl}/uploads/`);
+      prefixes.push(`${frontendUrl}/uploads/${orgId}/`);
     }
 
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
-      prefixes.push(`${platform.publicUrl}/`);
+      prefixes.push(`${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`);
     } else if (process.env.S3_PUBLIC_URL) {
-      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/`);
+      prefixes.push(`${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`);
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
     for (const config of configs) {
       if (config.publicUrl) {
         prefixes.push(config.publicUrl.replace(/\/$/, '') + '/');
-      } else if (
-        config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
+        continue;
+      }
+      if (
+        config.type === StorageProviderType.LOCAL ||
+        // R2/MediaLocker have no derivable public base: without a Public URL
+        // their getFileUrl returns a relative path (R2) or an async presigned
+        // GET (MediaLocker). Legacy rows may still lack one, so never invoke
+        // it here — their persisted prefixes remain publicUrl-only.
+        config.type === StorageProviderType.CLOUDFLARE_R2 ||
+        config.type === StorageProviderType.MEDIALOCKER
       ) {
-        // Default S3 virtual-hosted URL when no custom publicUrl/CDN is set.
-        // Only do this for true S3-compatible provider types; R2/Wasabi/B2/etc.
-        // have their own endpoint shapes and should rely on publicUrl.
-        prefixes.push(
-          `https://${config.bucket}.s3.${config.region}.amazonaws.com/`
-        );
+        continue;
+      }
+      // No Public URL/CDN configured: ask the resolved adapter for the base it
+      // actually persists. This keeps the accepted prefix in lockstep with
+      // getFileUrl (custom endpoints use path-style `<endpoint>/<bucket>`, only
+      // native AWS falls back to the virtual-hosted amazonaws.com URL).
+      try {
+        const prefix = this.#buildAdapter(config).getFileUrl('');
+        if (/^https?:\/\//i.test(prefix)) {
+          prefixes.push(prefix.endsWith('/') ? prefix : `${prefix}/`);
+        }
+      } catch {
+        // A config that cannot derive a public reference never persists one.
       }
     }
 

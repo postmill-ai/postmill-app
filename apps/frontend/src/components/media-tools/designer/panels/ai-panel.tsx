@@ -41,6 +41,10 @@ export const AiPanel: FC<AiPanelProps> = ({ store, onClose }) => {
   const [prompt, setPrompt] = useState('');
   const [status, setStatus] = useState<GenStatus>('idle');
   const [errorMessage, setErrorMessage] = useState('');
+  // A 402 means the org has no storage headroom for the result: retrying the
+  // same request fails the same way and bills the provider again, so the panel
+  // stops offering "Try again" and points at billing instead.
+  const [retryable, setRetryable] = useState(true);
   const [results, setResults] = useState<GeneratedImage[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   // '' = org default provider (the legacy path below); an explicit provider
@@ -58,6 +62,7 @@ export const AiPanel: FC<AiPanelProps> = ({ store, onClose }) => {
   const handleGenerate = useCallback(async () => {
     if (!prompt.trim() || inFlight || !textToImageAvailable) return;
     setErrorMessage('');
+    setRetryable(true);
     setStatus('queued');
 
     const controller = new AbortController();
@@ -73,6 +78,20 @@ export const AiPanel: FC<AiPanelProps> = ({ store, onClose }) => {
       });
       if (!res.ok) {
         setStatus('failed');
+        if (res.status === 402) {
+          // Billing gate (the org is at its hosted storage cap) or the
+          // save-time quota check. Either way nothing was saved and a retry
+          // cannot succeed, so show the storage reason and route to billing
+          // rather than the generic "please try again".
+          setRetryable(false);
+          setErrorMessage(
+            t(
+              'image_generation_storage_full',
+              'Your storage is full, so the generated image cannot be saved. Free up space or add storage in Billing.'
+            )
+          );
+          return;
+        }
         setErrorMessage(t('ai_panel_generation_failed_retry', 'Image generation failed. Please try again.'));
         return;
       }
@@ -284,14 +303,23 @@ export const AiPanel: FC<AiPanelProps> = ({ store, onClose }) => {
           <div className="text-[12px] text-newTextColor/60">
             {errorMessage || t('ai_panel_generation_failed', 'Generation failed.')}
           </div>
-          <button
-            type="button"
-            onClick={handleGenerate}
-            disabled={!prompt.trim()}
-            className="px-3 py-1.5 rounded-lg text-[12px] font-medium border border-studioBorder text-textColor hover:border-designerAccent hover:bg-boxHover transition-colors disabled:opacity-50"
-          >
-            {t('try_again', 'Try again')}
-          </button>
+          {retryable ? (
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={!prompt.trim()}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium border border-studioBorder text-textColor hover:border-designerAccent hover:bg-boxHover transition-colors disabled:opacity-50"
+            >
+              {t('try_again', 'Try again')}
+            </button>
+          ) : (
+            <a
+              href="/billing"
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium border border-studioBorder text-textColor hover:border-designerAccent hover:bg-boxHover transition-colors"
+            >
+              {t('move_to_billing', 'Move to billing')}
+            </a>
+          )}
         </div>
       )}
 

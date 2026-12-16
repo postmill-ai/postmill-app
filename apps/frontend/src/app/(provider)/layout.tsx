@@ -14,9 +14,14 @@ import { VariableContextComponent } from '@postmill-ai/react/helpers/variable.co
 import { NO_PAYMENTS } from '@postmill-ai/react/helpers/variable.context';
 import { paymentsVariables } from '@postmill-ai/frontend/app/payments.vars';
 import UtmSaver from '@postmill-ai/helpers/utils/utm.saver';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const paymentsVars = paymentsVariables();
+  const notSecuredDev = isNotSecuredDev({
+    NODE_ENV: process.env.NODE_ENV,
+    NOT_SECURED: process.env.NOT_SECURED,
+  });
   return (
     <html lang="en">
       <head>
@@ -46,7 +51,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           facebookPixel={process.env.NEXT_PUBLIC_FACEBOOK_PIXEL!}
           telegramBotName={process.env.TELEGRAM_BOT_NAME!}
           neynarClientId={process.env.NEYNAR_CLIENT_ID!}
-          isSecured={!process.env.NOT_SECURED}
+          isSecured={!notSecuredDev}
           disableImageCompression={!!process.env.DISABLE_IMAGE_COMPRESSION}
           disableXAnalytics={!!process.env.DISABLE_X_ANALYTICS}
           sentryDsn={process.env.NEXT_PUBLIC_SENTRY_DSN!}

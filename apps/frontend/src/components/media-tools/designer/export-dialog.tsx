@@ -10,7 +10,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
-import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import type { SelectedIntegrations } from '@postmill-ai/frontend/components/composer/store';
 import { PicksSocialsComponent } from '@postmill-ai/frontend/components/composer/picks.socials.component';
@@ -58,6 +58,15 @@ import {
   type StaticExportPendingUpload,
   type StaticExportTask,
 } from './export-format';
+
+const makeVideoRenderIdempotencyKey = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {}
+  return `video-render-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+};
 
 const useFocusTrap = (containerRef: React.RefObject<HTMLElement | null>) => {
   useEffect(() => {
@@ -489,6 +498,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   // Object URLs of the just-exported blobs, keyed by saved file id, so the
   // done step can offer a real browser download alongside the /files copy.
   const downloadUrlsRef = useRef(new Map<string, string>());
+  const mountedRef = useRef(true);
   const cancelStaticRender = useCallback(() => {
     if (staticRequestPhaseRef.current === 'upload') {
       staticAbortAfterUploadRef.current = true;
@@ -497,11 +507,16 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     }
   }, []);
   useEffect(
-    () => () => {
-      previewAbortRef.current?.abort();
-      cancelStaticRender();
-      downloadUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      downloadUrlsRef.current.clear();
+    () => {
+      mountedRef.current = true;
+      const downloadUrls = downloadUrlsRef.current;
+      return () => {
+        mountedRef.current = false;
+        previewAbortRef.current?.abort();
+        cancelStaticRender();
+        downloadUrls.forEach((url) => URL.revokeObjectURL(url));
+        downloadUrls.clear();
+      };
     },
     [cancelStaticRender]
   );
@@ -547,6 +562,8 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     posterSourceRef.current = posterSource;
   }, [posterSource]);
   const [isEnqueuing, setIsEnqueuing] = useState(false);
+  const enqueueInFlightRef = useRef(false);
+  const renderAttemptKeysRef = useRef(new Map<string, string>());
   const renderStatus = useMemo(
     () => (renderJobs.length ? (renderJobs.every((j) => j.status === 'completed') ? 'completed' : renderJobs.some((j) => j.status === 'failed') ? 'failed' : 'rendering') : ''),
     [renderJobs]
@@ -562,6 +579,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   const completedRenderCount = useMemo(
     () => renderJobs.filter((j) => j.status === 'completed' && j.artifactUrl).length,
     [renderJobs]
+  );
+  // A sibling that is still queued or rendering will finish and charge even if
+  // the user leaves this screen, so Back / "Use completed renders" wait for it.
+  const hasRunningRender = useMemo(
+    () =>
+      isEnqueuing ||
+      renderJobs.some((j) => j.id && j.status !== 'completed' && j.status !== 'failed'),
+    [isEnqueuing, renderJobs]
   );
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -581,7 +606,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     [videoCanvasHeight]
   );
 
-  const user = useUser();
+  const permissions = usePermissions();
   const brandColors = useBrandColors();
   const brandFonts = useBrandFonts();
   const brandEnforcement = store((s: any) => s.brandEnforcement);
@@ -596,7 +621,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       }),
     [doc, brandEnforcement, brandAdminOverride, brandColors, brandFonts]
   );
-  const canAdminOverride = user?.role === 'owner' || user?.role === 'admin';
+  const canAdminOverride = permissions.isAdmin;
   const isBrandCompliant = brandViolations.length === 0 || brandAdminOverride;
 
   const selectedOutputs = useMemo(() => {
@@ -981,11 +1006,15 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
   }, [store]);
 
   const startVideoRender = useCallback(async (retryOutputs?: DesignerDoc['outputs']) => {
-    // A retry keeps the completed renders and re-enqueues only what failed (or
-    // never started) — re-rendering a completed output would charge a second
-    // video_export credit for an artifact the user already has.
+    // A double click can fire the handler twice before React re-renders Retry
+    // as disabled; guard synchronously so each failed output is enqueued (and
+    // charged) exactly once.
+    if (enqueueInFlightRef.current) return;
+    enqueueInFlightRef.current = true;
+    // Re-rendering an accepted output would charge a second video_export
+    // credit, so retry replaces only failed outputs and keeps every other job.
     const keptJobs = retryOutputs
-      ? renderJobsRef.current.filter((j) => j.status === 'completed')
+      ? renderJobsRef.current.filter((j) => j.status !== 'failed')
       : [];
     if (!retryOutputs) setRenderJobs([]);
     setIsEnqueuing(true);
@@ -1004,67 +1033,76 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           chosenFormat === 'webp-animated'
             ? chosenFormat
             : videoFormat;
-        const res = await fetch('/media/designs/render-video', {
-          method: 'POST',
-          body: JSON.stringify({
-            composition,
-            // The DOC index, not the index in this (possibly filtered) render
-            // list — a subset render used to mislabel every job after the gap.
-            outputIndex: doc.outputs.indexOf(composition),
+        const outputName = composition.name || composition.formatId || `output_${i + 1}`;
+        const previousJob = retryOutputs
+          ? renderJobsRef.current.find((job) => job.outputId === composition.id)
+          : undefined;
+        const idempotencyKey = !retryOutputs || previousJob?.id
+          ? makeVideoRenderIdempotencyKey()
+          : renderAttemptKeysRef.current.get(composition.id) || makeVideoRenderIdempotencyKey();
+        renderAttemptKeysRef.current.set(composition.id, idempotencyKey);
+        try {
+          const res = await fetch('/media/designs/render-video', {
+            method: 'POST',
+            body: JSON.stringify({
+              composition,
+              // The DOC index, not the index in this (possibly filtered) render
+              // list — a subset render used to mislabel every job after the gap.
+              outputIndex: doc.outputs.indexOf(composition),
+              format: outputFormat,
+              quality: videoQuality === 'high' ? 1 : videoQuality === 'medium' ? 0.7 : 0.4,
+              bitrateKbps: videoBitrateKbps,
+              scale: videoScale !== 1 ? videoScale : undefined,
+              fps: videoFps || undefined,
+              normalizeLoudness: normalizeLoudness || undefined,
+              posterUrl: posterUrl || undefined,
+              posterTimeMs,
+              folderId: selectedFolderId || undefined,
+              sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
+              idempotencyKey,
+            }),
+          });
+          if (!res.ok) {
+            // Surface the server's real reason (402 billing / 400 validation /
+            // 409 { error }) instead of a bare "failed to enqueue".
+            const reason = await readErrorMessage(
+              res,
+              t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
+                name: outputName,
+              })
+            );
+            toaster.show(reason, 'warning');
+            jobs.push({
+              id: '', outputId: composition.id, outputName, format: outputFormat,
+              status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: reason,
+            });
+            continue;
+          }
+          const { id } = await res.json();
+          jobs.push({
+            id,
+            outputId: composition.id,
+            outputName,
             format: outputFormat,
-            quality: videoQuality === 'high' ? 1 : videoQuality === 'medium' ? 0.7 : 0.4,
-            bitrateKbps: videoBitrateKbps,
-            scale: videoScale !== 1 ? videoScale : undefined,
-            fps: videoFps || undefined,
-            normalizeLoudness: normalizeLoudness || undefined,
-            posterUrl: posterUrl || undefined,
-            posterTimeMs,
-            folderId: selectedFolderId || undefined,
-            sourceDesignName: store.getState().designName.trim().slice(0, 200) || undefined,
-          }),
-        });
-        if (!res.ok) {
-          // Surface the server's real reason (402 billing / 400 validation /
-          // 409 { error }) instead of a bare "failed to enqueue".
-          const reason = await readErrorMessage(
-            res,
-            t('designer_failed_to_enqueue_render_for_name', 'Failed to enqueue render for {{name}}', {
-              name: composition.name || composition.formatId,
-            })
-          );
-          toaster.show(reason, 'warning');
-          continue;
+            status: 'rendering',
+            progress: 0,
+            artifactUrl: null,
+            thumbnailUrl: null,
+            error: '',
+          });
+        } catch (err) {
+          jobs.push({
+            id: '', outputId: composition.id, outputName, format: outputFormat,
+            status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null,
+            error: (err as Error).message || t('designer_failed_to_start_render', 'Failed to start render'),
+          });
         }
-        const { id } = await res.json();
-        jobs.push({
-          id,
-          outputId: composition.id,
-          outputName: composition.name || composition.formatId || `output_${i + 1}`,
-          format: outputFormat,
-          status: 'rendering',
-          progress: 0,
-          artifactUrl: null,
-          thumbnailUrl: null,
-          error: '',
-        });
-      }
-
-      if (jobs.length === 0) {
-        if (keptJobs.length > 0) {
-          // Every retry failed to enqueue — keep the completed renders usable.
-          setRenderJobs(keptJobs);
-          setStep('video-rendering');
-          return;
-        }
-        setRenderJobs([{ id: '', outputId: '', outputName: '', format: videoFormat, status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: t('designer_no_video_renders_could_be_enqueued', 'No video renders could be enqueued') }]);
-        return;
       }
 
       setRenderJobs([...keptJobs, ...jobs]);
       setStep('video-rendering');
-    } catch (err) {
-      setRenderJobs([...keptJobs, { id: '', outputId: '', outputName: '', format: videoFormat, status: 'failed', progress: 0, artifactUrl: null, thumbnailUrl: null, error: (err as Error).message || t('designer_failed_to_start_render', 'Failed to start render') }]);
     } finally {
+      enqueueInFlightRef.current = false;
       setIsEnqueuing(false);
     }
   }, [doc, store, exportAll, forceAllOutputs, outputFormats, videoFormat, videoQuality, videoBitrateKbps, videoFps, videoScale, normalizeLoudness, posterUrl, posterTimeMs, selectedFolderId, fetch, toaster, t]);
@@ -1335,9 +1373,14 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           format: task.format,
           scale: task.scale,
         });
-        try {
-          downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
-        } catch {}
+        // The dialog may have closed while this upload was in flight; its
+        // download URL would never be shown and the unmount cleanup already
+        // ran, so creating it would leak the blob until the page reloads.
+        if (mountedRef.current) {
+          try {
+            downloadUrlsRef.current.set(saved.id, URL.createObjectURL(blob));
+          } catch {}
+        }
         return saved;
       } finally {
         staticRequestPhaseRef.current = 'render';
@@ -1362,6 +1405,31 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
       signal,
     });
   }, [doc, selectedOutputs, fetch]);
+
+  // The dialog can close while an upload is still in flight. The upload is
+  // deliberately not aborted, so its file lands in Files after the dialog is
+  // gone. Report it both immediately (the global toaster outlives the dialog)
+  // and as a persistent in-app notice, so the user does not have to discover
+  // the row in Files by hand.
+  const reportExportAfterClose = useCallback(async (completed: StaticExportCompleted[]) => {
+    if (!completed.length) return;
+    const count = completed.length;
+    // The standalone Files screen opens folders from path segments, not a
+    // folderId query param, so link to the root rather than a misleading URL.
+    toaster.show(
+      t('designer_exported_n_files', 'Exported {{count}} file', { count }),
+      'success',
+      '/files',
+      t('open_in_files', 'Open in Files')
+    );
+    try {
+      await fetch('/notifications/designer-export-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count }),
+      });
+    } catch {}
+  }, [fetch, t, toaster]);
 
   const localizeStaticExportFailure = useCallback((failure: StaticExportFailure) => {
     const diagnostic = failure.diagnostic;
@@ -1620,8 +1688,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           setExportProgress({ done: settled, total: tasks.length });
         },
       });
-      if (controller.signal.aborted) return;
       if (staticConfigurationVersionRef.current !== configurationVersion || staticExportRunRef.current !== run) return;
+      if (controller.signal.aborted) {
+        const alreadyReported = new Set(previous.completed.map((file) => file.key));
+        const lateCompleted = batch.completed.filter((file) => !alreadyReported.has(file.key));
+        if (lateCompleted.length) await reportExportAfterClose(lateCompleted);
+        return;
+      }
       const results: ExportedFile[] = batch.completed;
       const failures = batch.failures.map(localizeStaticExportFailure);
       setSavedFiles(results);
@@ -1687,6 +1760,7 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
     savedFiles,
     staticExportFailures,
     localizeStaticExportFailure,
+    reportExportAfterClose,
   ]);
 
   const handleUseCompletedExports = useCallback(async () => {
@@ -2323,9 +2397,12 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 {(['mp4', 'webm', 'gif', 'webp-animated'] as const).map((f) => (
                   <button
                     key={f}
-                    onClick={() => setVideoFormat(f)}
+                    onClick={() => {
+                      setVideoFormat(f);
+                      setFormatForAll(f);
+                    }}
                     className={`flex-1 h-[36px] rounded-[6px] text-[13px] font-medium transition-all ${
-                      videoFormat === f
+                      selectedOutputs.every((output) => (outputFormats[output.id] || 'mp4') === f)
                         ? 'bg-designerAccent text-white'
                         : 'border border-studioBorder text-textColor hover:bg-boxHover'
                     }`}
@@ -2524,7 +2601,8 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           <div className="flex justify-between gap-2 mt-2">
             <button
               onClick={isCreatePost ? () => setStep('channels') : goToFolder}
-              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all"
+              disabled={isEnqueuing}
+              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t('back', 'Back')}
             </button>
@@ -2680,10 +2758,13 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
           <div className="flex justify-between gap-2 mt-2">
             <button
               onClick={() => {
+                if (hasRunningRender) return;
                 setStep('video-render');
                 setRenderJobs([]);
+                renderAttemptKeysRef.current.clear();
               }}
-              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all"
+              disabled={hasRunningRender}
+              className="px-4 h-[38px] rounded-[6px] border border-studioBorder text-[13px] text-textColor hover:bg-boxHover transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {t('back', 'Back')}
             </button>
@@ -2704,8 +2785,11 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
               <div className="flex gap-2">
                 {completedRenderCount > 0 && (
                   <button
-                    onClick={handleVideoDone}
-                    disabled={creatingDrafts}
+                    onClick={() => {
+                      if (hasRunningRender) return;
+                      handleVideoDone();
+                    }}
+                    disabled={creatingDrafts || hasRunningRender}
                     className="px-4 h-[38px] rounded-[6px] bg-designerAccent text-white text-[13px] font-medium hover:bg-designerAccent/80 disabled:opacity-50 transition-all"
                   >
                     {creatingDrafts
@@ -2717,13 +2801,22 @@ export const ExportDialog: FC<ExportDialogProps> = ({ store, onClose, initialAct
                 )}
                 <button
                   onClick={retryFailedRenders}
-                  className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 transition-all"
+                  disabled={isEnqueuing}
+                  className="px-4 h-[38px] rounded-[6px] bg-green-600 text-white text-[13px] font-medium hover:bg-green-700 disabled:opacity-50 transition-all"
                 >
                   {t('retry', 'Retry')}
                 </button>
               </div>
             )}
           </div>
+          {hasRunningRender && (
+            <div className="text-[11px] text-newTextColor/60 text-center" role="status">
+              {t(
+                'designer_running_renders_block_exit',
+                "Wait for these renders to finish — they can't be cancelled and are still charged."
+              )}
+            </div>
+          )}
         </>
       )}
     </div>

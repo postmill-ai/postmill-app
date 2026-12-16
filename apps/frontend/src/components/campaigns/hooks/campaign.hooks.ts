@@ -5,8 +5,13 @@ import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Campaign, CampaignEntitySlug, CampaignRef } from '@postmill-ai/frontend/components/campaigns/campaign-types';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+
+dayjs.extend(utc);
 
 export interface OrgEntityOption {
   id: string;
@@ -20,11 +25,13 @@ export interface OrgEntityOption {
 export const useCampaigns = () => {
   const fetch = useFetch();
   const t = useT();
-  const loader = useCallback(async () => {
-    const r = await fetch('/campaigns');
-    if (!r.ok) throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
-    return r.json();
-  }, [fetch, t]);
+  const loader = useCallback(
+    () =>
+      loadCampaignCatalog(fetch, () => {
+        throw new Error(t('failed_to_load_campaigns', 'Failed to load campaigns'));
+      }),
+    [fetch, t]
+  );
   return useSWR<Campaign[]>('/campaigns', loader, { revalidateOnFocus: false });
 };
 
@@ -108,11 +115,11 @@ export const resolveCampaignAnalyticsRange = (
   startDate?: string | null,
   endDate?: string | null
 ): { from: string; to: string } => {
-  const today = dayjs();
-  const end = endDate ? dayjs(endDate) : today;
+  const today = dayjs.utc();
+  const end = endDate ? dayjs.utc(endDate) : today;
   const to = end.isAfter(today) ? today : end;
   let from = startDate
-    ? dayjs(startDate)
+    ? dayjs.utc(startDate)
     : to.subtract(CAMPAIGN_SNAPSHOT_WINDOW_DAYS, 'day');
   if (from.isAfter(to)) from = to;
   return {
@@ -190,7 +197,7 @@ export interface DiscussionNote {
   editedAt: string | null;
   createdAt: string;
   isOwn: boolean;
-  author: { id: string; name: string; avatarUrl: string | null } | null;
+  author: { id: string; name: string | null; avatarUrl: string | null } | null;
   reactions: DiscussionReaction[];
   replies: DiscussionNote[];
 }
@@ -342,10 +349,17 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
     };
 
     if (type === 'post') {
-      const r = await fetch('/posts/list?state=all&limit=1000');
-      if (!r.ok) throw new Error(t('failed_to_load_posts', 'Failed to load posts'));
-      const data = expandPostsList(await r.json());
-      return (data.posts || []).map((post: any) => ({
+      // /posts/list caps `limit` at 100; page through to keep the picker's
+      // previous 1000-row reach instead of sending a request the DTO rejects.
+      const posts: any[] = [];
+      for (let page = 0; page < 10; page++) {
+        const r = await fetch(`/posts/list?state=all&limit=100&page=${page}`);
+        if (!r.ok) throw new Error(t('failed_to_load_posts', 'Failed to load posts'));
+        const data = expandPostsList(await r.json());
+        posts.push(...(data.posts || []));
+        if (!data.hasMore || posts.length >= 1000) break;
+      }
+      return posts.map((post: any) => ({
         id: post.id,
         name:
           post.title ||
@@ -353,7 +367,7 @@ export const useOrgEntities = (type?: CampaignEntitySlug) => {
           t('untitled_post', 'Untitled post'),
         icon: post.integration?.picture,
         subtitle: post.publishDate
-          ? dayjs(post.publishDate).format(t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
+          ? formatDateForLanguage(post.publishDate, t('campaign_post_date_format', 'MMM D, YYYY HH:mm'))
           : post.state,
       }));
     }

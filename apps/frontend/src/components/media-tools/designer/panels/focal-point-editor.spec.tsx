@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesignerElement } from '../designer.store';
 import { FocalPointEditor } from './focal-point-editor';
@@ -277,6 +277,35 @@ describe('FocalPointEditor', () => {
       focalPoint: { x: 5 / 6, y: 0.5 },
     }));
     expect(store.getState().pushHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a deferred detection result after same-ID image replacement', async () => {
+    let resolveDetection!: (point: { x: number; y: number }) => void;
+    vi.mocked(detectFocalPoint).mockImplementation(() => new Promise((resolve) => {
+      resolveDetection = resolve;
+    }));
+    const original = {
+      ...image,
+      crop: { x: 0, y: 0, width: 100, height: 200 },
+    } as DesignerElement;
+    const { store, state } = makeStore(original);
+    const { rerender } = render(<FocalPointEditor element={original} ids={[original.id]} store={store} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Auto-detect Subject' }));
+    expect(detectFocalPoint).toHaveBeenCalledWith('/image.png', expect.anything());
+
+    const replacement = {
+      ...original,
+      src: '/replacement.png',
+      naturalWidth: 800,
+      naturalHeight: 800,
+    } as DesignerElement;
+    state.doc.outputs[0].children[0] = replacement;
+    rerender(<FocalPointEditor element={replacement} ids={[replacement.id]} store={store} />);
+
+    await act(async () => resolveDetection({ x: 0.75, y: 0.5 }));
+
+    expect(store.getState().updateElementsSilent).not.toHaveBeenCalled();
+    expect(store.getState().pushHistory).not.toHaveBeenCalled();
   });
 
   it('keeps auto-detection as a compact title action', async () => {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -22,6 +22,9 @@ const mocks = vi.hoisted(() => ({
   retryPost: vi.fn(),
   reconnectChannel: vi.fn(),
   cardProps: undefined as any,
+  push: vi.fn(),
+  sets: [] as any[],
+  integrations: [] as any[],
 }));
 
 vi.mock('react-dnd', () => ({
@@ -33,7 +36,7 @@ vi.mock('react-dnd', () => ({
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: mocks.push }),
 }));
 
 vi.mock('@mantine/hooks', () => ({
@@ -84,7 +87,7 @@ vi.mock('@postmill-ai/react/helpers/safe.image', () => ({
 
 vi.mock('./context', () => ({
   useCalendar: () => ({
-    integrations: [],
+    integrations: mocks.integrations,
     platformNames: {},
     campaigns: [],
     posts: mocks.posts,
@@ -92,9 +95,10 @@ vi.mock('./context', () => ({
     clearDateOverride: mocks.clearDateOverride,
     display: mocks.display,
     reloadCalendarView: mocks.reloadCalendarView,
-    sets: [],
+    sets: mocks.sets,
     signature: undefined,
     loading: false,
+    timezone: 'UTC',
   }),
 }));
 
@@ -278,15 +282,24 @@ describe('CalendarColumn grouped drag', () => {
 
   it('preserves the representative time of day in month view', async () => {
     mocks.display = 'month';
-    render(
-      <CalendarColumn getDate={dayjs('2030-01-03T23:59:59.000Z')} />
-    );
+    // Month cells are wall dates in the calendar zone. A local wall time keeps
+    // the cell's local day on 2030-01-03 in every host zone; a Z instant is
+    // already the next local day on hosts east of UTC.
+    render(<CalendarColumn getDate={dayjs('2030-01-03T23:00:00')} />);
 
     await mocks.dropOptions.drop(groupItem);
 
-    expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).date).toBe(
-      '2030-01-03T10:15:00'
-    );
+    // The request is serialized as UTC, so the expected value depends on the
+    // host offset. Round-trip the request and assert the cell kept its local
+    // day while the post kept its local time of day. This holds from UTC-12
+    // through UTC+14, including fractional offsets such as +13:45.
+    const requestDate = dayjs
+      .utc(JSON.parse(mocks.fetch.mock.calls[0][1].body).date)
+      .local();
+    const publishTime = dayjs(first.publishDate);
+
+    expect(requestDate.format('YYYY-MM-DD')).toBe('2030-01-03');
+    expect(requestDate.format('HH:mm')).toBe(publishTime.format('HH:mm'));
   });
 
   it('does not create an optimistic move when the group request fails', async () => {
@@ -328,11 +341,17 @@ describe('CalendarColumn grouped recovery', () => {
     vi.clearAllMocks();
     mocks.cardProps = undefined;
     mocks.display = 'week';
+    // Keep the cell and the fixtures in local wall time so both posts fall
+    // inside the week cell's hour on every host, including fractional offsets.
+    // With the shared UTC fixtures, Pacific/Chatham (+13:45) puts the cell near
+    // the end of the local day and the 10:15Z post on the next local day, so no
+    // card renders and the recovery bindings cannot be asserted.
+    const recoveryPost = { publishDate: '2030-01-02T10:15:00' };
     mocks.posts = [
-      { ...first, state: 'PUBLISHED' },
-      { ...second, state: 'ERROR' },
+      { ...first, ...recoveryPost, state: 'PUBLISHED' },
+      { ...second, ...recoveryPost, state: 'ERROR' },
     ];
-    renderColumn();
+    render(<CalendarColumn getDate={dayjs('2030-01-02T10:00:00')} />);
   });
 
   it('binds retry and reconnect to the failed channel instead of the first post', async () => {
@@ -388,13 +407,80 @@ describe('CalendarColumn drag rollback', () => {
     );
   });
 
-  it('keeps the optimistic date after a successful request', async () => {
+  it('drops the optimistic date after the successful reload so later edits show', async () => {
     mocks.fetch.mockResolvedValue({ ok: true });
 
     await mocks.dropOptions.drop({ id: 'post-1', interval: false });
 
     expect(mocks.changeDate).toHaveBeenCalledWith('post-1', expect.anything());
-    expect(mocks.clearDateOverride).not.toHaveBeenCalled();
     expect(mocks.reloadCalendarView).toHaveBeenCalledTimes(1);
+    expect(mocks.clearDateOverride).toHaveBeenCalledWith(
+      'post-1',
+      mocks.changeDate.mock.calls[0][1].utc().toISOString()
+    );
+    expect(mocks.reloadCalendarView.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.clearDateOverride.mock.invocationCallOrder[0]
+    );
+  });
+});
+
+describe('CalendarColumn set selection', () => {
+  const channel = {
+    id: 'channel-1',
+    identifier: 'x',
+    name: 'Test channel',
+    picture: null,
+  };
+  const slotDate = dayjs('2030-01-02T10:00:00.000Z');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.dropOptions = undefined;
+    mocks.posts = [];
+    mocks.display = 'day';
+    mocks.integrations = [channel];
+    mocks.sets = [
+      {
+        id: 'set-1',
+        name: 'Weekly launch',
+        content: JSON.stringify({
+          inter: 7,
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: { some: 'setting' },
+              value: [{ content: 'Weekly launch body', delay: 0 }],
+            },
+          ],
+        }),
+      },
+    ];
+  });
+
+  afterEach(() => {
+    mocks.integrations = [];
+    mocks.sets = [];
+  });
+
+  it('opens the composer page with the full set and slot date', async () => {
+    render(<CalendarColumn getDate={slotDate} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /New post at/ }));
+
+    await waitFor(() => expect(mocks.openModal).toHaveBeenCalledTimes(1));
+    render(<>{mocks.openModal.mock.calls[0][0].children}</>);
+    fireEvent.click(screen.getByRole('button', { name: /Weekly launch/ }));
+
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledTimes(1));
+
+    // Only the set picker opened; the composer is a page, not a modal.
+    expect(mocks.openModal).toHaveBeenCalledTimes(1);
+
+    const [path, query] = mocks.push.mock.calls[0][0].split('?');
+    const params = new URLSearchParams(query);
+    expect(path).toBe('/posts/post');
+    expect(params.get('set')).toBe('set-1');
+    expect(params.get('content')).toBeNull();
+    expect(params.get('date')).toBe(slotDate.utc().toISOString());
   });
 });

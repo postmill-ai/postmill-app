@@ -5,10 +5,57 @@ vi.mock('@sentry/nestjs', () => ({ metrics: { count: vi.fn() } }));
 vi.mock('file-type', () => ({ fromBuffer: vi.fn() }));
 
 import { HttpException } from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import { PublicIntegrationsController } from './public.integrations.controller';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
+import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+
+describe('PublicIntegrationsController.findSlot', () => {
+  const org = { id: 'org-1' } as any;
+  const postsService = {
+    findFreeDateTime: vi.fn().mockResolvedValue('2026-06-01T01:20:00'),
+  };
+  const ctrl = new (PublicIntegrationsController as any)(
+    {},
+    postsService,
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  );
+
+  it('registers an org-wide route for the no-argument SDK call', () => {
+    expect(
+      Reflect.getMetadata(
+        PATH_METADATA,
+        PublicIntegrationsController.prototype.findSlot
+      )
+    ).toBe('/find-slot');
+  });
+
+  it('finds a slot across all integrations when no id is supplied', async () => {
+    await expect(ctrl.findSlot(org)).resolves.toEqual({
+      date: '2026-06-01T01:20:00',
+    });
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: undefined,
+    });
+  });
+
+  it('keeps the single-integration route and filter', async () => {
+    await ctrl.findSlotIntegration(org, 'int-1');
+    expect(postsService.findFreeDateTime).toHaveBeenCalledWith('org-1', {
+      integrationIds: ['int-1'],
+    });
+  });
+});
 
 describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const org = { id: 'org-1' } as any;
@@ -26,7 +73,7 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
       {}, // aiDefaults
       {}, // aiMediaService
     );
-    return { ctrl, all };
+    return { ctrl, all, postsService };
   };
 
   const make = (count: number) =>
@@ -67,6 +114,48 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toEqual(all);
     expect(res.cursor).toBeNull();
+  });
+
+  it('pages beyond 1,000 posts using the complete-window repository path', async () => {
+    const { ctrl, all, postsService } = make(1001);
+    const pageQuery = query({ limit: 100, cursor: 1000 });
+
+    const res = await ctrl.getPosts(org, pageQuery);
+
+    expect(res.posts).toEqual([all[1000]]);
+    expect(res.cursor).toBeNull();
+    expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
+  });
+
+  it('exposes every destination and keeps releaseURL a single valid URL', async () => {
+    const releaseURL =
+      'https://www.reddit.com/r/a/comments/1/post/,https://www.reddit.com/r/b/comments/2/post/';
+    const { ctrl } = makeWithPosts([
+      { id: 'post-1', integration: { id: 'int-1' }, releaseURL },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURL).toBe(
+      'https://www.reddit.com/r/a/comments/1/post/'
+    );
+    expect(res.posts[0].releaseURLs).toEqual([
+      'https://www.reddit.com/r/a/comments/1/post/',
+      'https://www.reddit.com/r/b/comments/2/post/',
+    ]);
+  });
+
+  it('returns a one-entry releaseURLs for a single destination and none without a URL', async () => {
+    const { ctrl } = makeWithPosts([
+      { id: 'one', integration: { id: 'int-1' }, releaseURL: 'https://x.com/a/status/1' },
+      { id: 'none', integration: { id: 'int-1' }, releaseURL: null },
+    ]);
+
+    const res = await ctrl.getPosts(org, query());
+
+    expect(res.posts[0].releaseURLs).toEqual(['https://x.com/a/status/1']);
+    expect(res.posts[1]).not.toHaveProperty('releaseURLs');
+    expect(res.posts[1].releaseURL).toBeNull();
   });
 
   it('omits channel-less drafts from the stable public response', async () => {
@@ -110,6 +199,54 @@ describe('PublicIntegrationsController.deletePost — 4.2b unknown-id guard', ()
     const { ctrl, postsService } = make({ group: 'grp-1' });
     await ctrl.deletePost(org, 'p-1');
     expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'grp-1');
+  });
+});
+
+describe('PublicIntegrationsController.changePostStatus — imported post guard', () => {
+  it('rejects an imported published post before changing state or dispatching a workflow', async () => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue({
+        id: 'imported-1',
+        creationMethod: 'IMPORT',
+        state: 'PUBLISHED',
+        publishDate: new Date('2030-01-01T00:00:00.000Z'),
+        integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+      }),
+      changeState: vi.fn(),
+    };
+    const postsService = new PostsService(
+      postRepository as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const startWorkflow = vi.spyOn(postsService, 'startWorkflow').mockResolvedValue(undefined);
+    const ctrl = new PublicIntegrationsController(
+      {} as any,
+      postsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'imported-1', { status: 'schedule' }),
+    ).rejects.toMatchObject({ status: 400, message: 'Imported posts are read-only' });
+    expect(postRepository.changeState).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
   });
 });
 
@@ -166,6 +303,49 @@ describe('PublicIntegrationsController.createPost — 4.2d disabled-channel guar
     await ctrl.createPost(org, body('schedule'));
     expect(postsService.validateAndCreatePost).toHaveBeenCalled();
   });
+
+  // KAN-715: the documented Idempotency-Key used to be ignored entirely.
+  it('forwards the Idempotency-Key header to the service', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody, 'key-1');
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      'key-1'
+    );
+  });
+
+  it('passes undefined when the header is absent', async () => {
+    const { ctrl, postsService } = make({
+      id: 'int-1',
+      name: 'X',
+      disabled: false,
+      refreshNeeded: false,
+    });
+    const rawBody = body('schedule');
+
+    await ctrl.createPost(org, rawBody);
+
+    expect(postsService.validateAndCreatePost).toHaveBeenCalledWith(
+      'org-1',
+      rawBody,
+      'API',
+      true,
+      undefined,
+      undefined
+    );
+  });
 });
 
 describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refresh loop', () => {
@@ -184,6 +364,7 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       disconnectChannel: vi.fn(),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
       getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
     };
@@ -199,7 +380,10 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
       {}, // notificationService
       integrationManager,
       refreshIntegrationService,
-      {}, {}, {}
+      {}, // storageService
+      {}, // aiDefaults
+      {}, // aiMediaService
+      { resolve: vi.fn().mockResolvedValue(undefined) } // channelEgressService
     );
 
     await expect(
@@ -210,6 +394,175 @@ describe('PublicIntegrationsController.integration-trigger — 4.2c bounded refr
     expect(search).toHaveBeenCalledTimes(3);
     expect(refreshIntegrationService.refresh).toHaveBeenCalledTimes(2);
   });
+
+  it('forwards the channel-bound config credentials to a Discord tool', async () => {
+    const integration = {
+      id: 'int-1',
+      providerIdentifier: 'discord',
+      token: 'tok',
+      internalId: 'guild-1',
+      providerConfigId: 'cfg-2',
+    };
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+    const channels = vi.fn().mockResolvedValue([]);
+    const provider = { identifier: 'discord', channels };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+    };
+    const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(clientInformation),
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({
+        discord: [{ methodName: 'channels' }],
+      }),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      {}, // refreshIntegrationService
+      {}, {}, {}
+    );
+
+    const result = await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'channels',
+      data: {},
+    });
+
+    expect(integrationManager.requireClientInformation).toHaveBeenCalledWith(
+      'discord',
+      'org-1',
+      'cfg-2'
+    );
+    expect(channels).toHaveBeenCalledWith(
+      'tok',
+      {},
+      'guild-1',
+      integration,
+      clientInformation
+    );
+    expect(result).toEqual({ output: [] });
+  });
+
+  it('rejects a registered tool whose provider property is not callable', async () => {
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: 'not-a-function',
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue({
+        id: 'int-1',
+        providerIdentifier: 'x',
+        token: 'tok',
+        internalId: 'iid',
+      }),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const refreshIntegrationService = {
+      refresh: vi.fn(),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      refreshIntegrationService,
+      {}, {}, {}
+    );
+
+    await expect(
+      ctrl.triggerIntegrationTool(org, 'int-1', {
+        methodName: 'search',
+        data: {},
+      })
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(refreshIntegrationService.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('PublicIntegrationsController.integration-trigger — channel VPN egress', () => {
+  const org = { id: 'org-1' } as any;
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    providerConfigId: 'cfg-1',
+    internalId: 'iid',
+    token: 'tok',
+  };
+
+  const make = (dispatcher: any) => {
+    let seen: unknown;
+    const search = vi.fn(async () => {
+      seen = getVpnDispatcher();
+      return { ok: true };
+    });
+    const provider = { identifier: 'x', refreshWait: false, search };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({ x: [{ methodName: 'search' }] }),
+    };
+    const channelEgressService = {
+      resolve: vi.fn().mockResolvedValue(dispatcher),
+    };
+    const ctrl = new (PublicIntegrationsController as any)(
+      integrationService,
+      {}, // postsService
+      {}, // fileService
+      {}, // notificationService
+      integrationManager,
+      { refresh: vi.fn() }, // refreshIntegrationService
+      {}, // storageService
+      {}, // aiDefaults
+      {}, // aiMediaService
+      channelEgressService
+    );
+    return { ctrl, seen: () => seen, channelEgressService };
+  };
+
+  it('runs the whitelisted tool call inside the channel dispatcher', async () => {
+    const dispatcher = { tag: 'vpn' } as any;
+    const { ctrl, seen, channelEgressService } = make(dispatcher);
+
+    const result = await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'search',
+      data: {},
+    });
+
+    expect(result).toEqual({ output: { ok: true } });
+    expect(seen()).toBe(dispatcher);
+    expect(channelEgressService.resolve).toHaveBeenCalledWith(integration);
+  });
+
+  it('keeps direct egress when the channel has no VPN dispatcher', async () => {
+    const { ctrl, seen } = make(undefined);
+
+    await ctrl.triggerIntegrationTool(org, 'int-1', {
+      methodName: 'search',
+      data: {},
+    });
+
+    expect(seen()).toBeUndefined();
+  });
 });
 
 describe('PublicIntegrationsController.generate-video — media-job-native public contract', () => {
@@ -219,11 +572,22 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     textToVideo?: string;
     imageToVideo?: string;
     videoToVideo?: string;
+    orientationApplied?: boolean;
   } = {}) => {
+    const applied = overrides.orientationApplied ?? true;
     const aiDefaults = {
-      textToVideo: vi.fn().mockResolvedValue(overrides.textToVideo ?? 'job-tts'),
-      imageToVideo: vi.fn().mockResolvedValue(overrides.imageToVideo ?? 'job-i2v'),
-      videoToVideo: vi.fn().mockResolvedValue(overrides.videoToVideo ?? 'job-v2v'),
+      textToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.textToVideo ?? 'job-tts',
+        orientationApplied: applied,
+      }),
+      imageToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.imageToVideo ?? 'job-i2v',
+        orientationApplied: applied,
+      }),
+      videoToVideoResult: vi.fn().mockResolvedValue({
+        artifact: overrides.videoToVideo ?? 'job-v2v',
+        orientationApplied: applied,
+      }),
     };
     const aiMediaService = {};
     const campaignsService = {};
@@ -252,8 +616,15 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null, // never a URL while pending
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith('org-1', 'a cat');
+    expect(aiDefaults.textToVideoResult).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      {
+        orientation: 'vertical',
+      },
+    );
   });
 
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
@@ -269,6 +640,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: 'https://cdn/fallback.png',
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
   });
 
@@ -285,12 +657,79 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
+    expect(aiDefaults.imageToVideoResult).toHaveBeenCalledWith(
       'org-1',
       'a cat',
       'https://cdn/frame.png',
+      { orientation: 'vertical' },
     );
+  });
+
+  it('routes an explicit image-to-video type with imageUrl to imageToVideo', async () => {
+    const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res).toEqual({
+      id: 'job-i2v',
+      status: 'pending',
+      artifactUrl: null,
+      provider: null,
+      error: null,
+      outputOrientationApplied: true,
+    });
+    expect(aiDefaults.imageToVideoResult).toHaveBeenCalledWith(
+      'org-1',
+      'a cat',
+      'https://cdn/frame.png',
+      { orientation: 'vertical' },
+    );
+  });
+
+  it('rejects image-to-video without an imageUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
+  });
+
+  it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'video-to-video',
+        output: 'horizontal',
+        customParams: { prompt: 'Restyle this' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+    expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
+  });
+
+  it('treats a whitespace-only source URL as missing', async () => {
+    const { ctrl, aiDefaults } = make();
+    await expect(
+      ctrl.generateVideo(org, {
+        type: 'image-to-video',
+        output: 'vertical',
+        customParams: { prompt: 'Animate this', imageUrl: '   ' },
+      }),
+    ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+    expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
   });
 
   it('routes videoUrl to video-to-video (pending contract)', async () => {
@@ -306,12 +745,42 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: null,
       error: null,
+      outputOrientationApplied: true,
     });
-    expect(aiDefaults.videoToVideo).toHaveBeenCalledWith(
+    expect(aiDefaults.videoToVideoResult).toHaveBeenCalledWith(
       'org-1',
       'make it cinematic',
       'https://cdn/src.mp4',
+      { orientation: 'horizontal' },
     );
+  });
+
+  it('forwards vertical and horizontal as distinct downstream orientations', async () => {
+    const { ctrl, aiDefaults } = make();
+    const run = (output: 'vertical' | 'horizontal') =>
+      ctrl.generateVideo(org, {
+        type: 'text-to-video',
+        output,
+        customParams: { prompt: 'a cat' },
+      });
+
+    await run('vertical');
+    await run('horizontal');
+
+    expect(aiDefaults.textToVideoResult.mock.calls).toEqual([
+      ['org-1', 'a cat', { orientation: 'vertical' }],
+      ['org-1', 'a cat', { orientation: 'horizontal' }],
+    ]);
+  });
+
+  it('reports outputOrientationApplied=false when the provider cannot set the frame', async () => {
+    const { ctrl } = make({ orientationApplied: false });
+    const res = await ctrl.generateVideo(org, {
+      type: 'image-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'avatar', imageUrl: 'https://cdn/frame.png' },
+    });
+    expect(res.outputOrientationApplied).toBe(false);
   });
 
   // The API-key-reachable poll route for the async job above — same contract.
@@ -339,6 +808,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: null,
       provider: 'mock-video',
       error: null,
+      outputOrientationApplied: null,
     });
   });
 
@@ -372,6 +842,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       artifactUrl: 'https://cdn/out.mp4',
       provider: 'mock-video',
       error: null,
+      outputOrientationApplied: null,
     });
   });
 
@@ -402,9 +873,48 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     await expect(ctrl.getGenerateVideoJob(org, 'job-x')).rejects.toThrow();
   });
 
+  it('POLL returns the recorded orientation decision', async () => {
+    const { ctrl } = makePoll({
+      id: 'job-123',
+      status: 'completed',
+      artifactUrl: 'https://cdn/out.mp4',
+      provider: 'mock-video',
+      error: null,
+      organizationId: 'org-1',
+      inputJson: JSON.stringify({
+        orientation: 'vertical',
+        orientationApplied: false,
+      }),
+    });
+    const res = await ctrl.getGenerateVideoJob(org, 'job-123');
+    expect(res.outputOrientationApplied).toBe(false);
+  });
+
+  it.each([
+    ['prompt only', { prompt: 'Launch announcement' }],
+    ['imageUrl', { prompt: 'Launch announcement', imageUrl: 'https://cdn/frame.png' }],
+    ['videoUrl', { prompt: 'Launch announcement', videoUrl: 'https://cdn/source.mp4' }],
+  ])(
+    'rejects an unsupported type with a 400 before invoking any provider (%s)',
+    async (_label, customParams) => {
+      const { ctrl, aiDefaults } = make();
+      await expect(
+        ctrl.generateVideo(org, {
+          type: 'text-to-vidoe',
+          output: 'vertical',
+          customParams,
+        } as any),
+      ).rejects.toThrow(expect.objectContaining({ status: 400 }));
+
+      expect(aiDefaults.textToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.imageToVideoResult).not.toHaveBeenCalled();
+      expect(aiDefaults.videoToVideoResult).not.toHaveBeenCalled();
+    },
+  );
+
   it('maps DefaultNotConfiguredError to a 409 conflict', async () => {
     const { ctrl, aiDefaults } = make();
-    aiDefaults.textToVideo.mockRejectedValueOnce(
+    aiDefaults.textToVideoResult.mockRejectedValueOnce(
       new DefaultNotConfiguredError('text-to-video'),
     );
     await expect(
@@ -478,6 +988,7 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
     const integrationManager = {
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(unchecked),
+      requireClientInformation: vi.fn().mockResolvedValue({}),
     };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, {}, {}, {}, integrationManager, {}, {}, {}, {}, {}, {}
@@ -528,4 +1039,101 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
       'v2',
     );
   });
+});
+
+describe('PublicIntegrationsController.integration-trigger channel egress', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'x',
+    internalId: 'internal-1',
+    token: 'token-1',
+  } as any;
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+
+  const build = (vpn: boolean) => {
+    const providerSeen: unknown[] = [];
+    const refreshSeen: unknown[] = [];
+    let shouldRefresh = true;
+    const provider = {
+      identifier: 'x',
+      refreshWait: false,
+      search: vi.fn(async () => {
+        providerSeen.push(getVpnDispatcher());
+        if (shouldRefresh) {
+          shouldRefresh = false;
+          throw new RefreshToken('x', '{}', '');
+        }
+        return { ok: true };
+      }),
+    };
+    const integrationService = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      disconnectChannel: vi.fn(),
+    };
+    const integrationManager = {
+      getSocialIntegrationUnchecked: vi.fn().mockReturnValue(provider),
+      getAllTools: vi.fn().mockReturnValue({
+        x: [{ methodName: 'search' }],
+      }),
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
+    };
+    const refresh = vi.fn(async () => {
+      refreshSeen.push(getVpnDispatcher());
+      return { accessToken: 'fresh-token' };
+    });
+    const egress = new ChannelEgressService(
+      {
+        getVpnSelectionForIntegration: vi.fn().mockResolvedValue(
+          vpn
+            ? {
+                identifier: 'custom-proxy',
+                regionId: 'region-1',
+                vpnVersion: 'v1',
+              }
+            : null
+        ),
+      } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const controller = new (PublicIntegrationsController as any)(
+      integrationService,
+      {},
+      {},
+      {},
+      integrationManager,
+      { refresh },
+      {},
+      {},
+      {},
+      egress
+    );
+
+    return { controller, providerSeen, refreshSeen };
+  };
+
+  it.each([true, false])(
+    'runs the public provider tool and token refresh with VPN=%s',
+    async (vpn) => {
+      const { controller, providerSeen, refreshSeen } = build(vpn);
+
+      await expect(
+        controller.triggerIntegrationTool({ id: 'org-1' }, 'int-1', {
+          methodName: 'search',
+          data: { q: 'hello' },
+        })
+      ).resolves.toEqual({ output: { ok: true } });
+
+      const expected = vpn ? dispatcher : undefined;
+      expect(providerSeen).toEqual([expected, expected]);
+      expect(refreshSeen).toEqual([expected]);
+      expect(getVpnDispatcher()).toBeUndefined();
+    }
+  );
 });

@@ -96,24 +96,6 @@ export class RetentionRepository {
     return total;
   }
 
-  async purgeSoftDeletedFiles(cutoff: Date): Promise<number> {
-    let total = 0;
-    for (let i = 0; i < RetentionRepository.MAX_BATCHES; i++) {
-      const rows = await this._prisma.file.findMany({
-        where: { deletedAt: { not: null, lt: cutoff } },
-        select: { id: true },
-        take: RetentionRepository.BATCH,
-      });
-      if (!rows.length) break;
-      const r = await this._prisma.file.deleteMany({
-        where: { id: { in: rows.map((f) => f.id) } },
-      });
-      total += r.count;
-      if (rows.length < RetentionRepository.BATCH) break;
-    }
-    return total;
-  }
-
   /**
    * Design versions whose parent design has been soft-deleted past the
    * retention window (the row survives the design's deletedAt because the FK
@@ -147,6 +129,16 @@ export class RetentionRepository {
    * save path's _cleanupReplacedFile. Soft (not hard) delete keeps the sweep
    * recoverable; the existing soft-delete purges reclaim the rows later.
    *
+   * The candidate read is unlocked, so the destructive write is a per-row
+   * compare-and-swap rather than an id-only update: it re-asserts the candidate
+   * predicate (live, still default-named, past the cutoff) AND requires the doc
+   * to still equal the blank doc that was classified. A save that lands after
+   * the read (the autosave PUT path replaces the doc and advances updatedAt)
+   * then excludes its design from the batch instead of trashing content the
+   * user just persisted. Preview files are trashed only for designs this sweep
+   * actually deleted, and only while the file is still the current preview of
+   * such a design (never while a live design references it).
+   *
    * Candidate rows that survive a batch are non-blank or user-named, so the
    * scan pages with `skip` over the already-examined rows (blank ones drop out
    * of the result set as they are soft-deleted).
@@ -170,26 +162,82 @@ export class RetentionRepository {
       const blank = rows.filter((row) => isBlankDoc(row.doc as any));
       examined += rows.length - blank.length;
       if (blank.length) {
-        const ids = blank.map((row) => row.id);
-        const fileIds = blank
-          .map((row) => row.previewFileId)
-          .filter((id): id is string => !!id);
-        const now = new Date();
-        await this._prisma.design.updateMany({
-          where: { id: { in: ids }, deletedAt: null },
-          data: { deletedAt: now },
-        });
-        if (fileIds.length) {
-          await this._prisma.file.updateMany({
-            where: { id: { in: fileIds }, deletedAt: null },
-            data: { deletedAt: now },
-          });
-        }
-        total += ids.length;
+        total += await this._softDeleteBlankCandidates(blank, cutoff);
       }
       if (rows.length < RetentionRepository.BATCH) break;
     }
     return total;
+  }
+
+  /**
+   * CAS the classified blank rows and trash the preview of each design that the
+   * CAS actually deleted, in one transaction per batch (all-or-nothing; a
+   * failure leaves the rows for the next cron tick). The returned count is the
+   * number of rows deleted, not the size of the stale candidate snapshot.
+   *
+   * The preview trash is driven by the rows the CAS actually returned, never by
+   * matching the sweep's `now` timestamp: another writer's concurrent delete can
+   * land in the same millisecond and must not make its design look like one this
+   * sweep deleted.
+   */
+  private async _softDeleteBlankCandidates(
+    candidates: { id: string; doc: unknown; previewFileId: string | null }[],
+    cutoff: Date
+  ): Promise<number> {
+    const now = new Date();
+    return this._prisma.$transaction(async (tx) => {
+      const deleted = await tx.design.updateManyAndReturn({
+        where: {
+          deletedAt: null,
+          updatedAt: { lt: cutoff },
+          AND: [
+            // Same eligibility the candidate read used: a rename through the
+            // API sets isUserNamed and must also exclude the row atomically.
+            { OR: [{ isUserNamed: false }, { name: 'Untitled Design' }] },
+            {
+              OR: candidates.map((row) => ({
+                id: row.id,
+                // The doc is the blankness input. Requiring it to be unchanged
+                // makes the classification atomic: a save that replaced the doc
+                // drops out here even if its timestamp were to fall behind the
+                // cutoff (clock skew between app servers).
+                doc: { equals: row.doc as any },
+                // Keep the classified preview association part of the CAS: if
+                // the row was repointed between the read and the write, leave
+                // it for the next sweep instead of trashing a stale preview.
+                previewFileId: row.previewFileId,
+              })),
+            },
+          ],
+        },
+        data: { deletedAt: now },
+        select: { id: true, previewFileId: true },
+      });
+      if (!deleted.length) return 0;
+
+      const deletedIds = deleted.map((row) => row.id);
+      const previewFileIds = deleted
+        .map((row) => row.previewFileId)
+        .filter((id): id is string => !!id);
+
+      if (previewFileIds.length) {
+        await tx.file.updateMany({
+          where: {
+            id: { in: previewFileIds },
+            deletedAt: null,
+            // Only previews still referenced by a design THIS sweep actually
+            // deleted, and only while no live design uses the file.
+            designPreviews: {
+              some: { id: { in: deletedIds } },
+              every: { deletedAt: { not: null } },
+            },
+          },
+          data: { deletedAt: now },
+        });
+      }
+
+      return deleted.length;
+    });
   }
 
   async purgeAiDesignerSessionsOlderThan(cutoff: Date): Promise<number> {

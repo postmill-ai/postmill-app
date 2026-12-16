@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
@@ -33,7 +33,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 let fetchStatus = 200;
 let inboxResult: {
-  data?: { comments: Array<{ id: string; content: string; authorName: string }> };
+  data?: {
+    comments: Array<{ id: string; content: string; authorName: string }>;
+    nextCursor?: string;
+  };
   isLoading: boolean;
   error?: Error;
   mutate: ReturnType<typeof vi.fn>;
@@ -57,8 +60,17 @@ vi.mock('./comment.card', () => ({
 }));
 
 vi.mock('./filters/replies.filter.bar', () => ({
-  RepliesFilterBar: ({ actions }: { actions: React.ReactNode }) => (
-    <div data-testid="filter-bar">{actions}</div>
+  RepliesFilterBar: ({
+    actions,
+    onStatusChange,
+  }: {
+    actions: React.ReactNode;
+    onStatusChange: (status: string) => void;
+  }) => (
+    <div data-testid="filter-bar">
+      <button onClick={() => onStatusChange('handled')}>Handled</button>
+      {actions}
+    </div>
   ),
 }));
 
@@ -127,7 +139,7 @@ describe('CommentInbox empty states', () => {
     expect(mockAddChannel).toHaveBeenCalledTimes(1);
   });
 
-  it('offers first-post creation with channels and no posts, then inbox navigation for established organizations', () => {
+  it('offers first-post creation with channels and no posts, but no same-route inbox action', () => {
     integrationsData = [{ id: 'channel-1' }];
     const { rerender } = render(<CommentInbox />);
     fireEvent.click(screen.getByRole('button', { name: 'Create your first post' }));
@@ -135,8 +147,7 @@ describe('CommentInbox empty states', () => {
 
     totalPosts = 2;
     rerender(<CommentInbox />);
-    fireEvent.click(screen.getByRole('button', { name: 'Open inbox' }));
-    expect(mockPush).toHaveBeenCalledWith('/replies');
+    expect(screen.queryByRole('button', { name: 'Open inbox' })).toBeNull();
   });
 
   it('hides the onboarding mutation from a viewer', () => {
@@ -224,6 +235,17 @@ describe('CommentInbox empty states', () => {
     expect((priority as HTMLInputElement).checked).toBe(true);
   });
 
+  it('shows a visible focus indicator on the high-priority switch', () => {
+    render(<CommentInbox />);
+
+    const checkbox = screen.getByRole('checkbox', { name: 'High priority first' });
+    const track = checkbox.parentElement?.querySelector('div');
+
+    expect(track?.className).toContain('peer-focus-visible:ring-2');
+    expect(track?.className).toContain('peer-focus-visible:ring-btnPrimary');
+    expect(track?.className).not.toContain('peer-focus:outline-hidden');
+  });
+
   it('does not treat priority sorting alone as a filter', () => {
     render(<CommentInbox />);
 
@@ -231,6 +253,43 @@ describe('CommentInbox empty states', () => {
 
     expect(screen.getByText('No comments yet.')).toBeTruthy();
     expect(screen.queryByText('Nothing matches these filters')).toBeNull();
+  });
+
+  it('discards a Load more response when its filters are no longer active', async () => {
+    let resolveOldPage: (response: unknown) => void;
+    const oldPage = new Promise((resolve) => {
+      resolveOldPage = resolve;
+    });
+    mockFetch.mockImplementation((url: string) =>
+      url.includes('cursor=old-cursor') ? oldPage : Promise.resolve({})
+    );
+    setComments([{ id: 'old-page-one', content: 'Old first page', authorName: 'Ann' }]);
+    inboxResult.data!.nextCursor = 'old-cursor';
+    render(<CommentInbox />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(mockFetch).toHaveBeenCalledWith('/posts/inbox?cursor=old-cursor');
+
+    inboxResult = {
+      data: { comments: [{ id: 'new-page-one', content: 'New first page', authorName: 'Ben' }] },
+      isLoading: false,
+      mutate: vi.fn(),
+    };
+    fireEvent.click(screen.getByRole('button', { name: 'Handled' }));
+    expect(screen.getByTestId('card-new-page-one')).toBeTruthy();
+
+    await act(async () => {
+      resolveOldPage!({
+        ok: true,
+        json: async () => ({
+          comments: [{ id: 'stale-page', content: 'Stale cursor page', authorName: 'Old' }],
+        }),
+      });
+      await oldPage;
+    });
+
+    expect(screen.queryByTestId('card-stale-page')).toBeNull();
+    expect(screen.getByTestId('card-new-page-one')).toBeTruthy();
   });
 
   it('uses Inbox wording in the upgrade state', async () => {
