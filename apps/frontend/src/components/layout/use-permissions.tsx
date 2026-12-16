@@ -6,6 +6,7 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 
 export interface EffectivePermissionsResponse {
   role: string | null;
+  isSystem: boolean;
   permissions: string[];
   isSuperAdmin: boolean;
 }
@@ -22,6 +23,7 @@ export interface UsePermissionsResult {
    */
   isError: boolean;
   role: string | null;
+  isSystem: boolean;
   isSuperAdmin: boolean;
   isOwner: boolean;
   isAdmin: boolean;
@@ -88,11 +90,13 @@ export const usePermissions = (): UsePermissionsResult => {
     isResolved: data !== undefined,
     isError: error !== undefined && data === undefined,
     role: data?.role ?? null,
+    isSystem: data?.isSystem ?? false,
     isSuperAdmin: data?.isSuperAdmin ?? false,
-    isOwner: data?.role === 'owner' || (data?.isSuperAdmin ?? false),
+    isOwner:
+      (data?.isSystem === true && data.role === 'owner') ||
+      (data?.isSuperAdmin ?? false),
     isAdmin:
-      data?.role === 'owner' ||
-      data?.role === 'admin' ||
+      (data?.isSystem === true && (data.role === 'owner' || data.role === 'admin')) ||
       (data?.isSuperAdmin ?? false),
     hasPermission,
     refresh,

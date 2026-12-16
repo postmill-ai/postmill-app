@@ -5,6 +5,7 @@ const {
   redisStore,
   getAllowedSocialsIntegrations,
   getSocialIntegration,
+  getSocialIntegrationUnchecked,
   requireClientInformation,
   createOrUpdateIntegration,
   refreshNeeded,
@@ -15,10 +16,13 @@ const {
   startRefreshWorkflow,
   tagItem,
   invalidateIntegrationListCache,
+  getProviderVersion,
+  consumeChannelCredentials,
 } = vi.hoisted(() => ({
   redisStore: new Map<string, string>(),
   getAllowedSocialsIntegrations: vi.fn(),
   getSocialIntegration: vi.fn(),
+  getSocialIntegrationUnchecked: vi.fn(),
   requireClientInformation: vi.fn(),
   createOrUpdateIntegration: vi.fn(),
   refreshNeeded: vi.fn(),
@@ -29,6 +33,8 @@ const {
   startRefreshWorkflow: vi.fn(),
   tagItem: vi.fn(),
   invalidateIntegrationListCache: vi.fn(),
+  getProviderVersion: vi.fn(),
+  consumeChannelCredentials: vi.fn(),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -47,8 +53,10 @@ vi.mock('@postmill-ai/nestjs-libraries/integrations/integration.manager', () => 
   IntegrationManager: class {
     getAllowedSocialsIntegrations = getAllowedSocialsIntegrations;
     getSocialIntegration = getSocialIntegration;
+    getSocialIntegrationUnchecked = getSocialIntegrationUnchecked;
     requireClientInformation = requireClientInformation;
     invalidateIntegrationListCache = invalidateIntegrationListCache;
+    consumeChannelCredentials = consumeChannelCredentials;
     getSocialProviderName = () => 'Test Provider';
   },
 }));
@@ -62,6 +70,7 @@ vi.mock(
       checkPreviousConnections = checkPreviousConnections;
       getIntegrationById = getIntegrationById;
       saveProviderPage = saveProviderPage;
+      getProviderVersion = getProviderVersion;
     },
   })
 );
@@ -116,6 +125,7 @@ vi.mock(
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: class {
     static fixedEncryption = vi.fn((value: string) => `enc:${value}`);
+    static fixedDecryption = (value: string) => value.replace(/^enc:/, '');
     static signJWT = vi.fn(() => 'signed-jwt');
     static verifyJWT = vi.fn(() => ({}));
   },
@@ -137,6 +147,9 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
 const authDetails = {
   accessToken: 'access-token',
@@ -181,6 +194,8 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     checkPreviousConnections.mockResolvedValue(false);
     getIntegrationById.mockResolvedValue(null);
     startRefreshWorkflow.mockResolvedValue(undefined);
+    getProviderVersion.mockResolvedValue(undefined);
+    consumeChannelCredentials.mockResolvedValue(undefined);
 
     controller = new NoAuthIntegrationsController(
       new (IntegrationManager as any)(),
@@ -249,6 +264,83 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
       controller.connectSocialMedia('testprovider', body('state-cf'))
     ).rejects.toThrow('Invalid or expired state');
     expect(provider.authenticate).toHaveBeenCalledTimes(1);
+  });
+
+  it('customFields provider: authenticates with the server-side credential blob, not the callback code', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-cf-stored', 'org-1');
+    consumeChannelCredentials.mockResolvedValue(
+      Buffer.from(JSON.stringify({ apiKey: 'key+密码' }), 'utf8').toString('base64')
+    );
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      // The callback carries only the opaque state as `code` — never the secret.
+      body('state-cf-stored', { code: 'state-cf-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-cf-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: Buffer.from(JSON.stringify({ apiKey: 'key+密码' }), 'utf8').toString('base64'),
+      }),
+      expect.anything()
+    );
+    expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(
+      'enc:{"apiKey":"key+密码"}'
+    );
+  });
+
+  it('extension provider: authenticates with the server-side cookie blob and consumes login state', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-ext-stored', 'org-1');
+    redisStore.set('login:state-ext-stored', 'verifier');
+    const cookies = Buffer.from(
+      JSON.stringify({ client_id: 'client-1', auth_token: 'token' }),
+      'utf8'
+    ).toString('base64');
+    consumeChannelCredentials.mockResolvedValue(cookies);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-ext-stored', { code: 'state-ext-stored' })
+    );
+
+    expect(consumeChannelCredentials).toHaveBeenCalledWith(
+      'state-ext-stored',
+      'testprovider'
+    );
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: cookies }),
+      expect.anything()
+    );
+    expect(redisStore.has('login:state-ext-stored')).toBe(false);
+  });
+
+  it('customFields provider: falls back to the legacy body payload when no server-side blob exists', async () => {
+    const provider = makeProvider({ customFields: true });
+    getSocialIntegration.mockResolvedValue(provider);
+    redisStore.set('organization:state-cf-legacy', 'org-1');
+    consumeChannelCredentials.mockResolvedValue(undefined);
+    const legacyCode = Buffer.from(
+      JSON.stringify({ apiKey: 'legacy-key' }),
+      'utf8'
+    ).toString('base64');
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-cf-legacy', { code: legacyCode })
+    );
+
+    expect(provider.authenticate).toHaveBeenCalledWith(
+      expect.objectContaining({ code: legacyCode }),
+      expect.anything()
+    );
   });
 
   it('standard OAuth provider: consumes both login: and organization: keys', async () => {
@@ -387,6 +479,66 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
 
     expect(getIntegrationById).toHaveBeenCalledWith('org-1', 'row-cuid-1');
     expect(createOrUpdateIntegration).not.toHaveBeenCalled();
+  });
+
+  it('refresh of a v2-pinned channel through the platform env app keeps v2', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    // The platform env OAuth app carries no version — requireClientInformation
+    // reports the v1 default, which must not overwrite the stored pin.
+    requireClientInformation.mockResolvedValue({
+      client_id: 'env-id',
+      client_secret: 'env-secret',
+    });
+    redisStore.set('login:state-pin', 'verifier');
+    redisStore.set('organization:state-pin', 'org-1');
+    getProviderVersion.mockResolvedValue('v2');
+    redisStore.set('refresh:state-pin', authDetails.id);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-pin', { refresh: 'int-row-1' })
+    );
+
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
+    // Arg 18 is providerVersion — a reconnect must forward the stored pin, not
+    // the env app's implied v1 default.
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+  });
+
+  it('new channel still takes the version supplied by its named credential config', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({
+      client_id: 'org-id',
+      client_secret: 'org-secret',
+      version: 'v2',
+    });
+    redisStore.set('login:state-new', 'verifier');
+    redisStore.set('organization:state-new', 'org-1');
+    redisStore.set('config:state-new', 'config-1');
+
+    await controller.connectSocialMedia('testprovider', body('state-new'));
+
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+  });
+
+  it('re-adding an existing v2-pinned channel without refresh keeps v2', async () => {
+    const provider = makeProvider();
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({
+      client_id: 'env-id',
+      client_secret: 'env-secret',
+    });
+    redisStore.set('login:state-readd', 'verifier');
+    redisStore.set('organization:state-readd', 'org-1');
+    getProviderVersion.mockResolvedValue('v2');
+
+    await controller.connectSocialMedia('testprovider', body('state-readd'));
+
+    expect(getProviderVersion).toHaveBeenCalledWith('org-1', authDetails.id);
+    expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
   });
 
   it('externalUrl provider: merges the stashed dynamic credentials into authenticate and persists them encrypted', async () => {
@@ -559,4 +711,248 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     expect(AuthService.signJWT).not.toHaveBeenCalled();
     expect(createOrUpdateIntegration.mock.calls[0][15]).toBe(`enc:${cookies}`);
   });
+});
+
+describe('NoAuthIntegrationsController — extension cookie refresh', () => {
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    internalId: 'prov-123',
+    providerIdentifier: 'skool',
+    providerVersion: 'v2',
+    name: 'Skool Community',
+  };
+  const refreshBody = {
+    jwt: 'extension-jwt',
+    cookies: Buffer.from(JSON.stringify({ cookie: 'value' })).toString('base64'),
+  } as any;
+
+  const build = (provider: ReturnType<typeof makeProvider>) => {
+    getSocialIntegration.mockResolvedValue(provider);
+    getSocialIntegrationUnchecked.mockReturnValue(provider);
+    requireClientInformation.mockResolvedValue({});
+    getIntegrationById.mockResolvedValue(integration);
+    return new NoAuthIntegrationsController(
+      new (IntegrationManager as any)(),
+      new (IntegrationService as any)(),
+      new (RefreshIntegrationService as any)(),
+      new (OrganizationService as any)(),
+      new (CampaignTagService as any)()
+    );
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createOrUpdateIntegration.mockResolvedValue({ id: integration.id });
+  });
+
+  it('keeps a channel pinned to v2 on v2 when refreshing its cookies', async () => {
+    const provider = makeProvider({ isChromeExtension: true });
+    const controller = build(provider);
+    const verifyJWT = vi
+      .spyOn(AuthService, 'verifyJWT')
+      .mockReturnValue({
+        integrationId: integration.id,
+        organizationId: integration.organizationId,
+        internalId: integration.internalId,
+        provider: integration.providerIdentifier,
+      } as any);
+
+    try {
+      await expect(
+        controller.extensionRefreshCookies(refreshBody)
+      ).resolves.toEqual({ success: true });
+
+      // Arg 18 is providerVersion — the upsert must receive the stored pin,
+      // not fall back to the 'v1' default on the update branch.
+      expect(createOrUpdateIntegration.mock.calls[0][17]).toBe('v2');
+    } finally {
+      verifyJWT.mockRestore();
+    }
+  });
+});
+
+describe('NoAuthIntegrationsController channel egress', () => {
+  const dispatcher = { id: 'vpn-dispatcher-1' };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerConfigId: 'cfg-1',
+    providerIdentifier: 'testprovider',
+    internalId: authDetails.id,
+    token: 'token-1',
+    refreshToken: 'refresh-token',
+    customInstanceDetails: 'custom-instance',
+  };
+
+  const build = (vpn: boolean, provider: ReturnType<typeof makeProvider>) => {
+    redisStore.clear();
+    vi.clearAllMocks();
+    getAllowedSocialsIntegrations.mockReturnValue(['testprovider']);
+    getSocialIntegration.mockResolvedValue(provider);
+    requireClientInformation.mockResolvedValue({});
+    getOrgById.mockResolvedValue({ id: 'org-1', isTrailing: false });
+    createOrUpdateIntegration.mockResolvedValue(integration);
+    getIntegrationById.mockResolvedValue(integration);
+    checkPreviousConnections.mockResolvedValue(false);
+    startRefreshWorkflow.mockResolvedValue(undefined);
+
+    const getVpnSelectionForIntegration = vi.fn().mockResolvedValue(
+      vpn
+        ? {
+            identifier: 'custom-proxy',
+            regionId: 'region-1',
+            vpnVersion: 'v1',
+          }
+        : null
+    );
+    const egress = new ChannelEgressService(
+      { getVpnSelectionForIntegration } as any,
+      {
+        resolveProxyForChannel: vi
+          .fn()
+          .mockResolvedValue({ region: { id: 'region-1' } }),
+      } as any,
+      { get: vi.fn().mockReturnValue(dispatcher) } as any
+    );
+    const controller = new NoAuthIntegrationsController(
+      new (IntegrationManager as any)(),
+      new (IntegrationService as any)(),
+      new (RefreshIntegrationService as any)(),
+      new (OrganizationService as any)(),
+      new (CampaignTagService as any)(),
+      egress
+    );
+
+    return { controller, getVpnSelectionForIntegration };
+  };
+
+  it.each([true, false])('runs the OAuth token exchange with VPN=%s', async (vpn) => {
+    const seen: unknown[] = [];
+    const provider = makeProvider({
+      authenticate: vi.fn(async () => {
+        seen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+    });
+    const { controller, getVpnSelectionForIntegration } = build(vpn, provider);
+    redisStore.set('login:state-connect', 'verifier');
+    redisStore.set('organization:state-connect', 'org-1');
+    redisStore.set('config:state-connect', 'cfg-1');
+
+    await controller.connectSocialMedia('testprovider', body('state-connect'));
+
+    expect(seen).toEqual([vpn ? dispatcher : undefined]);
+    if (vpn) {
+      expect(getVpnSelectionForIntegration).toHaveBeenCalledWith(
+        'org-1',
+        'cfg-1',
+        'testprovider'
+      );
+    }
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it.each([true, false])('runs reconnect with VPN=%s', async (vpn) => {
+    const authenticateSeen: unknown[] = [];
+    const reconnectSeen: unknown[] = [];
+    const provider = makeProvider({
+      isBetweenSteps: true,
+      authenticate: vi.fn(async () => {
+        authenticateSeen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+      reConnect: vi.fn(async () => {
+        reconnectSeen.push(getVpnDispatcher());
+        return { ...authDetails };
+      }),
+    });
+    const { controller } = build(vpn, provider);
+    redisStore.set('login:state-reconnect', 'verifier');
+    redisStore.set('organization:state-reconnect', 'org-1');
+    redisStore.set('config:state-reconnect', 'cfg-1');
+    redisStore.set('refresh:state-reconnect', authDetails.id);
+
+    await controller.connectSocialMedia(
+      'testprovider',
+      body('state-reconnect', { refresh: authDetails.id })
+    );
+
+    const expected = vpn ? dispatcher : undefined;
+    expect(authenticateSeen).toEqual([expected]);
+    expect(reconnectSeen).toEqual([expected]);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it.each([true, false])('lists pages after connect with VPN=%s', async (vpn) => {
+    const pagesSeen: unknown[] = [];
+    const provider = makeProvider({
+      isBetweenSteps: true,
+      pages: vi.fn(async () => {
+        pagesSeen.push(getVpnDispatcher());
+        return [{ id: 'page-1' }];
+      }),
+    });
+    const { controller } = build(vpn, provider);
+    redisStore.set('login:state-pages', 'verifier');
+    redisStore.set('organization:state-pages', 'org-1');
+    redisStore.set('config:state-pages', 'cfg-1');
+
+    const result = await controller.connectSocialMedia(
+      'testprovider',
+      body('state-pages')
+    );
+
+    expect(result.pages).toEqual([{ id: 'page-1' }]);
+    expect(pagesSeen).toEqual([vpn ? dispatcher : undefined]);
+    expect(getVpnDispatcher()).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    'runs the extension cookie refresh with VPN=%s',
+    async (vpn) => {
+      const seen: unknown[] = [];
+      const provider = makeProvider({
+        isChromeExtension: true,
+        authenticate: vi.fn(async () => {
+          seen.push(getVpnDispatcher());
+          return { ...authDetails };
+        }),
+      });
+      const { controller, getVpnSelectionForIntegration } = build(
+        vpn,
+        provider
+      );
+      const verifyJWT = vi
+        .spyOn(AuthService, 'verifyJWT')
+        .mockReturnValue({
+          integrationId: integration.id,
+          organizationId: integration.organizationId,
+          internalId: integration.internalId,
+          provider: 'testprovider',
+        });
+
+      try {
+        const result = await controller.extensionRefreshCookies({
+          jwt: 'extension-jwt',
+          cookies: Buffer.from(
+            JSON.stringify({ cookie: 'value' })
+          ).toString('base64'),
+        } as any);
+
+        expect(result).toEqual({ success: true });
+        expect(seen).toEqual([vpn ? dispatcher : undefined]);
+        if (vpn) {
+          expect(getVpnSelectionForIntegration).toHaveBeenCalledWith(
+            'org-1',
+            'cfg-1',
+            'testprovider'
+          );
+        }
+        expect(getVpnDispatcher()).toBeUndefined();
+      } finally {
+        verifyJWT.mockRestore();
+      }
+    }
+  );
 });

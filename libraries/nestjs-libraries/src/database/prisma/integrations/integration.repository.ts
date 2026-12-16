@@ -324,7 +324,7 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const postTimes = timezone
@@ -366,10 +366,14 @@ export class IntegrationRepository {
         ...postTimes,
         organizationId: org,
         refreshNeeded: false,
+        commentsRefreshNeeded: false,
         rootInternalId: rootInternalId || internalId,
         ...(customInstanceDetails ? { customInstanceDetails } : {}),
         ...(providerConfigId ? { providerConfigId } : {}),
-        providerVersion,
+        // A brand-new row starts on the version the caller connected with
+        // (default v1); an existing row keeps its pin until an explicit
+        // upgrade, so a token/cookie refresh must not reset it.
+        providerVersion: providerVersion ?? 'v1',
         additionalSettings: additionalSettings
           ? JSON.stringify(additionalSettings)
           : '[]',
@@ -404,7 +408,15 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
         refreshNeeded: false,
-        providerVersion,
+        // Only an explicit version (a connect or an explicit upgrade) may
+        // change the pin. Refresh/re-auth callers omit it, so the stored
+        // version survives — see AGENTS.md: rows keep their version until an
+        // explicit upgrade.
+        ...(providerVersion ? { providerVersion } : {}),
+        // A user-initiated reconnect re-authorizes the channel and may have
+        // granted the scopes comment sync was waiting for. Token refreshes
+        // (no username) must leave the comment pause in place.
+        ...(username ? { commentsRefreshNeeded: false } : {}),
       },
     });
 
@@ -476,6 +488,18 @@ export class IntegrationRepository {
     });
   }
 
+  commentsRefreshNeeded(org: string, id: string) {
+    return this._integration.model.integration.update({
+      where: {
+        id,
+        organizationId: org,
+      },
+      data: {
+        commentsRefreshNeeded: true,
+      },
+    });
+  }
+
   updateNameAndUrl(org: string, id: string, name: string, url: string) {
     return this._integration.model.integration.update({
       where: {
@@ -501,6 +525,24 @@ export class IntegrationRepository {
       },
       select: { id: true },
     });
+  }
+
+  // The provider version pinned on an existing channel. A refresh or a plain
+  // re-add of the same account must keep that pin (AGENTS.md: rows keep their
+  // version until an explicit upgrade); only a new row takes the credential
+  // source's version. A soft-deleted row is a new connect, so it returns
+  // undefined and the credential source's version applies when it is revived.
+  async getProviderVersion(org: string, internalId: string) {
+    const row = await this._integration.model.integration.findUnique({
+      where: {
+        organizationId_internalId: {
+          organizationId: org,
+          internalId,
+        },
+      },
+      select: { providerVersion: true, deletedAt: true },
+    });
+    return row && !row.deletedAt ? row.providerVersion : undefined;
   }
 
   async getIntegrationById(org: string, id: string) {

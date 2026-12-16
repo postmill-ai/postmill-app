@@ -91,8 +91,8 @@ const build = (overrides: Record<string, any> = {}) => {
     }),
     getTeam: vi.fn().mockResolvedValue({
       users: [
-        { disabled: false, roleRef: { key: 'owner' }, user: { id: 'owner', activated: true } },
-        { disabled: false, roleRef: { key: 'admin' }, user: { id: 'admin', activated: true } },
+        { disabled: false, roleRef: { key: 'owner', isSystem: true }, user: { id: 'owner', activated: true } },
+        { disabled: false, roleRef: { key: 'admin', isSystem: true }, user: { id: 'admin', activated: true } },
         { disabled: false, roleRef: { key: 'editor' }, user: { id: 'editor', activated: true } },
       ],
     }),
@@ -172,6 +172,30 @@ describe('PostPauseService', () => {
       paused: false,
       resumeDispatchPending: true,
     });
+  });
+
+  it('classifies only a positive interval as a repeat in held posts', async () => {
+    const pausedAt = new Date('2026-06-01T00:00:00.000Z');
+    const held = [
+      { ...futurePost('held-negative'), pausedAt, intervalInDays: -3 },
+      { ...futurePost('held-zero'), pausedAt, intervalInDays: 0 },
+      { ...futurePost('held-repeat'), pausedAt, intervalInDays: 7 },
+    ];
+    const { service } = build({
+      postsRepository: {
+        getHeldPosts: vi.fn().mockResolvedValue(held),
+      },
+    });
+
+    const status = await service.getStatus('org-1');
+
+    expect(
+      status.missedPosts.map((post) => [post.id, post.kind])
+    ).toEqual([
+      ['held-negative', 'post'],
+      ['held-zero', 'post'],
+      ['held-repeat', 'repeat'],
+    ]);
   });
 
   it('audits a real pause and notifies only active owners and admins', async () => {
