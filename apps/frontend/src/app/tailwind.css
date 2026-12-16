@@ -65,6 +65,29 @@
       max-width: none;
     }
   }
+
+  /* Shared Button base dimensions. These live in the components layer, not the
+     utilities layer, so a caller's own size utilities (`h-[34px] px-[10px]
+     text-[9px]`) still win. Tailwind sorts same-property utilities by value, so
+     the base `h-[40px]`/`px-[20px]`/`text-[14px]` used to be emitted after every
+     smaller caller value and silently beat it. `size` selects the variant. */
+  .btn-size-default {
+    height: 40px;
+    padding-inline: 20px;
+    font-size: 14px;
+  }
+
+  .btn-size-compact {
+    height: 30px;
+    padding-inline: 12px;
+    font-size: 11px;
+  }
+
+  .btn-size-compact-icon {
+    height: 30px;
+    padding-inline: 0;
+    font-size: 11px;
+  }
 }
 
 /* Shared Button base dimensions. These live in the components layer, not the

@@ -4,6 +4,54 @@ import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/databas
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 
+type PendingRow = {
+  id: string;
+  title: string;
+  message: string;
+  html: string | null;
+  category: string;
+  createdAt: Date;
+  deliveryId: string;
+  deliveryEnqueuedAt: Date | null;
+};
+
+const pendingRow = (overrides: Partial<PendingRow> = {}): PendingRow => ({
+  id: 'q-1',
+  title: 'T1',
+  message: 'M1',
+  html: null,
+  category: 'comments',
+  createdAt: new Date(),
+  deliveryId: 'delivery-1',
+  deliveryEnqueuedAt: null,
+  ...overrides,
+});
+
+const makePreferences = (
+  overrides: {
+    masters?: Record<string, boolean>;
+    categories?: Record<string, Record<string, boolean>>;
+    digestFrequency?: string;
+  } = {}
+) =>
+  ({
+    masters: { email: true, push: true, inApp: true, ...overrides.masters },
+    categories: {
+      post_published: { email: true, push: false, inApp: true },
+      post_failed: { email: true, push: true, inApp: true },
+      channels: { email: true, push: true, inApp: true },
+      comments: { email: true, push: false, inApp: true },
+      budget: { email: true, push: false, inApp: true },
+      media: { email: false, push: false, inApp: true },
+      announcements: { email: true, push: false, inApp: true },
+      streak: { email: true, push: false, inApp: true },
+      agent: { email: false, push: false, inApp: false },
+      analytics: { email: true, push: false, inApp: true },
+      ...overrides.categories,
+    },
+    digestFrequency: overrides.digestFrequency ?? 'daily',
+  }) as any;
+
 describe('DigestActivity', () => {
   let activity: DigestActivity;
   let digestService: NotificationDigestService;
@@ -12,17 +60,20 @@ describe('DigestActivity', () => {
 
   beforeEach(() => {
     digestService = {
-      getPendingForUser: vi.fn(),
-      getOrganizationIdsForUser: vi.fn(),
-      deleteByIds: vi.fn().mockResolvedValue(undefined),
+      claimPendingForUser: vi.fn(),
+      getOrganizationIdsForUser: vi.fn().mockResolvedValue(['org-1']),
+      deleteForUser: vi.fn().mockResolvedValue(undefined),
+      markDeliveryEnqueued: vi.fn().mockResolvedValue(undefined),
+      deleteByDeliveryId: vi.fn().mockResolvedValue(undefined),
     } as unknown as NotificationDigestService;
 
     preferenceService = {
       getPreferencesByDigestFrequency: vi.fn(),
+      getPreferences: vi.fn().mockResolvedValue(makePreferences()),
     } as unknown as NotificationPreferenceService;
 
     emailService = {
-      sendEmail: vi.fn().mockResolvedValue(undefined),
+      sendEmailSync: vi.fn().mockResolvedValue({ status: 'sent', logId: 'log-1' }),
     } as unknown as EmailService;
 
     activity = new DigestActivity(digestService, preferenceService, emailService);
@@ -38,26 +89,29 @@ describe('DigestActivity', () => {
       return userId === 'user-1' ? ['org-1'] : [];
     });
 
-    vi.mocked(digestService.getPendingForUser).mockImplementation(async (userId: string, organizationId: string) => {
-      if (userId === 'user-1' && organizationId === 'org-1') {
-        return [
-          { id: 'q-1', title: 'T1', message: 'M1', html: null, category: 'comments', createdAt: new Date() },
-        ] as any;
+    vi.mocked(digestService.claimPendingForUser).mockImplementation(
+      async (userId: string, organizationId: string) => {
+        if (userId === 'user-1' && organizationId === 'org-1') {
+          return [pendingRow()] as any;
+        }
+        return [];
       }
-      return [];
-    });
+    );
 
     const result = await activity.sendPendingDigests('daily');
 
     expect(result).toEqual({ sent: 1, failed: 0 });
-    expect(digestService.getPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
-    expect(emailService.sendEmail).toHaveBeenCalledWith(
+    expect(digestService.claimPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(emailService.sendEmailSync).toHaveBeenCalledWith(
       'a@b.com',
       '[Postmill] Daily digest',
       '<p><strong>T1</strong><br/>M1</p>',
-      'top'
+      undefined,
+      undefined,
+      'digest_delivery_delivery-1'
     );
-    expect(digestService.deleteByIds).toHaveBeenCalledWith(['q-1']);
+    expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+    expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
   });
 
   it('KAN-1401: escapes queued title and message markup in the digest HTML', async () => {
@@ -65,20 +119,17 @@ describe('DigestActivity', () => {
       { userId: 'user-1', user: { email: 'a@b.com' } },
     ]);
     vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
-    vi.mocked(digestService.getPendingForUser).mockResolvedValue([
-      {
-        id: 'q-1',
+    vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+      pendingRow({
         title: '<img src="https://attacker.example/p">',
         message: '<script>alert(1)</script> & more',
-        html: null,
         category: 'channels',
-        createdAt: new Date(),
-      },
+      }),
     ] as any);
 
     await activity.sendPendingDigests('daily');
 
-    const body = vi.mocked(emailService.sendEmail).mock.calls[0][2] as string;
+    const body = vi.mocked(emailService.sendEmailSync).mock.calls[0][2] as string;
     expect(body).toBe(
       '<p><strong>&lt;img src=&quot;https://attacker.example/p&quot;&gt;</strong><br/>&lt;script&gt;alert(1)&lt;/script&gt; &amp; more</p>'
     );
@@ -90,19 +141,24 @@ describe('DigestActivity', () => {
     vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
       { userId: 'user-1', user: { email: 'a@b.com' } },
     ]);
+    vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+      makePreferences({ digestFrequency: 'weekly' })
+    );
     vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
-    vi.mocked(digestService.getPendingForUser).mockResolvedValue([
-      { id: 'q-1', title: 'T1', message: 'M1', html: '<h1>Rich</h1>', category: 'comments', createdAt: new Date() },
+    vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+      pendingRow({ html: '<h1>Rich</h1>' }),
     ] as any);
 
     await activity.sendPendingDigests('weekly');
 
-    expect(digestService.getPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
-    expect(emailService.sendEmail).toHaveBeenCalledWith(
+    expect(digestService.claimPendingForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    expect(emailService.sendEmailSync).toHaveBeenCalledWith(
       'a@b.com',
       '[Postmill] Weekly digest',
       '<h1>Rich</h1>',
-      'top'
+      undefined,
+      undefined,
+      'digest_delivery_delivery-1'
     );
   });
 
@@ -111,12 +167,12 @@ describe('DigestActivity', () => {
       { userId: 'user-1', user: { email: 'a@b.com' } },
     ]);
     vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
-    vi.mocked(digestService.getPendingForUser).mockRejectedValue(new Error('db down'));
+    vi.mocked(digestService.claimPendingForUser).mockRejectedValue(new Error('db down'));
 
     const result = await activity.sendPendingDigests('daily');
 
     expect(result).toEqual({ sent: 0, failed: 1 });
-    expect(emailService.sendEmail).not.toHaveBeenCalled();
+    expect(emailService.sendEmailSync).not.toHaveBeenCalled();
   });
 
   describe('fan-out helpers (I-01)', () => {
@@ -137,9 +193,58 @@ describe('DigestActivity', () => {
       ]);
     });
 
+    it('getPendingDigestTargets narrows the instant sweep to users with queued rows', async () => {
+      vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
+        { userId: 'user-1', user: { email: 'a@b.com' } },
+      ]);
+      vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
+
+      const targets = await activity.getPendingDigestTargets('instant');
+
+      expect(preferenceService.getPreferencesByDigestFrequency).toHaveBeenCalledWith(
+        'instant',
+        { requirePendingQueue: true }
+      );
+      expect(targets).toEqual([
+        { userId: 'user-1', email: 'a@b.com', organizationId: 'org-1' },
+      ]);
+    });
+
+    it('sendOneDigest delivers stranded instant rows as a one-off digest exactly once', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({ digestFrequency: 'instant' })
+      );
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([pendingRow({ id: 'q-leftover' })] as any)
+        .mockResolvedValueOnce([]);
+
+      const target = {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'instant' as const,
+      };
+      const first = await activity.sendOneDigest(target);
+      const second = await activity.sendOneDigest(target);
+
+      expect(first).toEqual({ sent: true });
+      expect(second).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Notifications digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(1);
+    });
+
     it('sendOneDigest sends and deletes when pending items exist', async () => {
-      vi.mocked(digestService.getPendingForUser).mockResolvedValue([
-        { id: 'q-2', title: 'T2', message: 'M2', html: null, category: 'comments', createdAt: new Date() },
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-2', title: 'T2', message: 'M2' }),
       ] as any);
 
       const result = await activity.sendOneDigest({
@@ -150,17 +255,20 @@ describe('DigestActivity', () => {
       });
 
       expect(result).toEqual({ sent: true });
-      expect(emailService.sendEmail).toHaveBeenCalledWith(
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
         'a@b.com',
         '[Postmill] Daily digest',
         '<p><strong>T2</strong><br/>M2</p>',
-        'top'
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
       );
-      expect(digestService.deleteByIds).toHaveBeenCalledWith(['q-2']);
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
     });
 
     it('sendOneDigest returns sent:false when no pending items exist', async () => {
-      vi.mocked(digestService.getPendingForUser).mockResolvedValue([]);
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([]);
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -170,7 +278,318 @@ describe('DigestActivity', () => {
       });
 
       expect(result).toEqual({ sent: false });
-      expect(emailService.sendEmail).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+    });
+
+    it('does not send again when a retry only has to finish cleanup', async () => {
+      const batch = pendingRow();
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([batch] as any)
+        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any);
+      vi.mocked(digestService.deleteByDeliveryId)
+        .mockRejectedValueOnce(new Error('delete failed'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'a@b.com',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('delete failed');
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledTimes(1);
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(2);
+    });
+
+    it('reuses the same delivery key when delivery failed', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([pendingRow()] as any);
+      vi.mocked(emailService.sendEmailSync)
+        .mockRejectedValueOnce(new Error('provider down'))
+        .mockResolvedValueOnce({ status: 'sent', logId: 'log-1' });
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'a@b.com',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('provider down');
+
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenNthCalledWith(
+        1,
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(emailService.sendEmailSync).toHaveBeenNthCalledWith(
+        2,
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+    });
+
+    it('keeps the claimed batch when delivery is skipped', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-3', title: 'T3', message: 'M3' }),
+      ] as any);
+      vi.mocked(emailService.sendEmailSync).mockResolvedValue(undefined);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+    });
+
+    it('counts a terminal delivery failure and leaves the batch for the next sweep', async () => {
+      vi.mocked(preferenceService.getPreferencesByDigestFrequency).mockResolvedValue([
+        { userId: 'user-1', user: { email: 'a@b.com' } },
+      ]);
+      vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-1']);
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-5', title: 'T5', message: 'M5' }),
+      ] as any);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(new Error('provider down'));
+
+      const result = await activity.sendPendingDigests('daily');
+
+      expect(result).toEqual({ sent: 0, failed: 1 });
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('drain-time eligibility (KAN-1123)', () => {
+    it('does not email an organization the recipient has left, and drops its queue rows', async () => {
+      vi.mocked(digestService.getOrganizationIdsForUser).mockResolvedValue(['org-2']);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(digestService.claimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.deleteForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    });
+
+    it('does not email when the email master was disabled after enqueueing, and drops the queue', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({ masters: { email: false } })
+      );
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(digestService.claimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.deleteForUser).toHaveBeenCalledWith('user-1', 'org-1');
+    });
+
+    it('sends only categories whose email toggle is still enabled, discarding the rest', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({
+          categories: {
+            comments: { email: false, push: false, inApp: true },
+            analytics: { email: true, push: false, inApp: true },
+          },
+        })
+      );
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+        pendingRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
+      ] as any);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>Analytics</strong><br/>A</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+    });
+
+    it('does not email when every queued category is disabled, and discards those rows', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({
+          categories: {
+            comments: { email: false, push: false, inApp: true },
+          },
+        })
+      );
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([
+        pendingRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+      ] as any);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+    });
+
+    it('does not send a digest for a frequency the recipient no longer uses', async () => {
+      vi.mocked(preferenceService.getPreferences).mockResolvedValue(
+        makePreferences({ digestFrequency: 'never' })
+      );
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: false });
+      expect(digestService.claimPendingForUser).not.toHaveBeenCalled();
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(digestService.deleteForUser).not.toHaveBeenCalled();
+    });
+
+    it('does not enqueue again when a retry only has to finish cleanup', async () => {
+      const batch = pendingRow();
+      vi.mocked(digestService.claimPendingForUser)
+        .mockResolvedValueOnce([batch] as any)
+        .mockResolvedValueOnce([{ ...batch, deliveryEnqueuedAt: new Date() }] as any);
+      vi.mocked(digestService.deleteByDeliveryId)
+        .mockRejectedValueOnce(new Error('delete failed'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'a@b.com',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('delete failed');
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledTimes(1);
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(2);
+    });
+
+    it('reuses the same event id when enqueueing itself failed', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([pendingRow()] as any);
+      vi.mocked(emailService.sendEmailSync)
+        .mockRejectedValueOnce(new Error('enqueue failed'))
+        .mockResolvedValueOnce({ status: 'sent', logId: 'log-1' });
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'a@b.com',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('enqueue failed');
+
+      expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+
+      const result = await activity.sendOneDigest({
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      });
+
+      expect(result).toEqual({ sent: true });
+      expect(emailService.sendEmailSync).toHaveBeenNthCalledWith(
+        1,
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(emailService.sendEmailSync).toHaveBeenNthCalledWith(
+        2,
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>T1</strong><br/>M1</p>',
+        undefined,
+        undefined,
+        'digest_delivery_delivery-1'
+      );
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
     });
   });
 });

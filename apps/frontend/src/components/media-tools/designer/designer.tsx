@@ -77,6 +77,7 @@ import { fetchDesignForEditor } from './load-design';
 import { downloadPdesignArtifact, replaceDesignerDesignId } from './pdesign-file';
 import { pdesignExportBlocker } from './pdesign-export';
 import { runPdesignExport } from './pdesign-export-flow';
+import { readErrorMessage } from './read-error-message';
 import { BulkCreateDialog, type BulkCreateSource } from './bulk-create-dialog';
 import { EditAsVideoDialog, loadConvertedDesign } from './edit-as-video-dialog';
 import { MobileQuickActions, MobileToolsDialog, MobileWorkspaceSheet, type MobileSheetSnap } from './mobile-designer-tools';
@@ -1264,10 +1265,13 @@ const DesignerContent: FC<
         const form = new FormData();
         form.append('file', file, file.name);
         const res = await fetch('/media/designs/import', { method: 'POST', body: form });
-        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          throw new Error(data?.message || translate('designer_import_failed', 'Failed to import the design file'));
+          throw new Error(await readErrorMessage(
+            res,
+            translate('designer_import_failed', 'Failed to import the design file')
+          ));
         }
+        const data = await res.json().catch(() => null);
         const outcome = await settleDesignImport(
           store,
           importToken,

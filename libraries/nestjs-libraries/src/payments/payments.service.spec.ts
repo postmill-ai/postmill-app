@@ -1,10 +1,24 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BadRequestException, Logger } from '@nestjs/common';
-import { PaymentsService } from './payments.service';
+import { PaymentsService, MANUAL_PROVIDER } from './payments.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.service';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { pricing, ADDONS, addonPackSize } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { acquireLockWithOwner } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
+
+const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: vi.fn(async (key: string) => {
+    if (lockState.held.has(key)) return null;
+    lockState.held.set(key, key);
+    return key;
+  }),
+  releaseLock: vi.fn(async (key: string, owner: string) => {
+    if (lockState.held.get(key) === owner) lockState.held.delete(key);
+  }),
+}));
 
 // ---------------------------------------------------------------------------
 // PaymentsService — the DB-transition half of the former StripeService and the
@@ -37,6 +51,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     ensureCustomer: vi.fn().mockResolvedValue('cus_new'),
     createCheckout: vi.fn(),
     changePlan: vi.fn(),
+    previewProration: vi.fn().mockResolvedValue({ amountCents: 0 }),
     commitPendingTier: vi.fn().mockResolvedValue(undefined),
     setCancelAtPeriodEnd: vi.fn(),
     cancelNow: vi.fn().mockResolvedValue(undefined),
@@ -62,8 +77,10 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     deleteSubscription: vi.fn().mockResolvedValue(undefined),
     updateCustomerId: vi.fn().mockResolvedValue(undefined),
     checkSubscription: vi.fn().mockResolvedValue(false),
+    addSubscription: vi.fn().mockResolvedValue(undefined),
     setPendingTier: vi.fn().mockResolvedValue(undefined),
     clearPendingTier: vi.fn().mockResolvedValue(undefined),
+    endTrial: vi.fn().mockResolvedValue(undefined),
     modifySubscriptionByOrg: vi.fn().mockResolvedValue(undefined),
     updateAddonQuantities: vi.fn().mockResolvedValue(undefined),
     setCancelAt: vi.fn().mockResolvedValue(undefined),
@@ -94,19 +111,42 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
   };
   const userService = { getUserById: vi.fn().mockResolvedValue({ id: 'user-1', email: 'u@x.y', ip: '1.1.1.1', agent: 'ua' }) };
   const trackService = { track: vi.fn() };
-  const recorded = new Set<string>();
+  const ledger = new Map<string, Date | null>();
   const paymentEventRepository = {
-    exists: vi.fn().mockImplementation(async (id: string) => recorded.has(id)),
+    ledger,
+    exists: vi.fn().mockImplementation(async (id: string) => ledger.has(id)),
     record: vi.fn().mockImplementation(async (id: string) => {
-      recorded.add(id);
+      ledger.set(id, null);
     }),
     claim: vi.fn().mockImplementation(async (id: string) => {
-      if (recorded.has(id)) return false;
-      recorded.add(id);
+      if (ledger.has(id)) return false;
+      ledger.set(id, null);
       return true;
     }),
-    release: vi.fn().mockImplementation(async (id: string) => {
-      recorded.delete(id);
+    claimForProcessing: vi.fn().mockImplementation(
+      async (id: string, _type: string, _provider: string, leaseUntil: Date) => {
+        if (!ledger.has(id)) {
+          ledger.set(id, leaseUntil);
+          return 'claimed';
+        }
+        const current = ledger.get(id)!;
+        if (current === null) return 'done';
+        if (current.getTime() > Date.now()) return 'in_progress';
+        ledger.set(id, leaseUntil);
+        return 'claimed';
+      }
+    ),
+    completeProcessing: vi.fn().mockImplementation(async (id: string, leaseUntil: Date) => {
+      const current = ledger.get(id);
+      if (current && current.getTime() === leaseUntil.getTime()) ledger.set(id, null);
+    }),
+    release: vi.fn().mockImplementation(async (id: string, leaseUntil?: Date) => {
+      if (!leaseUntil) {
+        ledger.delete(id);
+        return;
+      }
+      const current = ledger.get(id);
+      if (current && current.getTime() === leaseUntil.getTime()) ledger.delete(id);
     }),
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
@@ -137,7 +177,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     audit as any,
     config as any,
   );
-  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, recorded };
+  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, ledger };
 }
 
 const state = (overrides: Record<string, any> = {}) => ({
@@ -186,6 +226,7 @@ const reminderSubscription = (overrides: Record<string, any> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lockState.held.clear();
   process.env.FRONTEND_URL = 'https://app';
 });
 
@@ -195,7 +236,7 @@ describe('handleWebhook pipeline', () => {
     capability.receiveWebhook.mockRejectedValue(new PaymentsWebhookVerificationError('bad'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 401 });
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
   });
 
   it('404s an unconfigured provider', async () => {
@@ -210,35 +251,197 @@ describe('handleWebhook pipeline', () => {
     await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     const second = await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_1', 'customer.subscription.updated', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_1', expect.any(Date));
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
     expect(second).toEqual({ ok: true });
   });
 
-  it('records an unhandled event type without applying anything', async () => {
+  it('acknowledges an already-completed event without applying it', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    ledger.set('evt_done', null);
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_done',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 409 to a duplicate during an in-flight apply and runs no transition', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    let releaseApply!: () => void;
+    let applyStarted = false;
+    const blocked = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementation(async () => {
+      applyStarted = true;
+      await blocked;
+      return { ok: true };
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_race',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    const first = service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    await vi.waitFor(() => expect(applyStarted).toBe(true));
+
+    // The first delivery owns an unexpired lease and is mid-transition; the
+    // concurrent duplicate must answer a retryable non-2xx without running it.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 409 });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    releaseApply();
+    await expect(first).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_race', expect.any(Date));
+  });
+
+  it('lets a redelivery apply the event once after the in-flight owner fails', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    let failApply!: (err: Error) => void;
+    let applyStarted = false;
+    const blocked = new Promise<{ ok: boolean }>((_resolve, reject) => {
+      failApply = reject;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementationOnce(() => {
+      applyStarted = true;
+      return blocked;
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_race_fail',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    const first = service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    await vi.waitFor(() => expect(applyStarted).toBe(true));
+
+    // A duplicate while the first delivery is still running is retryable but
+    // runs nothing.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 409 });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    failApply(new Error('db down'));
+    await expect(first).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_race_fail', expect.any(Date));
+
+    // The failed claim was released, so the vendor's redelivery applies it once.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+  });
+
+  it('takes over a claim left in progress by an expired lease and applies it once', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    // Simulate a delivery that crashed after claiming: the row still exists with
+    // a lease that has since expired.
+    ledger.set('evt_crash', new Date(Date.now() - 60_000));
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_crash',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_crash', expect.any(Date));
+
+    // The takeover completed the event, so the next redelivery is acknowledged.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a failed claim so a later delivery can retry the transition', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_retry',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_retry', expect.any(Date));
+
+    // The claim was released, so the vendor's redelivery runs the transition.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a retryable 500 when the claim itself fails, without releasing', async () => {
+    const { service, capability, paymentEventRepository } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_claim_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    paymentEventRepository.claimForProcessing.mockRejectedValue(new Error('ledger down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+  });
+
+  it('lets a delivery take over after a failed release once the lease expires', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_release_err',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    subscriptionService.createOrUpdateSubscription.mockRejectedValueOnce(new Error('db down'));
+    paymentEventRepository.release.mockRejectedValueOnce(new Error('release down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_release_err', expect.any(Date));
+
+    // The release failed, so the row keeps its lease. Simulate the lease
+    // expiring (a later redelivery) and verify the event is applied then.
+    ledger.set('evt_release_err', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(2);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_release_err', expect.any(Date));
+  });
+
+  it('claims an unhandled event type without applying anything', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_x', eventType: 'charge.refunded', events: [] });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_x', 'charge.refunded', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_x', expect.any(Date));
   });
 
   it('acknowledges foreign traffic without a ledger row', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_f', eventType: 'x', events: [], skipRecord: true });
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
-    expect(paymentEventRepository.exists).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
   });
 
-  it('wraps a processing error in a 500 and does NOT record the event (keeps it retryable)', async () => {
+  it('wraps a processing error in a 500 and releases the claim (keeps it retryable)', async () => {
     const { service, capability, subscriptionService, paymentEventRepository } = build();
     subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_err', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
     subscriptionService.createOrUpdateSubscription.mockRejectedValue(new Error('db down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_err', 'customer.subscription.updated', 'stripe', expect.any(Date));
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_err', expect.any(Date));
   });
 
-  it('a real pruning failure keeps the event unrecorded and a later delivery completes the write', async () => {
+  it('a real pruning failure releases the claim and a later delivery completes the write', async () => {
     const { service, capability, paymentEventRepository } = build();
     const subscriptionRepository = {
       getOrganizationByCustomerId: vi.fn().mockResolvedValue(ORG),
@@ -259,19 +462,20 @@ describe('handleWebhook pipeline', () => {
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_prune', eventType: 'customer.subscription.updated', events: [activated({ type: 'subscription.updated' })] });
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_prune', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
     expect(subscriptionRepository.createOrUpdateSubscription).not.toHaveBeenCalled();
 
     expect(await service.handleWebhook('stripe', Buffer.from(''), {}, {})).toEqual({ ok: true });
     expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_prune', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_prune', expect.any(Date));
   });
 
-  it('a non-signature adapter failure answers 500 so the vendor redelivers, and records nothing', async () => {
+  it('a non-signature adapter failure answers 500 so the vendor redelivers, and claims nothing', async () => {
     const { service, capability, paymentEventRepository } = build();
     capability.receiveWebhook.mockRejectedValue(new Error('vendor API down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.claimForProcessing).not.toHaveBeenCalled();
   });
 
   it('keeps a dunning webhook retryable when live verification is down, then applies grace on redelivery', async () => {
@@ -283,7 +487,8 @@ describe('handleWebhook pipeline', () => {
     });
     capability.fetchSubscriptionState.mockRejectedValueOnce(new Error('api down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_dun', expect.any(Date));
     expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
     expect(notificationService.notify).not.toHaveBeenCalled();
 
@@ -292,7 +497,7 @@ describe('handleWebhook pipeline', () => {
     await service.handleWebhook('stripe', Buffer.from(''), {}, {});
     expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe', expect.any(Date));
     expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({ orgId: 'org-1', category: 'budget' }));
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_dun', 'invoice.payment_failed', 'stripe');
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_dun', expect.any(Date));
   });
 
   it('returns the adapter ackBody verbatim when one is given', async () => {
@@ -306,7 +511,7 @@ describe('applyEvent — subscription transitions', () => {
   it('creates the subscription row with the plan channel count and audits the status', async () => {
     const { service, subscriptionService, audit } = build();
     await service.applyEvent('stripe', activated());
-    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe', { trialEndsAt: null, currentPeriodEnd: null });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(false, 'u1', 'cus_1', pricing.TEAM.channel, 'TEAM', 'MONTHLY', null, undefined, 'org-1', 'stripe', { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_1' });
     expect(audit.record).toHaveBeenCalledWith({ orgId: 'org-1', action: 'billing.subscription.changed', resource: 'subscription', metadata: { status: 'active' } });
   });
 
@@ -345,13 +550,14 @@ describe('applyEvent — subscription transitions', () => {
     capability.receiveWebhook.mockResolvedValue({ eventId: 'evt_card', eventType: 'customer.subscription.created', events: [activated()] });
     capability.verifyPaymentMethod.mockRejectedValueOnce(new Error('network down'));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_card', expect.any(Date));
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
 
     // Stripe's redelivery runs the check again and activates the trial.
     capability.verifyPaymentMethod.mockResolvedValue(true);
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_card', 'customer.subscription.created', 'stripe');
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_card', expect.any(Date));
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
   });
 
@@ -362,6 +568,31 @@ describe('applyEvent — subscription transitions', () => {
     subscriptionService.setPendingTier.mockClear();
     await service.applyEvent('stripe', activated({}, { pendingTier: 'TEAM' }));
     expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('an upgrade clears a scheduled downgrade instead of recreating it from a stale snapshot', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO' });
+    await service.applyEvent('stripe', {
+      type: 'subscription.updated',
+      customerRef: 'cus_1',
+      state: state({ tier: 'AGENCY', pendingTier: 'PRO' }),
+    });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      expect.anything(),
+      'u1',
+      'cus_1',
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'stripe',
+      { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_1' }
+    );
   });
 
   it('canceled tears the row down and audits "deleted"', async () => {
@@ -448,7 +679,7 @@ describe('applyEvent — subscription transitions', () => {
     notificationService.notifySubscriptionCancellation.mockRejectedValue(new Error('mail down'));
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
-    expect(paymentEventRepository.record).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe');
+    expect(paymentEventRepository.claimForProcessing).toHaveBeenCalledWith('evt_cancel', 'customer.subscription.updated', 'stripe', expect.any(Date));
   });
 
   it('addons.changed recomputes every extra* column from packs × pack size', async () => {
@@ -466,6 +697,162 @@ describe('applyEvent — subscription transitions', () => {
     const { service, subscriptionService } = build();
     expect(await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_nobody' })).toEqual({ ok: true });
     expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
+});
+
+describe('applyEvent — stale subscription refs (KAN-1376)', () => {
+  it('keeps the live subscription when a delayed deleted for the old one arrives', async () => {
+    const { service, subscriptionService, audit } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('keeps the live subscription when a delayed update for the old one arrives', async () => {
+    const { service, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      { type: 'subscription.updated' },
+      { providerSubscriptionRef: 'sub_A', identifier: 'A', tier: 'AGENCY' }
+    );
+    expect(await service.applyEvent('stripe', stale)).toEqual({ ok: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('still applies an update that matches the live subscription ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
+      cancelAt: null,
+    });
+
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }));
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
+  it('applies an update over a manual grant but still ignores that checkout’s later teardown', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'manual',
+      providerSubscriptionRef: null,
+      identifier: 'grant1',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.applyEvent(
+      'stripe',
+      activated(
+        { type: 'subscription.updated' },
+        { providerSubscriptionRef: 'sub_B', identifier: 'B' },
+      ),
+    );
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_B',
+        identifier: 'B',
+      }),
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('falls back to the app purchase id for legacy rows without a stored ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: null,
+      identifier: 'B',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.canceled',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+        identifier: 'A',
+      })
+    ).toEqual({ ok: false });
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+
+    await service.applyEvent('stripe', {
+      type: 'subscription.canceled',
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+    });
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledWith('cus_1', 'stripe');
+    warn.mockRestore();
+  });
+
+  it('ignores a delayed sale for the old subscription instead of committing the live row’s pending tier', async () => {
+    const { service, subscriptionService, capability, trackService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      subscriptionTier: 'TEAM',
+      pendingTier: 'PRO',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const paid = {
+      type: 'payment.succeeded' as const,
+      customerRef: 'cus_1',
+      amountCents: 2900,
+      currency: 'usd',
+      isAddon: false,
+      providerSubscriptionRef: 'sub_A',
+      subscriptionStatus: 'active' as const,
+      userIdHint: 'user-1',
+      trackingRef: 'track-1',
+    };
+    expect(await service.applyEvent('stripe', paid)).toEqual({ ok: false });
+    expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    expect(capability.commitPendingTier).not.toHaveBeenCalled();
+    expect(trackService.track).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
   });
 });
 
@@ -817,7 +1204,7 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
       undefined,
       'org-1',
       'stripe',
-      { trialEndsAt: null, currentPeriodEnd: null }
+      { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_1' }
     );
   });
 
@@ -835,17 +1222,17 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
       status: 500,
     });
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
-    expect(paymentEventRepository.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).toHaveBeenCalledWith('evt_retry', expect.any(Date));
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
 
     capability.fetchSubscriptionState.mockResolvedValue(state());
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({
       ok: true,
     });
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
-    expect(paymentEventRepository.record).toHaveBeenCalledWith(
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith(
       'evt_retry',
-      'customer.subscription.updated',
-      'stripe'
+      expect.any(Date)
     );
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({
@@ -879,7 +1266,7 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
       undefined,
       'org-1',
       'stripe',
-      { trialEndsAt: null, currentPeriodEnd: null }
+      { trialEndsAt: null, currentPeriodEnd: null, providerSubscriptionRef: 'sub_2' }
     );
   });
 
@@ -915,6 +1302,73 @@ describe('applyEvent — stale subscription snapshots (F5/I3)', () => {
     capability.fetchSubscriptionState.mockResolvedValue(null);
     await service.applyEvent('stripe', activated());
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+});
+
+describe('createOrUpdateAddon concurrency', () => {
+  it('serializes concurrent first purchases for one organization and add-on type', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    let active = 0;
+    let maxActive = 0;
+    capability.upsertAddon.mockImplementation(async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      active--;
+    });
+
+    await Promise.all([
+      service.createOrUpdateAddon('org-1', 'storage', 1),
+      service.createOrUpdateAddon('org-1', 'storage', 1),
+    ]);
+
+    expect(maxActive).toBe(1);
+    expect(capability.upsertAddon).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(2);
+    expect(lockState.held.size).toBe(0);
+  });
+
+  it('serializes locally when the distributed lock always grants (no REDIS_URL)', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const acquire = vi.mocked(acquireLockWithOwner);
+    const original = acquire.getMockImplementation();
+    acquire.mockImplementation(async (key: string) => key);
+    try {
+      let active = 0;
+      let maxActive = 0;
+      capability.upsertAddon.mockImplementation(async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        active--;
+      });
+
+      await Promise.all([
+        service.createOrUpdateAddon('org-1', 'storage', 1),
+        service.createOrUpdateAddon('org-1', 'storage', 1),
+      ]);
+
+      expect(maxActive).toBe(1);
+    } finally {
+      acquire.mockImplementation(original!);
+    }
+  });
+
+  it('rejects without a vendor call when the lock cannot be acquired in the bounded wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, capability } = build();
+      lockState.held.set('billing:addon:org-1:storage', 'another-owner');
+      const pending = service.createOrUpdateAddon('org-1', 'storage', 1);
+      const assertion = expect(pending).rejects.toThrow('already in progress');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await assertion;
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -959,9 +1413,14 @@ describe('applyEvent — org resolution by hint', () => {
     const DAY = 24 * 3600 * 1000;
     const graceLapsed = build(fakeCapability({ name: 'google' }), { paymentId: 'tok_zombie', paymentProvider: 'google' });
     graceLapsed.subscriptionService.getSubscription.mockResolvedValue({ provider: 'google', gracePeriodEnd: new Date(Date.now() - DAY) });
+    graceLapsed.paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() - DAY));
+    // A re-bind is a fresh purchase on a new ref, not a replayed update: it clears the lapsed
+    // marker even when the store's live lookup finds nothing.
+    graceLapsed.capability.fetchSubscriptionState.mockResolvedValue(null);
     await graceLapsed.service.applyEvent('google', activated({ customerRef: 'tok_fresh', orgIdHint: 'org-1' }));
     expect(graceLapsed.subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'tok_fresh', 'google');
     expect(graceLapsed.paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('tok_fresh', 'google', null);
+    expect(graceLapsed.capability.fetchSubscriptionState).toHaveBeenCalledTimes(1);
     expect(graceLapsed.subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
     expect(graceLapsed.subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
 
@@ -1030,13 +1489,53 @@ describe('applyEvent — org resolution by hint', () => {
 });
 
 describe('dunning grace (F5)', () => {
-  it('updated with status active/trialing clears the grace marker', async () => {
-    for (const status of ['active', 'trialing']) {
-      const { service, subscriptionService, paymentEventRepository } = build();
+  it('updated with status active/trialing clears the grace marker once the live subscription is paid', async () => {
+    for (const status of ['active', 'trialing'] as const) {
+      const { service, capability, subscriptionService, paymentEventRepository } = build();
       subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+      paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+      capability.fetchSubscriptionState.mockResolvedValue(state({ status }));
       await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status }));
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(1);
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+      });
       expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe', null);
     }
+  });
+
+  it('leaves an open grace window when a late active update disagrees with the live past_due subscription', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }));
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_1',
+    });
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+  });
+
+  it('does not consult the vendor when there is no grace marker to clear', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    await service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }));
+    expect(paymentEventRepository.getGracePeriod).toHaveBeenCalledWith('cus_1', 'stripe');
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+  });
+
+  it('keeps the event retryable when the live lookup fails instead of clearing grace unverified', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
+    await expect(
+      service.applyEvent('stripe', activated({ type: 'subscription.updated' }, { status: 'active' }))
+    ).rejects.toThrow('api down');
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
   });
 
   it('a suspended PayPal subscription that is re-activated clears its grace marker', async () => {
@@ -1060,6 +1559,7 @@ describe('dunning grace (F5)', () => {
     );
 
     // …and RE-ACTIVATED arrives as `subscription.updated` for the bound ref.
+    paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() + 3600_000));
     capability.fetchSubscriptionState.mockResolvedValue(
       state({ status: 'active', providerSubscriptionRef: 'I-1' })
     );
@@ -1193,9 +1693,36 @@ describe('dunning grace (F5)', () => {
   });
 
   it('providers without a live-state hook enter grace on the vendor’s word', async () => {
-    const { service, paymentEventRepository } = build(fakeCapability({ name: 'paypal', fetchSubscriptionState: undefined }), { paymentId: 'I-1', paymentProvider: 'paypal' });
+    const { service, paymentEventRepository, subscriptionService, org } = build(fakeCapability({ name: 'paypal', fetchSubscriptionState: undefined }), { paymentId: 'I-1', paymentProvider: 'paypal', isTrailing: true });
     expect(await service.applyEvent('paypal', { type: 'subscription.past_due', customerRef: 'I-1' })).toEqual({ ok: true, grace: true });
     expect(paymentEventRepository.setGracePeriod).toHaveBeenCalled();
+    expect(subscriptionService.endTrial).toHaveBeenCalledWith(org.id);
+  });
+
+  it('a trial that ends past_due clears the trial marker while dunning continues', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, org } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due', isTrialing: false }));
+    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true, grace: true });
+    // The org is no longer trialing (so `GET /billing/is-trial-finished` reports finished)
+    // while the subscription is still in the dunning window.
+    expect(subscriptionService.endTrial).toHaveBeenCalledWith(org.id);
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenCalled();
+  });
+
+  it('does not clear the trial marker for a delayed past_due snapshot after recovery', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'active' }));
+    expect(await service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })).toEqual({ ok: true });
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
+  });
+
+  it('keeps the trial marker when a past_due cannot be verified as real dunning', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), { isTrailing: true });
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
+    await expect(
+      service.applyEvent('stripe', { type: 'subscription.past_due', customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' })
+    ).rejects.toThrow('api down');
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
   });
 });
 
@@ -1210,6 +1737,50 @@ describe('payment.succeeded — pendingTier apply-on-renewal (B9.2) + tracking',
     expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
     expect(capability.commitPendingTier).toHaveBeenCalledWith('cus_1', 'PRO', 'sub_1');
     expect(trackService.track).toHaveBeenCalledWith('track-1', '1.1.1.1', 'ua', expect.anything(), { value: 29 });
+  });
+
+  it('keeps the pending tier durable when the vendor commit fails so a redelivery completes it', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    let pendingTier: 'PRO' | null = 'PRO';
+    subscriptionService.getSubscription.mockImplementation(async () => ({
+      pendingTier,
+      subscriptionTier: pendingTier ? 'TEAM' : 'PRO',
+      period: 'MONTHLY',
+    }));
+    subscriptionService.clearPendingTier.mockImplementation(async () => {
+      pendingTier = null;
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_renew',
+      eventType: 'invoice.payment_succeeded',
+      events: [paid],
+    });
+    capability.commitPendingTier.mockRejectedValueOnce(new Error('stripe down'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+
+    // Stripe recovered: the same event is redelivered and the durable local
+    // pendingTier lets it finish the vendor + local transition exactly once.
+    await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith(
+      'evt_renew',
+      expect.any(Date)
+    );
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledWith(
+      'org-1',
+      pricing.PRO.channel,
+      'PRO'
+    );
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+
+    // A third delivery is a no-op now that the marker is gone.
+    await service.handleWebhook('stripe', Buffer.from(''), {}, {});
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply a pending tier from a sale whose live status is no longer paid', async () => {
@@ -1270,8 +1841,14 @@ describe('web checkout + plan changes', () => {
     capability.changePlan.mockResolvedValue({ kind: 'applied' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ id: expect.any(String) });
     expect(capability.changePlan).toHaveBeenCalledWith(expect.objectContaining({ direction: 'upgrade', currentTier: 'STARTER', customerRef: 'cus_1' }));
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    subscriptionService.clearPendingTier.mockClear();
     capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ portal: 'https://portal' });
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://approve' });
+    expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ url: 'https://approve' });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
   });
 
   it('an upgrade from a manual grant starts a new checkout instead of an in-place change', async () => {
@@ -1283,6 +1860,119 @@ describe('web checkout + plan changes', () => {
     expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ customerRef: 'cus_new', plan: expect.objectContaining({ tier: 'AGENCY' }) }));
     // The customer is created by the checkout, never by an in-place plan change.
     expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'cus_new', 'stripe');
+  });
+
+  it('an existing subscriber selecting a lower tier in the same period gets a deferred downgrade', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'YEARLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'pending', tier: 'PRO' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'YEARLY' } as any, false),
+    ).toEqual({ pendingTier: 'PRO' });
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: 'downgrade',
+        currentTier: 'TEAM',
+        period: 'YEARLY',
+        plan: expect.objectContaining({ tier: 'PRO' }),
+      }),
+    );
+    expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('refuses a lower tier with a different billing period instead of silently keeping the old one', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', period: 'YEARLY', isLifetime: false });
+    await expect(
+      service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(capability.changePlan).not.toHaveBeenCalled();
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('a past-due subscriber selecting a lower tier keeps the payment-update portal path', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'TEAM',
+      period: 'MONTHLY',
+      isLifetime: false,
+      gracePeriodEnd: new Date('2031-01-01'),
+    });
+    capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false),
+    ).toEqual({ portal: 'https://portal' });
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'upgrade', currentTier: 'TEAM', period: 'MONTHLY' }),
+    );
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('an upgrade from the legacy billing page clears a pending downgrade only after the vendor applies it', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'applied' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'TEAM', period: 'YEARLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'upgrade', period: 'YEARLY' }),
+    );
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+
+    // A portal fallback means the vendor did not apply the upgrade; the local
+    // pending marker must survive so a later renewal still applies it.
+    subscriptionService.clearPendingTier.mockClear();
+    capability.changePlan.mockResolvedValue({ kind: 'portal', url: 'https://portal' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'TEAM', period: 'YEARLY' } as any, false),
+    ).toEqual({ portal: 'https://portal' });
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+  });
+
+  it('re-selecting the current tier from the legacy billing page is a no-op', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(capability.changePlan).not.toHaveBeenCalled();
+  });
+
+  it('a same-tier monthly ↔ yearly switch still re-prices immediately', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.changePlan.mockResolvedValue({ kind: 'applied' });
+    expect(
+      await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'YEARLY' } as any, false),
+    ).toEqual({ id: expect.any(String) });
+    expect(capability.changePlan).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: 'upgrade', currentTier: 'PRO', period: 'YEARLY' }),
+    );
+  });
+
+  it('prorate charges an upgrade but quotes nothing for a deferred downgrade', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'PRO', period: 'MONTHLY', isLifetime: false });
+    capability.previewProration.mockResolvedValue({ amountCents: 1250 });
+    expect(await service.prorate('org-1', { billing: 'TEAM', period: 'MONTHLY' } as any)).toEqual({ price: 12.5 });
+    expect(capability.previewProration).toHaveBeenCalledTimes(1);
+
+    capability.previewProration.mockClear();
+    expect(await service.prorate('org-1', { billing: 'STARTER', period: 'MONTHLY' } as any)).toEqual({ price: 0 });
+    expect(capability.previewProration).not.toHaveBeenCalled();
+
+    // A same-tier monthly ↔ yearly switch is charged immediately and must show
+    // the real quote, not the downgrade's $0.
+    capability.previewProration.mockResolvedValue({ amountCents: 15000 });
+    expect(await service.prorate('org-1', { billing: 'PRO', period: 'YEARLY' } as any)).toEqual({ price: 150 });
+    expect(capability.previewProration).toHaveBeenCalledWith(
+      expect.objectContaining({ period: 'YEARLY', plan: expect.objectContaining({ tier: 'PRO' }) }),
+    );
   });
 
   it('a hosted provider asked for embedded checkout gets a redirect', async () => {
@@ -1664,6 +2354,344 @@ describe('add-on changes', () => {
       status: 400,
     });
     expect(capability.upsertAddon).not.toHaveBeenCalled();
+  });
+});
+
+describe('lifetime codes', () => {
+  it('redeems a code minted by CodesService and records its plaintext as used', async () => {
+    const { service, subscriptionService } = build();
+    const code = new CodesService().mintLifetimeCodes(1)[0];
+
+    expect(await service.lifetimeDeal(ORG.id, code)).toEqual({ success: true });
+
+    const plaintext = AuthService.fixedDecryption(code);
+    expect(subscriptionService.getCode).toHaveBeenCalledWith(plaintext);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      expect.any(String),
+      ORG.id,
+      pricing.AGENCY.channel,
+      'AGENCY',
+      'MONTHLY',
+      null,
+      plaintext,
+      ORG.id,
+      MANUAL_PROVIDER
+    );
+  });
+
+  it('refuses a code that has already been recorded as used', async () => {
+    const { service, subscriptionService } = build();
+    const code = new CodesService().mintLifetimeCodes(1)[0];
+    subscriptionService.getCode.mockResolvedValue({ id: 'used-1' });
+
+    expect(await service.lifetimeDeal(ORG.id, code)).toEqual({ success: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+  });
+});
+
+describe('operator plan grants', () => {
+  it('records one audit row with the operator and the before/after plan', async () => {
+    const { service, capability, subscriptionService, audit } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.record).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      userId: 'user-1',
+      action: 'billing.subscription.granted',
+      resource: 'subscription',
+      resourceId: 'org-1',
+      resourceName: 'TEAM',
+      metadata: {
+        tier: 'TEAM',
+        previousTier: 'PRO',
+        previousProvider: 'stripe',
+        cancelledVendorSubscription: {
+          provider: 'stripe',
+          customerRef: 'cus_1',
+        },
+      },
+    });
+  });
+
+  it('records a null previous plan and cancelled vendor for an unbound org', async () => {
+    const { service, subscriptionService, audit } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'AGENCY');
+
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        metadata: {
+          tier: 'AGENCY',
+          previousTier: null,
+          previousProvider: null,
+          cancelledVendorSubscription: null,
+        },
+      })
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'AGENCY'
+    );
+  });
+
+  it('does not fail a completed grant when the audit write fails', async () => {
+    const { service, subscriptionService, audit } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+    audit.record.mockRejectedValue(new Error('audit down'));
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).resolves.toBeUndefined();
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+  });
+
+  it('refuses a grant to a lifetime org without a vendor call, a rebind or an audit row', async () => {
+    const { service, capability, subscriptionService, audit } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'AGENCY',
+      provider: 'manual',
+      isLifetime: true,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/lifetime plan/);
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it.each(['active', 'trialing', 'past_due', 'incomplete'])(
+    'cancels a %s vendor subscription before rebinding the org to the manual plan',
+    async (status) => {
+      const { service, capability, subscriptionService } = build();
+      capability.fetchSubscriptionState.mockResolvedValue(state({ status }));
+
+      await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+      expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+        customerRef: 'cus_1',
+      });
+      expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+      const cancelOrder = capability.cancelNow.mock.invocationCallOrder[0];
+      const grantOrder =
+        subscriptionService.addSubscription.mock.invocationCallOrder[0];
+      expect(cancelOrder).toBeLessThan(grantOrder);
+      expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'TEAM'
+      );
+    }
+  );
+
+  it('does not call the vendor again for an already-canceled subscription and grants over the stale row', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'canceled' }));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.grantSubscription('org-1', 'user-1', 'PRO');
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Vendor stripe reports no live subscription.*stale local row/)
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'PRO'
+    );
+    warn.mockRestore();
+  });
+
+  it('grants over the stale row without a Starter teardown when the vendor has nothing left to cancel', async () => {
+    const { service, capability, subscriptionService } = build();
+    // The deleted webhook was missed: no live vendor subscription, but the
+    // local row still looks live.
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+    capability.cancelNow.mockResolvedValue({ canceled: false });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/Vendor stripe reports no live subscription.*stale local row/)
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+    warn.mockRestore();
+  });
+
+  it('still refuses the grant when the vendor auth check fails', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('Invalid API Key provided'));
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+    capability.cancelNow.mockRejectedValue(new Error('Invalid API Key provided'));
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/Invalid API Key/);
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('makes no vendor call when the org has no vendor binding', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'AGENCY');
+
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'AGENCY'
+    );
+  });
+
+  it('refuses the grant when the provider cannot cancel the live subscription', async () => {
+    const { service, capability, subscriptionService, audit } = build(
+      fakeCapability({ cancelNow: undefined })
+    );
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/Postmill cannot cancel/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('tells the operator the customer must cancel a store subscription and waits for expiry', async () => {
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ name: 'apple', cancelNow: undefined }),
+      { paymentProvider: 'apple', paymentId: '2000000123' }
+    );
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'active', cancelAt: new Date('2030-01-01') })
+    );
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(
+      'The organization has a live apple subscription that Postmill cannot cancel. The customer must cancel it in their apple subscription settings; grant the plan after it has expired.'
+    );
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: '2000000123',
+    });
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('refuses the grant when the vendor cancellation fails', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    capability.cancelNow.mockRejectedValue(new Error('stripe unavailable'));
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/stripe unavailable/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('cancels a dunning subscription the live read hides (Stripe excludes past_due)', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: new Date('2030-01-01'),
+      cancelAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
+  });
+
+  it('does not call the vendor when the live read is null and no vendor row remains', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(null);
+    subscriptionService.getSubscription.mockResolvedValue(null);
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
+  });
+
+  it('refuses the grant when the bound provider is no longer configured and a vendor row remains', async () => {
+    const { service, config, subscriptionService } = build();
+    config.tryResolve.mockReturnValue(null);
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/no longer configured/);
+    expect(subscriptionService.addSubscription).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the row when the live vendor state cannot be read', async () => {
+    const { service, capability, subscriptionService } = build();
+    capability.fetchSubscriptionState.mockRejectedValue(new Error('read failed'));
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      deletedAt: null,
+      gracePeriodEnd: null,
+      cancelAt: null,
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'TEAM');
+
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.addSubscription).toHaveBeenCalled();
   });
 });
 

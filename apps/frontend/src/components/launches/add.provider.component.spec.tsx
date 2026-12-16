@@ -44,7 +44,24 @@ vi.mock('next/image', () => ({
 }));
 vi.mock('copy-to-clipboard', () => ({ default: mock.copy }));
 vi.mock('@postmill-ai/frontend/components/launches/web3/web3.list', () => ({
-  web3List: [],
+  web3List: [
+    {
+      identifier: 'moltbook',
+      component: ({ onComplete, nonce }: any) => (
+        <button onClick={() => onComplete('MOLTBOOK_API_KEY', nonce)}>
+          complete-moltbook
+        </button>
+      ),
+    },
+    {
+      identifier: 'wrapcast',
+      component: ({ onComplete, nonce }: any) => (
+        <button onClick={() => onComplete('NEYNAR_SIGNER_PAYLOAD', nonce)}>
+          complete-wrapcast
+        </button>
+      ),
+    },
+  ],
 }));
 
 const socialProvider = {
@@ -324,6 +341,122 @@ describe('CustomVariables', () => {
 
     await waitFor(() => expect(mock.toasterShow).toHaveBeenCalled());
     expect(gotoUrl).not.toHaveBeenCalled();
+    expect(mock.closeAll).not.toHaveBeenCalled();
+  });
+});
+
+describe('web3 connect staging', () => {
+  const completeWeb3 = async (
+    identifier: 'moltbook' | 'wrapcast',
+    secret: string
+  ) => {
+    mock.fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/credentials')) {
+        return { ok: true, json: () => Promise.resolve({ ok: true }) };
+      }
+
+      return { ok: true, json: () => Promise.resolve({ url: 'state-token' }) };
+    });
+
+    render(
+      <AddProviderComponent
+        social={[
+          {
+            identifier,
+            name: identifier,
+            isExternal: false,
+            isWeb3: true,
+            usesStagedConnectCode: true,
+          },
+        ]}
+        article={[]}
+        invite={false}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: identifier }));
+    await waitFor(() => expect(mock.openModal).toHaveBeenCalled());
+
+    const modal = mock.openModal.mock.calls[0][0];
+    render(modal.children);
+    fireEvent.click(screen.getByText(`complete-${identifier}`));
+
+    await waitFor(() =>
+      expect(window.location.href).toContain(
+        `/integrations/social/${identifier}`
+      )
+    );
+
+    return secret;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.location.href = '';
+  });
+
+  it.each([
+    ['moltbook', 'MOLTBOOK_API_KEY'],
+    ['wrapcast', 'NEYNAR_SIGNER_PAYLOAD'],
+  ] as const)(
+    '%s stages the connect code in a POST body and never puts it in a URL',
+    async (identifier, secret) => {
+      await completeWeb3(identifier, secret);
+
+      expect(mock.fetch).toHaveBeenCalledWith(
+        `/integrations/social/${identifier}/credentials`,
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            state: 'state-token',
+            credentials: { code: secret },
+          }),
+        })
+      );
+
+      expect(window.location.href).toBe(
+        `/integrations/social/${identifier}?state=state-token&code=state-token`
+      );
+      expect(window.location.href).not.toContain(secret);
+
+      for (const [url] of mock.fetch.mock.calls) {
+        expect(String(url)).not.toContain(secret);
+      }
+      expect(mock.closeAll).toHaveBeenCalled();
+    }
+  );
+
+  it('does not navigate when the staged credential is rejected', async () => {
+    mock.fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith('/credentials')) {
+        return { ok: false, json: () => Promise.resolve({}) };
+      }
+      return { ok: true, json: () => Promise.resolve({ url: 'state-token' }) };
+    });
+
+    render(
+      <AddProviderComponent
+        social={[
+          {
+            identifier: 'moltbook',
+            name: 'moltbook',
+            isExternal: false,
+            isWeb3: true,
+            usesStagedConnectCode: true,
+          },
+        ]}
+        article={[]}
+        invite={false}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'moltbook' }));
+    await waitFor(() => expect(mock.openModal).toHaveBeenCalled());
+
+    render(mock.openModal.mock.calls[0][0].children);
+    fireEvent.click(screen.getByText('complete-moltbook'));
+
+    await waitFor(() => expect(mock.toasterShow).toHaveBeenCalled());
+    expect(window.location.href).toBe('');
     expect(mock.closeAll).not.toHaveBeenCalled();
   });
 });

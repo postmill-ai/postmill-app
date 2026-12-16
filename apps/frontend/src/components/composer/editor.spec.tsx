@@ -246,11 +246,22 @@ describe('EditorWrapper upload completion', () => {
     render(<EditorWrapper totalPosts={1} value="" />);
     expect(uploaderMock.options).not.toBeNull();
 
-    const uploaded = [{ id: 'media-a', name: 'a.png', path: '/a.png' }];
-    uploaderMock.options!.onUploadSuccess(uploaded);
+    const firstBatch = [{ id: 'media-a', name: 'a.png', path: '/a.png' }];
+    uploaderMock.options!.onUploadSuccess(firstBatch);
 
     // Appending the completed batch must not touch the rest of the queue.
-    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(useLaunchStore.getState().global[0].media).toEqual(firstBatch);
+    expect(uploaderMock.clear).not.toHaveBeenCalled();
+    expect([...uploaderMock.state.queue]).toEqual(['batch-a', 'batch-b']);
+
+    // The queued batch still completes and is appended after the first.
+    const secondBatch = [{ id: 'media-b', name: 'b.png', path: '/b.png' }];
+    uploaderMock.options!.onUploadSuccess(secondBatch);
+
+    expect(useLaunchStore.getState().global[0].media).toEqual([
+      ...firstBatch,
+      ...secondBatch,
+    ]);
     expect(uploaderMock.clear).not.toHaveBeenCalled();
     expect([...uploaderMock.state.queue]).toEqual(['batch-a', 'batch-b']);
   });

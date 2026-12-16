@@ -5,6 +5,7 @@ import {
   Logger,
   Param,
   Post,
+  UseFilters,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiTags } from '@nestjs/swagger';
@@ -24,11 +25,18 @@ import { ReplicateCatalogService } from '@postmill-ai/nestjs-libraries/media/rep
 import { ReplicateEnhanceService } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-enhance.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { EstimateDto, RunSyncDto, RunAsyncDto, SaveUrlDto, MergeDto, EnhancePromptDto } from '@postmill-ai/nestjs-libraries/dtos/replicate';
 import { estimate } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 @ApiTags('Replicate Studio')
 @Controller('/media/replicate')
+@UseFilters(MediaBudgetFilter)
 export class ReplicateStudioController {
   private readonly _logger = new Logger(ReplicateStudioController.name);
 
@@ -39,14 +47,17 @@ export class ReplicateStudioController {
     private readonly _fileService: FileService,
     private readonly _permissionsService: PermissionsService,
     private readonly _notificationService: NotificationService,
+    private readonly _storageService: StorageService,
+    private readonly _orgMediaProviderSettings: OrgMediaProviderSettingsService,
   ) {}
 
   // The run routes need operation-aware admission: run/async always persists
   // an artifact, but run/sync's STT branch returns transcript text only (no
-  // File row, no media job). Mirror the PoliciesGuard storage check in-handler
-  // so a capped org is refused before the paid provider call only when the run
-  // will actually write media. Same pattern as StorageController's BYO gate.
-  private async _assertStorageHeadroom(org: Organization) {
+  // File row, no media job). The static STORAGE policy only proves the plan
+  // offers storage; the hosted byte cap is destination-aware and enforced
+  // before the paid provider call so an entitled BYO destination is admitted
+  // while a platform write is refused once the hosted meter is full.
+  private async _assertStoragePlan(org: Organization) {
     const ability = await this._permissionsService.check(
       org.id,
       org.createdAt,
@@ -60,6 +71,31 @@ export class ReplicateStudioController {
         action: AuthorizationActions.Create,
       });
     }
+  }
+
+  // Sync results are persisted later through save-url under the request folder.
+  private async _folderStorageConfigId(
+    orgId: string,
+    folderId?: string | null,
+  ): Promise<string | null> {
+    if (!folderId) return null;
+    const { configId } =
+      await this._storageService.resolveAdapterForFolderWithConfigId(
+        folderId,
+        orgId,
+      );
+    return configId;
+  }
+
+  // Async completions land in the storage bound to the media provider (the
+  // same binding MediaJobLifecycleService uses for saveGeneratedMedia).
+  private async _replicateStorageConfigId(orgId: string): Promise<string | null> {
+    const config = await this._orgMediaProviderSettings.getConfigForProvider(
+      orgId,
+      'replicate',
+    );
+    const bound = config?.storageProviderId ?? null;
+    return bound === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID ? null : bound;
   }
 
   @Get('/status')
@@ -128,7 +164,9 @@ export class ReplicateStudioController {
     @GetUserFromRequest() user: User,
   ) {
     if (body.operation === 'image') {
-      await this._assertStorageHeadroom(org);
+      await this._assertStoragePlan(org);
+      const configId = await this._folderStorageConfigId(org.id, body.folderId);
+      await this._storageService.assertHostedStorageHeadroom(org.id, configId);
       return this._runner.runSync(org.id, user.id, {
         modelId: body.modelId,
         input: body.input,
@@ -160,6 +198,8 @@ export class ReplicateStudioController {
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
   ) {
+    const configId = await this._replicateStorageConfigId(org.id);
+    await this._storageService.assertHostedStorageHeadroom(org.id, configId);
     if (body.operation === 'video' || body.operation === 'image') {
       return this._runner.runAsync(org.id, user.id, {
         modelId: body.modelId,

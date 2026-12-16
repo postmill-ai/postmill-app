@@ -259,13 +259,19 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
-        if (typeof body?.message === 'string' && body.message) {
-          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. Keep the offer open and
+        // surface the failure instead of confirming a discount the server
+        // refused. A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          if (typeof body?.message === 'string' && body.message) {
+            console.warn(`[billing] apply-discount failed: ${body.message}`);
+          }
+          toaster.show(
+            t('error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
         }
-        toaster.show(
-          t('error_occurred', 'An error occurred. Please try again.'),
-          'warning'
-        );
         return;
       }
 
@@ -301,6 +307,10 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
 };
 const normalizePeriod = (p?: string): 'MONTHLY' | 'YEARLY' =>
   p === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+
+const TIER_ORDER: TierKey[] = ['STARTER', 'PRO', 'TEAM', 'AGENCY'];
+const tierRank = (tier?: string) =>
+  Math.max(0, TIER_ORDER.indexOf((tier as TierKey) ?? 'STARTER'));
 
 export const MainBillingComponent: FC<{
   sub?: Subscription;
@@ -346,7 +356,14 @@ export const MainBillingComponent: FC<{
     !!subscription &&
     (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
-  const canPurchase = canManageBilling && configReady && !managedByStore && (!subscription || can('planChange'));
+  // A scheduled cancellation blocks plan changes here too: Stripe keeps the cancellation
+  // and charges a prorated amount, so the customer must resume first.
+  const canPurchase =
+    canManageBilling &&
+    configReady &&
+    !managedByStore &&
+    !subscription?.cancelAt &&
+    (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
   const [period, setPeriod] = useState<'MONTHLY' | 'YEARLY'>(
@@ -505,14 +522,26 @@ export const MainBillingComponent: FC<{
     (billing: TierKey) => async () => {
       const messages = [];
       const currentTier = subscription?.subscriptionTier as TierKey | undefined;
-      if (
-        currentTier &&
-        pricing[billing].team_members < pricing[currentTier].team_members
-      ) {
+      const isDowngrade = !!currentTier && tierRank(billing) < tierRank(currentTier);
+      const selectedPeriod =
+        monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY';
+      // A deferred downgrade keeps the vendor's current billing cycle, so refuse
+      // a simultaneous period change instead of silently dropping the choice.
+      if (isDowngrade && period !== selectedPeriod) {
+        toast.show(
+          t(
+            'billing_downgrade_change_period',
+            'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.'
+          ),
+          'warning'
+        );
+        return;
+      }
+      if (isDowngrade) {
         messages.push(
           t(
-            'billing_team_members_may_be_removed',
-            'Your team members may be removed from your organization'
+            'billing_downgrade_at_renewal',
+            'Your current plan stays active until the end of the billing period. Channels, team members, and other items over the new limits are removed then.'
           )
         );
       }
@@ -530,7 +559,7 @@ export const MainBillingComponent: FC<{
       const res = await fetch('/billing/subscribe', {
         method: 'POST',
         body: JSON.stringify({
-          period: monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY',
+          period: selectedPeriod,
           utm,
           billing,
           ...(dub ? { dub } : {}),
@@ -545,7 +574,7 @@ export const MainBillingComponent: FC<{
         );
         return;
       }
-      const { url, portal } = body;
+      const { url, portal, pendingTier } = body;
       if (url) {
         await track(TrackEnum.InitiateCheckout, {
           value:
@@ -569,11 +598,27 @@ export const MainBillingComponent: FC<{
         ) {
           window.open(portal);
         }
+      } else if (pendingTier) {
+        // A lower-tier selection is deferred to renewal: entitlements stay on
+        // the current plan until then, so show the pending change instead of
+        // pretending it already applied.
+        setSubscription((subs) => ({
+          ...subs!,
+          pendingTier,
+        }));
+        await mutate('/user/subscription');
+        toast.show(
+          t(
+            'billing_downgrade_scheduled',
+            'Your plan will change at the end of the current billing period'
+          )
+        );
       } else {
         setPeriod(monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY');
         setSubscription((subs) => ({
           ...subs!,
           subscriptionTier: billing,
+          pendingTier: null,
           cancelAt: null,
         }));
         mutate(
@@ -595,7 +640,7 @@ export const MainBillingComponent: FC<{
       }
       setLoading(false);
     },
-    [dub, fetch, monthlyOrYearly, mutate, subscription, t, toast, track, user, utm]
+    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, user, utm]
   );
 
   if (user?.isLifetime) {
@@ -642,6 +687,15 @@ export const MainBillingComponent: FC<{
             className="flex-1 bg-newBgColorInner border border-newTableBorder rounded-[4px] p-[24px] gap-[16px] flex flex-col [@media(max-width:1024px)]:items-center"
           >
             <div className="text-[18px]">{name}</div>
+            {subscription?.pendingTier === name.toUpperCase() &&
+              !subscription.cancelAt && (
+                <div className="text-[12px] font-[500] text-amber-500">
+                  {t(
+                    'billing_downgrade_at_renewal_short',
+                    'Downgrade at renewal'
+                  )}
+                </div>
+              )}
             <div className="text-[38px] flex gap-[2px] items-center">
               <div>
                 ${monthlyOrYearly === 'on' ? values.year_price : values.month_price}
@@ -700,9 +754,13 @@ export const MainBillingComponent: FC<{
               {permissions.isResolved &&
                 canManageBilling &&
                 subscription &&
+                !subscription.cancelAt &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
-                can('proration') && (
+                can('proration') &&
+                // Downgrades have no charge today (they apply at renewal), so
+                // only quote a prorated charge for upgrades.
+                tierRank(name) >= tierRank(subscription.subscriptionTier) && (
                   <Prorate
                     period={monthlyOrYearly === 'on' ? 'YEARLY' : 'MONTHLY'}
                     pack={name.toUpperCase() as TierKey}

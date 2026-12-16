@@ -1260,8 +1260,8 @@ describe('AiDesignerConductorService pipeline execution', () => {
     (conductor as any)._saver = saver;
     (conductor as any)._dispatchAgent = vi.fn().mockImplementation((_, agentId) => {
       if (agentId === 'asset') {
-        // The asset agent's pre-flight found no hosted-storage headroom and
-        // deliberately skipped every billable need.
+        // The asset agent's pre-flight found no hosted-storage headroom (or a
+        // write was refused) and deliberately skipped every billable need.
         return Promise.resolve({
           content: JSON.stringify({
             type: 'assets',
@@ -1302,6 +1302,9 @@ describe('AiDesignerConductorService pipeline execution', () => {
     expect(noteCalls).toHaveLength(1);
     expect(noteCalls[0][0].content.md).toContain(
       'the workspace storage is full'
+    );
+    expect(noteCalls[0][0].content.md).toContain(
+      'free up space or add more storage'
     );
     expect(noteCalls[0][0].content.md).not.toContain(
       'no imagery could be generated for'
@@ -7789,7 +7792,8 @@ describe('AiDesignerConductorService video scene generation + media revise', () 
     expect(aiDefaults.imageToVideo).toHaveBeenCalledWith(
       ORG_ID,
       expect.stringContaining('summer promo'),
-      'data:image/png;base64,AAAA'
+      'data:image/png;base64,AAAA',
+      { userId: USER_ID }
     );
     const savedDoc = designService.updateDesign.mock.calls[0][2].doc;
     const videoTrack = savedDoc.outputs[0].tracks.find((t: any) => t.type === 'video');

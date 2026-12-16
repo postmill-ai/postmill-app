@@ -21,6 +21,7 @@ import { Organization, User } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
 import { SocialCommentsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.repository';
+import { getCommentRetentionCutoff } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.retention';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
@@ -33,7 +34,10 @@ import {
   ClientInformation,
   SocialProvider,
   SocialCommentDTO,
+  SocialCommentUpdate,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import { splitReleaseIds } from '@postmill-ai/provider-kernel';
+import { createHash } from 'crypto';
 import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
@@ -495,7 +499,9 @@ export class SocialCommentsService {
     );
 
     return {
-      canReply: this._canReplyWithProvider(provider),
+      canReply:
+        !post.integration.commentsRefreshNeeded &&
+        this._canReplyWithProvider(provider),
       channelName: this._integrationManager.getSocialProviderName(
         post.integration.providerIdentifier,
         { provider, fallback: post.integration.name ?? undefined }
@@ -562,6 +568,10 @@ export class SocialCommentsService {
             post.integration,
             clientInformation,
             JSON.parse(post.settings || '{}'),
+            // The comment may live in a different chat from the post (Telegram
+            // discussion groups), so let the provider route the reply from the
+            // stored raw payload.
+            { parentCommentRaw: comment.raw ?? undefined },
           )
       );
 
@@ -635,6 +645,9 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
+    if (provider?.commentsCapabilities?.like !== true) {
+      throw new BadRequestException('Liking comments is not supported for this channel');
+    }
     if (!provider?.likeComment) {
       if (legacyLinkedinComment) {
         throw new BadRequestException({
@@ -643,9 +656,6 @@ export class SocialCommentsService {
         });
       }
       throw new BadRequestException('Comments not supported for this channel');
-    }
-    if (provider.commentsCapabilities?.like === false) {
-      throw new BadRequestException('Liking comments is not supported for this channel');
     }
 
     const { token } = await this.refreshTokenIfExpired(post.integration, provider, retried);
@@ -727,13 +737,15 @@ export class SocialCommentsService {
     let cursor: string | undefined;
 
     for (let page = 0; page < 5; page++) {
-      const result = await provider.fetchComments(
-        integration.internalId,
-        token,
-        postId,
-        cursor,
-        integration,
-        clientInformation
+      const result = await this._runWithChannelEgress(integration, () =>
+        provider.fetchComments(
+          integration.internalId,
+          token,
+          postId,
+          cursor,
+          integration,
+          clientInformation
+        )
       );
 
       for (const remote of result.comments ?? []) {
@@ -905,7 +917,12 @@ export class SocialCommentsService {
       post.integration.providerIdentifier,
       post.integration.providerVersion ?? undefined
     );
-    if (!provider?.fetchComments || provider.commentsCapabilities?.read === false) return [];
+    if (
+      (!provider?.fetchComments && !provider?.fetchCommentUpdates) ||
+      provider.commentsCapabilities?.read === false
+    ) {
+      return [];
+    }
 
     // Everything this sync knows about the provider is read after this point.
     // Reconciliation must never delete a row created or updated afterwards, so
@@ -969,6 +986,26 @@ export class SocialCommentsService {
       post.integration.providerConfigId
     ).catch(() => undefined);
 
+    // Queue-backed sources (Telegram getUpdates) are bot-wide: reading them per
+    // post acknowledges updates for every other post the first time one post
+    // syncs. Drain once, persist every reply against its own post, then advance
+    // the platform cursor. Reconciliation never runs for these sources.
+    if (provider.fetchCommentUpdates) {
+      return this._syncQueuedComments(
+        orgId,
+        post,
+        provider,
+        token,
+        clientInformation
+      );
+    }
+
+    // Comments older than the retention window are owned by the prune sweep.
+    // They can still be returned by the platform for posts inside POST_DAYS_BACK,
+    // so syncing them would re-create or restore rows the prune just removed and
+    // repeat the churn on every sweep (KAN-1420).
+    const retentionCutoff = getCommentRetentionCutoff();
+
     while (hasMore && attempts < MAX_PAGES) {
       attempts++;
       try {
@@ -1025,7 +1062,15 @@ export class SocialCommentsService {
           // must not fire `comment.new`.
           const isOwn =
             comment.isOwn === true || this._isOwnComment(comment, post.integration);
+          const platformCreatedAt = comment.createdAt
+            ? new Date(comment.createdAt)
+            : undefined;
+          // Mark as seen so reconciliation does not mistake a retention-expired
+          // row for an on-platform deletion, but do not persist it.
           syncedIds.add(comment.platformCommentId);
+          if (platformCreatedAt && platformCreatedAt < retentionCutoff) {
+            continue;
+          }
           await this._socialCommentsRepository.upsertComment({
             organizationId: orgId,
             postId: post.id,
@@ -1041,9 +1086,9 @@ export class SocialCommentsService {
             replyCount: comment.replyCount,
             likedByMe: comment.likedByMe,
             isOwn: isOwn || undefined,
-            platformCreatedAt: comment.createdAt ? new Date(comment.createdAt) : undefined,
+            platformCreatedAt,
             raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-          });
+          }, { restoreDeleted: true });
 
           // Our own replies are not incoming work: they must not fire the
           // comment.new webhook (classification already excludes isOwn rows).
@@ -1101,15 +1146,29 @@ export class SocialCommentsService {
     if (hasMore) fullySynced = false;
 
     // Reconcile on-platform deletions only when we have the authoritative full
-    // set; otherwise we'd soft-delete comments we simply didn't page to.
-    if (fullySynced) {
+    // set; otherwise we'd soft-delete comments we simply didn't page to. Queue
+    // sources (Telegram) opt out entirely: an empty queue is not an empty list.
+    //
+    // Only top-level comments are reconciled. Most platform comment listings
+    // (Hashnode's `post.comments` included) enumerate top-level comments and not
+    // their replies, so a stored reply missing from `syncedIds` is not evidence
+    // that it was deleted on the platform. Soft-deleting it would hide a reply
+    // we just posted (a reply row is written locally with its parent id and is
+    // never returned by a top-level-only sweep).
+    if (fullySynced && provider.commentsCapabilities?.reconcileDeletions !== false) {
       const existing = await this._socialCommentsRepository.getActiveCommentIds(
         post.id,
         orgId,
         snapshotAt,
       );
+      // Some adapters anchor a direct comment to the post id instead of leaving
+      // its parent empty (Slack, Telegram, the Mastodon-API and Misskey-API
+      // families, Bluesky). Those rows are still top-level for reconciliation;
+      // only rows whose parent is another comment id are replies we must keep.
+      const isReconcilable = (c: { parentPlatformCommentId?: string | null }) =>
+        !c.parentPlatformCommentId || c.parentPlatformCommentId === post.releaseId;
       const toDelete = existing
-        .filter((c) => !syncedIds.has(c.platformCommentId))
+        .filter((c) => isReconcilable(c) && !syncedIds.has(c.platformCommentId))
         .map((c) => c.id);
       await this._socialCommentsRepository.softDeleteCommentsByIds(
         toDelete,
@@ -1121,6 +1180,416 @@ export class SocialCommentsService {
     const count = await this._socialCommentsRepository.countComments(post.id, orgId);
     await this._postsService.updateCommentCount(post.id, count, orgId);
     return newCommentIds;
+  }
+
+  /**
+   * Durable cursor for a bot-wide comment queue. Keyed by the bot credential
+   * (not the channel/integration) so every channel sharing one bot uses the same
+   * offset; hashed so the secret never lands in Redis/logs. Under the platform
+   * app every org shares one bot (and therefore one cursor), which is why a
+   * drain dispatches comments across organizations — see `_syncQueuedComments`.
+   */
+  private _commentUpdateCursorKey(
+    providerIdentifier: string,
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
+  ): string {
+    const botIdentity =
+      clientInformation?.client_id ||
+      clientInformation?.token ||
+      fallbackIdentity ||
+      '__missing-credential__';
+    const digest = createHash('sha256')
+      .update(botIdentity)
+      .digest('hex')
+      .slice(0, 32);
+    return `comments:update-cursor:${providerIdentifier}:${digest}`;
+  }
+
+  /**
+   * The bot-wide queue cursor stored by the last drain. The connect dialog
+   * polls the same queue, so it resumes from here instead of re-reading (and
+   * re-acknowledging) updates this bot's comment sweeps already consumed.
+   */
+  async getQueuedCommentCursor(
+    providerIdentifier: string,
+    clientInformation?: ClientInformation
+  ): Promise<string | undefined> {
+    const cursorKey = this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation
+    );
+    try {
+      return (await ioRedis.get(cursorKey)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Persist replies drained by another consumer of the bot queue (the Telegram
+   * connect dialog) through the same target resolution and cursor key as
+   * `_syncQueuedComments`. Reading `getUpdates` past a page acknowledges it, so
+   * the connect poll hands replies here before it may move on.
+   */
+  async persistQueuedCommentReplies(
+    providerIdentifier: string,
+    updates: SocialCommentUpdate[],
+    nextCursor: string | undefined,
+    clientInformation?: ClientInformation
+  ): Promise<void> {
+    const cursorKey = this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation
+    );
+    await this._persistQueuedUpdates(
+      providerIdentifier,
+      updates,
+      nextCursor,
+      cursorKey
+    );
+  }
+
+  private async _syncQueuedComments(
+    orgId: string,
+    post: Post & { integration: Integration },
+    provider: SocialProvider,
+    token: string,
+    clientInformation?: ClientInformation
+  ): Promise<string[]> {
+    const cursorKey = this._commentUpdateCursorKey(
+      post.integration.providerIdentifier,
+      clientInformation,
+      post.integration.providerConfigId || post.integration.id
+    );
+
+    let cursor: string | undefined;
+    try {
+      cursor = (await ioRedis.get(cursorKey)) ?? undefined;
+    } catch {
+      // A missing cursor only means Telegram replays its pending queue; the
+      // upserts below are idempotent.
+      cursor = undefined;
+    }
+
+    let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
+    try {
+      result = await provider.fetchCommentUpdates!(
+        post.integration.internalId,
+        token,
+        post.integration,
+        cursor,
+        clientInformation
+      );
+    } catch (err: unknown) {
+      const detail =
+        err instanceof RefreshToken || err instanceof BadBody
+          ? err.message
+          : undefined;
+      this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
+        organizationId: orgId,
+        integrationId: post.integration.id,
+        providerIdentifier: post.integration.providerIdentifier,
+        postId: post.id,
+        errorName: err instanceof Error ? err.name : 'UnknownError',
+        ...(detail ? { detail } : {}),
+      });
+      return [];
+    }
+
+    return this._persistQueuedUpdates(
+      post.integration.providerIdentifier,
+      result.updates ?? [],
+      result.nextCursor,
+      cursorKey,
+      {
+        fallbackIntegrationId: post.integrationId ?? post.integration.id,
+        newCommentOrgId: orgId,
+      }
+    );
+  }
+
+  // The chat a comment's message lives in, read from its stored raw payload
+  // (`raw.chat.id`). This can differ from the chat an update was dispatched
+  // under: a linked discussion-group comment is stored from the group's copy
+  // but dispatched as the channel post it replies to. Fall back to the
+  // dispatched chat for payloads that carry no chat.
+  private _queuedCommentChatId(
+    comment: SocialCommentDTO,
+    fallbackChatId: string
+  ): string {
+    let raw = comment.raw;
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        raw = undefined;
+      }
+    }
+    const chatId =
+      raw && typeof raw === 'object' ? raw.chat?.id : undefined;
+    return chatId === undefined || chatId === null
+      ? fallbackChatId
+      : String(chatId);
+  }
+
+  /**
+   * Shared write path for a bot-wide queue drain. Callers own the cursor: this
+   * only resolves each (chat, replied-to message) pair to a post and writes the
+   * comment, webhook and comment count, then stores `nextCursor` when every
+   * write succeeded. Storing the cursor is what confirms the batch to Telegram,
+   * so it must happen after the comments are committed.
+   *
+   * Each caller is the batch's only consumer: whoever persists a reply also
+   * dispatches its `comment.new` webhook, because the stored cursor then skips
+   * it in every later drain.
+   *
+   * Message ids are only unique within a chat, and one bot can be shared by
+   * many channels — including channels in other organizations. Resolution
+   * therefore runs across every Telegram integration on the drained chats and
+   * each comment is written with its own post's `organizationId`.
+   */
+  private async _persistQueuedUpdates(
+    providerIdentifier: string,
+    updates: SocialCommentUpdate[],
+    nextCursor: string | undefined,
+    cursorKey: string,
+    options: {
+      fallbackIntegrationId?: string;
+      newCommentOrgId?: string;
+    } = {}
+  ): Promise<string[]> {
+    const newCommentIds: string[] = [];
+    if (!updates.length) {
+      // A settled page with no replies only advances the cursor (the connect
+      // poll persists its progress so another replica resumes there).
+      await this._storeCommentUpdateCursor(cursorKey, nextCursor);
+      return newCommentIds;
+    }
+
+    const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
+    const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
+    const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
+      providerIdentifier,
+      chatIds,
+      releaseIds
+    );
+
+    const targetKey = (chatId: string, releaseId: string) =>
+      `${chatId}\u0000${releaseId}`;
+    const targets = new Map<
+      string,
+      {
+        id: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
+    >();
+    for (const target of targetPosts) {
+      if (target.releaseId && target.integration?.token) {
+        const entry = {
+          id: target.id,
+          organizationId: target.organizationId,
+          integrationId: target.integrationId ?? null,
+        };
+        // An album post stores a compound release id ('42,43'), while a reply
+        // targets one of its message ids.
+        for (const releaseId of splitReleaseIds(target.releaseId)) {
+          targets.set(targetKey(target.integration.token, releaseId), entry);
+        }
+      }
+    }
+
+    // A nested reply targets another comment, not the post. Resolve the stored
+    // parent by (chat, platform comment id) so the reply can be stored as its
+    // child instead of being dropped; `commentTargets` also carries comments
+    // stored earlier in this same drain, because the parent may not be in the
+    // database yet (Telegram delivers the queue oldest first).
+    const unmatched = updates.filter(
+      (u) => !targets.has(targetKey(u.chatPlatformId, u.postPlatformId))
+    );
+    const parentCommentIds = [
+      ...new Set(unmatched.map((u) => u.postPlatformId).filter(Boolean)),
+    ];
+    const storedParents = parentCommentIds.length
+      ? await this._socialCommentsRepository.getCommentsByCommentQueueReplyTargets(
+          providerIdentifier,
+          chatIds,
+          parentCommentIds
+        )
+      : [];
+    const commentTargets = new Map<
+      string,
+      {
+        postId: string;
+        organizationId: string;
+        integrationId: string | null;
+      }
+    >();
+    for (const parent of storedParents) {
+      commentTargets.set(
+        targetKey(parent.chatPlatformId, parent.platformCommentId),
+        {
+          postId: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId ?? null,
+        }
+      );
+    }
+
+    const affectedPosts = new Map<
+      string,
+      { postId: string; organizationId: string }
+    >();
+    const knownByPost = new Map<string, Set<string>>();
+    for (const update of updates) {
+      const comment = update.comment;
+      let target = targets.get(
+        targetKey(update.chatPlatformId, update.postPlatformId)
+      );
+      let parentPlatformCommentId = comment.parentPlatformCommentId;
+      if (!target) {
+        const parent = commentTargets.get(
+          targetKey(update.chatPlatformId, update.postPlatformId)
+        );
+        if (!parent) {
+          // Not a Postmill post or stored comment in that chat — deliberately
+          // dropped, since the update carries no Postmill data. Every update we
+          // can place is persisted before the cursor below acknowledges it.
+          continue;
+        }
+        target = {
+          id: parent.postId,
+          organizationId: parent.organizationId,
+          integrationId: parent.integrationId,
+        };
+        parentPlatformCommentId = update.postPlatformId;
+      }
+      const integrationId =
+        target.integrationId ?? options.fallbackIntegrationId;
+      if (!integrationId) {
+        // A comment row always belongs to an integration; without one there is
+        // nothing to attribute it to.
+        continue;
+      }
+
+      let knownCommentIds = knownByPost.get(target.id);
+      if (!knownCommentIds) {
+        knownCommentIds = new Set(
+          (
+            await this._socialCommentsRepository.getKnownCommentIds(
+              integrationId,
+              updates.map((update) => update.comment.platformCommentId),
+              target.organizationId
+            )
+          ).map((comment) => comment.platformCommentId)
+        );
+        knownByPost.set(target.id, knownCommentIds);
+      }
+
+      await this._socialCommentsRepository.upsertComment({
+        organizationId: target.organizationId,
+        postId: target.id,
+        integrationId,
+        platformCommentId: comment.platformCommentId,
+        parentPlatformCommentId,
+        authorId: comment.author.id,
+        authorName: comment.author.name,
+        authorUsername: comment.author.username,
+        authorPicture: comment.author.picture,
+        content: comment.content,
+        likeCount: comment.likeCount,
+        replyCount: comment.replyCount,
+        likedByMe: comment.likedByMe,
+        platformCreatedAt: comment.createdAt
+          ? new Date(comment.createdAt)
+          : undefined,
+        raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
+      });
+      affectedPosts.set(target.id, {
+        postId: target.id,
+        organizationId: target.organizationId,
+      });
+      // Key the same-drain parent by the chat its message actually lives in.
+      // A linked discussion-group comment is dispatched under the channel post
+      // it replies to, but the comment's own message (and every reply to it)
+      // belongs to the group chat; keying by the dispatched chat would file the
+      // group message id under the channel and lose the nested reply.
+      commentTargets.set(
+        targetKey(
+          this._queuedCommentChatId(comment, update.chatPlatformId),
+          comment.platformCommentId
+        ),
+        {
+          postId: target.id,
+          organizationId: target.organizationId,
+          integrationId,
+        }
+      );
+
+      if (knownCommentIds.has(comment.platformCommentId)) {
+        continue;
+      }
+      knownCommentIds.add(comment.platformCommentId);
+      if (
+        !options.newCommentOrgId ||
+        target.organizationId === options.newCommentOrgId
+      ) {
+        newCommentIds.push(comment.platformCommentId);
+      }
+
+      try {
+        await this._webhooksService.dispatchEvent(
+          target.organizationId,
+          'comment.new',
+          {
+            postId: target.id,
+            commentId: comment.platformCommentId,
+            content: comment.content,
+            authorName: comment.author.name,
+            integrationId,
+          }
+        );
+      } catch {
+        // best-effort webhook dispatch
+      }
+    }
+
+    // Persisted before acknowledging: storing the cursor is what confirms this
+    // batch to Telegram on the next read. A failure here only replays the batch.
+    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
+
+    for (const affected of affectedPosts.values()) {
+      const count = await this._socialCommentsRepository.countComments(
+        affected.postId,
+        affected.organizationId
+      );
+      await this._postsService.updateCommentCount(
+        affected.postId,
+        count,
+        affected.organizationId
+      );
+    }
+    return newCommentIds;
+  }
+
+  /**
+   * Persisted cursor for a bot-wide queue. Only called after every reply in the
+   * batch has been written; a failure here simply replays the batch, because
+   * the platform offset only advances once the stored cursor comes back.
+   */
+  private async _storeCommentUpdateCursor(
+    cursorKey: string,
+    nextCursor: string | undefined
+  ): Promise<void> {
+    if (!nextCursor) {
+      return;
+    }
+    try {
+      await ioRedis.set(cursorKey, nextCursor, 'EX', 60 * 60 * 24 * 30);
+    } catch {
+      // Cursor persistence is best-effort; the next drain replays idempotently.
+    }
   }
 
   private readonly _classificationSchema = z.object({
@@ -1460,6 +1929,11 @@ Return valid JSON matching the requested schema.`,
     return this._socialCommentsRepository.incrementSavedReplyUsage(id, orgId);
   }
 
+  /**
+   * Likes are only offered when the channel's provider can act on them on the
+   * platform. A provider that declares `like: false` must never surface a
+   * control whose click can only fabricate local state or fail at the API.
+   */
   private canLikeComments(integration?: {
     providerIdentifier?: string;
     providerVersion?: string | null;
@@ -1469,14 +1943,19 @@ Return valid JSON matching the requested schema.`,
       integration.providerIdentifier,
       integration.providerVersion ?? undefined,
     );
-    return provider?.commentsCapabilities?.like !== false;
+    return provider?.commentsCapabilities?.like === true;
   }
 
   private canReplyToComments(integration?: {
     providerIdentifier?: string;
     providerVersion?: string | null;
+    commentsRefreshNeeded?: boolean;
   } | null): boolean {
     if (!integration?.providerIdentifier) return false;
+    // Comment sync is paused until reconnect: hide reply actions on the
+    // surfaces that derive capability from the API, matching the endpoint
+    // guard in replyToComment/replyToPost.
+    if (integration.commentsRefreshNeeded) return false;
     const provider = this._integrationManager.getSocialIntegrationUnchecked?.(
       integration.providerIdentifier,
       integration.providerVersion ?? undefined,
@@ -1521,19 +2000,33 @@ Return valid JSON matching the requested schema.`,
     ).catch(() => undefined);
 
     try {
+      // A top-level comment belongs to the post, not to a comment. Providers
+      // with a dedicated root-comment operation use it; the rest treat the
+      // published post id as the reply target (valid on platforms whose reply
+      // endpoint accepts the post itself).
+      const targetId = this._commentTargetId(post);
       const result = await this._runWithChannelEgress(
         post.integration,
         () =>
-          provider.replyToComment(
-            this._commentTargetId(post),
-            token,
-            post.releaseId,
-            post.releaseId,
-            message,
-            post.integration,
-            clientInformation,
-            JSON.parse(post.settings || '{}'),
-          )
+          provider.createComment
+            ? provider.createComment(
+                targetId,
+                token,
+                post.releaseId,
+                message,
+                post.integration,
+                clientInformation,
+              )
+            : provider.replyToComment!(
+                targetId,
+                token,
+                post.releaseId,
+                post.releaseId,
+                message,
+                post.integration,
+                clientInformation,
+                JSON.parse(post.settings || '{}'),
+              )
       );
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
