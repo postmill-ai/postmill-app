@@ -91,7 +91,9 @@ grid page). Callers treat it as best-effort — the saved file is already the du
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+(no `override`). It sends each owner a separate in-app row addressed with `inAppTargetUserId`, so
+the quota alert never appears for non-owners and owners have independent read state.
+`notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
 backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries

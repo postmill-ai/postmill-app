@@ -1027,15 +1027,21 @@ describe('NotificationService', () => {
 
       await service.notifyMediaProviderQuota('org-1', 'replicate');
 
-      expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
-        orgId: 'org-1',
-        category: 'media',
-        link: '/settings/content/ai-media',
-        targetUserIds: ['owner-1', 'owner-2'],
-        channels: { email: true, push: false, inApp: true, comms: false },
-      }));
-      expect(notifySpy.mock.calls[0][0].override).toBeUndefined();
-      expect(notifySpy.mock.calls[0][0].message).toContain('replicate');
+      expect(notifySpy).toHaveBeenCalledTimes(2);
+      for (const ownerId of ['owner-1', 'owner-2']) {
+        expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({
+          orgId: 'org-1',
+          category: 'media',
+          link: '/settings/content/ai-media',
+          targetUserIds: [ownerId],
+          inAppTargetUserId: ownerId,
+          channels: { email: true, push: false, inApp: true, comms: false },
+        }));
+      }
+      for (const [options] of notifySpy.mock.calls) {
+        expect(options.override).toBeUndefined();
+        expect(options.message).toContain('replicate');
+      }
     });
 
     it('does not call notify when the organization has no active owners', async () => {
