@@ -449,11 +449,24 @@ export class DesignBulkCreateService extends DesignBulkService {
     return sources;
   }
 
-  private async _writeProgress(jobId: string, done: number, total: number): Promise<boolean> {
+  private async _writeProgress(
+    orgId: string,
+    jobId: string,
+    done: number,
+    total: number
+  ): Promise<boolean> {
     try {
-      const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-      if (job?.status !== 'processing') return false;
-      await this._aiSettings.updateMediaJob(job.organizationId, jobId, { status: 'processing' });
+      // Heartbeat and liveness check in ONE conditional write (§3.1): the claim
+      // bumps `updatedAt` only while the row is still `processing`. A separate read
+      // followed by an unconditional write let the stuck-export sweep fail the job
+      // in between, and the write then put it back in `processing`.
+      const owned = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'processing'
+      );
+      if (owned !== 1) return false;
       await ioRedis.set(
         progressKey(jobId),
         JSON.stringify({ done, total, updatedAt: Date.now() }),
@@ -833,7 +846,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           throw new Error(`Row ${index + 1}: ${result.error}`);
         }
         results.push(result);
-        if (!(await this._writeProgress(jobId, index + 1, rows.length))) {
+        if (!(await this._writeProgress(orgId, jobId, index + 1, rows.length))) {
           throw new Error('Bulk Create was cancelled before completion');
         }
       }
@@ -929,16 +942,26 @@ export class DesignBulkCreateService extends DesignBulkService {
         })
       );
       generatedFileIds.add(artifactFile.id);
-      const current = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-      if (current?.status !== 'processing') {
+      // §3.1: claim the terminal transition in the SAME write that records the
+      // outcome. The row may have been failed by the stuck-export sweep (Bulk Create
+      // shares its provider) after our last heartbeat; a sweep-declared-dead job must
+      // stay dead, not be flipped back to `completed` with a live artifact. The
+      // conditional claim also means no poller ever sees `completed` without its ZIP.
+      // Losing the claim throws, so the catch below rolls the artifact back.
+      const finishing = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'completed',
+        {
+          artifactUrl: artifactPath,
+          inputJson: JSON.stringify(results),
+          error: null,
+        }
+      );
+      if (finishing !== 1) {
         throw new Error('Bulk Create was cancelled before completion');
       }
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'completed',
-        artifactUrl: artifactPath,
-        inputJson: JSON.stringify(results),
-        error: null,
-      });
       // The dialog only polls while it is open. Persist a notice for the
       // initiator so a batch that finishes after the dialog (or tab) is closed
       // still points at the finished artifacts.
@@ -959,12 +982,26 @@ export class DesignBulkCreateService extends DesignBulkService {
       }
       const message = ((error as Error)?.message || 'Bulk Create failed').slice(0, 1000);
       this._logger.warn(`Bulk Create ${jobId} failed: ${message}`);
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: message,
-        inputJson: results.length ? JSON.stringify(results) : undefined,
-      });
-      await this.notifyBulkCreateFailed(job, message, payload?.userId);
+      // Record the failure only while this runner still owns the job. A sweep that
+      // already failed it keeps its own terminal outcome (and reason) instead of
+      // being rewritten by a runner that merely discovered it too late.
+      const failed = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'failed',
+        {
+          error: message,
+          inputJson: results.length ? JSON.stringify(results) : undefined,
+        }
+      );
+      if (failed !== 1) {
+        this._logger.warn(
+          `Bulk Create ${jobId}: job is already terminal, keeping its recorded outcome`
+        );
+      } else {
+        await this.notifyBulkCreateFailed(job, message, payload?.userId);
+      }
     } finally {
       await Promise.all([
         ioRedis.del(payloadKey(jobId)),
