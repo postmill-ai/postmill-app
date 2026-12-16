@@ -135,15 +135,19 @@ runs:
         fi
         echo "recreated=$recreated" >> "$GITHUB_OUTPUT"
 
-        # 3. Keep `universe` enabled even when the runner supplied its own
-        #    ubuntu.sources. The video renderer needs ffmpeg (KAN-300), and an
-        #    image can ship Components: main restricted. Appending to the
-        #    existing list leaves the rest of the file alone (deb822 and legacy
-        #    one-line forms).
-        sudo sed -i -E \
-          -e '/^Components:/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
-          -e '/^deb[[:space:]]/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
-          "$sources"
+        # 3. Keep `universe` enabled in every retained Ubuntu source file. The
+        #    video renderer needs ffmpeg (KAN-300), and an image can ship
+        #    Components: main restricted (deb822) or legacy one-line `deb`
+        #    entries without universe. Appending to each matching line leaves
+        #    the rest of the file alone and is idempotent across retries.
+        for file in "$sources" /etc/apt/sources.list \
+          /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+          [ -f "$file" ] || continue
+          sudo sed -i -E \
+            -e '/^Components:/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
+            -e '/^deb[[:space:]]/{/[[:space:]]universe([[:space:]]|$)/!s/[[:space:]]*$/ universe/;}' \
+            "$file"
+        done
 
     - name: Install apt packages
       shell: bash

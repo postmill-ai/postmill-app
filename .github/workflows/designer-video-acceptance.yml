@@ -92,6 +92,9 @@ jobs:
             ffmpeg libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev
             build-essential g++ libpixman-1-dev
 
+      - name: Verify ffmpeg is available
+        run: ffmpeg -version
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
