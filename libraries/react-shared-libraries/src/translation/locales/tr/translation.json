@@ -945,6 +945,7 @@
   "no_templates": "Henüz gönderi şablonu oluşturulmadı",
   "templates_empty_hint": "Gönderi şablonları, kanal, içerik ve medya gruplarını birlikte kaydetmenizi sağlar; böylece yeni gönderiler oluştururken bunları hızlıca yeniden kullanabilirsiniz.",
   "failed_loading_templates": "Şablonlar yüklenemedi",
+  "failed_loading_integrations": "Entegrasyonlar yüklenemedi",
   "template_saved": "Şablon başarıyla kaydedildi",
   "template_save_failed": "Şablon kaydedilemedi",
   "template_deleted": "Şablon başarıyla silindi",

@@ -945,6 +945,7 @@
   "no_templates": "Chưa có mẫu bài đăng nào được tạo",
   "templates_empty_hint": "Mẫu bài đăng cho phép bạn lưu chung nhóm kênh, nội dung và media để có thể nhanh chóng tái sử dụng khi tạo bài đăng mới.",
   "failed_loading_templates": "Tải mẫu thất bại",
+  "failed_loading_integrations": "Tải tích hợp thất bại",
   "template_saved": "Đã lưu mẫu thành công",
   "template_save_failed": "Lưu mẫu thất bại",
   "template_deleted": "Đã xóa mẫu thành công",

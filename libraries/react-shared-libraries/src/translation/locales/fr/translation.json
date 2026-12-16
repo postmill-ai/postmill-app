@@ -948,6 +948,7 @@
   "no_templates": "Aucun modèle de publication créé pour le moment",
   "templates_empty_hint": "Les modèles de publication vous permettent d'enregistrer ensemble des groupes de canaux, de contenu et de médias afin de les réutiliser rapidement lors de la création de nouvelles publications.",
   "failed_loading_templates": "Échec du chargement des modèles",
+  "failed_loading_integrations": "Échec du chargement des intégrations",
   "template_saved": "Modèle enregistré avec succès",
   "template_save_failed": "Échec de l'enregistrement du modèle",
   "template_deleted": "Modèle supprimé avec succès",

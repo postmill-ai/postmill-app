@@ -948,6 +948,7 @@
   "no_templates": "Nessun modello di post creato finora",
   "templates_empty_hint": "I modelli di post ti permettono di salvare insieme gruppi di canali, contenuti e media, così puoi riutilizzarli rapidamente quando crei nuovi post.",
   "failed_loading_templates": "Caricamento dei modelli non riuscito",
+  "failed_loading_integrations": "Caricamento delle integrazioni non riuscito",
   "template_saved": "Modello salvato con successo",
   "template_save_failed": "Salvataggio del modello non riuscito",
   "template_deleted": "Modello eliminato con successo",

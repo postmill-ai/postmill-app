@@ -945,6 +945,7 @@
   "no_templates": "Noch keine Beitragsvorlagen erstellt",
   "templates_empty_hint": "Mit Beitragsvorlagen kannst du Gruppen aus Kanälen, Inhalten und Medien zusammen speichern, um sie beim Erstellen neuer Beiträge schnell wiederzuverwenden.",
   "failed_loading_templates": "Vorlagen konnten nicht geladen werden",
+  "failed_loading_integrations": "Integrationen konnten nicht geladen werden",
   "template_saved": "Vorlage erfolgreich gespeichert",
   "template_save_failed": "Vorlage konnte nicht gespeichert werden",
   "template_deleted": "Vorlage erfolgreich gelöscht",

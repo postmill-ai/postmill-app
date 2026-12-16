@@ -953,6 +953,7 @@
   "no_templates": "Nie utworzono jeszcze szablonów postów",
   "templates_empty_hint": "Szablony postów pozwalają zapisać razem grupy kanałów, treści i multimediów, aby szybko używać ich ponownie przy tworzeniu nowych postów.",
   "failed_loading_templates": "Nie udało się wczytać szablonów",
+  "failed_loading_integrations": "Nie udało się wczytać integracji",
   "template_saved": "Szablon został zapisany",
   "template_save_failed": "Nie udało się zapisać szablonu",
   "template_deleted": "Szablon został usunięty",
