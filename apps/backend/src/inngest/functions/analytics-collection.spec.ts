@@ -181,10 +181,10 @@ describe('createAnalyticsSyncOrg (per-org event handler)', () => {
             functionId: 'analytics-sync-integration',
           }),
         }),
-        data: expect.objectContaining({
+        data: {
           organizationId: 'org-9',
           id: 'int-1',
-        }),
+        },
       })
     );
     expect(step.sendEvent).not.toHaveBeenCalledWith(

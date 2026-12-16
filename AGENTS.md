@@ -230,11 +230,16 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
   the backing session ID (`sid`). HTTP and collaboration auth resolution reject
   missing/revoked/expired/wrong-user sessions; sliding renewal preserves `sid` and
   extends active sessions. Legacy unbound tokens expire at their existing `exp`
-  without renewal; legacy exp-less session tokens are rejected. Invite cookies
-  require string `orgId`/invite `id` claims and a valid future `timeLimit`; non-invite purposes are
-  rejected.
-  `POST /enterprise/create-user`, `/enterprise/url`, and `/enterprise/delete-channel` use only
-  a separate `ENTERPRISE_PROVISIONING_SECRET`, require
+  without renewal; legacy exp-less session tokens are rejected. Session auth rejects
+  purpose-scoped tokens and the pre-purpose reset (`{ id, expires }`) and
+  pending-activation (`activated: false`) shapes. Reset links carry
+  `purpose: 'password_reset'` with a 20-minute `exp` and are single-use (bound to the
+  current password hash). Invite cookies require string `orgId`/invite `id` claims and
+  a valid future `timeLimit`; non-invite purposes are rejected. Activation links carry
+  `purpose: 'activation'` and a 7-day `exp`; activation rejects reset/session tokens
+  before any user lookup.
+  `POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and
+  `POST /public/modify-subscription` use only a separate `ENTERPRISE_PROVISIONING_SECRET`, require
   `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.
   IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
