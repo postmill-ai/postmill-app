@@ -4,6 +4,7 @@ import {
   NormalizedPaymentEvent,
   NormalizedSubscriptionState,
   PaymentsAddonSpec,
+  PaymentsCancelResult,
   PaymentsCapability,
   PaymentsCapabilityFlags,
   PaymentsCharge,
@@ -881,17 +882,47 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     };
   }
 
-  async cancelNow(customerRef: string): Promise<void> {
-    const subscriptions = (await this._listSubscriptions(customerRef)).filter(
-      (f) =>
-        f.status !== 'canceled' &&
-        f.status !== 'incomplete_expired' &&
-        f.metadata?.service === SERVICE_TAG,
-    );
-    if (!subscriptions.length) {
-      throw new Error('No active subscription found');
+  async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
+    let subscriptions: Stripe.Subscription[];
+    try {
+      subscriptions = (await this._listSubscriptions(customerRef)).filter((s) =>
+        this._isCancelable(s),
+      );
+    } catch (err) {
+      // The customer is already gone from Stripe (deleted account/data). There
+      // is nothing left to cancel, so this is a confirmed teardown — not an
+      // auth/network failure, which still throws.
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
     }
-    await Promise.all(subscriptions.map((s) => this.stripe.subscriptions.cancel(s.id)));
+    if (!subscriptions.length) {
+      return { canceled: false };
+    }
+    // Tear down the base AND every add-on. Cancelling one arbitrary row (the
+    // list is newest-first, so usually an add-on) left the rest billing while
+    // the caller deleted the org's subscription row (KAN-711). Handle a raced
+    // 404 per row so one lost race cannot hide another row's real error.
+    const cancelled = await Promise.all(
+      subscriptions.map((s) =>
+        this.stripe.subscriptions.cancel(s.id).then(
+          () => true,
+          (err) => {
+            if (this._isStripeNotFound(err)) {
+              return false;
+            }
+            throw err;
+          },
+        ),
+      ),
+    );
+    return { canceled: cancelled.some(Boolean) };
+  }
+
+  private _isStripeNotFound(err: unknown): boolean {
+    const error = err as { statusCode?: number; code?: string };
+    return error?.statusCode === 404 || error?.code === 'resource_missing';
   }
 
   async finishTrial(customerRef: string): Promise<void> {
