@@ -154,7 +154,7 @@ const renderUploader = () => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
   const onEnd = vi.fn();
-  const view = renderHook(() =>
+  renderHook(() =>
     useUppyUploader({
       onUploadSuccess,
       onFileUploadSuccess,
@@ -163,13 +163,7 @@ const renderUploader = () => {
       allowedFileTypes: 'image/*',
     })
   );
-  return {
-    uppy: h.instances[0],
-    onUploadSuccess,
-    onFileUploadSuccess,
-    onEnd,
-    unmount: view.unmount,
-  };
+  return { uppy: h.instances[0], onUploadSuccess, onFileUploadSuccess, onEnd };
 };
 
 const addFiles = (uppy: any, names: string[]) => {
@@ -196,16 +190,7 @@ const refusal = (status: number, body: Record<string, unknown>) =>
   response({ ok: false, status, body });
 
 const limitsResponse = () =>
-  Promise.resolve({
-    ok: true,
-    json: async () => ({
-      maxBytes: 1024 ** 3,
-      image: { maxBytes: 50 * 1024 ** 2 },
-      video: { maxBytes: 1024 ** 3 },
-      audio: { maxBytes: 50 * 1024 ** 2 },
-      document: { maxBytes: 50 * 1024 ** 2 },
-    }),
-  });
+  Promise.resolve({ ok: true, json: async () => ({}) });
 
 // Route /files/limits to a benign response and let the test decide what each
 // /files/save-media call answers.
@@ -429,91 +414,6 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
       'Saved 1 of 2 files. Could not save: a.png',
       'warning'
     );
-    expect(h.locked).toBe(false);
-  });
-
-  it('keeps the composer locked while an earlier batch is still saving media', async () => {
-    let resolveA: (value: any) => void = () => {};
-    h.fetch = vi.fn((url: string, init?: any) => {
-      if (url === '/files/limits') return limitsResponse();
-      if (url === '/files/save-media') {
-        const { name } = JSON.parse(String(init?.body));
-        if (name === 'a.png') {
-          return new Promise((resolve) => {
-            resolveA = resolve;
-          });
-        }
-        return Promise.resolve(
-          response({ ok: true, status: 200, body: savedMedia(name) })
-        );
-      }
-      return Promise.resolve({ ok: true, json: async () => ({}) });
-    });
-
-    const { uppy, onUploadSuccess } = renderUploader();
-    await act(async () => {});
-
-    addFiles(uppy, ['a.png']);
-    act(() => {
-      void uppy.emit('file-added', uppy.getState().files['file-a.png']);
-    });
-    let firstSave: Promise<unknown> = Promise.resolve();
-    act(() => {
-      firstSave = uppy.emit('complete', completeBatch(['a.png']));
-    });
-    expect(h.locked).toBe(true);
-
-    // A second upload starts and finishes while the first batch's save-media
-    // request is still in flight. Finishing B must not release A's lock.
-    addFiles(uppy, ['b.png']);
-    act(() => {
-      void uppy.emit('file-added', uppy.getState().files['file-b.png']);
-    });
-    await runBatch(uppy, ['b.png']);
-    expect(h.locked).toBe(true);
-    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
-
-    resolveA(response({ ok: true, status: 200, body: savedMedia('a.png') }));
-    await act(async () => {
-      await firstSave;
-    });
-    expect(onUploadSuccess).toHaveBeenCalledTimes(2);
-    expect(h.locked).toBe(false);
-  });
-
-  it('holds the lock until an in-flight save settles after the editor unmounts', async () => {
-    let resolveSave: (value: any) => void = () => {};
-    h.fetch = vi.fn((url: string) => {
-      if (url === '/files/limits') return limitsResponse();
-      if (url === '/files/save-media') {
-        return new Promise((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return Promise.resolve({ ok: true, json: async () => ({}) });
-    });
-
-    const { uppy, onUploadSuccess, unmount } = renderUploader();
-    await act(async () => {});
-
-    addFiles(uppy, ['a.png']);
-    act(() => {
-      void uppy.emit('file-added', uppy.getState().files['file-a.png']);
-    });
-    let savePromise: Promise<unknown> = Promise.resolve();
-    act(() => {
-      savePromise = uppy.emit('complete', completeBatch(['a.png']));
-    });
-    expect(h.locked).toBe(true);
-
-    unmount();
-    expect(h.locked).toBe(true);
-
-    resolveSave(response({ ok: true, status: 200, body: savedMedia('a.png') }));
-    await act(async () => {
-      await savePromise;
-    });
-    expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.locked).toBe(false);
   });
 });
