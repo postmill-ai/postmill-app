@@ -608,6 +608,77 @@ describe('AiSettingsRepository', () => {
     });
   });
 
+  describe('getPendingExtraArtifactBatches (§6.2 crash-recovery)', () => {
+    it('selects outstanding extra-artifact plans oldest-first with the requested limit', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'primary-1' }]);
+
+      const rows = await repository.getPendingExtraArtifactBatches(15);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { extraBatchPending: true },
+        orderBy: { updatedAt: 'asc' },
+        take: 15,
+      });
+      expect(rows).toEqual([{ id: 'primary-1' }]);
+    });
+
+    it('defaults to a bounded page of 20 outstanding plans', async () => {
+      await repository.getPendingExtraArtifactBatches();
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { extraBatchPending: true },
+        orderBy: { updatedAt: 'asc' },
+        take: 20,
+      });
+    });
+  });
+
+  describe('claimExtraArtifactBatchState (§6.2 crash-recovery)', () => {
+    it('compare-and-swaps the plan only when the expected snapshot still matches', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const claimed = await repository.claimExtraArtifactBatchState(
+        'org-1',
+        'primary-1',
+        '{"urls":[],"total":0}',
+        '{"urls":[],"total":0,"finalizing":true}',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'primary-1',
+          organizationId: 'org-1',
+          extraBatchPending: true,
+          extraArtifactsJson: '{"urls":[],"total":0}',
+        },
+        data: { extraArtifactsJson: '{"urls":[],"total":0,"finalizing":true}' },
+      });
+      expect(claimed).toBe(true);
+    });
+
+    it('returns false when another worker already advanced the plan', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+
+      expect(
+        await repository.claimExtraArtifactBatchState('org-1', 'primary-1', 'old', 'next'),
+      ).toBe(false);
+    });
+  });
+
+  describe('clearExtraArtifactBatch (§6.2 crash-recovery)', () => {
+    it('clears the plan and pending flag while the batch is still outstanding', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.clearExtraArtifactBatch('org-1', 'primary-1');
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'primary-1', organizationId: 'org-1', extraBatchPending: true },
+        data: { extraArtifactsJson: null, extraBatchPending: false },
+      });
+      expect(count).toBe(1);
+    });
+  });
+
   describe('getStaleLandingJobs (§3.1 crash-recovery)', () => {
     it('lists only `landing` rows older than the cutoff, oldest first', async () => {
       mockMediaJob.findMany.mockResolvedValue([{ id: 'mj1' }]);

@@ -2342,6 +2342,43 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
     });
 
+    it('bounds replay retries when a finalizing batch sibling row cannot be read', async () => {
+      const { ctx } = batchPrimary({
+        extraArtifactsJson: JSON.stringify({
+          urls: ['https://cdn.test/a.png'],
+          total: 1,
+          metadata: { mime: 'image/png' },
+          finalizing: true,
+        }),
+      });
+      const readJob = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        if (id === 'job-1-x0') throw new Error('connection pool timeout');
+        return readJob(orgId, id);
+      });
+
+      for (let pass = 0; pass < MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS; pass++) {
+        await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+        expect(ctx.notificationService.notify).not.toHaveBeenCalled();
+        expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+      }
+      expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
+        attempts: MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS,
+        finalizing: true,
+      });
+
+      await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '1 generated image was not saved',
+          message: expect.stringContaining('connection pool timeout'),
+        }),
+      );
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+    });
+
     it('reports the full paid batch (cap overflow included) after a resume', async () => {
       const urls = Array.from({ length: 8 }, (_, i) => `https://cdn.test/extra-${i}.png`);
       const { ctx } = batchPrimary({
