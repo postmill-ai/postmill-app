@@ -516,6 +516,10 @@ export class S3StorageBase implements StorageCapability {
     return stripQueryStringAndExtractKey(pathOrKey);
   }
 
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    return this.objectKey(pathOrKey);
+  }
+
   protected listPrefix(prefix?: string): string | undefined {
     return prefix;
   }
@@ -1065,6 +1069,9 @@ export function makeS3StorageModule(
     }
     writeFileStream(path: string, contentType?: string) {
       return this.a.writeFileStream(path, contentType);
+    }
+    resolveStorageObjectKey(pathOrKey: string) {
+      return this.a.resolveStorageObjectKey(pathOrKey);
     }
     readFile(pathOrKey: string) {
       return this.a.readFile(pathOrKey);

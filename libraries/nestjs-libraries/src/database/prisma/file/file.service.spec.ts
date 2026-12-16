@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Readable } from 'stream';
 import { BadRequestException, HttpException, Logger } from '@nestjs/common';
 
@@ -7,7 +7,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
 }));
 
-import { FileService } from './file.service';
+import { FileService, storagePathVariants } from './file.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
@@ -1669,17 +1669,19 @@ describe('FileService — discarding a refused import', () => {
   function makeImportService(overrides: {
     prefixes?: string[];
     trackedRow?: { id: string } | null;
+    prefixRows?: Array<{ id: string; path: string; thumbnail: string | null; metadata: Record<string, unknown> | null }>;
     removeFile?: (path: string) => Promise<void>;
   } = {}) {
     const adapter = {
       removeFile: vi.fn().mockImplementation(overrides.removeFile ?? (async () => undefined)),
     };
     const repository = {
-      findAnyByPath: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findAnyByStorageReference: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue(overrides.prefixRows ?? []),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
-        overrides.prefixes ?? ['https://app.example.com/uploads/'],
+        overrides.prefixes ?? ['https://app.example.com/uploads/org-1/'],
       ),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
@@ -1694,7 +1696,7 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
@@ -1721,6 +1723,328 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it("keeps the object when another organization's row references it", async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-foreign' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it("skips another organization's upload path under a permissive prefix list", async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-2/export.png',
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('checks normalized path variants before removing an object', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        trackedRow: { id: 'file-1' },
+      });
+      const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1#frag';
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', trackedUrl),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+        'https://app.example.com/uploads/org-1/export.png?cache=1#frag',
+        'https://app.example.com/uploads/org-1/export.png',
+      ]);
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('checks decoded percent-encoded path variants before removing an object', async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/%65xport.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+      'https://app.example.com/uploads/org-1/%65xport.png',
+      'https://app.example.com/uploads/org-1/export.png',
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes an untracked object passed with a query string', async () => {
+    const { service, adapter, repository } = makeImportService();
+    const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1';
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', trackedUrl),
+    ).resolves.toBe(true);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
+      trackedUrl,
+      'https://app.example.com/uploads/org-1/export.png',
+    ]);
+    expect(adapter.removeFile).toHaveBeenCalledWith(
+      'https://app.example.com/uploads/org-1/export.png',
+    );
+  });
+
+  it('keeps an org-mounted S3 object tracked through a same-basename directory alias', async () => {
+    const adapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      resolveStorageObjectKey: vi.fn((pathOrKey: string) => {
+        const pathname = new URL(pathOrKey).pathname;
+        return pathname.split('/').pop();
+      }),
+    };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([
+        {
+          id: 'file-flat-key',
+          path: 'https://cdn.example.com/dir1/victim.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://cdn.example.com/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://cdn.example.com/dir2/victim.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(adapter.resolveStorageObjectKey).toHaveBeenCalledWith(
+      'https://cdn.example.com/dir1/victim.png',
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes the canonical local object when cleanup receives a C0 or backslash alias', async () => {
+    const adapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      resolveStorageObjectKey: vi.fn(),
+    };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png\u0001',
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+    );
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/foo/..\\2026/01/15/other.png',
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/other.png',
+    );
+  });
+
+  it.each([
+    ['dot segment', 'https://app.example.com/uploads/org-1/./2026/01/15/export.png'],
+    ['percent-encoded dot segment', 'https://app.example.com/uploads/org-1/%2e/2026/01/15/export.png'],
+    ['repeated separators', 'https://app.example.com/uploads/org-1/2026//01//15//export.png'],
+  ])('checks the canonical tracked path for a %s alias', async (_label, aliasedUrl) => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: ['https://app.example.com/uploads/org-1/'],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', aliasedUrl),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+      expect.arrayContaining([canonical]),
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('checks the trimmed canonical path for a platform-S3 URL alias', async () => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          '  https://cdn.example.com/org-1/./2026//01/15/export.png  ',
+        ),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+        expect.arrayContaining([canonical]),
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('checks the WHATWG canonical path for a platform-S3 %s alias', async (_label, aliasedUrl) => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', aliasedUrl),
+      ).resolves.toBe(false);
+
+      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+        expect.arrayContaining([canonical]),
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('checks tracked references under every owned public base for the same object', async () => {
+    const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [
+        'https://app.example.com/uploads/org-1/',
+        'https://cdn.example.com/org-1/',
+      ],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      ),
+    ).resolves.toBe(false);
+
+    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
+      expect.arrayContaining([canonical]),
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('skips cleanup when a dot-segment alias escapes the caller tenant', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/org-1/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-1/../org-2/export.png',
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+      expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
   it('logs and swallows a removal failure so the original refusal survives', async () => {
     const { service } = makeImportService({
       removeFile: async () => {
@@ -1731,6 +2055,45 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
+  });
+
+  it('keeps an object when an existing row persists a non-canonical alias path', async () => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixRows: [
+        {
+          id: 'file-alias',
+          path: 'https://app.example.com/uploads/org-1/./2026/01/15/export.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
+      'https://app.example.com/uploads/org-1/',
+    ]);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['thumbnail', { id: 'file-thumb', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: 'https://app.example.com/uploads/org-1/%2e/2026/01/15/thumb.jpg', metadata: null }],
+    ['generated poster', { id: 'file-poster', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: null, metadata: { generatedPosterUrl: 'https://app.example.com/uploads/org-1/2026//01//15/poster.jpg' } }],
+  ])('keeps a tracked %s referenced by an existing alias row', async (_label, row) => {
+    const canonical = _label === 'thumbnail'
+      ? 'https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg'
+      : 'https://app.example.com/uploads/org-1/2026/01/15/poster.jpg';
+    const { service, adapter } = makeImportService({ prefixRows: [row] });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 });
 
@@ -2020,4 +2383,159 @@ describe('FileService — saved-media notice', () => {
     await expect(
       service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
     ).resolves.toEqual({ notified: false });  });
+});
+describe('storagePathVariants', () => {
+  it('includes raw, decoded, trimmed, and canonical object-path spellings', () => {
+    const variants = storagePathVariants(
+      '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+    );
+
+    expect(variants).toEqual(
+      expect.arrayContaining([
+        '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+        'https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      ]),
+    );
+  });
+
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('includes the WHATWG canonical URL for a %s alias', (_label, aliasedUrl) => {
+    expect(storagePathVariants(aliasedUrl)).toContain(
+      'https://cdn.example.com/org-1/2026/01/15/export.png',
+    );
+  });
+});
+
+describe('FileService — importFromPath canonicalization', () => {
+  const originalFrontendUrl = process.env.FRONTEND_URL;
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+  });
+
+  afterEach(() => {
+    if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontendUrl;
+  });
+
+  const makeStorage = (adapter: any, configId: string | null = null) => ({
+    resolveAdapterForPathWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId }),
+    resolveAdapterForFolderWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId }),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it('reads and returns the canonical spelling for a client-supplied alias path', async () => {
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = makeStorage(adapter);
+    const service = new FileService({} as any, storage as any);
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/./2026//01/15/export.png?cache=1',
+      ),
+    ).resolves.toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: canonical,
+      configId: null,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('preserves literal +, @ and other URL path characters for org-mounted S3 adapters', async () => {
+    process.env.FRONTEND_URL = 'https://attacker.example.com';
+    const input = 'https://cdn.example.com/a+b@c:d$e&f=g,h;i.png';
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = makeStorage(adapter);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(service.importFromPath('org-1', input)).resolves.toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: input,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(input);
+  });
+
+  it('rejects an alias whose canonical spelling escapes the caller tenant', async () => {
+    const storage = makeStorage({});
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/../org-2/export.png',
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — bulkSave settling', () => {
+  it('settles every save before rejecting so no object is removed under an in-flight save', async () => {
+    let secondSettled = false;
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => {
+        if (name === 'a.png') {
+          throw new HttpException('Hosted storage limit reached', 402);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        secondSettled = true;
+        return { id: 'file-2' };
+      }),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(secondSettled).toBe(true);
+    expect(repository.saveFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the saved rows in item order when every save succeeds', async () => {
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => ({ id: `id-${name}` })),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).resolves.toEqual([{ id: 'id-a.png' }, { id: 'id-b.png' }]);
+  });
 });

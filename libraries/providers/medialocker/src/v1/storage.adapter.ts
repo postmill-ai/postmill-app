@@ -390,6 +390,10 @@ export class MediaLockerStorage implements StorageCapability {
     }
   }
 
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    return stripQueryStringAndExtractKey(pathOrKey);
+  }
+
   async removeFile(filePath: string): Promise<void> {
     const key = stripQueryStringAndExtractKey(filePath);
     if (!key) return;
@@ -518,6 +522,9 @@ class MediaLockerStorageCapability implements StorageCapability {
   }
   readFileStream(pathOrKey: string) {
     return this.a.readFileStream(pathOrKey);
+  }
+  resolveStorageObjectKey(pathOrKey: string) {
+    return this.a.resolveStorageObjectKey(pathOrKey);
   }
 }
 

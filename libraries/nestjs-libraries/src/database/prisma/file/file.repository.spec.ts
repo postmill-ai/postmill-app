@@ -119,6 +119,97 @@ describe('FileRepository — findAnyByPath', () => {
   });
 });
 
+describe('FileRepository — storage reference tracking', () => {
+  it('checks path and persisted storage references across every organization and includes trashed rows', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findAnyByStorageReference([
+      '/uploads/org-1/export.png',
+      '/uploads/org-1/export.png?x=1',
+      '/uploads/org-1/export.png?x=1',
+    ]);
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          {
+            path: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            thumbnail: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png?x=1',
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('skips the tracking query when no reference paths are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findAnyByStorageReference([])).resolves.toBeNull();
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('finds persisted storage references under any owned public prefix', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findStorageReferencesByPrefixes([
+      'https://app.example.com/uploads/org-1/',
+      'https://cdn.example.com/org-1/',
+      'https://app.example.com/uploads/org-1/',
+    ]);
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { path: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { path: { startsWith: 'https://cdn.example.com/org-1/' } },
+          { thumbnail: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { thumbnail: { startsWith: 'https://cdn.example.com/org-1/' } },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://app.example.com/uploads/org-1/',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://cdn.example.com/org-1/',
+            },
+          },
+        ],
+      },
+      select: { id: true, path: true, thumbnail: true, metadata: true },
+    });
+  });
+
+  it('skips the prefix scan when no public prefixes are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findStorageReferencesByPrefixes([])).resolves.toEqual([]);
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();

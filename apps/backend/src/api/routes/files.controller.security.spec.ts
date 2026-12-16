@@ -262,6 +262,21 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       expect(fileService.bulkSave).not.toHaveBeenCalled();
     });
 
+    it("rejects a batch containing another organization's upload path with 400", async () => {
+      const { ctrl, fileService } = makeController();
+
+      await expect(
+        ctrl.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
+            { name: 'b.png', path: 'https://app.example.com/uploads/org-2/b.png' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+      expect(fileService.bulkSave).not.toHaveBeenCalled();
+    });
+
     it('rejects the batch if any object does not exist', async () => {
       const { ctrl, adapter, fileService } = makeController();
       adapter.readFile

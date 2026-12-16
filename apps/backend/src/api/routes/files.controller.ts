@@ -80,6 +80,32 @@ export class FilesController {
     }
   }
 
+  /**
+   * Best-effort removal of already-exported objects whose save was refused.
+   * The service keeps any path a File row still references and never throws;
+   * this wrapper only makes sure a cleanup failure cannot replace the refusal.
+   */
+  private async _discardUntrackedObjects(
+    orgId: string,
+    items: Array<{ path: string; folderId?: string | null }>
+  ) {
+    await Promise.all(
+      items.map(async (item) => {
+        try {
+          await this._fileService.discardUntrackedStorageObject(
+            orgId,
+            item.path,
+            item.folderId
+          );
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to discard stored object ${item.path} after save failure: ${(cleanupErr as Error).message}`
+          );
+        }
+      })
+    );
+  }
+
   // ── File CRUD ────────────────────────────────────────────
 
   @Get('/by-ids')
@@ -300,13 +326,7 @@ export class FilesController {
       // that paid object behind as untracked bytes. Best-effort: the helper only
       // removes org-owned paths no File row references, and the original
       // refusal always surfaces.
-      try {
-        await this._fileService.discardUntrackedStorageObject(org.id, body.path, body.folderId);
-      } catch (cleanupErr) {
-        this._logger.warn(
-          `Failed to discard stored object ${body.path} after save-media failure: ${(cleanupErr as Error).message}`
-        );
-      }
+      await this._discardUntrackedObjects(org.id, [body]);
       throw err;
     }
   }
@@ -522,45 +542,53 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkSaveMediaDto
   ) {
-    const settled = await Promise.allSettled(
-      body.items.map(async (item) => {
-        const imported = await this._fileService.importFromPath(
-          org.id,
-          item.path,
-          item.folderId
+    try {
+      const settled = await Promise.allSettled(
+        body.items.map(async (item) => {
+          const imported = await this._fileService.importFromPath(
+            org.id,
+            item.path,
+            item.folderId
+          );
+          return {
+            ...item,
+            path: imported.path ?? item.path,
+            fileSize: imported.fileSize,
+            ...(imported.configId !== undefined
+              ? { storageConfigId: imported.configId }
+              : {}),
+            ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
+          };
+        })
+      );
+      const failure = settled.find((result) => result.status === 'rejected');
+      if (failure) {
+        // A sibling import can fail after another item already copied its bytes
+        // into the destination provider. Those copies have no row to own them,
+        // so remove them before surfacing the error. Cleanup is best-effort:
+        // a removal failure must not mask the import error.
+        await Promise.allSettled(
+          settled.flatMap((result) =>
+            result.status === 'fulfilled' && result.value.cleanup
+              ? [result.value.cleanup()]
+              : []
+          )
         );
-        return {
-          ...item,
-          path: imported.path ?? item.path,
-          fileSize: imported.fileSize,
-          ...(imported.configId !== undefined
-            ? { storageConfigId: imported.configId }
-            : {}),
-          ...(imported.cleanup ? { cleanup: imported.cleanup } : {}),
-        };
-      })
-    );
-    const failure = settled.find((result) => result.status === 'rejected');
-    if (failure) {
-      // A sibling import can fail after another item already copied its bytes
-      // into the destination provider. Those copies have no row to own them,
-      // so remove them before surfacing the error. Cleanup is best-effort:
-      // a removal failure must not mask the import error.
-      await Promise.allSettled(
+        throw failure.reason;
+      }
+      return await this._fileService.bulkSave(
+        org.id,
         settled.flatMap((result) =>
-          result.status === 'fulfilled' && result.value.cleanup
-            ? [result.value.cleanup()]
-            : []
+          result.status === 'fulfilled' ? [result.value] : []
         )
       );
-      throw failure.reason;
+    } catch (err) {
+      // The exports are already in storage: on a refused batch remove the
+      // objects that got no row. bulkSave settles every save before it
+      // rejects, so no row can commit after this cleanup runs.
+      await this._discardUntrackedObjects(org.id, body.items);
+      throw err;
     }
-    return this._fileService.bulkSave(
-      org.id,
-      settled.flatMap((result) =>
-        result.status === 'fulfilled' ? [result.value] : []
-      )
-    );
   }
 
   @Post('/:id/usage')

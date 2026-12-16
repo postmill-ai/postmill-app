@@ -23,6 +23,8 @@ export interface StorageCapability extends StorageUploadProvider {
   getUsageBytes(): Promise<bigint | null>;
   writeBuffer(buffer: Buffer, contentType?: string): Promise<string>;
   writeFileStream(path: string, contentType?: string): Promise<string>;
+  /** Adapter-resolved object identity (bucket key or disk path) for a path/URL or key. */
+  resolveStorageObjectKey?(pathOrKey: string): string | undefined;
   readFile(pathOrKey: string): Promise<Buffer>;
   readFileStream(pathOrKey: string): Promise<Readable>;
 }
