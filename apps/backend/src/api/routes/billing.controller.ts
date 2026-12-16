@@ -236,7 +236,7 @@ export class BillingController {
     @GetOrgFromRequest() org: Organization
   ) {
     this._assertSuperAdmin(user);
-    await this._subscriptionService.addSubscription(
+    await this._payments.grantSubscription(
       org.id,
       user.id,
       body.subscription

@@ -164,7 +164,7 @@ super-admin branch to the billing path.
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`in_progress`/`done`, with expired-lease takeover), `completeProcessing`, conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -305,6 +305,21 @@ super-admin branch to the billing path.
 - **Downgrade pruning targets effective limits** — `_pruneToPlanLimits`
   (`subscription.service.ts`) prunes channels/seats to plan + surviving add-on packs +
   overrides, not to the bare plan: add-ons survive a downgrade.
+- **Operator plan grants cancel the vendor first** — `POST /billing/add-subscription` goes
+  through `PaymentsService.grantSubscription`, not a bare DB rewrite. When the org is bound to
+  a vendor with a live (or still-dunning) subscription, the orchestrator reads the vendor state
+  and calls the adapter's `cancelNow` before rebinding the org to `manual`; if the provider
+  cannot cancel (or the call fails), the grant is refused with a clear 400. For an App Store or
+  Google Play subscription the customer cancels it in their store settings, and the grant
+  succeeds once it has expired — auto-renew off still counts as live until then. An unbound org
+  makes no vendor call. This is what stops a post-grant Stripe/PayPal subscription from
+  continuing to charge a customer whose ref Postmill no longer tracks. Every successful grant
+  also writes one non-fatal `billing.subscription.granted` audit row with the operator id, the new
+  tier, the previous tier/vendor, and the vendor subscription that was cancelled (if any); a
+  refused grant writes none. The audit row is the durable record of who granted a plan now that
+  `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref. A grant to an org with a
+  lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
+  modified, so the grant would rebind the org without changing its plan.
 - **Billing mutation errors are translated client-side.** Never toast `body.message` — it is
   English-only Nest text. `billingErrorMessage` (`components/billing/billing-error.ts`) logs the
   server message and returns translated copy, selecting a specific message from a stable server
