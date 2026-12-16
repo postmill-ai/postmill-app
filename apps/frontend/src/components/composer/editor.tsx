@@ -594,16 +594,24 @@ export const EditorWrapper: FC<{
                   onChange={changeOrder(index)}
                 />
                 {items.length > 1 && (
-                  <TrashIcon
+                  <button
+                    type="button"
                     onClick={deletePost(index)}
+                    aria-label={
+                      index > 0
+                        ? followUpDeleteCopy.action
+                        : t('delete_post_tooltip', 'Delete Post')
+                    }
                     data-tooltip-id="tooltip"
                     data-tooltip-content={
                       index > 0
                         ? followUpDeleteCopy.action
                         : t('delete_post_tooltip', 'Delete Post')
                     }
-                    className="cursor-pointer text-[#FF3F3F]"
-                  />
+                    className="cursor-pointer bg-transparent border-0 p-0 flex items-center rounded-[4px] text-[#FF3F3F] focus-visible:ring-2 focus-visible:ring-btnPrimary/60"
+                  >
+                    <TrashIcon aria-hidden="true" />
+                  </button>
                 )}
                 {index > 0 && (
                   <DelayComponent currentIndex={index} currentDelay={g.delay} />
@@ -660,6 +668,8 @@ export const Editor: FC<{
   onChange: (value: string) => void;
   setImages?: (value: any[]) => void;
   appendImages?: (value: any[]) => boolean | void;
+  /** Disable drop/paste uploads for fields that cannot store media (thread finisher). */
+  disableMedia?: boolean;
   editable?: boolean;
   validateChars?: boolean;
   comments: boolean | 'no-media';
@@ -681,6 +691,7 @@ export const Editor: FC<{
     num,
     identifier,
     appendImages,
+    disableMedia,
     dummy,
     chars,
     childButton,
@@ -736,15 +747,30 @@ export const Editor: FC<{
   );
   const [loading, setLoading] = useState(false);
 
+  // Fields that cannot store media (the thread finisher) must never start an
+  // upload: the file would be saved to Files but could not be attached anywhere.
+  const mediaDisabled = !!disableMedia || !appendImages;
+  const notifyMediaUnavailable = useCallback(() => {
+    toaster.show(
+      t(
+        'media_upload_not_available',
+        "Media can't be added to this field. Add it to your post instead."
+      ),
+      'warning'
+    );
+  }, [toaster, t]);
+
   const uppy = useUppyUploader({
     onUploadSuccess: (result: any) => {
+      if (mediaDisabled) {
+        notifyMediaUnavailable();
+        uppy.clear();
+        return;
+      }
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes.
       const attached = appendImages?.(result) !== false;
-      // The uploader already removes the completed batch's files. Clearing the
-      // whole queue here would also drop a second batch that is queued or
-      // uploading while this one finishes.
       if (!attached) {
         toaster.show(
           t(
@@ -754,6 +780,9 @@ export const Editor: FC<{
           'warning'
         );
       }
+      // The uploader removes only the completed batch's successful files.
+      // Clearing the whole queue here would delete a second batch that is
+      // still queued or uploading.
     },
     allowedFileTypes: 'image/*,video/mp4',
     onStart: () => {},
@@ -762,6 +791,11 @@ export const Editor: FC<{
 
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
+      if (mediaDisabled) {
+        notifyMediaUnavailable();
+        return;
+      }
+
       const totalSize = acceptedFiles.reduce((acc, file) => acc + file.size, 0);
 
       if (totalSize > MAX_UPLOAD_SIZE) {
@@ -781,7 +815,7 @@ export const Editor: FC<{
         uppy.addFile(file);
       }
     },
-    [uppy, toaster, t]
+    [uppy, toaster, t, mediaDisabled, notifyMediaUnavailable]
   );
 
   const paste = useCallback(
@@ -806,6 +840,11 @@ export const Editor: FC<{
         }
       }
 
+      if (files.length > 0 && mediaDisabled) {
+        notifyMediaUnavailable();
+        return;
+      }
+
       const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
       if (totalSize > MAX_UPLOAD_SIZE) {
@@ -827,7 +866,7 @@ export const Editor: FC<{
         uppy.addFile(file);
       }
     },
-    [uppy, num, comments, toaster, t]
+    [uppy, num, comments, toaster, t, mediaDisabled, notifyMediaUnavailable]
   );
 
   const { getRootProps, isDragActive } = useDropzone({

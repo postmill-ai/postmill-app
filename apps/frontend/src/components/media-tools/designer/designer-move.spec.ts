@@ -95,6 +95,25 @@ describe('moveDesignToFolder', () => {
     expect(store.getState().designUpdatedAt).toBe('2026-12-10T12:00:00.000Z');
   });
 
+  it('replaces a throttled move body with the localized rate-limit notice', async () => {
+    const store = loadedStore();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }),
+    } as Response);
+
+    await expect(moveDesignToFolder({
+      store,
+      designAutosave: autosaveFor(store),
+      fetchFn: fetchMock,
+      folder: { id: 'folder-1', name: 'Campaigns' },
+      moveFailedMessage: 'Failed to move design',
+    })).rejects.toThrow('Too many requests. Please slow down and try again in a moment.');
+
+    expect(store.getState().designFolder).toBeNull();
+  });
+
   it('creates the design before moving an unsaved one', async () => {
     const store = createDesignerStore(1080, 1080);
     const designAutosave = autosaveFor(store);

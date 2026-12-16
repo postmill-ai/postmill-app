@@ -90,22 +90,33 @@ export class FederationRepository {
     } as const;
   }
 
-  findByCode(hashedCode: string) {
-    return this._federationGrant.model.federationGrant.findFirst({
+  async findByCode(hashedCode: string) {
+    const grant = await this._federationGrant.model.federationGrant.findFirst({
       where: {
         authorizationCode: hashedCode,
         revokedAt: null,
+        user: { is: { activated: true } },
       },
       include: this.identityIncludes(),
     });
+
+    return grant && this.hasEnabledMembership(grant) ? grant : null;
   }
 
   markCodeExchanged(
     id: string,
+    hashedCode: string,
     data: { accessToken: string; tokenExpiresAt: Date }
   ) {
-    return this._federationGrant.model.federationGrant.update({
-      where: { id },
+    // Atomically claim the code: the hash must still be on the row, so
+    // concurrent exchanges race on one UPDATE and only the winner can clear
+    // it. The loser gets count 0 and must not return an access token.
+    return this._federationGrant.model.federationGrant.updateMany({
+      where: {
+        id,
+        authorizationCode: hashedCode,
+        revokedAt: null,
+      },
       data: {
         authorizationCode: null,
         codeExpiresAt: null,
@@ -115,17 +126,47 @@ export class FederationRepository {
     });
   }
 
-  findByAccessToken(hashedToken: string) {
-    return this._federationGrant.model.federationGrant.findFirst({
+  async findByAccessToken(hashedToken: string) {
+    const grant = await this._federationGrant.model.federationGrant.findFirst({
       where: {
         accessToken: hashedToken,
         revokedAt: null,
+        user: { is: { activated: true } },
         // Fail closed on expiry, same rule as OAuthRepository.findByAccessToken:
         // a null tokenExpiresAt is treated as expired.
         tokenExpiresAt: { gt: new Date() },
       },
       include: this.identityIncludes(),
     });
+
+    if (!grant || !this.hasEnabledMembership(grant)) {
+      return null;
+    }
+
+    return grant;
+  }
+
+  /**
+   * A grant may only act for an activated user with an enabled membership in
+   * the grant's own organization. Checked on every federation read (access
+   * token and authorization code) so disabling or removing a member takes
+   * effect immediately — another org's enabled membership does not count.
+   */
+  private hasEnabledMembership(grant: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      grant.user.activated &&
+      grant.user.organizations.some(
+        (membership) =>
+          membership.organizationId === grant.organizationId &&
+          !membership.disabled
+      )
+    );
   }
 
   getGrantsForUser(userId: string) {

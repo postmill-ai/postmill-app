@@ -4,7 +4,10 @@ import { FC, useCallback, useEffect, useState } from 'react';
 import dayjs from 'dayjs';
 import localizedFormat from 'dayjs/plugin/localizedFormat';
 import i18next from 'i18next';
-import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
+import {
+  dayjsForLanguage,
+  formatDateForLanguage,
+} from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
@@ -74,7 +77,7 @@ const MissedPostRow: FC<{
           </div>
         </div>
         <div className="shrink-0 text-[12px] text-newTableText">
-          {newDayjs(post.publishDate).local().format('lll')}
+          {formatDateForLanguage(newDayjs(post.publishDate).local(), 'lll')}
         </div>
       </div>
       <div className="flex items-end gap-[10px] mobile:flex-col mobile:items-stretch">

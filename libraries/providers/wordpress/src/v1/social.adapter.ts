@@ -17,6 +17,7 @@ import slugify from 'slugify';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 import { stripUrlQuery } from '@postmill-ai/helpers/utils/has.extension';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 import { Logger } from '@nestjs/common';
 import net from 'node:net';
 
@@ -301,7 +302,9 @@ export class WordpressProvider
           username: c.author_name,
           picture: c.author_avatar_urls?.['96'],
         },
-        content: c.content?.rendered || '',
+        // WordPress comments arrive as rendered HTML; the plain-text inbox and
+        // post thread render them literally, so normalize to readable text.
+        content: htmlToText(c.content?.rendered, { preserveAnchorText: true }),
         createdAt: c.date,
         raw: c,
       }));
