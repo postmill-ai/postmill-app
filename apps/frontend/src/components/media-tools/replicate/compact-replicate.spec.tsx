@@ -286,7 +286,11 @@ describe('CompactReplicate', () => {
 
     await waitFor(() => expect(callsTo('/media/replicate/run/async')).toHaveLength(1));
     const [, init] = callsTo('/media/replicate/run/async')[0];
-    expect(JSON.parse((init as RequestInit).body as string).operation).toBe('video');
+    const body = JSON.parse((init as RequestInit).body as string);
+    expect(body.operation).toBe('video');
+    // The server resolves the model version itself; a client-sent versionId
+    // selects a whole different model (KAN-1622).
+    expect(body).not.toHaveProperty('versionId');
 
     await waitFor(() =>
       expect(onGenerated).toHaveBeenCalledWith({

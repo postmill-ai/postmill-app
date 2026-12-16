@@ -12,6 +12,7 @@ afterEach(cleanup);
 
 const fetchMock = vi.fn();
 const swrMock = vi.fn();
+const permissions = vi.hoisted(() => ({ isAdmin: true }));
 const swrData = vi.hoisted(() => ({
   results: [] as Array<{ id: string; path: string; name: string }>,
   stickerResults: [] as Array<{ id: string; path: string; name: string }>,
@@ -50,7 +51,7 @@ const brandKit = vi.hoisted(() => ({
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => fetchMock }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ orgId: 'org-1', role: 'owner' }),
+  useUser: () => ({ orgId: 'org-1', role: 'membership-role-id' }),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({ useToaster: () => ({ show: vi.fn() }) }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
@@ -58,7 +59,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_match, key) => String(vars[key])) : fallback,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: () => true }),
+  usePermissions: () => ({ isResolved: true, isAdmin: permissions.isAdmin, hasPermission: () => true }),
 }));
 vi.mock('@postmill-ai/frontend/components/shared/provider-icon', () => ({ default: () => null }));
 vi.mock('swr', () => ({
@@ -128,6 +129,37 @@ describe('BrandPanel visual role persistence', () => {
     expect(body.logoFileIds).toEqual([{ fileId: 'f1', role: 'main' }, 'f2']);
     expect(body.fontFamilies).toEqual(['Legacy Sans']);
     expect(body.enforcement).toEqual({ enabled: true });
+  });
+});
+
+
+describe('BrandPanel admin override permissions', () => {
+  beforeEach(() => {
+    activeBrand.enforcement.enabled = true;
+  });
+
+  afterEach(() => {
+    permissions.isAdmin = true;
+    activeBrand.enforcement.enabled = false;
+  });
+
+  it.each(['owner', 'admin'])('shows the override to an %s with admin permission', () => {
+    const store = createDesignerStore();
+    store.getState().setBrandEnforcement(true);
+    render(<BrandPanel store={store} />);
+
+    const override = screen.getByRole('checkbox', { name: 'Admin override — allow save/export' });
+    fireEvent.click(override);
+    expect(store.getState().brandAdminOverride).toBe(true);
+  });
+
+  it('hides the override from an editor without admin permission', () => {
+    permissions.isAdmin = false;
+    const store = createDesignerStore();
+    store.getState().setBrandEnforcement(true);
+    render(<BrandPanel store={store} />);
+
+    expect(screen.queryByRole('checkbox', { name: 'Admin override — allow save/export' })).toBeNull();
   });
 });
 

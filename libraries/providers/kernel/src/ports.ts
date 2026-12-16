@@ -1,7 +1,17 @@
+import type { LookupFunction } from 'node:net';
+
 export interface EncryptionPort {
   encrypt(value: string): Promise<string> | string;
   decrypt(value: string): Promise<string> | string;
 }
+
+/**
+ * DNS lookup with the host's SSRF policy applied. Injected into the runtime so
+ * provider packages can hand it to Node HTTP agents (the AWS S3 SDK) without
+ * importing nestjs-libraries: the single `ssrfSafeDispatcher` implementation
+ * stays in the host.
+ */
+export type SsrfSafeLookup = LookupFunction;
 
 export interface SafeFetchPort {
   // 4.4: narrowed to string|URL. The nestjs `adaptSafeFetch` delegate resolves

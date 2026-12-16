@@ -138,7 +138,12 @@ const completeWithNoAssembly = async (transloadit: unknown) => {
   await act(async () => {});
   const uppy = h.instances[0];
   await act(async () => {
-    await uppy.emit('file-added', { id: 'file-1', name: 'a.png' });
+    await uppy.emit('file-added', {
+      id: 'file-1',
+      name: 'a.png',
+      type: 'image/png',
+      size: 10,
+    });
   });
   await act(async () => {
     await uppy.emit('complete', {
