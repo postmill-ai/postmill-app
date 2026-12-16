@@ -920,11 +920,11 @@ describe('LayoutContext afterRequest — background preflight feedback', () => {
   });
 });
 
-// The public-preview exemption is a route check. It used to be a raw
-// `window.location.href.includes('/p/')`, so a preview returnUrl in the auth
-// page's query disabled every global handler there — sign-in completed on the
+// The provider-bridge exemption is a route check. It used to be a raw
+// `window.location.href.includes('/p/')`, so a query parameter in the auth
+// page's URL disabled every global handler there — sign-in completed on the
 // backend but the page stayed on its loading state.
-describe('LayoutContext afterRequest — public preview exemption', () => {
+describe('LayoutContext afterRequest — provider bridge exemption', () => {
   beforeEach(() => {
     ssoMock.isPopup = false;
     ssoMock.completeSsoPopup.mockClear();
@@ -942,10 +942,12 @@ describe('LayoutContext afterRequest — public preview exemption', () => {
     vi.restoreAllMocks();
   });
 
-  it('completes auth on the auth page when only the returnUrl query points at /p/', async () => {
-    // CommentsComponents builds this URL by interpolating the preview's full
-    // href, so the slashes stay literal in the query.
-    window.history.pushState({}, '', '/auth?returnUrl=https://app.example.com/p/post-id');
+  it('completes auth on the auth page when only the returnUrl query points at /provider/', async () => {
+    window.history.pushState(
+      {},
+      '',
+      '/auth?returnUrl=https://app.example.com/provider/github/callback'
+    );
 
     const result = await capturedAfterRequest(
       '/auth/login',
@@ -957,19 +959,19 @@ describe('LayoutContext afterRequest — public preview exemption', () => {
     expect(ssoMock.navigateAfterAuth).toHaveBeenCalledWith('reload', expect.any(Function));
   });
 
-  it('keeps global handlers active when an unrelated route carries /p/ in its query', async () => {
+  it('keeps global handlers active when an unrelated route carries /provider/ in its query', async () => {
     // The 429 toast window is module state and an earlier block toasts on the
     // real clock: step past that window.
     const later = Date.now() + 60_000;
     vi.spyOn(Date, 'now').mockReturnValue(later);
-    window.history.pushState({}, '', '/dashboard?next=/p/post-id');
+    window.history.pushState({}, '', '/dashboard?next=/provider/github/callback');
 
     await capturedAfterRequest('/user/self', {}, makeResponse(429));
 
     expect(mockShow).toHaveBeenCalledTimes(1);
   });
 
-  it('still exempts the real public preview route, query string included', async () => {
+  it('does not treat the removed public preview route as exempt', async () => {
     window.history.pushState({}, '', '/p/post-id?share=true');
 
     const result = await capturedAfterRequest(
@@ -979,8 +981,7 @@ describe('LayoutContext afterRequest — public preview exemption', () => {
     );
 
     expect(result).toBe(true);
-    expect(ssoMock.navigateAfterAuth).not.toHaveBeenCalled();
-    expect(ssoMock.completeSsoPopup).not.toHaveBeenCalled();
+    expect(ssoMock.navigateAfterAuth).toHaveBeenCalledWith('reload', expect.any(Function));
   });
 
   it('still exempts the provider bridge route', async () => {
