@@ -396,6 +396,8 @@ describe('ManageModal', () => {
       setSelectedIntegrations: vi.fn(),
       locked: false,
       hasPendingOperations: () => false,
+      submissionPending: false,
+      setSubmissionPending: vi.fn(),
       activateExitButton: false,
       setActivateExitButton: vi.fn(),
       setGlobalValueMedia: vi.fn(),
@@ -1177,6 +1179,35 @@ describe('ManageModal', () => {
     expect(postCalls()).toBe(1);
     expect(mutate).toHaveBeenCalled();
     expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // KAN-1810 — once the payload is frozen, a late upload can no longer be
+  // attached; the editor relies on this flag to surface it instead.
+  it('freezes the submission before the payload snapshot and keeps it frozen after a successful save', async () => {
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(postCalls()).toBe(1));
+
+    expect(h.state.setSubmissionPending).toHaveBeenCalledWith(true);
+    expect(h.state.setSubmissionPending).not.toHaveBeenCalledWith(false);
+  });
+
+  it('clears the frozen submission when validation keeps the modal open', async () => {
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') return res(false, 500, { message: 'nope' });
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+    await waitFor(() => expect(h.toasterShow).toHaveBeenCalled());
+
+    expect(h.state.setSubmissionPending).toHaveBeenNthCalledWith(1, true);
+    expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
   });
 
   it('does not submit while a Composer upload or media generation is pending', async () => {

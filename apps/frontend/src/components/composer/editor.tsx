@@ -460,7 +460,7 @@ export const EditorWrapper: FC<{
   }
 
   return (
-    <Fragment key={mountKey}>
+    <Fragment>
       <div
         className={clsx(
           // min-w-0 all the way down this chain: flex items default to
@@ -519,6 +519,7 @@ export const EditorWrapper: FC<{
                 editorType={editor}
                 allValues={items}
                 onChange={changeValue(index)}
+                refreshKey={mountKey}
                 key={g.key}
                 num={index}
                 totalPosts={global.length}
@@ -693,6 +694,13 @@ export const Editor: FC<{
   postId?: string;
   /** `current` integration id when the post belongs to a per-network draft. */
   draftIntegrationId?: string;
+  /**
+   * Bumped when the composer needs to refresh the rich-text document (for
+   * example returning from a per-channel draft to global mode). Only the
+   * TipTap surface remounts: this component and its in-flight uploader stay
+   * alive, and uploads stay bound to the thread item's client key.
+   */
+  refreshKey?: number;
 }> = (props) => {
   const {
     editorType = 'normal',
@@ -709,6 +717,7 @@ export const Editor: FC<{
     comments,
     postId,
     draftIntegrationId,
+    refreshKey,
   } = props;
   const [id] = useState(makeId(10));
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -928,6 +937,15 @@ export const Editor: FC<{
         uppy.clear();
         return;
       }
+      const files = Array.isArray(result) ? result : [];
+      const saved = files.filter((file: any) => file?.id);
+      // The payload snapshot has already been taken (submit). Appending now
+      // would mutate a post that is already being saved, so surface the file
+      // as saved to Files instead.
+      if (useLaunchStore.getState().submissionPending) {
+        if (saved.length) void notifyLateUpload(saved);
+        return;
+      }
       // Resolve by the thread item's client key, never by the slot index: a
       // reorder or delete can put a different item in the original slot before
       // a slow upload finishes. For store-backed editors resolve against the
@@ -936,16 +954,13 @@ export const Editor: FC<{
       // maps over an empty list, which used to look like a successful hand-off;
       // treat "not mounted" and "nothing was attached" as a failed delivery so
       // the completed media cannot disappear silently.
-      const files = Array.isArray(result) ? result : [];
-      const hasSavedFiles = files.some(
-        (file) => file && typeof file === 'object' && file.id
-      );
+      const hasSavedFiles = saved.length > 0;
       try {
-        const attached =
-          mountedRef.current &&
-          (postId
-            ? attachToLiveDraft(files)
-            : !!appendImages && appendImages(files) !== false);
+        const attached = postId
+          ? attachToLiveDraft(files)
+          : mountedRef.current &&
+            !!appendImages &&
+            appendImages(files) !== false;
         if (!attached) {
           if (postId && hasSavedFiles) {
             void notifyLateUpload(files);
@@ -1171,6 +1186,7 @@ export const Editor: FC<{
             </div>
             <div className="px-[10px] pt-[10px] lg:custom:pt-[4px] bg-newBgColorInner rounded-t-[6px] relative z-99">
               <OnlyEditor
+                key={refreshKey}
                 value={props.value}
                 editorType={editorType}
                 editable={props.editable ?? true}

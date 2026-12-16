@@ -63,9 +63,16 @@ interface StoreState {
    */
   lockedBy: string[];
   hide: boolean;
+  submissionPending: boolean;
   acquireLock: (owner: string) => void;
   releaseLock: (owner: string) => void;
   hasPendingOperations: () => boolean;
+  /**
+   * Set while the composer is assembling/submitting its payload. A media
+   * upload that finishes after that point can no longer be attached, so the
+   * editor surfaces it as a saved-to-Files notice instead of appending it.
+   */
+  setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
@@ -198,6 +205,7 @@ const initialState = {
   locked: false,
   lockedBy: [] as string[],
   hide: false,
+  submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
@@ -778,6 +786,10 @@ export const useLaunchStore = create<StoreState>()((set, get) => ({
       };
     }),
   hasPendingOperations: () => get().lockedBy.length > 0,
+  setSubmissionPending: (pending: boolean) =>
+    set((state) => ({
+      submissionPending: pending,
+    })),
   setHide: (hide: boolean) =>
     set((state) => ({
       hide: hide,

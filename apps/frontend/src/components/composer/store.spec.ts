@@ -371,6 +371,18 @@ describe('useLaunchStore', () => {
       ).toBe(false);
     });
   });
+
+  describe('submissionPending', () => {
+    it('marks the payload as frozen and clears on reset', () => {
+      const store = useLaunchStore;
+
+      store.getState().setSubmissionPending(true);
+      expect(store.getState().submissionPending).toBe(true);
+
+      store.getState().reset();
+      expect(store.getState().submissionPending).toBe(false);
+    });
+  });
 });
 
 

@@ -177,6 +177,44 @@ describe('composer upload completion after leaving the composer', () => {
     expect(h.fetch).not.toHaveBeenCalled();
   });
 
+  it('surfaces a completed upload as saved to Files once the payload is frozen', async () => {
+    seedGlobalDraft();
+    renderEditor();
+    useLaunchStore.getState().setSubmissionPending(true);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    act(() => {
+      h.uploaderOptions!.onUploadSuccess(uploaded);
+    });
+
+    expect(useLaunchStore.getState().global[0].media).toEqual([]);
+    expect(h.toaster.show).toHaveBeenCalledWith(
+      expect.stringContaining('could not be attached to your post'),
+      'warning',
+      '/files',
+      'Open Files'
+    );
+    await waitFor(() =>
+      expect(h.fetch).toHaveBeenCalledWith(
+        '/files/saved-notice',
+        expect.objectContaining({ method: 'POST' })
+      )
+    );
+  });
+
+  it('does not announce an unsaved batch after the payload is frozen', () => {
+    seedGlobalDraft();
+    renderEditor();
+    useLaunchStore.getState().setSubmissionPending(true);
+
+    act(() => {
+      h.uploaderOptions!.onUploadSuccess([{ message: 'Payment required' }]);
+    });
+
+    expect(h.toaster.show).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
   it('attaches to a surviving draft when the editor remounts mid-upload', () => {
     seedGlobalDraft();
     const base = editorElement();
