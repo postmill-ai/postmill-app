@@ -111,8 +111,14 @@ const makeService = () => {
     id: 'existing-file', folderId: null, path: '/uploads/org/existing.png',
     name: 'existing.png', originalName: 'existing.png', fileSize: PNG_BYTES.length,
   };
+  const folderNames: Record<string, string> = {
+    'folder-1': 'Campaigns',
+    'batch-folder': 'Campaign (job-1)',
+  };
   const fileService = {
-    getFolder: vi.fn(async () => ({ id: 'folder-1' })),
+    getFolder: vi.fn(async (_org: string, id: string) => ({
+      id, name: folderNames[id] ?? id, parentId: null,
+    })),
     createFolder: vi.fn(async () => ({ id: 'batch-folder' })),
     deleteFolder: vi.fn(async () => undefined),
     deleteFile: vi.fn(async () => undefined),
@@ -195,7 +201,7 @@ const makeService = () => {
   return {
     service, renderService, lifecycle, aiSettings, designService, designerDocService,
     fileService, storageService, aiMediaService, writes, localAdapter, readFile, designExport,
-    notificationService,
+    notificationService, job,
   };
 };
 
@@ -647,6 +653,89 @@ describe('DesignBulkCreateService processing', () => {
     expect(batchSaves.some(([, data]) => data.name === 'Campaign.zip')).toBe(true);
   });
 
+  it('notifies the initiator that a finished batch is ready in its folder', async () => {
+    const { service, notificationService, aiSettings } = makeService();
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(aiSettings.updateMediaJob.mock.calls.some(([, , update]) => update.status === 'completed')).toBe(true);
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(notificationService.notify).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      category: 'media',
+      title: 'Bulk Create finished',
+      message: 'Bulk Create "Campaign" finished: 2 designs and the batch ZIP are ready in the batch folder in Files.',
+      link: '/files/Campaign%20(job-1)',
+      metadata: {
+        mediaJobId: 'job-1',
+        exportOutcome: 'completed',
+        designCount: 2,
+        batchId: 'batch-1',
+        folderId: 'batch-folder',
+      },
+      targetUserIds: ['user-1'],
+      channels: { email: false, push: false, inApp: true },
+    });
+  });
+
+  it('builds the canonical name path for a nested batch folder', async () => {
+    const { service, notificationService, fileService } = makeService();
+    fileService.getFolder.mockImplementation(async (_org: string, id: string) =>
+      id === 'batch-folder'
+        ? { id, name: 'Logos', parentId: 'brand' }
+        : { id: 'brand', name: 'Brand assets', parentId: null }
+    );
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      link: '/files/Brand%20assets/Logos',
+    }));
+  });
+
+  it('falls back to the Designer batch when the batch folder can no longer be resolved', async () => {
+    const { service, notificationService, fileService } = makeService();
+    fileService.getFolder.mockRejectedValue(new Error('folder gone'));
+    seedPayload();
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Bulk Create "Campaign" finished: 2 designs and the batch ZIP are ready in the Designer batch.',
+      link: '/media/designer?batchId=batch-1',
+    }));
+  });
+
+  it('falls back to the Designer batch when the finished batch has no folder', async () => {
+    const { service, notificationService } = makeService();
+    seedPayload();
+    const payload = JSON.parse(redis.get('design-bulk:payload:job-1')!);
+    delete payload.folderId;
+    redis.set('design-bulk:payload:job-1', JSON.stringify(payload));
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Bulk Create "Campaign" finished: 2 designs and the batch ZIP are ready in the Designer batch.',
+      link: '/media/designer?batchId=batch-1',
+    }));
+  });
+
+  it('does not fan a completion notice out to the org when the initiator is unknown', async () => {
+    const { service, notificationService, job } = makeService();
+    seedPayload();
+    const payload = JSON.parse(redis.get('design-bulk:payload:job-1')!);
+    delete payload.userId;
+    redis.set('design-bulk:payload:job-1', JSON.stringify(payload));
+    job.userId = null;
+
+    await service.processBulkCreate('job-1');
+
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
   it('keeps auto-fit settings and authored boxes stable for long flat and rich values', async () => {
     const { service, designService, renderService } = makeService();
     const doc = makeDoc();
@@ -1056,26 +1145,6 @@ describe('DesignBulkCreateService processing', () => {
       inputJson: JSON.stringify([{ row: 1, fileIds: [], error: 'Invalid row' }]),
     }));
     expect(writes.some((write) => write.mime === 'application/zip')).toBe(false);
-  });
-
-  it('notifies the initiator with the batch outcome even after the dialog poll stopped', async () => {
-    const { service, notificationService } = makeService();
-    seedPayload();
-
-    await service.processBulkCreate('job-1');
-
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orgId: 'org-1',
-        category: 'media',
-        title: 'Bulk Create finished',
-        message: expect.stringContaining('2 designs'),
-        link: '/files',
-        targetUserIds: ['user-1'],
-        channels: { email: false, push: false, inApp: true },
-        metadata: expect.objectContaining({ mediaJobId: 'job-1', exportOutcome: 'completed' }),
-      })
-    );
   });
 
   it('notifies the initiator when the batch fails', async () => {

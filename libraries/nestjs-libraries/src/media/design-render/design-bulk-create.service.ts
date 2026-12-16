@@ -913,7 +913,10 @@ export class DesignBulkCreateService extends DesignBulkService {
         inputJson: JSON.stringify(results),
         error: null,
       });
-      await this.notifyBulkCreateCompleted(job, payload.userId, designIds.length);
+      // The dialog only polls while it is open. Persist a notice for the
+      // initiator so a batch that finishes after the dialog (or tab) is closed
+      // still points at the finished artifacts.
+      await this.notifyBulkCreateCompleted(job, payload, designIds.length);
     } catch (error) {
       await this._rollbackBulkCreate(
         orgId,
@@ -946,17 +949,39 @@ export class DesignBulkCreateService extends DesignBulkService {
 
   private async notifyBulkCreateCompleted(
     job: { id: string; organizationId: string; userId?: string | null },
-    userId: string | undefined,
-    created: number
+    payload: DesignBulkCreatePayload,
+    created: number,
   ): Promise<void> {
+    const userId = payload.userId ?? job.userId ?? undefined;
+    if (!userId) return;
+    // Files addresses a folder by its name path; the view does not consume a
+    // `?folderId=` query. Resolve the canonical link here so the notice opens
+    // the finished batch instead of the All Files root.
+    const folderLink = payload.folderId
+      ? await this._filesFolderLink(job.organizationId, payload.folderId)
+      : null;
+    const link = folderLink
+      ?? (payload.batchId
+        ? `/media/designer?batchId=${encodeURIComponent(payload.batchId)}`
+        : '/files');
+    const destination = folderLink
+      ? 'the batch folder in Files'
+      : payload.batchId
+        ? 'the Designer batch'
+        : 'Files';
     await this._notifyBulkCreate({
       orgId: job.organizationId,
-      userId: userId ?? job.userId ?? undefined,
+      userId,
       jobId: job.id,
       title: 'Bulk Create finished',
-      message: `${created} ${created === 1 ? 'design' : 'designs'} and the batch ZIP are ready in Files.`,
-      link: '/files',
-      metadata: { exportOutcome: 'completed', created },
+      message: `Bulk Create "${payload.nameBase}" finished: ${created} design${created === 1 ? '' : 's'} and the batch ZIP are ready in ${destination}.`,
+      link,
+      metadata: {
+        exportOutcome: 'completed',
+        designCount: created,
+        batchId: payload.batchId,
+        folderId: payload.folderId,
+      },
     });
   }
 
@@ -1002,6 +1027,32 @@ export class DesignBulkCreateService extends DesignBulkService {
       this._logger.warn(
         `Bulk Create ${params.jobId}: notification failed: ${(err as Error)?.message}`
       );
+    }
+  }
+
+  /**
+   * Canonical `/files/<folder>/<subfolder>` link for a folder id. The Files view
+   * resolves a folder only from the name path in the URL, so a `?folderId=`
+   * query would silently open the root. Returns null (caller falls back) when
+   * the folder is gone, unreadable or part of an implausibly deep chain, so a
+   * stale deep link can never make notification delivery fail.
+   */
+  private async _filesFolderLink(orgId: string, folderId: string): Promise<string | null> {
+    try {
+      const segments: string[] = [];
+      let current: string | null = folderId;
+      for (let depth = 0; current; depth++) {
+        if (depth >= 32) return null;
+        const folder = await this._fileService.getFolder(orgId, current);
+        if (!folder?.name) return null;
+        segments.unshift(folder.name);
+        current = folder.parentId ?? null;
+      }
+      return segments.length
+        ? `/files/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`
+        : null;
+    } catch {
+      return null;
     }
   }
 }
