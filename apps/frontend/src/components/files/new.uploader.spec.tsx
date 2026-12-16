@@ -554,6 +554,31 @@ describe('useUppyUploader save-media request failures', () => {
     mockVariables.transloadit = ['transloadit-key', 'transloadit-template'];
   });
 
+  it('never treats a non-2xx JSON refusal as a saved file', async () => {
+    const refusalJson = vi.fn(async () => ({
+      statusCode: 402,
+      message: 'Quota exceeded',
+    }));
+    serveSaveMedia(async () => ({
+      ok: false,
+      status: 402,
+      json: refusalJson,
+    }));
+
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } = setup();
+    await emitTransloaditComplete(uppy, ['a.png']);
+
+    expect(refusalJson).not.toHaveBeenCalled();
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(
+      'Could not save the uploaded media "a.png".',
+      'warning'
+    );
+    expect(mockSetLocked).toHaveBeenLastCalledWith(false);
+  });
+
   it('keeps saving the batch when one save request rejects', async () => {
     serveSaveMedia(async (name) => {
       if (name === 'b.png') {
@@ -562,7 +587,7 @@ describe('useUppyUploader save-media request failures', () => {
       return okSave(name);
     });
 
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = setup();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } = setup();
     await emitTransloaditComplete(uppy, ['a.png', 'b.png']);
 
     expect(onUploadSuccess).toHaveBeenCalledTimes(1);
@@ -570,6 +595,7 @@ describe('useUppyUploader save-media request failures', () => {
       expect.objectContaining({ id: 'saved-a.png' }),
     ]);
     expect(onFileUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith(
       'Saved 1 of 2 files. Could not save: b.png',
       'warning'
@@ -586,11 +612,12 @@ describe('useUppyUploader save-media request failures', () => {
       },
     }));
 
-    const { uppy, onUploadSuccess, onFileUploadSuccess } = setup();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, onEnd } = setup();
     await emitTransloaditComplete(uppy, ['a.png']);
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(onFileUploadSuccess).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith(
       'Could not save the uploaded media "a.png".',
       'warning'
