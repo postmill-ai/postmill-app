@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { Analytics as DubAnalyticsIn } from '@dub/analytics/react';
 import { getCookie } from 'react-use-cookie';
@@ -10,7 +11,7 @@ export const DubAnalytics = () => {
   return (
     <DubAnalyticsIn
       domainsConfig={{
-        refer: 'postmill.ai',
+        refer: new URL(brand.origin).hostname,
       }}
     />
   );

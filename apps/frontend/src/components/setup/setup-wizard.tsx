@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
@@ -148,7 +149,7 @@ export function SetupWizard() {
       const res = await fetch('/settings/setup/complete', { method: 'POST' });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.message || t('setup_complete_failed', 'Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.'));
+        throw new Error(body.message || t('setup_complete_failed', 'Could not complete setup. Please try again — if it keeps failing, contact support.'));
       }
       // CRITICAL: update the /user/self cache BEFORE navigating, otherwise the
       // LayoutComponent gate on /dashboard sees the stale setupCompleted:false
@@ -165,7 +166,7 @@ export function SetupWizard() {
     } catch (err) {
       setFinishing(false);
       setFinishError(
-        err instanceof Error ? err.message : t('setup_complete_failed', 'Could not complete setup. Please try again — if it keeps failing, contact support@postmill.ai.')
+        err instanceof Error ? err.message : t('setup_complete_failed', 'Could not complete setup. Please try again — if it keeps failing, contact support.')
       );
     }
   }, [canFinish, fetch, globalMutate, router, t]);
@@ -226,7 +227,7 @@ export function SetupWizard() {
           </Button>
           <div className="flex items-center gap-[16px] text-[12px]">
             <a
-              href="https://docs.postmill.ai/user-guide/first-run-setup"
+              href={brand.docs + '/user-guide/first-run-setup'}
               target="_blank"
               rel="noopener noreferrer"
               className="text-btnPrimaryAccent hover:underline"
@@ -234,7 +235,7 @@ export function SetupWizard() {
               {t('setup_help_guide', 'Need help? Read the setup guide')} ↗
             </a>
             <a
-              href="mailto:support@postmill.ai"
+              href={'mailto:' + brand.support}
               className="text-btnPrimaryAccent hover:underline"
             >
               {t('setup_help_support', 'Contact support')}

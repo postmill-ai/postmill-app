@@ -811,13 +811,13 @@ describe('AuthService (backend)', () => {
 
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'gh@example.com',
-        'Welcome to Postmill',
-        expect.stringContaining('docs.postmill.ai/user-guide'),
-        'support@postmill.ai'
+        'Welcome to CreatorKit',
+        expect.stringContaining('example.invalid/docs/user-guide'),
+        'support@example.invalid'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'admin@example.com',
-        'New Postmill signup: gh@example.com',
+        'New CreatorKit signup: gh@example.com',
         expect.stringContaining('Acme')
       );
     });
@@ -1073,13 +1073,13 @@ describe('AuthService (backend)', () => {
 
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
-        'Welcome to Postmill',
-        expect.stringContaining('docs.postmill.ai/user-guide'),
-        'support@postmill.ai'
+        'Welcome to CreatorKit',
+        expect.stringContaining('example.invalid/docs/user-guide'),
+        'support@example.invalid'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'admin@example.com',
-        'New Postmill signup: x@example.com',
+        'New CreatorKit signup: x@example.com',
         expect.stringContaining('LOCAL')
       );
     });

@@ -70,7 +70,8 @@ export class TemplateStoreService {
   ) {}
 
   storeOrigin() {
-    const raw = process.env.TEMPLATE_STORE_URL || 'https://templates.postmill.ai';
+    const raw = process.env.TEMPLATE_STORE_URL;
+    if (!raw) throw new BadRequestException('Template marketplace is disabled');
     let parsed: URL;
     try {
       parsed = new URL(raw);

@@ -24,3 +24,6 @@ scripts
 **/.env*
 **/.env.*
 .envrc
+# CreatorKit planning and local audit tools
+creatorkit/
+CreatorKit-Agent-Kit.zip

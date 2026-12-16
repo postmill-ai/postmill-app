@@ -96,12 +96,13 @@ beforeEach(() => {
   process.env.FRONTEND_URL = 'https://app.example.com';
   process.env.NEXT_PUBLIC_VERSION = '1.6.0';
   process.env.REDIS_URL = 'redis://localhost:6379';
-  delete process.env.TEMPLATE_STORE_URL;
+  process.env.TEMPLATE_STORE_URL = 'https://templates.postmill.ai';
   vi.spyOn(AuthService, 'fixedEncryption').mockImplementation((value) => `v2:${value}`);
   vi.spyOn(AuthService, 'fixedDecryption').mockImplementation((value) => value.replace(/^v2:/, ''));
 });
 
 afterEach(() => {
+  delete process.env.TEMPLATE_STORE_URL;
   vi.restoreAllMocks();
 });
 

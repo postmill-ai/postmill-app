@@ -1,3 +1,5 @@
+import { brand } from '@postmill-ai/helpers/brand';
+import { BrandLinks } from '@postmill-ai/frontend/app/brand-links';
 export const dynamic = 'force-dynamic';
 import '../tailwind.css';
 import '../global.scss';
@@ -17,7 +19,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <head>
-        <link rel="icon" href="/favicon.ico" sizes="any" />
+        <link rel="icon" href={brand.icon} sizes="any" />
       </head>
       <body
         className={clsx(jakartaSans.className, 'dark text-primary bg-primary!')}
@@ -61,7 +63,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
             {children}
           </LayoutContext>
         </VariableContextComponent>
+        <BrandLinks />
       </body>
     </html>
   );
 }
+
+export const metadata = { title: brand.name };

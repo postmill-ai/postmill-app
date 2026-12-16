@@ -1,3 +1,4 @@
+import { brand } from '@postmill-ai/helpers/brand';
 import { Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomInt } from 'node:crypto';
 import { Provider } from '@prisma/client';
@@ -219,7 +220,7 @@ export class MetaCallbacksService {
       const ssoUser = await this._usersRepository.getUserByProvider(userId, Provider.FACEBOOK).catch(() => null);
       if (ssoUser) {
         notes.push(
-          'A Postmill account was created with Facebook Login for this user. Account deletion is handled on request: email support@postmill.ai quoting this confirmation code.',
+          `A ${brand.name} account was created with Facebook Login for this user. Account deletion is handled on request: email ${brand.support} quoting this confirmation code.`,
         );
         this._logger.warn(`meta data-deletion (${family}): user ${userId} also has a Facebook-login account ${ssoUser.id}`);
       }

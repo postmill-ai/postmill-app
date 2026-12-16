@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import type { DesignerOutput, DesignerElement } from './designer.store';
@@ -230,7 +231,7 @@ export const actionLabelKey = (a: DesignerAction): string => {
 
 /** Top-level menu order (drives the bar + the mobile overflow split). */
 /** The Designer's page on the public docs site (`docs/user-guide/media/designer.md`). */
-export const DESIGNER_DOCS_URL = 'https://docs.postmill.ai/user-guide/media/designer';
+export const DESIGNER_DOCS_URL = brand.docs + '/user-guide/media/designer';
 
 export const MENU_ORDER: DesignerMenu[] = [
   'file',

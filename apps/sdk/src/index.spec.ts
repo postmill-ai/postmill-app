@@ -52,7 +52,7 @@ describe('Postmill SDK HTTP calls', () => {
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.postmill.ai/public/v1/posts');
+    expect(url).toBe('https://api.example.invalid/public/v1/posts');
     expect(init?.method).toBe('POST');
     expect(init?.headers).toMatchObject({
       Authorization: 'pm_live_123',
@@ -85,7 +85,7 @@ describe('Postmill SDK HTTP calls', () => {
     await client.uploadFromUrl('https://example.com/image.png');
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.postmill.ai/public/v1/upload-from-url');
+    expect(url).toBe('https://api.example.invalid/public/v1/upload-from-url');
     expect(init?.method).toBe('POST');
     expect(JSON.parse(init?.body as string)).toEqual({
       url: 'https://example.com/image.png',
@@ -99,7 +99,7 @@ describe('Postmill SDK HTTP calls', () => {
     await client.integrations();
 
     const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.postmill.ai/public/v1/integrations');
+    expect(url).toBe('https://api.example.invalid/public/v1/integrations');
   });
 
   it('connects a channel with refresh and version query params', async () => {
@@ -110,7 +110,7 @@ describe('Postmill SDK HTTP calls', () => {
 
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe(
-      'https://api.postmill.ai/public/v1/social/provider-x?refresh=old-id&version=v2'
+      'https://api.example.invalid/public/v1/social/provider-x?refresh=old-id&version=v2'
     );
   });
 
@@ -121,7 +121,7 @@ describe('Postmill SDK HTTP calls', () => {
     await client.connectChannel('provider-x@v2');
 
     const [url] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.postmill.ai/public/v1/social/provider-x@v2');
+    expect(url).toBe('https://api.example.invalid/public/v1/social/provider-x@v2');
   });
 
   it('refuses an unversioned connectChannel before hitting the network', async () => {
@@ -181,7 +181,7 @@ describe('Postmill SDK HTTP calls', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [pollUrl] = fetchMock.mock.calls[1];
-    expect(pollUrl).toBe('https://api.postmill.ai/public/v1/generate-video/job-1');
+    expect(pollUrl).toBe('https://api.example.invalid/public/v1/generate-video/job-1');
     expect(result.status).toBe('completed');
     expect(result.artifactUrl).toBe('https://cdn.example.com/video.mp4');
   });
@@ -286,7 +286,7 @@ describe('Postmill SDK HTTP calls', () => {
     await client.deletePost('post-1');
 
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('https://api.postmill.ai/public/v1/posts/post-1');
+    expect(url).toBe('https://api.example.invalid/public/v1/posts/post-1');
     expect(init?.method).toBe('DELETE');
   });
 });

@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import { BillingComponent } from '@postmill-ai/frontend/components/billing/billing.component';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
 import { useVariables } from '@postmill-ai/react/helpers/variable.context';
@@ -23,10 +24,7 @@ export const BillingAfter = () => {
       </div>
       <div className="text-center mb-[20px] text-xl [@media(max-width:1024px)]:text-xl">
         <h1 className="text-3xl [@media(max-width:1024px)]:text-xl">
-          {t(
-            'join_10000_entrepreneurs_who_use_postmill',
-            'Join 10,000+ Entrepreneurs Who Use Postmill'
-          )}
+          {brand.name}
           <br />
           {t(
             'to_manage_all_your_social_media_channels',

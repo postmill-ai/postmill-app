@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -146,7 +147,7 @@ export const UserAvatarMenu = () => {
           )}
           <LanguageMenuRow onOpen={() => setOpen(false)} />
           <a
-            href="https://docs.postmill.ai"
+            href={brand.docs}
             target="_blank"
             rel="noopener noreferrer"
             role="menuitem"

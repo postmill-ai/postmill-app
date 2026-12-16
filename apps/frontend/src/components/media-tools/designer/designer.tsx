@@ -1,5 +1,6 @@
 'use client';
 
+import { brand } from '@postmill-ai/helpers/brand';
 import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDesignerStore, migrateDoc, type DesignerStore, type DesignerDoc, type DesignerAttribution, type VideoOutput, type VideoClip, type DesignerOutput, type DesignerElement } from './designer.store';
 import { createAutosaveSubscription, createDesignAutosave } from './designer-autosave';
@@ -1738,7 +1739,7 @@ const DesignerContent: FC<
                 label: translate('designer_create_post', 'Create Post'),
                 onClick: handleCreatePost,
               },
-              ...((!permissions.isResolved || permissions.hasPermission('media', 'create')) ? [
+              ...((brand.marketplace && permissions.isResolved && permissions.hasPermission('media', 'create')) ? [
                 { divider: true as const },
                 {
                   label: translate('sell_design', 'Sell Design'),
