@@ -316,18 +316,27 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       sourceId,
     );
 
-    if (
-      existing &&
-      existing.contentHash === contentHash &&
-      !(await this._hasDeadLetter({
+    if (existing && existing.contentHash === contentHash) {
+      // A dead-lettered source must retry even though its hash matches (the
+      // hash was committed before the failed store write). A legacy source
+      // whose chunks have no vectors must also re-index: before embedding
+      // resolution was fixed every source was hashed without vectors, and an
+      // unchanged re-submission would otherwise skip it forever.
+      const deadLettered = await this._hasDeadLetter({
         organizationId: params.organizationId,
         sourceType: params.sourceType,
         sourceId,
         brandProfileId: params.brandProfileId,
-      }))
-    ) {
-      this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
-      return;
+      });
+      if (!deadLettered) {
+        if (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId)) {
+          this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
+          return;
+        }
+        this._logger.log(
+          `Re-indexing ${params.sourceType}:${sourceId} because its chunks have no vectors`,
+        );
+      }
     }
 
     try {

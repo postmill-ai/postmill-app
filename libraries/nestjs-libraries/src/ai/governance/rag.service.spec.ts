@@ -470,6 +470,29 @@ describe('RagService', () => {
       expect(ioRedis.lpush).not.toHaveBeenCalled();
     });
 
+    it('re-enqueues a legacy source with a matching hash but no vectors', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const content = 'Legacy knowledge content.';
+      const contentHash = createHash('sha256').update(content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash });
+      mockRepo.sourceHasVectors.mockResolvedValue(false);
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'text',
+        sourceId: 'text_1',
+        content,
+      });
+
+      expect(mockRepo.sourceHasVectors).toHaveBeenCalledWith('org-1', 'text', 'text_1');
+      expect(ioRedis.lpush).toHaveBeenCalledWith(
+        QUEUE_KEY,
+        expect.stringContaining('"sourceId":"text_1"'),
+      );
+    });
+
     it('returns immediately when content has no chunks', async () => {
       enableRag();
       const service = createService();
