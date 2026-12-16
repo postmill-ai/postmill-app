@@ -181,9 +181,19 @@ describe('DeletionService.deleteUser (integration)', () => {
 
   it('rejects deleting the sole enabled owner of a shared org', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
-    const service = new DeletionService(prisma as unknown as PrismaService, {
-      create: async () => ({}),
-    } as any);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      {
+        create: async () => ({}),
+      } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
     const emails = ['sole-owner@deletion.int', 'teammate@deletion.int'];
     let organizationId: string | undefined;
     const roleIds: string[] = [];
@@ -254,7 +264,14 @@ describe('DeletionService.deleteOrganization (integration)', () => {
       prismaService,
       new AuditService(
         new AuditRepository(new PrismaRepository<'auditLog'>(prismaService))
-      )
+      ),
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
     );
     let orgId: string | undefined;
     try {

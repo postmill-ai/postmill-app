@@ -523,10 +523,10 @@ describe('DeletionService', () => {
           $transaction: vi.fn().mockRejectedValue(new Error('rollback')),
         } as any;
         const service = new DeletionService(
-      prisma,
-      { create: vi.fn() } as any,
-      makeStorageCleanup()
-    );
+          prisma,
+          { create: vi.fn() } as any,
+          makeStorageCleanup()
+        );
 
         await expect(service.deleteOrganization('org-1')).rejects.toThrow('rollback');
         expect(existsSync(file)).toBe(true);
@@ -561,10 +561,10 @@ describe('DeletionService', () => {
           $transaction: vi.fn(async (cb: any) => cb(tx)),
         } as any;
         const service = new DeletionService(
-      prisma,
-      { create: vi.fn() } as any,
-      makeStorageCleanup()
-    );
+          prisma,
+          { create: vi.fn() } as any,
+          makeStorageCleanup()
+        );
 
         await service.deleteUser('u-1');
 
