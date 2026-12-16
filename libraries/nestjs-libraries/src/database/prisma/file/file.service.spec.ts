@@ -3534,7 +3534,17 @@ describe('FileService — failed design export cleanup', () => {
       folderId: null,
       storageProviderId: 'r2-1',
     };
-    model.file.findMany.mockResolvedValue([file]);
+    // Project the mock row through the repository's real select so this test
+    // fails if findDesignExportFilesByJob stops fetching storageProviderId.
+    model.file.findMany.mockImplementation(async (args: any) =>
+      [file].map((row) =>
+        Object.fromEntries(
+          Object.keys(args.select)
+            .filter((key) => args.select[key] && key in row)
+            .map((key) => [key, (row as Record<string, unknown>)[key]])
+        )
+      )
+    );
     model.file.findUnique.mockResolvedValue(file);
     model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
     const removeFile = vi.fn().mockResolvedValue(undefined);
@@ -3553,6 +3563,11 @@ describe('FileService — failed design export cleanup', () => {
       service.discardDesignExportArtifacts('org-1', 'job-1')
     ).resolves.toBe(1);
 
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ storageProviderId: true }),
+      })
+    );
     expect(resolveAdapterForFolder).not.toHaveBeenCalled();
     expect(resolveAdapterForFile).toHaveBeenCalledWith(
       expect.objectContaining({
