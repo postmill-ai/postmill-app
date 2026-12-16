@@ -616,6 +616,7 @@ describe('FileManager file deep links', () => {
 
     await waitFor(() => expect(window.location.search).toBe(''));
     expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=missing');
+    expect(await screen.findByText('alpha.png')).toBeTruthy();
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
