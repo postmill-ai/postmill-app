@@ -37,6 +37,7 @@ import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.
 import { DeveloperIconComponent } from '@postmill-ai/frontend/components/developer/developer.icon.component';
 import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -132,6 +133,9 @@ const JoinOver: FC<{ onShowYouTube: () => void }> = ({ onShowYouTube }) => {
 export const FirstBillingComponent = () => {
   const { payments } = useVariables();
   const user = useUser();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
   const dub = useDubClickId();
   // Stripe.js only loads when Stripe is the deployment's web checkout provider.
   const [stripe] = useState<Promise<Stripe | null> | null>(() =>
@@ -225,7 +229,7 @@ export const FirstBillingComponent = () => {
   // Only the embedded flow pre-creates a checkout session on plan change; a
   // hosted provider creates its session when the user clicks through.
   const { data, isLoading } = useSWR(
-    isEmbedded ? `/billing-${tier}-${period}` : null,
+    isEmbedded && permissions.isResolved && canManageBilling ? `/billing-${tier}-${period}` : null,
     loadCheckout,
     {
       revalidateOnFocus: false,
@@ -267,7 +271,7 @@ export const FirstBillingComponent = () => {
           <div className="block tablet:hidden">
             <JoinOver onShowYouTube={showYouTube} />
           </div>
-          {isEmbedded ? (
+          {!canManageBilling ? null : isEmbedded ? (
             !isLoading && data ? (
               <EmbeddedBilling
                 stripe={stripe!}
