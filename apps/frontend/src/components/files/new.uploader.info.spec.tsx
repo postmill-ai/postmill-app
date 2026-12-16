@@ -1,107 +1,31 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const MB = 1024 * 1024;
 
-const h = vi.hoisted(() => ({
-  instances: [] as any[],
-  info: vi.fn(),
-  log: vi.fn(),
-  toast: vi.fn(),
-  fetch: null as null | ((url: string, init?: any) => Promise<any>),
+const mockToast = vi.fn();
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockToast }),
 }));
 
-vi.mock('@uppy/core', () => {
-  class FakeUppy {
-    handlers = new Map<string, ((...args: any[]) => any)[]>();
-    preprocessors: ((ids: string[]) => Promise<void>)[] = [];
-    files: Record<string, any> = {};
-    counter = 0;
-
-    constructor() {
-      h.instances.push(this);
-    }
-
-    on(event: string, handler: (...args: any[]) => any) {
-      const list = this.handlers.get(event) || [];
-      list.push(handler);
-      this.handlers.set(event, list);
-      return this;
-    }
-
-    emit(event: string, ...args: any[]) {
-      return Promise.all(
-        (this.handlers.get(event) || []).map((handler) => handler(...args))
-      );
-    }
-
-    addPreProcessor(fn: (ids: string[]) => Promise<void>) {
-      this.preprocessors.push(fn);
-    }
-
-    use() {}
-    setOptions() {}
-    setFileMeta() {}
-    setFileState() {}
-
-    log(message: string, type?: string) {
-      h.log(message, type);
-    }
-
-    info(message: string, type?: string, ttl?: number) {
-      h.info(message, type, ttl);
-    }
-
-    getFiles() {
-      return Object.values(this.files);
-    }
-
-    getState() {
-      return { files: this.files };
-    }
-
-    addFile(file: any) {
-      const id = file.id || `file-${++this.counter}`;
-      const stored = { ...file, id };
-      this.files[id] = stored;
-      this.emit('file-added', stored);
-      return id;
-    }
-
-    removeFile(id: string) {
-      const file = this.files[id];
-      if (!file) return;
-      delete this.files[id];
-      this.emit('file-removed', file);
-    }
-
-    clear() {
-      this.files = {};
-    }
-  }
-
-  return { default: FakeUppy, BasePlugin: class {} };
-});
-
-vi.mock('@uppy/compressor', () => ({
-  default: class Compressor {
-    prepareUpload() {}
-  },
+const mockFetch = vi.fn();
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
 }));
-vi.mock('@uppy/react', () => ({ Dashboard: () => null }));
-vi.mock('@postmill-ai/react/helpers/uppy.upload', () => ({
-  getUppyUploadPlugin: () => ({ plugin: class {}, options: {} }),
-}));
+
 vi.mock('@postmill-ai/react/helpers/variable.context', () => ({
   useVariables: () => ({
-    backendUrl: 'http://backend.test',
+    backendUrl: '',
     disableImageCompression: true,
     transloadit: [],
   }),
 }));
-vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: h.toast }),
+
+vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
+  useLaunchStore: (selector: (state: { setLocked: () => void }) => unknown) =>
+    selector({ setLocked: () => undefined }),
 }));
+
 vi.mock(
   '@postmill-ai/react/translation/get.transation.service.client',
   () => ({
@@ -109,18 +33,17 @@ vi.mock(
     // opts out with `interpolation: { escapeValue: false }`.
     useT: () => (
       _key: string,
-      fallback?: string,
+      fallback: string,
       params?: Record<string, unknown>
     ) => {
-      const values: Record<string, unknown> = { ...(params || {}) };
+      if (!params) return fallback;
+      const values: Record<string, unknown> = { ...params };
       const escapeValue =
         (values.interpolation as { escapeValue?: boolean } | undefined)
           ?.escapeValue !== false;
       delete values.interpolation;
-      return String(fallback || _key).replace(/{{(\w+)}}/g, (match, name) => {
-        if (!(name in values)) return match;
-        const value = String(values[name]);
-        return escapeValue
+      const escape = (value: string) =>
+        escapeValue
           ? value
               .replaceAll('&', '&amp;')
               .replaceAll('<', '&lt;')
@@ -129,19 +52,14 @@ vi.mock(
               .replaceAll("'", '&#39;')
               .replaceAll('/', '&#x2F;')
           : value;
-      });
+      return Object.entries(values).reduce(
+        (text, [name, value]) =>
+          text.replaceAll(`{{${name}}}`, escape(String(value))),
+        fallback
+      );
     },
   })
 );
-vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
-  useFetch: () => h.fetch,
-}));
-vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
-  useLaunchStore: (selector: (state: any) => any) =>
-    selector({
-      setLocked: () => undefined,
-    }),
-}));
 
 import { useUppyUploader } from './new.uploader';
 
@@ -153,8 +71,14 @@ const limits = {
   document: { maxBytes: 50 * MB },
 };
 
+const makeFile = (name: string, type: string, size = 1000) => {
+  const file = new File(['content'], name, { type });
+  Object.defineProperty(file, 'size', { value: size });
+  return file;
+};
+
 const renderUploader = (allowedFileTypes = 'image/*') => {
-  renderHook(() =>
+  const view = renderHook(() =>
     useUppyUploader({
       onUploadSuccess: vi.fn(),
       onStart: vi.fn(),
@@ -162,34 +86,13 @@ const renderUploader = (allowedFileTypes = 'image/*') => {
       allowedFileTypes,
     })
   );
-  return h.instances[0];
-};
-
-const addFile = (uppy: any, file: Record<string, unknown>) => {
-  let id = '';
-  act(() => {
-    id = uppy.addFile(file);
-  });
-  return id;
-};
-
-const runPreprocessor = async (uppy: any, index: number, ids: string[]) => {
-  await act(async () => {
-    await uppy.preprocessors[index](ids).catch(() => undefined);
-  });
+  return view.result.current;
 };
 
 beforeEach(() => {
-  h.instances = [];
-  h.info.mockReset();
-  h.log.mockReset();
-  h.toast.mockReset();
-  h.fetch = vi.fn((url: string) => {
-    if (url === '/files/limits') {
-      return Promise.resolve({ json: async () => limits });
-    }
-    return Promise.resolve({ json: async () => ({}) });
-  });
+  mockToast.mockReset();
+  mockFetch.mockReset();
+  mockFetch.mockResolvedValue({ ok: true, json: async () => limits });
 });
 
 afterEach(() => {
@@ -199,43 +102,41 @@ afterEach(() => {
 describe('useUppyUploader disallowed-type info message', () => {
   it('shows literal MIME values in the Uppy info banner', async () => {
     const uppy = renderUploader();
-    await act(async () => {});
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/limits')
+    );
+    const info = vi.spyOn(uppy, 'info');
+    const log = vi.spyOn(uppy, 'log');
 
-    const id = addFile(uppy, {
-      id: 'file-pdf',
-      name: 'report.pdf',
-      type: 'application/pdf',
-      size: 10,
+    await act(async () => {
+      uppy.addFile(makeFile('report.pdf', 'application/pdf'));
     });
-    await runPreprocessor(uppy, 0, [id]);
 
-    expect(h.info).toHaveBeenCalledWith(
-      'File type "application/pdf" is not allowed for file "report.pdf". Allowed types: image/*',
-      'error',
-      5000
+    const message =
+      'File type "application/pdf" is not allowed for file "report.pdf". Allowed types: image/*';
+    await waitFor(() =>
+      expect(info).toHaveBeenCalledWith(message, 'error', 5000)
     );
-    expect(h.log).toHaveBeenCalledWith(
-      'File type "application/pdf" is not allowed for file "report.pdf". Allowed types: image/*',
-      'error'
-    );
+    expect(log).toHaveBeenCalledWith(message, 'error');
   });
 
   it('shows literal MIME values for concrete allowed types too', async () => {
     const uppy = renderUploader('image/png,video/mp4');
-    await act(async () => {});
-
-    const id = addFile(uppy, {
-      id: 'file-mov',
-      name: 'clip.mov',
-      type: 'video/quicktime',
-      size: 10,
-    });
-    await runPreprocessor(uppy, 0, [id]);
-
-    expect(h.info).toHaveBeenCalledWith(
-      'File type "video/quicktime" is not allowed for file "clip.mov". Allowed types: image/png,video/mp4',
-      'error',
-      5000
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/limits')
     );
+    const info = vi.spyOn(uppy, 'info');
+    const log = vi.spyOn(uppy, 'log');
+
+    await act(async () => {
+      uppy.addFile(makeFile('clip.mov', 'video/quicktime'));
+    });
+
+    const message =
+      'File type "video/quicktime" is not allowed for file "clip.mov". Allowed types: image/png,video/mp4';
+    await waitFor(() =>
+      expect(info).toHaveBeenCalledWith(message, 'error', 5000)
+    );
+    expect(log).toHaveBeenCalledWith(message, 'error');
   });
 });
