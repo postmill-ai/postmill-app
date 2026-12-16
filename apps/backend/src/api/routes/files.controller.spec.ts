@@ -476,6 +476,24 @@ describe('FilesController', () => {
       expect(mockImportFromPath).not.toHaveBeenCalled();
     });
 
+    it('surfaces the hosted-quota 402 and does not save the file', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(mockSaveFile).not.toHaveBeenCalled();
+    });
+
     describe('refused save leaves no untracked object (KAN-1864)', () => {
       it('removes the exported object when the File row save is refused', async () => {
         const controller = makeController();
@@ -759,6 +777,25 @@ describe('FilesController', () => {
       expect(mockBulkSave).toHaveBeenCalledWith('org-1', [
         expect.objectContaining({ name: 'a.png', path: canonical, fileSize: 1 }),
       ]);
+    });
+
+    it('surfaces the hosted-quota 402 and does not bulk save', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402,
+        ),
+      );
+
+      await expect(
+        controller.bulkSaveFiles(org, {
+          items: [
+            { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+      expect(mockBulkSave).not.toHaveBeenCalled();
     });
 
     describe('a refused batch leaves no untracked objects (KAN-1778)', () => {

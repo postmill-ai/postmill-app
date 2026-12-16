@@ -1544,8 +1544,9 @@ export class FileService {
 
   /**
    * Validate a client-supplied storage path belongs to the org and read the object.
-   * Throws HttpException(400) when the path does not match an org-owned prefix and
-   * HttpException(404) when the object cannot be read.
+   * Throws HttpException(400) when the path does not match an org-owned prefix,
+   * HttpException(404) when the object cannot be read, and HttpException(402)
+   * when the org is at its hosted storage cap.
    *
    * The bytes are read through the provider that owns the stored path, not the
    * folder selected for the File row. When those are different providers (e.g. a
