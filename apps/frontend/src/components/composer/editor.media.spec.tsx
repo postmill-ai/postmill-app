@@ -155,6 +155,16 @@ describe('Editor media uploads', () => {
     ).toBeTruthy();
   });
 
+  it('explains the drag-over overlay when the append handler is missing', () => {
+    renderEditor({});
+
+    expect(
+      screen.getByText(
+        "Media can't be added to this field. Add it to your post instead."
+      )
+    ).toBeTruthy();
+  });
+
   it('keeps the drag-over upload prompt when the field supports media', () => {
     renderEditor({ appendImages: vi.fn() });
 
