@@ -5215,7 +5215,7 @@
   "designer_style_strikethrough": "Strikethrough",
   "designer_label_decoration": "Decoration",
   "tool_opt_ratio_free": "Dowolny",
-  "tool_pending_hint": "{{tool}} nie jest jeszcze dostępny",
+  "tool_pending_hint": "Narzędzie „{{tool}}” nie jest jeszcze dostępne",
   "designer_video_split_clip": "Split clip at playhead",
   "designer_video_freeze_frame": "Freeze frame at playhead",
   "split_clip_hint": "Split the clip at the playhead (S)",

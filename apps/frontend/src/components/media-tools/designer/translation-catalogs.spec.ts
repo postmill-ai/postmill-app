@@ -558,6 +558,13 @@ describe('Designer generated action label catalogs (KAN-1910)', () => {
 });
 
 describe('pending-tool hint translation catalogs', () => {
+  it('uses a fixed-gender wrapper in Russian and Polish', () => {
+    // The predicate must agree with a fixed-gender noun because the tool name
+    // interpolated into {{tool}} can be neuter (e.g. Perspective Crop).
+    expect(readCatalog('ru').tool_pending_hint).toBe('Инструмент «{{tool}}» пока недоступен');
+    expect(readCatalog('pl').tool_pending_hint).toBe('Narzędzie „{{tool}}” nie jest jeszcze dostępne');
+  });
+
   it('ships tool_pending_hint in every locale with matching placeholders', () => {
     expect(english.tool_pending_hint).toBeTruthy();
     expect(placeholders(english.tool_pending_hint)).toEqual(['tool']);
