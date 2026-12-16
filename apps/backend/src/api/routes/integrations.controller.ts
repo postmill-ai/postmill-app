@@ -31,6 +31,7 @@ import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 import { CampaignsService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.service';
 import { ConnectProviderDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/connect-provider.dto';
 import { PrepareChannelCredentialsDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/prepare-channel-credentials.dto';
@@ -71,6 +72,7 @@ export class IntegrationsController {
     private _postService: PostsService,
     private _campaignsService: CampaignsService,
     private _subscriptionService: SubscriptionService,
+    private _socialCommentsService: SocialCommentsService,
     private _channelEgressService?: ChannelEgressService
   ) {}
 
@@ -532,8 +534,32 @@ export class IntegrationsController {
       }
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
+      // Resume from the cursor the comment drain stored: the connect poll reads
+      // the same bot-wide queue, and acknowledging updates the drain already
+      // recognised is safe only when it starts where the drain stopped.
+      const cursor = botToken
+        ? await this._socialCommentsService.getQueuedCommentCursor(
+            'telegram',
+            info ?? undefined
+          )
+        : undefined;
       const [updates, me] = await Promise.all([
-        provider.getBotId(query, boundOrg, info ?? undefined),
+        // Pass the resolved credential so the connect poll and the comment
+        // drain key the same per-bot update reader even if the org credential
+        // cache was not warmed for this request. `persistReplies` is the same
+        // comment-sync write path: a `/connect` behind a full page of replies
+        // can only be reached by acknowledging them, which must persist them
+        // first.
+        provider.getBotId(query, boundOrg, info ?? undefined, {
+          cursor,
+          persistReplies: (batch) =>
+            this._socialCommentsService.persistQueuedCommentReplies(
+              'telegram',
+              batch.updates,
+              batch.nextCursor,
+              info ?? undefined
+            ),
+        }),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);
