@@ -77,15 +77,18 @@ class FarcasterAuthCapability implements AuthCapability {
     return '';
   }
 
-  async getUser(providerToken: string): Promise<AuthUserInfo> {
+  async getUser(providerToken: string): Promise<AuthUserInfo | false> {
+    // Fail closed: a missing or unapproved signer has no identity. Returning a
+    // truthy { id: '', email: '' } here resolved to one shared account that
+    // anyone could log into (KAN-1332).
     if (!providerToken) {
-      return { id: '', email: '' };
+      return false;
     }
 
     const client = await this.getClient();
     const status = await client.lookupSigner({ signerUuid: providerToken });
     if (status.status !== 'approved') {
-      return { id: '', email: '' };
+      return false;
     }
 
     const { display_name, displayName } = status as typeof status & {

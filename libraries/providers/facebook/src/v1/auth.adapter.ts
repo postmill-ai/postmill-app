@@ -107,12 +107,18 @@ class FacebookAuthCapability implements AuthCapability {
     return access_token;
   }
 
-  async getUser(access_token: string): Promise<AuthUserInfo> {
+  async getUser(access_token: string): Promise<AuthUserInfo | false> {
     const userData = await (
       await this.ctx.fetch(
         `https://graph.facebook.com/v20.0/me?fields=id,name,email,picture&access_token=${access_token}`
       )
     ).json();
+
+    // A Graph error body (e.g. { error: { code: 190 } }) has no subject. Fail
+    // closed instead of minting the shared 'undefined' identity (KAN-1332).
+    if (!userData?.id) {
+      return false;
+    }
 
     // Facebook returns no email when the user denied the email permission (or
     // signed up with a phone number). Fall back to a synthetic stable address

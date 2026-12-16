@@ -15,4 +15,12 @@ export class ProvidersManager {
   getProvider(provider: string, version?: string): AuthProviderAbstract {
     return this._authProviderManager.getProvider(provider, version);
   }
+
+  /**
+   * Admission check for request paths that authenticate a caller: refuse a
+   * provider this deployment cannot verify with before any adapter/user lookup.
+   */
+  isConfigured(provider: string): Promise<boolean> {
+    return this._authProviderManager.isConfigured(provider);
+  }
 }

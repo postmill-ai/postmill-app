@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
-import nacl from 'tweetnacl';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import bs58 from 'bs58';
+import nacl from 'tweetnacl';
+
 import { walletAuthModule } from './auth.adapter';
 
 // In-memory stand-in for the ioRedis client the adapter receives through
@@ -56,6 +57,10 @@ function signedPayload(challenge: string, signer = keyPair) {
     }),
   ).toString('base64');
 }
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 describe('walletAuthModule', () => {
   it('exposes the auth manifest shape', () => {
@@ -149,5 +154,60 @@ describe('walletAuthModule', () => {
     await expect(adapter.consumeToken(code)).rejects.toThrow(
       'Invalid wallet login payload',
     );
+  });
+
+  describe('getUser', () => {
+    it('fails closed for a missing provider token (KAN-1332)', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+
+      await expect(adapter.getUser('')).resolves.toBe(false);
+    });
+
+    it('fails closed for a payload without a signature (KAN-1332)', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      await adapter.generateLink({ publicKey });
+
+      await expect(
+        adapter.getUser(
+          Buffer.from(
+            JSON.stringify({ publicKey, challenge: 'abc', signature: '' }),
+          ).toString('base64'),
+        )
+      ).resolves.toBe(false);
+    });
+
+    it('fails closed when the signature does not verify (KAN-1332)', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const challenge = await adapter.generateLink({ publicKey });
+      const attacker = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+
+      await expect(
+        adapter.getUser(signedPayload(challenge, attacker))
+      ).resolves.toBe(false);
+    });
+
+    it('fails closed when the stored challenge does not match', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      await adapter.generateLink({ publicKey });
+      const code = signedPayload('b'.repeat(64));
+
+      await expect(adapter.getUser(code)).resolves.toBe(false);
+    });
+
+    it('returns the wallet identity for a valid signature', async () => {
+      const redis = new FakeRedis();
+      const adapter = walletAuthModule.create(makeCtx(redis));
+      const code = signedPayload(await adapter.generateLink({ publicKey }));
+
+      await expect(adapter.getUser(code)).resolves.toEqual({
+        id: `wallet_${publicKey}`,
+        email: `wallet_${publicKey}`,
+        emailVerified: false,
+      });
+    });
   });
 });

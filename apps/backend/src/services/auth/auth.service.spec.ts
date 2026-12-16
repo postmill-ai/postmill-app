@@ -191,6 +191,7 @@ describe('AuthService (backend)', () => {
     };
     providerManager = {
       getProvider: vi.fn().mockReturnValue(providerInstance),
+      isConfigured: vi.fn().mockResolvedValue(true),
     };
 
     service = new AuthService(
@@ -1388,6 +1389,113 @@ describe('AuthService (backend)', () => {
           'ua'
         )
       ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('rejects an empty provider identity before any lookup and issues no session (KAN-1332)', async () => {
+      // Farcaster and Wallet adapters used to return the truthy { id: '',
+      // email: '' } when they could not verify the caller. That resolved to the
+      // single shared ''-provider account, so anyone repeating the request was
+      // logged into it.
+      providerInstance.getUser.mockResolvedValue({ id: '', email: '' });
+
+      await expect(
+        service.routeAuth(
+          Provider.FARCASTER,
+          makeRegisterBody({
+            providerToken: undefined,
+            email: 'anyone@corp.com',
+            company: 'abc',
+            name: 'n',
+          }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('rejects a whitespace-only provider identity', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: '   ', email: 'x@y.com' });
+
+      await expect(
+        service.routeAuth(
+          Provider.WALLET,
+          makeRegisterBody({ providerToken: 'payload' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });
+
+    it.each(['undefined', 'null', ' undefined '])(
+      'rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        // GitHub's String(userData.id) and any adapter given a numeric or
+        // missing subject can produce these. They are truthy and non-blank, so
+        // the shared account lookup used to match them (KAN-1511).
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(
+          service.routeAuth(
+            Provider.FACEBOOK,
+            makeRegisterBody({ providerToken: 'bad-token' }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(usersService.createSession).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(
+        service.routeAuth(
+          Provider.FACEBOOK,
+          makeRegisterBody({ providerToken: 'bad-token' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
+    it('refuses a provider that is not configured before any user lookup', async () => {
+      providerManager.isConfigured.mockResolvedValue(false);
+
+      await expect(
+        service.routeAuth(
+          Provider.FARCASTER,
+          makeRegisterBody({ providerToken: undefined, email: 'anyone@corp.com' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(providerManager.getProvider).not.toHaveBeenCalled();
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
     });
 
     it('does not require consumeToken for reuse-based providers', async () => {
@@ -3268,7 +3376,77 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 
-    it('checkExists flags emailRequired and still returns a ticket when the provider user has no email', async () => {
+    it('checkExists refuses an empty provider token before any account lookup (KAN-1332)', async () => {
+      // Farcaster's /exists path used to reach getUser('') → getUserByProvider('').
+      providerInstance.getToken.mockResolvedValue('');
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists refuses an empty provider identity before any account lookup', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: '', email: '' });
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each(['undefined', 'null', ' undefined '])(
+      'checkExists rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        providerInstance.getToken.mockResolvedValue('token-1');
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+          BadRequestException
+        );
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('checkExists rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(service.checkExists('FACEBOOK', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
+    it('checkExists refuses an unconfigured provider before any lookup', async () => {
+      providerManager.isConfigured.mockResolvedValue(false);
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(providerManager.getProvider).not.toHaveBeenCalled();
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
+    it('checkExists flags emailRequired when the provider user has no email', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'apple-1' });
       usersService.getUserByProvider.mockResolvedValue(null);
