@@ -273,6 +273,30 @@ describe('useUppyUploader Transloadit save-media folder', () => {
     ]);
   });
 
+  it('keeps the start folder when metadata is missing and the uploader moves mid-upload', async () => {
+    const { rerender } = renderUploader('folder-1');
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    rerender({ folderId: null });
+
+    await act(async () => {
+      await uppy.emit('complete', transloaditComplete('file-1', 'a.png'));
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        folderId: 'folder-1',
+      },
+    ]);
+  });
+
   it('uses the add-time folder after the uploader moves to another folder', async () => {
     const { rerender } = renderUploader('folder-1');
     await act(async () => {});
