@@ -1338,6 +1338,7 @@ export function useUppyUploader(props: {
       // (deleted item, channel switch, composer close). Never deliver media to
       // a store entry that no longer represents this upload.
       if (disposedRef.current) return;
+      awaitingEnd = true;
 
       // A later batch may already be queued; remove only this batch's files.
       const successful = (result.successful ?? []).filter(Boolean);
