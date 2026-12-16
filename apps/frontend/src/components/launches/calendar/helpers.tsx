@@ -252,7 +252,7 @@ export const usePostActions = (onMutate?: () => void) => {
   const router = useRouter();
   const permissions = usePermissions();
   const canDeletePosts = !permissions.isResolved || permissions.hasPermission('posts', 'delete');
-  const { integrations, posts, reloadCalendarView, timezone, activeBrandId } = useCalendar();
+  const { integrations, allPosts, reloadCalendarView, timezone, activeBrandId } = useCalendar();
   const [statsPostId, setStatsPostId] = useState<string | null>(null);
 
   const mutate = useCallback(() => {
@@ -359,7 +359,7 @@ export const usePostActions = (onMutate?: () => void) => {
         // Deleting one card removes the whole group (`/posts/:group`) — every
         // channel it publishes to. Disclose that scope when the group spans more
         // than one integration.
-        const groupPosts = (posts || []).filter((p: any) => p.group === post.group);
+        const groupPosts = (allPosts || []).filter((p: any) => p.group === post.group);
         const distinctIntegrations = new Set(
           groupPosts.map((p: any) => p.integration?.id)
         );
@@ -412,12 +412,12 @@ export const usePostActions = (onMutate?: () => void) => {
       mutate();
     };
   },
-  [canDeletePosts, toaster, t, fetch, mutate, posts]
+  [canDeletePosts, toaster, t, fetch, mutate, allPosts]
 );
 
   const deletePostFromPlatforms = useCallback(
     (post: any) => {
-      const hasPublishedRelease = (posts || []).some(
+      const hasPublishedRelease = (allPosts || []).some(
         (candidate: any) =>
           candidate.group === post.group &&
           candidate.releaseId &&
@@ -447,7 +447,7 @@ export const usePostActions = (onMutate?: () => void) => {
         });
       };
     },
-    [canDeletePosts, deletePost, modal, mutate, posts, t]
+    [canDeletePosts, deletePost, modal, mutate, allPosts, t]
   );
 
   const openStatistics = useCallback(
@@ -551,8 +551,8 @@ export const usePostActions = (onMutate?: () => void) => {
   );
 
   const openPostDetail = useCallback(
-    (post: any) => (e: React.MouseEvent) => {
-      e.stopPropagation();
+    (post: any) => (e?: React.MouseEvent) => {
+      e?.stopPropagation();
       const isImported = post.creationMethod === 'IMPORT';
       modal.openModal({
         title: '',
@@ -569,6 +569,10 @@ export const usePostActions = (onMutate?: () => void) => {
         children: (
           <PostDetailModal
             postId={post.id}
+            // Recurring calendar occurrences reuse the root post id but carry
+            // their own date. Forward it so the modal shows the occurrence the
+            // user opened instead of the series root's stored date.
+            occurrenceDate={post.actualDate ? post.publishDate : undefined}
             onEdit={
               isImported
                 ? undefined
