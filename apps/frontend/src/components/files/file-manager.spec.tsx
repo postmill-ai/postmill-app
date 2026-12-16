@@ -615,6 +615,27 @@ describe('FileManager file deep links', () => {
     renderManager({ urlSync: true });
 
     await waitFor(() => expect(window.location.search).toBe(''));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=missing');
+    expect(mockOpenModal).not.toHaveBeenCalled();
+  });
+
+  it('clears a deep link whose lookup fails without opening a preview', async () => {
+    navigation.search = '?fileId=unavailable';
+    window.history.replaceState(null, '', '/files?fileId=unavailable');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.reject(new Error('network down'));
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() => expect(window.location.search).toBe(''));
+    expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=unavailable');
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
