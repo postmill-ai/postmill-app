@@ -5,6 +5,7 @@ import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store'
 import { ComposerMediaPreview } from '@postmill-ai/frontend/components/shared/composer-media-preview';
 import { toPreviewText } from '@postmill-ai/frontend/components/composer/social-text/preview.text';
 import { textSlicer } from '@postmill-ai/helpers/utils/count.length';
+import { renderMentionPlaceholders } from '@postmill-ai/helpers/utils/mention.placeholder';
 import { FC, ReactNode } from 'react';
 import { SliderComponent } from '@postmill-ai/frontend/components/ui/slider.component';
 import { SocialTextContent } from '@postmill-ai/frontend/components/composer/social-text/social-text-content';
@@ -37,18 +38,12 @@ export const TiktokPreview: FC<{
     );
 
     const finalValue =
-      newContent
-        .slice(start, end)
-        .replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-          return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-        }) +
+      renderMentionPlaceholders(newContent.slice(start, end)) +
       `<mark class="bg-red-500" data-tooltip-id="tooltip" data-tooltip-content="${t(
         'this_text_will_be_cropped',
         'This text will be cropped'
       )}">` +
-      newContent.slice(end).replace(/\[\[\[([.\s\S]*?)]]]/, (match, match1) => {
-        return `<span class="font-bold font-[arial]" style="color: #2b5cd3">${match1}</span>`;
-      }) +
+      renderMentionPlaceholders(newContent.slice(end)) +
       `</mark>`;
 
     return { text: finalValue, images: p.image };

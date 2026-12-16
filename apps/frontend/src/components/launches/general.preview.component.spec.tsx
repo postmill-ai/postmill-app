@@ -134,6 +134,23 @@ const selectChannel = (integration = channel) => {
   useLaunchStore.getState().addOrRemoveSelectedIntegration(integration, {});
 };
 
+const renderContent = (content: string, maximumCharacters = 10000) =>
+  render(
+    <IntegrationContext.Provider
+      value={{
+        date: dayjs(),
+        integration: channel,
+        allIntegrations: [channel],
+        value: [{ id: 'post-1', content, image: [] }],
+      }}
+    >
+      <GeneralPreviewComponent maximumCharacters={maximumCharacters} />
+    </IntegrationContext.Provider>,
+  );
+
+const mention = (id: string, label: string) =>
+  `<span data-mention-id="${id}">${label}</span>`;
+
 const expectCleanGlobalIdentity = (container: HTMLElement) => {
   expect(container.textContent).not.toContain('Global Edit');
   expect(container.textContent).not.toContain('@username');
@@ -422,5 +439,36 @@ describe('GeneralPreviewComponent text styles', () => {
     expect(content).toContain('𝗕𝗼𝗹𝗱');
     expect(content).not.toContain('𝒮𝒸𝓇𝒾𝓅𝓉');
     expect(content).not.toContain('Sᴍᴀʟʟ');
+  });
+});
+
+describe('GeneralPreviewComponent mentions', () => {
+  afterEach(() => {
+    cleanup();
+    useLaunchStore.getState().reset();
+  });
+
+  it('renders every mention in a post that mentions two people', () => {
+    const { container } = renderContent(
+      `<p>Hi ${mention('1', '@One')} and ${mention('2', '@Two')} bye</p>`,
+    );
+
+    expect(screen.getByText('@One')).toBeTruthy();
+    expect(screen.getByText('@Two')).toBeTruthy();
+    expect(container.textContent).toContain('@One and @Two');
+    expect(container.textContent).not.toContain('[[[');
+    expect(container.textContent).not.toContain(']]]');
+  });
+
+  it('renders every mention that falls in the cropped tail', () => {
+    const { container } = renderContent(
+      `<p>Hello ${mention('1', '@One')} and ${mention('2', '@Two')}</p>`,
+      6,
+    );
+
+    expect(screen.getByText('@One')).toBeTruthy();
+    expect(screen.getByText('@Two')).toBeTruthy();
+    expect(container.textContent).not.toContain('[[[');
+    expect(container.textContent).not.toContain(']]]');
   });
 });
