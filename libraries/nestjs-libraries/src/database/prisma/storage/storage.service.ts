@@ -1506,7 +1506,6 @@ export class StorageService {
         continue;
       }
       if (
-        config.type === StorageProviderType.LOCAL ||
         // R2/MediaLocker have no derivable public base: without a Public URL
         // their getFileUrl returns a relative path (R2) or an async presigned
         // GET (MediaLocker). Legacy rows may still lack one, so never invoke
