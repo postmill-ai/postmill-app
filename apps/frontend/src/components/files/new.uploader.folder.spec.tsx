@@ -60,7 +60,7 @@ vi.mock('@uppy/core', () => {
 
     clear() {}
 
-    cancelAll() {}
+    cancelAll = vi.fn()
 
     log() {}
 
